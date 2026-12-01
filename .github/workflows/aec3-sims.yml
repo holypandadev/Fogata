@@ -45,8 +45,15 @@ on:
         description: What it is measured against
         default: main
       measures:
-        description: "Comma list: aec3sim, jit12 (aec3sim's JIT with seeds 1-12), patchsim, bench, simfeed, jpsim, lib"
+        description: "Comma list: aec3sim, jit12 (aec3sim's JIT with seeds 1-12), patchsim, bench, simfeed, jpsim, aec3-tests, lib"
         default: aec3sim,patchsim,bench,simfeed,jpsim
+      gtest_filter:
+        description: "aec3-tests: a gtest filter in place of ci/sims/aec3-gtest-filter.txt (AEC3's suites)"
+        default: ""
+      revert_newest:
+        description: "aec3-tests: also run with the ref's newest patches/webrtc patch reverted (the new test must fail there)"
+        type: boolean
+        default: false
       bench_groups:
         description: "The bench's groups of scenarios (ci/sims/shard.sh): b1 A1/A2, b2 A6/A10b/A7, b3 A8/A10c, b4 A6 return and A10b loud echo"
         default: b1,b2,b3,b4
@@ -103,6 +110,7 @@ jobs:
       benchtree: ${{ steps.refs.outputs.benchtree }}
       parts: ${{ steps.parts.outputs.parts }}
       lib: ${{ steps.parts.outputs.lib }}
+      tests: ${{ steps.parts.outputs.tests }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -183,7 +191,7 @@ jobs:
           python3 - <<'EOF' | tee -a "$GITHUB_OUTPUT"
           import json, os
           want = [m.strip() for m in os.environ['MEASURES'].split(',') if m.strip()]
-          known = {'aec3sim', 'jit12', 'patchsim', 'bench', 'simfeed', 'jpsim', 'lib'}
+          known = {'aec3sim', 'jit12', 'patchsim', 'bench', 'simfeed', 'jpsim', 'aec3-tests', 'lib'}
           bad = [m for m in want if m not in known]
           if bad:
               raise SystemExit(f'unknown measures: {bad}')
@@ -206,6 +214,7 @@ jobs:
                   parts.append(dict(measure=m, shard=m, parts=''))
           print('parts=' + json.dumps(parts))
           print('lib=' + ('true' if 'lib' in want else 'false'))
+          print('tests=' + ('true' if 'aec3-tests' in want else 'false'))
           EOF
 
   build:
@@ -521,8 +530,84 @@ jobs:
           compression-level: 0
           retention-days: 14
 
+  # WebRTC's AEC3 unit tests for the ref's patch stack, as the PC's wt2/ut.sh builds and runs
+  # them (audio_processing_unittests of the full tree, AEC3's filter), optionally again with
+  # the newest patch reverted. Failing tests are a result, not a failure of the run.
+  aec3-tests:
+    needs: plan
+    if: needs.plan.outputs.tests == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ needs.plan.outputs.candidate }}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          path: sims
+      - name: Make room on the disk
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
+            /usr/share/swift /opt/hostedtoolcache/CodeQL /usr/local/share/powershell \
+            /usr/local/share/chromium /opt/az /opt/microsoft
+          work=$HOME/webrtc-work
+          if [[ -d /mnt ]] && (( $(df --output=avail -k /mnt | tail -n 1) > 40 * 1024 * 1024 )); then
+            sudo mkdir -p /mnt/webrtc-work && sudo chown "$(id -u):$(id -g)" /mnt/webrtc-work
+            work=/mnt/webrtc-work
+          fi
+          echo "WEBRTC_WORK=$work" >> "$GITHUB_ENV"
+          df -h / /mnt 2> /dev/null || df -h /
+      - name: Install the system packages (Ubuntu at the pinned moment)
+        timeout-minutes: 20
+        run: |
+          sims/tools/ci-apt.sh \
+            clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libstdc++-12-dev \
+            libasound2-dev libpulse-dev libpipewire-0.3-dev dbus-x11 ccache
+      - name: Name ccache's folder
+        run: |
+          {
+            echo "CCACHE_DIR=$HOME/.cache/fogata-ccache"
+            echo "CCACHE_MAXSIZE=3G"
+          } >> "$GITHUB_ENV"
+      - name: Restore ccache's folder
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/fogata-ccache
+          key: ccache-series-candidate-tests-${{ github.run_id }}
+          restore-keys: |
+            ccache-series-candidate-tests-
+            ccache-series-candidate-
+            ccache-series-
+      - name: Fetch WebRTC
+        timeout-minutes: 45
+        run: tools/webrtc/fetch.sh "$WEBRTC_WORK" linux
+      - name: Build and run AEC3's tests
+        id: tests
+        timeout-minutes: 90
+        env:
+          CCACHE_BASEDIR: ${{ env.WEBRTC_WORK }}
+          CCACHE_SLOPPINESS: time_macros,include_file_mtime,include_file_ctime
+          CCACHE_NOHASHDIR: "true"
+          FILTER: ${{ inputs.gtest_filter }}
+          REVERT: ${{ inputs.revert_newest }}
+        run: bash sims/ci/sims/aec3-tests.sh "$WEBRTC_WORK" "$RUNNER_TEMP/aec3-tests"
+      - name: Keep ccache's folder
+        if: always() && steps.tests.outcome != 'skipped'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/fogata-ccache
+          key: ccache-series-candidate-tests-${{ github.run_id }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: part-aec3-tests
+          path: ${{ runner.temp }}/aec3-tests
+          if-no-files-found: error
+          retention-days: 7
+
   summary:
-    needs: [plan, measure, lib]
+    needs: [plan, measure, lib, aec3-tests]
     if: always() && needs.plan.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -594,6 +679,7 @@ jobs:
           BENCH_COMMIT: ${{ needs.plan.outputs.bench }}
           MEASURE_RESULT: ${{ needs.measure.result }}
           LIB_RESULT: ${{ needs.lib.result }}
+          TESTS_RESULT: ${{ needs.aec3-tests.result }}
         run: |
           if [[ -d $RUNNER_TEMP/maincache ]]; then cp -r "$RUNNER_TEMP/maincache/." "$RUNNER_TEMP/kept/"; fi
           res=$RUNNER_TEMP/res
@@ -608,7 +694,7 @@ jobs:
             echo "main $MAIN_REF = $MAIN"
             echo "bench ${BENCH_REF:-of lab/ci-sims} ${BENCH_COMMIT}"
             echo "measures $MEASURES; tools $TOOLS; run $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-            echo "jobs: measure $MEASURE_RESULT, lib $LIB_RESULT"
+            echo "jobs: measure $MEASURE_RESULT, lib $LIB_RESULT, aec3-tests $TESTS_RESULT"
             cat "$res"/time-*.txt 2> /dev/null || true
             echo
           } > "$RUNNER_TEMP/header.txt"
@@ -624,5 +710,8 @@ jobs:
         env:
           MEASURE_RESULT: ${{ needs.measure.result }}
           LIB_RESULT: ${{ needs.lib.result }}
+          TESTS_RESULT: ${{ needs.aec3-tests.result }}
         run: |
-          [[ $MEASURE_RESULT == success || $MEASURE_RESULT == skipped ]] && [[ $LIB_RESULT == success || $LIB_RESULT == skipped ]]
+          for r in "$MEASURE_RESULT" "$LIB_RESULT" "$TESTS_RESULT"; do
+            [[ $r == success || $r == skipped ]] || exit 1
+          done

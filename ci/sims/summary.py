@@ -80,7 +80,8 @@ def main():
             top.append(f'bench {chain}: {v}')
             top += [f'bench {chain}: {l.strip()}' for l in items]
     for name, f, title in (('simfeed', 'simfeed/simfeed.txt', 'simfeed (aec3sim MID/SHORT calls through the bench driver, both chains)'),
-                           ('jpsim', 'jpsim/jpsim.txt', 'jpsim (echo jumps, A8)'), ('lib', 'lib/lib.txt', 'candidate fogata-libwebrtc (Linux lab build)')):
+                           ('jpsim', 'jpsim/jpsim.txt', 'jpsim (echo jumps, A8)'),
+                           ('aec3-tests', 'aec3-tests/aec3-tests.txt', "WebRTC's AEC3 unit tests (audio_processing_unittests)"), ('lib', 'lib/lib.txt', 'candidate fogata-libwebrtc (Linux lab build)')):
         if (res / f).exists():
             t = (res / f).read_text()
             body.append(f'==== {title}\n{t}')
@@ -88,6 +89,8 @@ def main():
                 top += [f'simfeed: {l.strip()}' for l in t.split('\n') if l.strip().startswith(('aec3 cand', 'ec3  cand', 'ec3 cand'))]
             if name == 'jpsim':
                 top += [f'jpsim: {l.strip()}' for l in t.split('\n') if 'false jumps' in l]
+            if name == 'aec3-tests':
+                top += [f'aec3-tests: {l.strip()}' for l in t.split('\n') if l.startswith(('-- ', '[  PASSED', '[  FAILED', 'newest patch'))]
             if name == 'lib':
                 top += [f'lib: {l.strip()}' for l in t.split('\n') if l.startswith(('libwebrtc', 'RESULT'))]
     head = header.read_text()
