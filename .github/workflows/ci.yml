@@ -76,6 +76,12 @@ jobs:
         with:
           persist-credentials: false
 
+      # The libwebrtc libwebrtc_version.ini names must be built from this commit's WebRTC and
+      # wrapper patches (tools/webrtc/check-own-library.py reads the PATCHES.txt in its Linux
+      # archive): a branch whose patches its library lacks fails here, before anything is built.
+      - name: Check that the libwebrtc named holds this commit's patches
+        run: python3 -I -B tools/webrtc/check-own-library.py
+
       # The release build and the debug bundles of the pair tests need more disk than the
       # image leaves free.
       - name: Make room on the disk
@@ -254,6 +260,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      # The libwebrtc libwebrtc_version.ini names must be built from this commit's WebRTC and
+      # wrapper patches (tools/webrtc/check-own-library.py reads the PATCHES.txt in its Linux
+      # archive): a branch whose patches its library lacks fails here, before anything is built.
+      - name: Check that the libwebrtc named holds this commit's patches
+        run: python3 -I -B tools/webrtc/check-own-library.py
 
       # The tests' builds and the fuzz targets need more disk than the image leaves free.
       - name: Make room on the disk

@@ -1,0 +1,217 @@
+#!/usr/bin/env python3
+"""Checks that the libwebrtc this commit builds the app with holds this commit's own WebRTC
+and wrapper patches.
+
+Every archive tools/webrtc packs carries PATCHES.txt, the list of the patches it was built
+with: one line per patch, `<sha256>  <set>/<file>`, the SHA-256 taken over the patch from
+its first `diff --git` line on (a patch's header, its explanation, can be reworded without
+a new library). This script reads the list of the Linux archive that
+app/third_party/flutter_webrtc/third_party/libwebrtc_version.ini names (downloaded from its
+`download_url` and checked against its `sha256_linux-x64`, or the file --archive gives) and
+fails unless tools/webrtc/patches/webrtc and patches/wrapper hold exactly those patches. A
+branch that adds or changes a patch must first have a library built and published with it
+(README.md, "Building on Linux"), or its CI would test the app on a library without it.
+
+Libraries published before the list existed (8127.3 to 8127.5) are known by the table
+below: the patches main or its branch had when each was taken.
+
+    check-own-library.py [--archive <zip>]     the check (CI runs it first)
+    check-own-library.py manifest [--apple]    the list of this tree's patches (package.py,
+                                               build-macos.sh with --apple)
+"""
+
+import argparse
+import hashlib
+import io
+import sys
+import time
+import urllib.request
+import zipfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parent.parent
+INI = REPO / "app/third_party/flutter_webrtc/third_party/libwebrtc_version.ini"
+PODSPEC = REPO / "app/macos/WebRTC-SDK.podspec"
+CHECKED = ("webrtc", "wrapper")
+LIST_NAME = "PATCHES.txt"
+
+# The patches of the libraries published without PATCHES.txt (webrtc and wrapper sets),
+# as the list would have given them.
+# 8127.3 and 8127.4 differ only in patches/apple; 8127.5 (lab/lib-8127-5) adds one WebRTC patch.
+_MAIN_8127_4 = """\
+a450429e4696aa39453177b7eb49066c07de2f0bd53a0eb837f202a23e8d62d5  webrtc/0001-libwebrtc-target.patch
+ac3186323f39a883a5f19c92358ca038740bfe316869f70bf34a0861b91a84ce  webrtc/0002-custom-audio-transport.patch
+0e267a53f0eed909f928786e3c496314ab8326c18b1f0054aec96c8111a884c4  webrtc/0003-audio-device-observer.patch
+0b40f8f0b5fe1ddf3916ae23f4856b7abe2da755b1d9983c6bbb05da71019bad  webrtc/0004-windows-shared-mode-rates.patch
+fbeb4a6da415c9e47efd98dd82d1c50f30a99da57aa4a2b49d87c4a038f72dc5  webrtc/0005-pipewire-cameras-coming-and-going.patch
+ff2437342022b585bd66f71eaf8cef5a273a802e7d7297810533e3eb32f9f858  webrtc/0006-pulseaudio-connect-again-to-a-sound-server-that-went-away.patch
+b594622ce3a20c74310247e64a6e420d612df5698b2acb705533c0c4ead6084e  webrtc/0007-keep-the-voice-engine-up-without-its-audio-device.patch
+7bbcf573bd3d605d6556e13ef01e9d32973bcecd40192174d97dcdd1024f0fed  webrtc/0008-tell-the-audio-processing-its-output-is-unused-only-when-no-channel-sends.patch
+51c16d05922aa01e50c52b7678fc32b52081e89cd5e2e0c0c1a34dd6854cb4c3  webrtc/0009-make-the-echo-controller-anew-when-recording-starts-for-a-call.patch
+ba1ae5a57f6ccaaff8457f825aab7f3b814bd044f3aa82563c53189ca6e4ab6b  webrtc/0010-align-the-echo-canceller-anew-when-recording-starts.patch
+d3ccde44b3eeb6976c147740ef24de660a15c683f302964799f532749fe196b8  webrtc/0011-make-the-echo-controller-anew-after-a-change-of-audio-devices.patch
+280dd290107260c2de1cd163522d7aa128ed99a0ceb1945a79edd400949b0a3e  webrtc/0012-start-the-playout-and-recording-asked-for-while-no-sound-server-answered.patch
+219edde45bb29a343df2d63045e0f1db35f7dc7b7d6f392b581ce48de6f308bb  webrtc/0013-keep-webrtc-s-own-echo-canceller-on-windows.patch
+1f7990363e0bc2f34fbd90c5b2acffb3af5e28fee30fd741cf695aea699b8d4e  webrtc/0014-align-the-echo-controller-again-when-the-audio-device-restarts-recording.patch
+c19a9846bdeb1a376551b143736c91acc9346721996d872d284db132ec953b8d  webrtc/0015-align-the-echo-controller-again-when-pulseaudio-starts-or-moves-a-stream-by-itself.patch
+f44d49a106d657e3d88d74fe900ff3167296d636f3f00e9ecba1941871894a06  webrtc/0016-align-the-echo-controller-again-at-an-unmute-after-a-change-of-devices.patch
+f2a11999d2232f4f1987c6d098b4917b0b6e7914b54acd364bc1f313593babb3  wrapper/0001-build-against-webrtc-m158-branch-head-8127.patch
+b7c8cf5d08dd01a7735616ea821bb8250d0623c77be99369e9cefc8275da0ddd  wrapper/0002-build-in-vp8-and-opus-only-the-codecs-calls-use.patch
+b2e75fc7ea829555f35a04b67fb31602ea377c7c3ba466a78a3de245bf38a77e  wrapper/0003-refuse-vp8-pictures-larger-than-8k-before-they-are.patch
+36064954df1f0356703680e6b4e22233ef26d68a99add80b3c86a721872a65f7  wrapper/0004-keep-the-rust-parts-of-webrtc-out-of-the-linux-lib.patch
+e9c24a76de5c1147492e0b5351ddb9338c7abed2374ec733412f944ae544b7af  wrapper/0005-build-the-wrapper-s-tests-only-with-webrtc-s-tests.patch
+fc20212b07e988e5ebdbc5d7bfe9a7b4c4d7e5d70e2e168ae05141d71abb41fd  wrapper/0006-leave-out-the-frame-and-data-packet-cryptor.patch
+2bad7d7a15410f7f419de8e21d52ef7d503ef1a4d79dc5c3d19d3ee706d99d12  wrapper/0007-start-list-and-capture-desktop-sources-only-with-a-capturer.patch
+3b3e427282f0811cbd5db503588e22c4fa70452032081de51ab0cb85bd54f5a6  wrapper/0008-capture-desktop-frames-at-the-rate-asked.patch
+b7e2a4d13873ce9911e0a33ea151ce5eda65ef0fe7d1e914c00d1e83a82ba4fc  wrapper/0009-cameras-through-the-camera-portal.patch
+6bb2345896273bd1d2b859336fd6ce3da0ba23dd24a4e1898f9c6ae08c77ac35  wrapper/0010-list-and-tell-audio-devices-from-safe-threads.patch
+db574826587f41ae3bffaa82120886daf85b75b7094f43e0afaf0ceb75e52bf1  wrapper/0011-process-the-microphone-in-the-channels-a-voice-is-sent-in.patch
+907fe1359d4a065c31daa74a500d04e4c265f952fcd0792b79a763f070b45819  wrapper/0013-microphone-options-reach-the-audio-processing.patch
+f88983b802d5f79ca27d433d7066a6f5adc3947b7fa2c5922001f081e6ab4ec0  wrapper/0014-test-the-muted-state-of-every-channel.patch
+8896fa71263b23f889ff17d77dca76c43816bcf24164f1919f4a219452b22547  wrapper/0015-audio-processing-with-the-factory-s-field-trials.patch
+d2a5499a08ee6cc2581b8197bbda74522982892d8740bb00bec11756249518b0  wrapper/0016-let-go-of-what-every-statistics-read-made.patch
+0f64722bcce6a157079da4d3a3345bf672d0f2a996ad8b27e7397be6a4ab2667  wrapper/0017-encode-a-shared-screen-once-for-every-connection.patch
+883a7bbeeeac63494e3839d7a43424b48b08beaa3feffb8981621d0317cc9d16  wrapper/0018-test-the-echo-controller-made-anew-when-recording-starts.patch
+a6d466a4ccc224fc12bd8fa2cb96c0c700836b11287729bcb5f5c4dcc9f3b3c6  wrapper/0019-give-the-echo-canceller-room-for-an-echo-that-comes-earlier.patch
+79dd6b7464a7f6349ef213b946f093d637867d530dbcf15f493e5ab4df5a1602  wrapper/0020-test-that-the-echo-controller-restarts-for-recording.patch
+1d01704a4465eecf736ca04fd7c649f8ac6bfed7b7146828610d70a16b9db4c3  wrapper/0021-mark-changes-of-audio-devices-and-test-when-the-echo-controller-restarts.patch
+29358215e46196261d80502126ec702bf0923c0ddf4076da91a033f35641d9da  wrapper/0022-drive-the-audio-device-on-the-network-thread-and-cameras-on-their-own.patch
+5f6f8fcc6008bdd7beb2776e23eae5ac623e664ba2e07e77e83c684e247a3215  wrapper/0023-hold-a-connection-for-each-call-and-take-it-out-before-a-close.patch
+3bbe14c69b834230e2a4d46ff2b8fe336ff9c11645cacbadf16fa024449aa022  wrapper/0024-test-the-microphone-recorded-with-windows-conversion.patch
+d705a0ca20f7aa06369abef072a58f3c0a84ec375d3c51f9b43d63fa0d201dd7  wrapper/0025-test-the-echo-controller-after-the-device-restarts-recording.patch
+7ec3488bfb6e6598dee3feb486c272ffb9837cf336924d64193f1f208cb1be02  wrapper/0026-mark-the-restarts-of-playout-and-recording-for-another-device.patch
+3728d7f432a09dfdf28a0e142781b55de7d8e276a35aaf40249b88df5ca61a5f  wrapper/0027-test-the-restart-after-a-change-of-devices.patch
+"""
+KNOWN = {
+    "fogata-libwebrtc.m158.8127.3": _MAIN_8127_4,
+    "fogata-libwebrtc.m158.8127.4": _MAIN_8127_4,
+    "fogata-libwebrtc.m158.8127.5": _MAIN_8127_4
+    + "aeac28fea5c3fc93bd11d07a2ca5bc05fc4529e5e53ddd70e1a6ac99e852fcfd  webrtc/0017-hold-the-microphone-s-gain-through-the-pauses-between-words.patch\n",
+}
+
+
+def patch_digest(data: bytes) -> str:
+    if data.startswith(b"diff --git "):
+        start = 0
+    else:
+        start = data.find(b"\ndiff --git ") + 1  # 0 when there is none: the whole file
+    return hashlib.sha256(data[start:]).hexdigest()
+
+
+def manifest(root: Path, sets) -> str:
+    lines = []
+    for name in sets:
+        for patch in sorted((root / name).glob("*.patch")):
+            lines.append(f"{patch_digest(patch.read_bytes())}  {name}/{patch.name}")
+    return "\n".join(lines) + "\n"
+
+
+def parse(text: str) -> dict:
+    entries = {}
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        digest, name = line.split(None, 1)
+        if name.split("/", 1)[0] in CHECKED:
+            entries[name] = digest
+    return entries
+
+
+def ini_values() -> dict:
+    values = {}
+    for line in INI.read_text().splitlines():
+        if "=" in line and not line.lstrip().startswith(("#", "[")):
+            key, value = line.split("=", 1)
+            values[key.strip()] = value.strip()
+    return values
+
+
+def fetch(url: str) -> bytes:
+    for attempt in range(4):
+        try:
+            with urllib.request.urlopen(url, timeout=120) as answer:
+                return answer.read()
+        except OSError as error:
+            if attempt == 3:
+                raise SystemExit(f"could not download {url}: {error}")
+            time.sleep(10 * (attempt + 1))
+
+
+def check(archive_path) -> int:
+    values = ini_values()
+    version = values["binary_version"]
+    named = values["sha256_linux-x64"]
+    asset = "libwebrtc-linux-x64-release.zip"
+    if archive_path:
+        data = Path(archive_path).read_bytes()
+        source = archive_path
+    else:
+        source = f"{values['download_url']}/{version}/{asset}"
+        data = fetch(source)
+    got = hashlib.sha256(data).hexdigest()
+    if got != named:
+        print(f"{source} has SHA-256 {got}, not the {named} libwebrtc_version.ini names")
+        return 1
+
+    with zipfile.ZipFile(io.BytesIO(data)) as zf:
+        member = f"linux-x64-release/{LIST_NAME}"
+        if member in zf.namelist():
+            theirs = parse(zf.read(member).decode())
+            how = f"its {LIST_NAME}"
+        elif version in KNOWN:
+            theirs = parse(KNOWN[version])
+            how = "the table of libraries published without a list"
+        else:
+            print(f"{version} has no {LIST_NAME} and is not in this script's table: "
+                  "take a library built with the list (8127.6 or later)")
+            return 1
+    ours = parse(manifest(HERE / "patches", CHECKED))
+
+    failed = False
+    for name in sorted(set(ours) | set(theirs)):
+        if name not in theirs:
+            print(f"not in {version}: {name}")
+            failed = True
+        elif name not in ours:
+            print(f"in {version} but not in this branch: {name}")
+            failed = True
+        elif ours[name] != theirs[name]:
+            print(f"changed since {version} was built: {name}")
+            failed = True
+
+    # macOS takes the same version from its podspec (158.8127.N for fogata-libwebrtc.m158.8127.N).
+    pod_version = ""
+    for line in PODSPEC.read_text().splitlines():
+        if line.strip().startswith("s.version"):
+            pod_version = line.split("=", 1)[1].strip().strip("'\"")
+    if not version.endswith(f".m{pod_version.split('.', 1)[0]}.{pod_version.split('.', 1)[-1]}"):
+        print(f"app/macos/WebRTC-SDK.podspec takes {pod_version}, the ini {version}")
+        failed = True
+
+    if failed:
+        print(f"The library this commit builds with ({version}, read from {how}) is not built "
+              "from this commit's tools/webrtc/patches/webrtc and patches/wrapper: build and "
+              "publish one that is (tools/webrtc/README.md) and name it in "
+              "libwebrtc_version.ini and the macOS podspecs.")
+        return 1
+    print(f"{version} holds this commit's {len(ours)} WebRTC and wrapper patches ({how})")
+    return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("what", nargs="?", default="check", choices=["check", "manifest"])
+    parser.add_argument("--archive")
+    parser.add_argument("--apple", action="store_true")
+    args = parser.parse_args()
+    if args.what == "manifest":
+        sets = CHECKED + (("apple",) if args.apple else ())
+        sys.stdout.write(manifest(HERE / "patches", sets))
+        return 0
+    return check(args.archive)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

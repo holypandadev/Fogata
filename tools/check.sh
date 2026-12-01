@@ -226,6 +226,7 @@ python3 -I -B tools/test_desktop_entry.py
 python3 -I -B tools/test_unmute_check.py
 python3 -I -B tools/test_repo_checks.py
 tools/webrtc/test-check-archive.sh
+python3 -I -B tools/webrtc/test-check-own-library.py
 # The Linux player's HDR tone mapping is plain C++: tested on every system.
 app/packages/fogata_video/linux/test/run_tests.sh
 # The video players' check of a file's first bytes (Linux and Windows share it).
