@@ -218,6 +218,38 @@ def a1_unmute_silent(seed, rep):
     return c
 
 
+def _a1_resume(name, seed, rep, far):
+    """A1 v3 (lab/a1-release-on-mute): recording runs 8 s with speakers' echo, then the
+    microphone is off 2 s (recording stopped, the far side plays on) and on again in the
+    same call with the same devices: 'resume_recording' (ResumeEchoControllerForRecording
+    where the tree has it, else RestartEchoControllerForRecording, main's unmute). A word
+    0.5 and 3.5 s after. Goal: the echo in the first second after the unmute, as in the
+    call lab's unmute:speakers (b's steady tone must not go back before a's first word),
+    and the first word."""
+    c = Call(name, seed, 16, rep)
+    if far == 'tone':
+        t = np.arange(c.n) / RATE
+        c.far[:] = 3000.0 * np.sin(2 * np.pi * 440.0 * t)
+    else:
+        c.far_speech(0.0)
+    c.path(0, ir(c, 'spk', 30))
+    c.stop_capture(8.0, 10.0)
+    c.ev(10.0, 'resume_recording')
+    c.marks.append((10.0, 'unmute'))
+    c.word(10.5, 0.6, 'w0.5')
+    c.word(13.5, 0.6, 'w3.5')
+    c.goal = {'echo_0.0-1.0@unmute': 'lower', 'echo_0.0-0.3@unmute': 'lower', 'words_w0.5': 'higher'}
+    return c
+
+
+def a1_resume_tone(seed, rep):
+    return _a1_resume('a1_resume_tone', seed, rep, 'tone')
+
+
+def a1_resume_speech(seed, rep):
+    return _a1_resume('a1_resume_speech', seed, rep, 'speech')
+
+
 def a2_music_start(seed, rep):
     """A2: music on the far side from a call's first frame, through speakers: AEC3 trusts
     a linear filter that does not cancel music for seconds. Goal: echo 1-6 s."""
@@ -494,10 +526,10 @@ def a10c_reopen(seed, rep):
     return c
 
 
-SCENARIOS = {f.__name__: f for f in (a1_unmute_silent, a2_music_start, a2_headset_start, a2_far_restart,
+SCENARIOS = {f.__name__: f for f in (a1_unmute_silent, a1_resume_tone, a1_resume_speech, a2_music_start, a2_headset_start, a2_far_restart,
                                      a6_output_change, a6_output_return, a10b_loud_echo, a10b_loud_echo_ctl, a10b_headset_to_speakers, a7_srcmove, a7_srcmove_marked, a7_srcmove_same, a8_drop,
                                      a8_drop_ref, a8_jitter, a10c_mid, a10c_reopen)}
-ITEMS = {'A1': ['a1_unmute_silent'], 'A2': ['a2_music_start', 'a2_headset_start', 'a2_far_restart'],
+ITEMS = {'A1': ['a1_unmute_silent', 'a1_resume_tone', 'a1_resume_speech'], 'A2': ['a2_music_start', 'a2_headset_start', 'a2_far_restart'],
          'A6': ['a6_output_change', 'a6_output_return'], 'A10b': ['a10b_headset_to_speakers', 'a10b_loud_echo', 'a10b_loud_echo_ctl'], 'A7': ['a7_srcmove', 'a7_srcmove_marked', 'a7_srcmove_same'],
          'A8': ['a8_drop', 'a8_jitter'], 'A10c': ['a10c_mid', 'a10c_reopen']}
 

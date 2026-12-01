@@ -340,9 +340,10 @@ class Builder:
         # prefix of the patch stack): the driver uses what the tree has
         api = (self.src / 'api/audio/audio_processing.h').read_text()
         probes = [f'-DBENCH_HAS_{m.upper()}=1' for m in ('RestartEchoController', 'RestartEchoControllerForRecording',
-                                                         'RestartEchoControllerForOtherDevices') if f' {m}()' in api]
+                                                         'RestartEchoControllerForOtherDevices',
+                                                         'ResumeEchoControllerForRecording') if f' {m}()' in api]
         ec3h = (self.src / 'modules/audio_processing/aec3/echo_canceller3.h').read_text()
-        probes += [f'-DBENCH_EC3_HAS_{m.upper()}=1' for m in ('RestartForRecording', 'RestartForOtherDevices')
+        probes += [f'-DBENCH_EC3_HAS_{m.upper()}=1' for m in ('RestartForRecording', 'RestartForOtherDevices', 'ResumeForRecording')
                    if f' {m}() override' in ec3h]
         dev = (self.src / 'api/audio/audio_device.h').read_text()
         probes += [f'-DBENCH_HAS_{m.upper()}=1' for m in ('MarkAudioStreamMoved', 'MarkAudioDeviceRestarted') if f'void {m}()' in dev]

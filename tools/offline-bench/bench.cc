@@ -21,6 +21,8 @@
 //   restart_recording   RestartEchoControllerForRecording (recording restarted / unmute)
 //   restart_devices     RestartEchoControllerForOtherDevices (a change of audio devices)
 //   restart             RestartEchoController (the echo controller made anew)
+//   resume_recording    ResumeEchoControllerForRecording (an unmute with the same devices,
+//                       A1 v3), else as restart_recording
 // Events of a tick run before its render and capture. A tree without Fogata's restarts
 // (upstream WebRTC, or a prefix of the patch stack) does what its AudioProcessing has, as
 // the patched defaults do: for other devices -> for recording -> anew -> nothing (upstream
@@ -204,6 +206,21 @@ int main(int argc, char** argv) {
 #endif
       } else if (k == "restart" && ec3) {
         aec = std::make_unique<webrtc::EchoCanceller3>(env, Fogata(webrtc::EchoCanceller3Config()), std::nullopt, nullptr, 16000, 1, 1);
+      }
+      else if (k == "resume_recording" && ec3) {
+#if defined(BENCH_EC3_HAS_RESUMEFORRECORDING)
+        aec->ResumeForRecording();
+#elif defined(BENCH_EC3_HAS_RESTARTFORRECORDING)
+        aec->RestartForRecording();
+#endif
+      } else if (k == "resume_recording") {
+#if defined(BENCH_HAS_RESUMEECHOCONTROLLERFORRECORDING)
+        apm->ResumeEchoControllerForRecording();
+#elif defined(BENCH_HAS_RESTARTECHOCONTROLLERFORRECORDING)
+        apm->RestartEchoControllerForRecording();
+#elif defined(BENCH_HAS_RESTARTECHOCONTROLLER)
+        apm->RestartEchoController();
+#endif
       }
       else if (k == "restart_recording") {
 #if defined(BENCH_HAS_RESTARTECHOCONTROLLERFORRECORDING)
