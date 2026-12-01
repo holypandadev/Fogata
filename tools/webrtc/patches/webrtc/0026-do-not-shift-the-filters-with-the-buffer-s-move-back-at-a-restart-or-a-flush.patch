@@ -1,0 +1,163 @@
+Do not shift the filters with the render buffer's move back at a restart or a flush
+
+Patch 0019 moves the linear filters back with the render buffer when it leaves the delay it
+stood at for lags sooner than the delay headroom without a new delay found. At a restart of
+the recording (the microphone reopened) or a flush of the render buffer, that block starts the
+filters' state over anyway, and shifting them first left a residual echo estimate 1 to 1.5 dB
+lower 0.4 to 1 s after the reopen with an echo of 2 ms: the dominant near end detector took the
+echo for talk and let it through (offline bench, AEC3 alone at 16 kHz, a10c_reopen, d line
+against main: echo 0 to 1 s after the reopen +0.74 dB, 0.2 to 1 s +1.15, 0.3 to 1 s +1.32, in
+4 to 5 seeds of 8). Not shifting only the filters that would lose the echo brought these to
++0.39, +0.73 and +0.88 (bands 0.56, 0.70, 0.78); not shifting at all in such a block, whether
+the filters would keep the echo or not, brings them to +0.23, +0.53 and +0.67, all within main's
+noise, and the short lags put the buffer and the filters back within some 1.6 s, as without
+0019. The gains of 0017 there (echo 0 to 0.3 s after the reopen -0.91 dB, after the first
+change of output -1.00) stay. Moves without a reset in the block are as before.
+
+Unit test: BlockProcessor.RecordingRestartAtAShortLagDelayDoesNotShiftTheFilters (a short-lag
+delay of 0, then a restart of the recording with no delay found: the block carries a buffer
+flush and the filters are not shifted, whether they would keep the echo or not); fails without
+the change. BlockProcessor.ShortLagMoveThatLosesTheEchoStartsTheErleAgain now expects no shift
+after a flush.
+
+diff --git a/modules/audio_processing/aec3/block_processor.cc b/modules/audio_processing/aec3/block_processor.cc
+index e6e1011..43fc7a8 100644
+--- a/modules/audio_processing/aec3/block_processor.cc
++++ b/modules/audio_processing/aec3/block_processor.cc
+@@ -330,22 +330,29 @@ void BlockProcessorImpl::MoveFilters(
+   if (k == 0) {
+     return;
+   }
++  const bool reset = echo_path_variability.delay_change !=
++                     EchoPathVariability::DelayAdjustment::kNone;
++  if (reset && !from_short_lags) {
++    return;
++  }
+   if (echo_remover_->FiltersKeepTheEchoWhenShifted(k)) {
+     echo_remover_->ShiftFilters(k);
+     return;
+   }
+-  const bool reset = echo_path_variability.delay_change !=
+-                     EchoPathVariability::DelayAdjustment::kNone;
+   if (from_short_lags && !reset &&
+       !echo_remover_->FiltersLostTheEchoToAShift()) {
+     echo_path_variability.delay_change =
+         EchoPathVariability::DelayAdjustment::kNewDetectedDelay;
+     return;
+   }
+-  echo_remover_->ShiftFilters(k);
+-  if (!reset) {
+-    echo_path_variability.gain_change = true;
++  // A move that takes the echo's direct path out of the filters, in a block
++  // that starts them again anyway (a restart of the recording, a flush of the
++  // buffer): they start again as without the move, with nothing moved.
++  if (reset) {
++    return;
+   }
++  echo_remover_->ShiftFilters(k);
++  echo_path_variability.gain_change = true;
+ }
+ 
+ void BlockProcessorImpl::BufferRender(const Block& block) {
+diff --git a/modules/audio_processing/aec3/block_processor_unittest.cc b/modules/audio_processing/aec3/block_processor_unittest.cc
+index 3bf8a63..cc4990c 100644
+--- a/modules/audio_processing/aec3/block_processor_unittest.cc
++++ b/modules/audio_processing/aec3/block_processor_unittest.cc
+@@ -658,7 +658,8 @@ TEST(BlockProcessor, ShortLagMoveThatLosesTheEchoStartsTheErleAgain) {
+   EXPECT_FALSE(variabilities.back().gain_change);
+ 
+   // After a flush (a reset of the filters' state), a move that loses the echo
+-  // moves them without a gain change: the flush starts the ERLE again.
++  // does not move them, and there is no gain change: the flush starts the
++  // filters and the ERLE again.
+   delay = std::nullopt;
+   from_short_lags = false;
+   render_event = RenderDelayBuffer::BufferingEvent::kRenderOverrun;
+@@ -666,7 +667,7 @@ TEST(BlockProcessor, ShortLagMoveThatLosesTheEchoStartsTheErleAgain) {
+   render_event = RenderDelayBuffer::BufferingEvent::kNone;
+   buffer_delay = 5;
+   block_processor->ProcessCapture(false, false, nullptr, &capture_block);
+-  EXPECT_EQ(std::vector<int>({5, -5, 5, -5}), shifts);
++  EXPECT_EQ(std::vector<int>({5, -5, 5}), shifts);
+   EXPECT_EQ(DelayAdjustment::kBufferFlush, variabilities.back().delay_change);
+   EXPECT_FALSE(variabilities.back().gain_change);
+ 
+@@ -818,4 +819,78 @@ TEST(BlockProcessor, RenderBackAfterUnderrunsAtAShortLagDelayIsReadAsBefore) {
+   }
+ }
+ 
++// Fogata: at a delay given from lags sooner than the headroom, a restart of
++// the recording puts the buffer back at its default delay in a block that
++// starts the filters again; the filters are not shifted with that move back,
++// whether they would keep the echo through it or not.
++TEST(BlockProcessor, RecordingRestartAtAShortLagDelayDoesNotShiftTheFilters) {
++  for (bool keep : {false, true}) {
++    SCOPED_TRACE(keep);
++    constexpr int kSampleRateHz = 16000;
++    EchoCanceller3Config config;
++    config.delay.delay_headroom_samples = 512;
++    auto render_delay_controller_mock =
++        std::make_unique<NiceMock<test::MockRenderDelayController>>();
++    auto echo_remover_mock =
++        std::make_unique<NiceMock<test::MockEchoRemover>>();
++    bool restarted = false;
++    ON_CALL(*render_delay_controller_mock, GetDelay(_, _, _))
++        .WillByDefault([&](const DownsampledRenderBuffer&, size_t,
++                           const Block&) -> std::optional<DelayEstimate> {
++          if (restarted) {
++            return std::nullopt;
++          }
++          return DelayEstimate(DelayEstimate::Quality::kCoarse, 0);
++        });
++    int short_lag_calls = 0;
++    ON_CALL(*render_delay_controller_mock, DelayFromShortLags())
++        .WillByDefault([&] { return short_lag_calls++ == 0; });
++    ON_CALL(*echo_remover_mock, FiltersKeepTheEchoWhenShifted(_))
++        .WillByDefault(Return(keep));
++    int shifts = 0;
++    ON_CALL(*echo_remover_mock, ShiftFilters(_)).WillByDefault([&](int) {
++      ++shifts;
++    });
++    std::vector<EchoPathVariability::DelayAdjustment> delay_changes;
++    ON_CALL(*echo_remover_mock, ProcessCapture(_, _, _, _, _, _))
++        .WillByDefault([&](EchoPathVariability echo_path_variability, bool,
++                           const std::optional<DelayEstimate>&, RenderBuffer*,
++                           Block*, Block*) {
++          delay_changes.push_back(echo_path_variability.delay_change);
++        });
++    std::unique_ptr<BlockProcessor> block_processor(BlockProcessor::Create(
++        config, kSampleRateHz, 1, 1,
++        std::unique_ptr<RenderDelayBuffer>(
++            RenderDelayBuffer::Create(config, kSampleRateHz, 1)),
++        std::move(render_delay_controller_mock), std::move(echo_remover_mock)));
++    Block render_block(NumBandsForRate(kSampleRateHz), 1);
++    Block capture_block(NumBandsForRate(kSampleRateHz), 1);
++    int render_calls = 0;
++    const auto render = [&] {
++      FillSampleVector(++render_calls, 0,
++                       render_block.View(/*band=*/0, /*channel=*/0));
++      block_processor->BufferRender(render_block);
++    };
++    const auto capture = [&] {
++      block_processor->ProcessCapture(false, false, nullptr, &capture_block);
++    };
++    for (int k = 0; k < 500; ++k) {
++      render();
++      capture();
++    }
++    const int shifts_before = shifts;
++    const size_t calls_before = delay_changes.size();
++    restarted = true;
++    block_processor->RestartForRecording();
++    for (int k = 0; k < 100; ++k) {
++      render();
++      capture();
++    }
++    ASSERT_GT(delay_changes.size(), calls_before);
++    EXPECT_EQ(EchoPathVariability::DelayAdjustment::kBufferFlush,
++              delay_changes[calls_before]);
++    EXPECT_EQ(shifts, shifts_before);
++  }
++}
++
+ }  // namespace webrtc
