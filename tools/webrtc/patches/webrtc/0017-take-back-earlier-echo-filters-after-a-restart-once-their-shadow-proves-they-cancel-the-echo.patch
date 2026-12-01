@@ -1,6 +1,6 @@
-From 28ec677fef32161ab62602b438886289b6e48627 Mon Sep 17 00:00:00 2001
+From bdf73f1219f5c30eec82e206a3c2e47327a74488 Mon Sep 17 00:00:00 2001
 From: Holy Panda <239265931+holypandadev@users.noreply.github.com>
-Date: Tue, 1 Dec 2026 13:43:59 -0400
+Date: Tue, 1 Dec 2026 14:59:04 -0400
 Subject: [PATCH] take back earlier echo filters after a restart once their
  shadow proves they cancel the echo
 
@@ -14,29 +14,32 @@ output change lost about 10 dB more than the same word without the change.
 The filters set aside at a restart, when usable, are now kept with their ERLE
 and the delay they were aligned to, in one of two slots (an output used
 before the last one can come back). For up to 1 s after the restart their
-shadow runs at that delay beside the new filters, never in the output: only
-when the capture less the echo the shadow estimates is at least 10 dB below
-the capture in 12 blocks in a row with render and capture (nearend speech, or
-another echo path, starts the count again) are the filters taken back, with
-their ERLE, the render aligned to them. The delay found is then held for 1 s,
-and a delay found within 2 blocks of theirs is not applied until the next
-restart or a delay further off. A shadow that does not prove changes nothing:
-the output is the same as without shadows, bit for bit. No shadow runs but
-after a restart: a delay the estimator finds otherwise is applied as before.
+shadow runs beside the new filters, never in the output, at that delay and
+at the current alignment and a block either way of it (the alignment found
+after a restart can name the same echo with another number of blocks). Only
+when the capture less the echo the shadow estimates at one of them is at
+least 20 dB below the capture in 12 blocks in a row with render and capture
+(nearend speech, another echo path, or one matched only roughly, starts the
+count again) are the filters taken back, with their ERLE, the render aligned
+to them. The delay found is then held for 1 s, and a delay found within 2
+blocks of theirs is not applied until the next restart or a delay further
+off. A shadow that does not prove changes nothing: the output is the same as
+without shadows, bit for bit. No shadow runs but after a restart: a delay
+the estimator finds otherwise is applied as before.
 ---
- modules/audio_processing/aec3/aec_state.cc    |  22 ++-
- modules/audio_processing/aec3/aec_state.h     |  10 ++
- .../audio_processing/aec3/block_processor.cc  | 111 +++++++++++-
+ modules/audio_processing/aec3/aec_state.cc    |  22 +-
+ modules/audio_processing/aec3/aec_state.h     |  10 +
+ .../audio_processing/aec3/block_processor.cc  | 122 ++++++++++-
  .../audio_processing/aec3/block_processor.h   |   4 +
- .../aec3/block_processor_unittest.cc          | 103 +++++++++++
- modules/audio_processing/aec3/echo_remover.cc |  27 +++
- modules/audio_processing/aec3/echo_remover.h  |  17 ++
- .../audio_processing/aec3/erle_estimator.h    |  22 +++
- .../aec3/fullband_erle_estimator.h            |  21 +++
+ .../aec3/block_processor_unittest.cc          | 103 +++++++++
+ modules/audio_processing/aec3/echo_remover.cc |  30 +++
+ modules/audio_processing/aec3/echo_remover.h  |  19 ++
+ .../audio_processing/aec3/erle_estimator.h    |  22 ++
+ .../aec3/fullband_erle_estimator.h            |  21 ++
  .../aec3/subband_erle_estimator.h             |  39 ++++
- modules/audio_processing/aec3/subtractor.cc   | 167 ++++++++++++++++++
- modules/audio_processing/aec3/subtractor.h    |  43 +++++
- 12 files changed, 584 insertions(+), 2 deletions(-)
+ modules/audio_processing/aec3/subtractor.cc   | 204 ++++++++++++++++++
+ modules/audio_processing/aec3/subtractor.h    |  52 +++++
+ 12 files changed, 646 insertions(+), 2 deletions(-)
 
 diff --git a/modules/audio_processing/aec3/aec_state.cc b/modules/audio_processing/aec3/aec_state.cc
 index cf50821..6805887 100644
@@ -114,20 +117,21 @@ index 17649bf..fe025fc 100644
    size_t blocks_with_active_render_ = 0;
    bool capture_signal_saturation_ = false;
 diff --git a/modules/audio_processing/aec3/block_processor.cc b/modules/audio_processing/aec3/block_processor.cc
-index 0d42ab2..443e01b 100644
+index 0d42ab2..d704d17 100644
 --- a/modules/audio_processing/aec3/block_processor.cc
 +++ b/modules/audio_processing/aec3/block_processor.cc
-@@ -9,7 +9,9 @@
+@@ -9,7 +9,10 @@
   */
  #include "modules/audio_processing/aec3/block_processor.h"
  
++#include <algorithm>
 +#include <array>
  #include <atomic>
 +#include <cstdlib>
  #include <cstddef>
  #include <memory>
  #include <optional>
-@@ -82,8 +84,39 @@ class BlockProcessorImpl final : public BlockProcessor {
+@@ -82,8 +85,41 @@ class BlockProcessorImpl final : public BlockProcessor {
    RenderDelayBuffer::BufferingEvent render_event_;
    size_t capture_call_counter_ = 0;
    std::optional<DelayEstimate> estimated_delay_;
@@ -157,6 +161,8 @@ index 0d42ab2..443e01b 100644
 +  // again, and their shadow would take them back again, and so on).
 +  int shadow_hold_blocks_ = 0;
 +  std::optional<size_t> taken_back_delay_;
++  // The alignment of the block the shadows last ran at.
++  size_t shadow_alignment_ = 0;
  };
  
 +// Fogata: see BlockProcessorImpl::KeepForShadow.
@@ -167,7 +173,7 @@ index 0d42ab2..443e01b 100644
  std::atomic<int> BlockProcessorImpl::instance_count_(0);
  
  BlockProcessorImpl::BlockProcessorImpl(
-@@ -153,6 +186,15 @@ void BlockProcessorImpl::ProcessCapture(bool echo_path_gain_change,
+@@ -153,6 +189,15 @@ void BlockProcessorImpl::ProcessCapture(bool echo_path_gain_change,
    // echo remover as a delay change does, keeping its transparent mode.
    if (recording_restarted_) {
      recording_restarted_ = false;
@@ -183,7 +189,7 @@ index 0d42ab2..443e01b 100644
      echo_path_variability.delay_change =
          EchoPathVariability::DelayAdjustment::kBufferFlush;
      // After a change of devices (patch 0016) the transparent mode goes too: a
-@@ -189,10 +231,33 @@ void BlockProcessorImpl::ProcessCapture(bool echo_path_gain_change,
+@@ -189,10 +234,37 @@ void BlockProcessorImpl::ProcessCapture(bool echo_path_gain_change,
          render_buffer_->GetDownsampledRenderBuffer(), render_buffer_->Delay(),
          *capture_block);
  
@@ -191,14 +197,18 @@ index 0d42ab2..443e01b 100644
 +    // Fogata: filters whose shadow proved are taken back, the render aligned
 +    // to them, and the delay found is held for a while.
 +    if (std::optional<size_t> slot = echo_remover_->ShadowProved()) {
-+      render_buffer_->AlignFromDelay(*shadow_delays_[*slot]);
++      const size_t delay = static_cast<size_t>(std::max(
++          0, static_cast<int>(shadow_alignment_) +
++                 echo_remover_->ShadowProvedOffset(*slot)));
++      render_buffer_->AlignFromDelay(delay);
 +      echo_remover_->UseShadow(*slot);
++      shadow_delays_[*slot] = delay;
 +      shadow_source_slot_ = *slot;
 +      shadow_hold_blocks_ = kShadowHoldBlocks;
-+      taken_back_delay_ = *shadow_delays_[*slot];
-+      RTC_LOG(LS_INFO) << "AEC3: filters of delay " << *shadow_delays_[*slot]
-+                       << " taken back at block " << capture_call_counter_
-+                       << " (slot " << *slot << "): their shadow proved";
++      taken_back_delay_ = delay;
++      RTC_LOG(LS_INFO) << "AEC3: filters taken back at delay " << delay
++                       << " at block " << capture_call_counter_ << " (slot "
++                       << *slot << "): their shadow proved";
 +    }
 +    const bool delay_held = shadow_hold_blocks_ > 0;
 +    if (delay_held) {
@@ -218,7 +228,7 @@ index 0d42ab2..443e01b 100644
          LoggingSeverity log_level =
              config_.delay.log_warning_on_delay_changes ? LS_WARNING : LS_INFO;
          RTC_LOG_V(log_level) << "Delay changed to " << estimated_delay_->delay
-@@ -208,6 +273,8 @@ void BlockProcessorImpl::ProcessCapture(bool echo_path_gain_change,
+@@ -208,6 +280,8 @@ void BlockProcessorImpl::ProcessCapture(bool echo_path_gain_change,
      render_buffer_->AlignFromExternalDelay();
    }
  
@@ -227,13 +237,16 @@ index 0d42ab2..443e01b 100644
    // Remove the echo from the capture signal.
    if (has_delay_estimator || render_buffer_->HasReceivedBufferDelay()) {
      echo_remover_->ProcessCapture(
-@@ -219,6 +286,40 @@ void BlockProcessorImpl::ProcessCapture(bool echo_path_gain_change,
+@@ -219,6 +293,44 @@ void BlockProcessorImpl::ProcessCapture(bool echo_path_gain_change,
    metrics_.UpdateCapture(false);
  }
  
 +void BlockProcessorImpl::KeepForShadow(size_t delay) {
 +  if (!g_shadows_enabled.load(std::memory_order_relaxed) ||
 +      !echo_remover_->ShadowCandidate()) {
++    RTC_LOG(LS_INFO) << "AEC3: filters of delay " << delay
++                     << " not kept for a shadow at block "
++                     << capture_call_counter_ << ": not usable";
 +    return;
 +  }
 +  const size_t slot = shadow_source_slot_
@@ -256,6 +269,7 @@ index 0d42ab2..443e01b 100644
 +}
 +
 +void BlockProcessorImpl::FollowShadows() {
++  shadow_alignment_ = render_buffer_->Delay();
 +  for (size_t slot = 0; slot < shadow_delays_.size(); ++slot) {
 +    if (shadow_delays_[slot] && echo_remover_->ShadowRunning(slot)) {
 +      echo_remover_->SetShadowOffset(
@@ -268,7 +282,7 @@ index 0d42ab2..443e01b 100644
  void BlockProcessorImpl::BufferRender(const Block& block) {
    RTC_DCHECK_EQ(NumBandsForRate(sample_rate_hz_), block.NumBands());
    data_dumper_->DumpRaw("aec3_processblock_call_order",
-@@ -252,6 +353,10 @@ void BlockProcessorImpl::SetAudioBufferDelay(int delay_ms) {
+@@ -252,6 +364,10 @@ void BlockProcessorImpl::SetAudioBufferDelay(int delay_ms) {
  }
  
  void BlockProcessorImpl::RestartForRecording() {
@@ -279,7 +293,7 @@ index 0d42ab2..443e01b 100644
    // As a new block processor: nothing processed before fresh played sound arrives,
    // then aligned again from the first recorded block.
    render_properly_started_ = false;
-@@ -327,4 +432,8 @@ std::unique_ptr<BlockProcessor> BlockProcessor::Create(
+@@ -327,4 +443,8 @@ std::unique_ptr<BlockProcessor> BlockProcessor::Create(
        std::move(echo_remover));
  }
  
@@ -426,10 +440,10 @@ index fa5d144..2651024 100644
  }  // namespace webrtc
 \ No newline at end of file
 diff --git a/modules/audio_processing/aec3/echo_remover.cc b/modules/audio_processing/aec3/echo_remover.cc
-index 9919b6f..8bf84d7 100644
+index 9919b6f..2ab1f94 100644
 --- a/modules/audio_processing/aec3/echo_remover.cc
 +++ b/modules/audio_processing/aec3/echo_remover.cc
-@@ -181,6 +181,33 @@ class EchoRemoverImpl final : public EchoRemover {
+@@ -181,6 +181,36 @@ class EchoRemoverImpl final : public EchoRemover {
      capture_output_used_ = capture_output_used;
    }
  
@@ -454,6 +468,9 @@ index 9919b6f..8bf84d7 100644
 +  std::optional<size_t> ShadowProved() const override {
 +    return subtractor_.ShadowProved();
 +  }
++  int ShadowProvedOffset(size_t slot) const override {
++    return subtractor_.ShadowProvedOffset(slot);
++  }
 +  void UseShadow(size_t slot) override {
 +    subtractor_.UseShadowFilters(slot);
 +    aec_state_.UseKeptErle(slot);
@@ -464,10 +481,10 @@ index 9919b6f..8bf84d7 100644
    static std::atomic<int> instance_count_;
    const EchoCanceller3Config config_;
 diff --git a/modules/audio_processing/aec3/echo_remover.h b/modules/audio_processing/aec3/echo_remover.h
-index afacbdb..1462831 100644
+index afacbdb..e77b703 100644
 --- a/modules/audio_processing/aec3/echo_remover.h
 +++ b/modules/audio_processing/aec3/echo_remover.h
-@@ -61,6 +61,23 @@ class EchoRemover {
+@@ -61,6 +61,25 @@ class EchoRemover {
    // resulting output is anyway not used, for instance when the endpoint is
    // muted.
    virtual void SetCaptureOutputUsage(bool capture_output_used) = 0;
@@ -487,6 +504,8 @@ index afacbdb..1462831 100644
 +  virtual void StopShadows() {}
 +  virtual bool ShadowRunning(size_t /* slot */) const { return false; }
 +  virtual std::optional<size_t> ShadowProved() const { return std::nullopt; }
++  // The offset from the alignment of the block it proved at.
++  virtual int ShadowProvedOffset(size_t /* slot */) const { return 0; }
 +  virtual void UseShadow(size_t /* slot */) {}
  };
  
@@ -628,7 +647,7 @@ index 5e639fe..9369f36 100644
  
   private:
 diff --git a/modules/audio_processing/aec3/subtractor.cc b/modules/audio_processing/aec3/subtractor.cc
-index d1f715d..44f4202 100644
+index d1f715d..0e69ac8 100644
 --- a/modules/audio_processing/aec3/subtractor.cc
 +++ b/modules/audio_processing/aec3/subtractor.cc
 @@ -13,7 +13,9 @@
@@ -641,16 +660,26 @@ index d1f715d..44f4202 100644
  #include <span>
  #include <vector>
  
-@@ -174,6 +176,161 @@ void Subtractor::HandleEchoPathChange(
+@@ -34,6 +36,7 @@
+ #include "modules/audio_processing/aec3/subtractor_output.h"
+ #include "modules/audio_processing/logging/apm_data_dumper.h"
+ #include "rtc_base/checks.h"
++#include "rtc_base/logging.h"
+ #include "rtc_base/numerics/safe_minmax.h"
+ 
+ namespace webrtc {
+@@ -174,6 +177,197 @@ void Subtractor::HandleEchoPathChange(
    }
  }
  
 +// Fogata: a shadow proves to cancel the echo when, in this many blocks in a
 +// row with render and capture (others are skipped), the capture less its echo
 +// estimate is at least kShadowProveDb below the capture: nearend speech in a
-+// block, or an echo path it does not match, starts the count again.
++// block, or an echo path it does not match (or matches only roughly: a
++// filter misaligned by a fraction of a block still takes some 10 dB away),
++// starts the count again.
 +constexpr int kShadowProveBlocks = 12;
-+constexpr float kShadowProveDb = 10.f;
++constexpr float kShadowProveDb = 20.f;
 +// It ends unproved after this many blocks (a little over the time the delay
 +// estimator takes to find a new delay).
 +constexpr int kShadowMaxBlocks = 250;
@@ -689,7 +718,10 @@ index d1f715d..44f4202 100644
 +  shadow.proved = false;
 +  shadow.offset_blocks = delay_offset_blocks;
 +  shadow.blocks = 0;
-+  shadow.proving_blocks = 0;
++  shadow.proving_blocks.fill(0);
++  shadow.counted_blocks = 0;
++  shadow.best_run = 0;
++  shadow.best_db = -100.f;
 +}
 +
 +void Subtractor::SetShadowOffset(size_t slot, int delay_offset_blocks) {
@@ -707,6 +739,11 @@ index d1f715d..44f4202 100644
 +bool Subtractor::ShadowRunning(size_t slot) const {
 +  RTC_DCHECK_LT(slot, kShadowSlots);
 +  return shadows_[slot].running;
++}
++
++int Subtractor::ShadowProvedOffset(size_t slot) const {
++  RTC_DCHECK_LT(slot, kShadowSlots);
++  return shadows_[slot].proved_offset_blocks;
 +}
 +
 +std::optional<size_t> Subtractor::ShadowProved() const {
@@ -753,57 +790,83 @@ index d1f715d..44f4202 100644
 +                           Shadow& shadow) {
 +  if (++shadow.blocks > kShadowMaxBlocks) {
 +    shadow.running = false;
++    RTC_LOG(LS_INFO) << "AEC3: shadow of slot " << (&shadow - &shadows_[0])
++                     << " ended unproved (" << shadow.counted_blocks
++                     << " blocks counted, best run " << shadow.best_run
++                     << ", best " << shadow.best_db << " dB)";
 +    return;
++  }
++  float yy = 0.f;
++  for (float y_k : y) {
++    yy += y_k * y_k;
 +  }
 +  const std::span<const std::vector<FftData>> X = render_buffer.GetFftBuffer();
 +  const int size = static_cast<int>(X.size());
-+  size_t index = static_cast<size_t>(
-+      ((static_cast<int>(render_buffer.Position()) + shadow.offset_blocks) %
-+           size +
-+       size) %
-+      size);
-+  FftData S;
-+  S.Clear();
-+  float render_energy = 0.f;
-+  for (size_t p = 0; p < shadow.refined_partitions; ++p) {
-+    for (size_t ch = 0; ch < X[index].size(); ++ch) {
-+      const FftData& X_p = X[index][ch];
-+      const FftData& H_p = shadow.refined[p][ch];
-+      for (size_t k = 0; k < kFftLengthBy2Plus1; ++k) {
-+        S.re[k] += X_p.re[k] * H_p.re[k] - X_p.im[k] * H_p.im[k];
-+        S.im[k] += X_p.re[k] * H_p.im[k] + X_p.im[k] * H_p.re[k];
-+        if (p < 2) {
-+          render_energy += X_p.re[k] * X_p.re[k] + X_p.im[k] * X_p.im[k];
++  // The candidates: the delay the filters were aligned to, and the current
++  // alignment and a block either way of it (the alignment found after a
++  // restart can name the same echo with another number of blocks).
++  std::array<int, kShadowCandidates> offsets = {shadow.offset_blocks, -1, 0, 1};
++  bool counted = false;
++  for (size_t c = 0; c < kShadowCandidates; ++c) {
++    if (c > 0 && offsets[c] == offsets[0]) {
++      continue;
++    }
++    size_t index = static_cast<size_t>(
++        ((static_cast<int>(render_buffer.Position()) + offsets[c]) % size +
++         size) %
++        size);
++    FftData S;
++    S.Clear();
++    float render_energy = 0.f;
++    for (size_t p = 0; p < shadow.refined_partitions; ++p) {
++      for (size_t ch = 0; ch < X[index].size(); ++ch) {
++        const FftData& X_p = X[index][ch];
++        const FftData& H_p = shadow.refined[p][ch];
++        for (size_t k = 0; k < kFftLengthBy2Plus1; ++k) {
++          S.re[k] += X_p.re[k] * H_p.re[k] - X_p.im[k] * H_p.im[k];
++          S.im[k] += X_p.re[k] * H_p.im[k] + X_p.im[k] * H_p.re[k];
++          if (p < 2) {
++            render_energy += X_p.re[k] * X_p.re[k] + X_p.im[k] * X_p.im[k];
++          }
 +        }
 +      }
++      index = index + 1 < X.size() ? index + 1 : 0;
 +    }
-+    index = index + 1 < X.size() ? index + 1 : 0;
-+  }
-+  std::array<float, kBlockSize> e;
-+  PredictionError(fft_, S, y, &e, nullptr);
-+  float yy = 0.f;
-+  float ee = 0.f;
-+  for (size_t k = 0; k < kBlockSize; ++k) {
-+    yy += y[k] * y[k];
-+    ee += e[k] * e[k];
-+  }
-+  if (yy < kShadowMinCaptureEnergy || render_energy < kShadowMinRenderEnergy) {
-+    return;
-+  }
-+  if (yy >= std::pow(10.f, kShadowProveDb / 10.f) * ee) {
-+    if (++shadow.proving_blocks >= kShadowProveBlocks) {
-+      shadow.proved = true;
-+      shadow.running = false;
++    if (yy < kShadowMinCaptureEnergy ||
++        render_energy < kShadowMinRenderEnergy) {
++      continue;
 +    }
-+  } else {
-+    shadow.proving_blocks = 0;
++    std::array<float, kBlockSize> e;
++    PredictionError(fft_, S, y, &e, nullptr);
++    float ee = 0.f;
++    for (float e_k : e) {
++      ee += e_k * e_k;
++    }
++    counted = true;
++    shadow.best_db =
++        std::max(shadow.best_db, 10.f * std::log10((yy + 1.f) / (ee + 1.f)));
++    int& run = shadow.proving_blocks[c];
++    if (yy >= std::pow(10.f, kShadowProveDb / 10.f) * ee) {
++      shadow.best_run = std::max(shadow.best_run, ++run);
++      if (run >= kShadowProveBlocks) {
++        shadow.proved = true;
++        shadow.proved_offset_blocks = offsets[c];
++        shadow.running = false;
++        return;
++      }
++    } else {
++      run = 0;
++    }
++  }
++  if (counted) {
++    ++shadow.counted_blocks;
 +  }
 +}
 +
  void Subtractor::ExitInitialState() {
    for (size_t ch = 0; ch < num_capture_channels_; ++ch) {
      refined_gains_[ch]->SetConfig(config_.filter.refined, false);
-@@ -231,6 +388,16 @@ void Subtractor::Process(const RenderBuffer& render_buffer,
+@@ -231,6 +425,16 @@ void Subtractor::Process(const RenderBuffer& render_buffer,
      coarse_filter_[ch]->Filter(render_buffer, &S);
      PredictionError(fft_, S, y, &e_coarse, &output.s_coarse);
  
@@ -821,7 +884,7 @@ index d1f715d..44f4202 100644
      output.ComputeMetrics(y);
  
 diff --git a/modules/audio_processing/aec3/subtractor.h b/modules/audio_processing/aec3/subtractor.h
-index 33a1ebf..18c8e4a 100644
+index 33a1ebf..8ca417b 100644
 --- a/modules/audio_processing/aec3/subtractor.h
 +++ b/modules/audio_processing/aec3/subtractor.h
 @@ -15,6 +15,7 @@
@@ -832,7 +895,7 @@ index 33a1ebf..18c8e4a 100644
  #include <span>
  #include <vector>
  
-@@ -74,6 +75,30 @@ class Subtractor {
+@@ -74,6 +75,34 @@ class Subtractor {
      return refined_impulse_responses_;
    }
  
@@ -844,6 +907,8 @@ index 33a1ebf..18c8e4a 100644
 +  // echo of the path now in use (see kShadowProveBlocks) or the shadow ends.
 +  // Only with one capture channel.
 +  static constexpr size_t kShadowSlots = 2;
++  // The offsets each shadow is run at (see RunShadow).
++  static constexpr size_t kShadowCandidates = 4;
 +  // Keeps the filters in use in `slot`.
 +  void KeepShadowFilters(size_t slot);
 +  bool HasShadowFilters(size_t slot) const;
@@ -857,13 +922,15 @@ index 33a1ebf..18c8e4a 100644
 +  bool ShadowRunning(size_t slot) const;
 +  // The slot whose shadow proved to cancel the echo, if any.
 +  std::optional<size_t> ShadowProved() const;
++  // The offset from the current alignment at which it proved.
++  int ShadowProvedOffset(size_t slot) const;
 +  // Puts the filters of `slot` in use, once the render is aligned to them.
 +  void UseShadowFilters(size_t slot);
 +
    void DumpFilters() {
      data_dumper_->DumpRaw(
          "aec3_subtractor_h_refined",
-@@ -144,6 +169,24 @@ class Subtractor {
+@@ -144,6 +173,29 @@ class Subtractor {
        refined_frequency_responses_;
    std::vector<std::vector<float>> refined_impulse_responses_;
    std::vector<std::vector<float>> coarse_impulse_responses_;
@@ -878,8 +945,13 @@ index 33a1ebf..18c8e4a 100644
 +    bool running = false;
 +    int offset_blocks = 0;
 +    int blocks = 0;
-+    int proving_blocks = 0;
++    std::array<int, kShadowCandidates> proving_blocks = {};
 +    bool proved = false;
++    int proved_offset_blocks = 0;
++    // For the log line of a shadow that ends unproved.
++    int counted_blocks = 0;
++    int best_run = 0;
++    float best_db = -100.f;
 +  };
 +  void RunShadow(const RenderBuffer& render_buffer,
 +                 std::span<const float> y,
