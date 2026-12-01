@@ -446,12 +446,14 @@ jobs:
 
       - name: Unpack the builds
         run: |
+          # download-artifact puts a lone artifact's files straight into the folder, several
+          # each into a folder of its own.
           for target in candidate baseline; do
             # Main against main: one build, unpacked twice, so that each side has its own copy.
-            from=$target
-            [[ -f $RUNNER_TEMP/apps/app-$target/app-$target.tar.zst ]] || from=baseline
+            tarball=$(find "$RUNNER_TEMP/apps" -name "app-$target.tar.zst" | head -n 1)
+            [[ -n $tarball ]] || tarball=$(find "$RUNNER_TEMP/apps" -name app-baseline.tar.zst | head -n 1)
             mkdir -p "$RUNNER_TEMP/$target"
-            zstd -q -d -c "$RUNNER_TEMP/apps/app-$from/app-$from.tar.zst" | tar -C "$RUNNER_TEMP/$target" -xf -
+            zstd -q -d -c "$tarball" | tar -C "$RUNNER_TEMP/$target" -xf -
             cat "$RUNNER_TEMP/$target/BUILD.txt"
           done
           rm -rf "$RUNNER_TEMP/apps"
