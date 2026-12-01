@@ -1,13 +1,14 @@
-From baa0eaa13ccc356b0db25fb1e3b3559b16d30da8 Mon Sep 17 00:00:00 2001
+From f122230a44e665690a72e9ff05f8701e9300783f Mon Sep 17 00:00:00 2001
 From: Holy Panda <239265931+holypandadev@users.noreply.github.com>
-Date: Tue, 1 Dec 2026 16:04:28 -0400
+Date: Tue, 1 Dec 2026 18:00:28 -0400
 Subject: [PATCH] run earlier echo filters beside the new ones after a restart,
- only while they cancel more
+ trusted as far as they cancel
 
 Every restart of recording (an output change in a call or a stream PulseAudio
 moved, patches 0014 and 0015; a restart after a change of devices, patch
 0016) realigns AEC3 with a flush and its filters start over: when the echo
-path was one the filters already knew, the echo removed is less for a while.
+path was one the filters already knew, the echo removed is less for a while,
+and the suppressor, its ERLE set back, cuts the near end.
 
 The filters set aside at a restart, when usable, are now kept with the delay
 they were aligned to, in one of two slots (an output used before the last one
@@ -16,25 +17,118 @@ new filters, never in the output, at that delay and at the current alignment
 and a block either way of it. When the capture less the echo the shadow
 estimates at one of them is at least 20 dB below the capture in 12 blocks in
 a row with render and capture, the kept filters run as a second candidate
-beside the new ones, which go on exactly as without it (the render aligned
-as before, their adaptation unchanged, the ERLE, the initial state and the
-suppressor as they would be): the linear output is the candidate's only
-while its error is lower than the new filters' by 3 dB over the last 4
-blocks with render and capture, and once it is not, the new filters take
-over for good, until the next restart. A shadow that does not prove, or a
-candidate once handed over, changes nothing: the output is the same as
-without them, bit for bit. No shadow runs but after a restart.
+beside the new ones, which go on exactly as without it: the linear output is
+the candidate's only while its error is lower than the new filters' by 3 dB
+over the last 4 blocks with render and capture, and once it is not, the new
+filters take over for good, until the next restart.
+
+While the output is the candidate's, the suppressor trusts it as far as its
+filters were measured to cancel in their proof (capture over error power,
+capped at the ERLE's maximum), never an ERLE stored with them: the linear
+estimate is taken as usable and that is its ERLE. Once it hands over, the AEC
+state's own estimates, which ran all along as without it, are used again.
+A shadow that does not prove, or a candidate once handed over, changes
+nothing: the output is the same as without them, bit for bit. No shadow runs
+but after a restart.
 ---
+ modules/audio_processing/aec3/aec_state.cc    |  15 +
+ modules/audio_processing/aec3/aec_state.h     |  22 +-
  .../audio_processing/aec3/block_processor.cc  | 111 +++++++
  .../audio_processing/aec3/block_processor.h   |   4 +
  .../aec3/block_processor_unittest.cc          |  85 ++++++
- modules/audio_processing/aec3/echo_remover.cc |  31 ++
+ modules/audio_processing/aec3/echo_remover.cc |  35 +++
  modules/audio_processing/aec3/echo_remover.h  |  26 ++
- modules/audio_processing/aec3/subtractor.cc   | 273 ++++++++++++++++++
- modules/audio_processing/aec3/subtractor.h    |  82 ++++++
+ modules/audio_processing/aec3/subtractor.cc   | 283 ++++++++++++++++++
+ modules/audio_processing/aec3/subtractor.h    |  95 ++++++
  .../aec3/subtractor_unittest.cc               | 107 +++++++
- 8 files changed, 719 insertions(+)
+ 10 files changed, 781 insertions(+), 2 deletions(-)
 
+diff --git a/modules/audio_processing/aec3/aec_state.cc b/modules/audio_processing/aec3/aec_state.cc
+index cf50821..640502e 100644
+--- a/modules/audio_processing/aec3/aec_state.cc
++++ b/modules/audio_processing/aec3/aec_state.cc
+@@ -172,6 +172,21 @@ void AecState::HandleEchoPathChange(
+   }
+ }
+ 
++void AecState::SetKeptCandidateErle(std::optional<float> erle) {
++  kept_candidate_erle_ = erle;
++  if (!erle) {
++    return;
++  }
++  kept_candidate_erle_bands_.resize(num_capture_channels_);
++  for (auto& bands : kept_candidate_erle_bands_) {
++    for (size_t k = 0; k < bands.size(); ++k) {
++      const float max_erle =
++          k < kFftLengthBy2 / 2 ? config_.erle.max_l : config_.erle.max_h;
++      bands[k] = std::max(config_.erle.min, std::min(*erle, max_erle));
++    }
++  }
++}
++
+ void AecState::Update(
+     const std::optional<DelayEstimate>& external_delay,
+     std::span<const std::vector<std::array<float, kFftLengthBy2Plus1>>>
+diff --git a/modules/audio_processing/aec3/aec_state.h b/modules/audio_processing/aec3/aec_state.h
+index 17649bf..96ccb1e 100644
+--- a/modules/audio_processing/aec3/aec_state.h
++++ b/modules/audio_processing/aec3/aec_state.h
+@@ -52,13 +52,15 @@ class AecState {
+   // Returns whether the echo subtractor can be used to determine the residual
+   // echo.
+   bool UsableLinearEstimate() const {
+-    return filter_quality_state_.LinearFilterUsable() &&
++    return (kept_candidate_erle_ ||
++            filter_quality_state_.LinearFilterUsable()) &&
+            config_.filter.use_linear_filter;
+   }
+ 
+   // Returns whether the echo subtractor output should be used as output.
+   bool UseLinearFilterOutput() const {
+-    return filter_quality_state_.LinearFilterUsable() &&
++    return (kept_candidate_erle_ ||
++            filter_quality_state_.LinearFilterUsable()) &&
+            config_.filter.use_linear_filter;
+   }
+ 
+@@ -78,14 +80,27 @@ class AecState {
+   // Returns the ERLE.
+   std::span<const std::array<float, kFftLengthBy2Plus1>> Erle(
+       bool onset_compensated) const {
++    if (kept_candidate_erle_) {
++      return kept_candidate_erle_bands_;
++    }
+     return erle_estimator_.Erle(onset_compensated);
+   }
+ 
+   // Returns the non-capped ERLE.
+   std::span<const std::array<float, kFftLengthBy2Plus1>> ErleUnbounded() const {
++    if (kept_candidate_erle_) {
++      return kept_candidate_erle_bands_;
++    }
+     return erle_estimator_.ErleUnbounded();
+   }
+ 
++  // Fogata: while the output is a kept candidate's (filters from before a
++  // restart that proved to cancel the echo, see Subtractor::StartKeptCandidate),
++  // the linear estimate is usable and the ERLE is the cancellation they were
++  // measured at, capped at the ERLE's maximum; with nullopt, the AEC state's
++  // own, which ran all along as without the candidate.
++  void SetKeptCandidateErle(std::optional<float> erle);
++
+   // Returns the fullband ERLE estimate in log2 units.
+   float FullBandErleLog2() const { return erle_estimator_.FullbandErleLog2(); }
+ 
+@@ -294,6 +309,9 @@ class AecState {
+ 
+   ErlEstimator erl_estimator_;
+   ErleEstimator erle_estimator_;
++  // Fogata: see SetKeptCandidateErle.
++  std::optional<float> kept_candidate_erle_;
++  std::vector<std::array<float, kFftLengthBy2Plus1>> kept_candidate_erle_bands_;
+   size_t strong_not_saturated_render_blocks_ = 0;
+   size_t blocks_with_active_render_ = 0;
+   bool capture_signal_saturation_ = false;
 diff --git a/modules/audio_processing/aec3/block_processor.cc b/modules/audio_processing/aec3/block_processor.cc
 index 0d42ab2..24dd555 100644
 --- a/modules/audio_processing/aec3/block_processor.cc
@@ -327,7 +421,7 @@ index fa5d144..d3102fa 100644
  }  // namespace webrtc
 \ No newline at end of file
 diff --git a/modules/audio_processing/aec3/echo_remover.cc b/modules/audio_processing/aec3/echo_remover.cc
-index 9919b6f..0e21acd 100644
+index 9919b6f..7a2e1d8 100644
 --- a/modules/audio_processing/aec3/echo_remover.cc
 +++ b/modules/audio_processing/aec3/echo_remover.cc
 @@ -181,6 +181,37 @@ class EchoRemoverImpl final : public EchoRemover {
@@ -368,6 +462,17 @@ index 9919b6f..0e21acd 100644
   private:
    static std::atomic<int> instance_count_;
    const EchoCanceller3Config config_;
+@@ -423,6 +454,10 @@ void EchoRemoverImpl::ProcessCapture(
+   // Perform linear echo cancellation.
+   subtractor_.Process(*render_buffer, *y, render_signal_analyzer_, aec_state_,
+                       subtractor_output);
++  // Fogata: while the output is a kept candidate's, the suppressor trusts it
++  // as far as its filters were measured to cancel, and no further; then the
++  // AEC state's own estimates, which ran as without it.
++  aec_state_.SetKeptCandidateErle(subtractor_.KeptCandidateErle());
+ 
+   const bool ml_ree_is_active = residual_echo_estimator_.IsMlReeActive();
+ 
 diff --git a/modules/audio_processing/aec3/echo_remover.h b/modules/audio_processing/aec3/echo_remover.h
 index afacbdb..78b1f7f 100644
 --- a/modules/audio_processing/aec3/echo_remover.h
@@ -406,7 +511,7 @@ index afacbdb..78b1f7f 100644
  
  }  // namespace webrtc
 diff --git a/modules/audio_processing/aec3/subtractor.cc b/modules/audio_processing/aec3/subtractor.cc
-index d1f715d..3db36a5 100644
+index d1f715d..d55929e 100644
 --- a/modules/audio_processing/aec3/subtractor.cc
 +++ b/modules/audio_processing/aec3/subtractor.cc
 @@ -13,7 +13,9 @@
@@ -427,7 +532,7 @@ index d1f715d..3db36a5 100644
  #include "rtc_base/numerics/safe_minmax.h"
  
  namespace webrtc {
-@@ -174,6 +177,260 @@ void Subtractor::HandleEchoPathChange(
+@@ -174,6 +177,270 @@ void Subtractor::HandleEchoPathChange(
    }
  }
  
@@ -482,6 +587,8 @@ index d1f715d..3db36a5 100644
 +  shadow.offset_blocks = delay_offset_blocks;
 +  shadow.blocks = 0;
 +  shadow.proving_blocks.fill(0);
++  shadow.proving_yy.fill(0.0);
++  shadow.proving_ee.fill(0.0);
 +  shadow.counted_blocks = 0;
 +  shadow.best_run = 0;
 +  shadow.best_db = -100.f;
@@ -527,6 +634,7 @@ index d1f715d..3db36a5 100644
 +  kept_candidate_ = KeptCandidate();
 +  kept_candidate_->slot = slot;
 +  kept_candidate_->offset_blocks = delay_offset_blocks;
++  kept_candidate_->erle = shadows_[slot].proved_erle;
 +}
 +
 +void Subtractor::SetKeptCandidateOffset(int delay_offset_blocks) {
@@ -612,6 +720,7 @@ index d1f715d..3db36a5 100644
 +      return;
 +    }
 +  }
++  kept.in_use = true;
 +  // The output is the candidate's: its error and echo estimate, for the
 +  // refined and coarse outputs alike.
 +  for (size_t k = 0; k < kBlockSize; ++k) {
@@ -670,14 +779,20 @@ index d1f715d..3db36a5 100644
 +    int& run = shadow.proving_blocks[c];
 +    if (yy >= std::pow(10.f, kShadowProveDb / 10.f) * ee) {
 +      shadow.best_run = std::max(shadow.best_run, ++run);
++      shadow.proving_yy[c] += yy;
++      shadow.proving_ee[c] += ee;
 +      if (run >= kShadowProveBlocks) {
 +        shadow.proved = true;
 +        shadow.proved_offset_blocks = offsets[c];
++        shadow.proved_erle = static_cast<float>(
++            shadow.proving_yy[c] / (shadow.proving_ee[c] + 1.0));
 +        shadow.running = false;
 +        return;
 +      }
 +    } else {
 +      run = 0;
++      shadow.proving_yy[c] = 0.0;
++      shadow.proving_ee[c] = 0.0;
 +    }
 +  }
 +  if (counted) {
@@ -688,7 +803,7 @@ index d1f715d..3db36a5 100644
  void Subtractor::ExitInitialState() {
    for (size_t ch = 0; ch < num_capture_channels_; ++ch) {
      refined_gains_[ch]->SetConfig(config_.filter.refined, false);
-@@ -231,6 +488,16 @@ void Subtractor::Process(const RenderBuffer& render_buffer,
+@@ -231,6 +498,16 @@ void Subtractor::Process(const RenderBuffer& render_buffer,
      coarse_filter_[ch]->Filter(render_buffer, &S);
      PredictionError(fft_, S, y, &e_coarse, &output.s_coarse);
  
@@ -705,7 +820,7 @@ index d1f715d..3db36a5 100644
      // Compute the signal powers in the subtractor output.
      output.ComputeMetrics(y);
  
-@@ -324,6 +591,12 @@ void Subtractor::Process(const RenderBuffer& render_buffer,
+@@ -324,6 +601,12 @@ void Subtractor::Process(const RenderBuffer& render_buffer,
      std::for_each(e_refined.begin(), e_refined.end(),
                    [](float& a) { a = SafeClamp(a, -32768.f, 32767.f); });
  
@@ -719,7 +834,7 @@ index d1f715d..3db36a5 100644
        data_dumper_->DumpWav("aec3_refined_filters_output", kBlockSize,
                              &e_refined[0], 16000, 1);
 diff --git a/modules/audio_processing/aec3/subtractor.h b/modules/audio_processing/aec3/subtractor.h
-index 33a1ebf..e645f2a 100644
+index 33a1ebf..bf3ae3d 100644
 --- a/modules/audio_processing/aec3/subtractor.h
 +++ b/modules/audio_processing/aec3/subtractor.h
 @@ -15,6 +15,7 @@
@@ -730,7 +845,7 @@ index 33a1ebf..e645f2a 100644
  #include <span>
  #include <vector>
  
-@@ -74,6 +75,42 @@ class Subtractor {
+@@ -74,6 +75,49 @@ class Subtractor {
      return refined_impulse_responses_;
    }
  
@@ -769,11 +884,18 @@ index 33a1ebf..e645f2a 100644
 +  void SetKeptCandidateOffset(int delay_offset_blocks);
 +  void StopKeptCandidate();
 +  bool KeptCandidateActive() const { return kept_candidate_.has_value(); }
++  // The cancellation (capture over error power) the candidate's filters were
++  // measured at, while its output is the one in use; nullopt otherwise.
++  std::optional<float> KeptCandidateErle() const {
++    return kept_candidate_ && kept_candidate_->in_use
++               ? std::optional<float>(kept_candidate_->erle)
++               : std::nullopt;
++  }
 +
    void DumpFilters() {
      data_dumper_->DumpRaw(
          "aec3_subtractor_h_refined",
-@@ -144,6 +181,51 @@ class Subtractor {
+@@ -144,6 +188,57 @@ class Subtractor {
        refined_frequency_responses_;
    std::vector<std::vector<float>> refined_impulse_responses_;
    std::vector<std::vector<float>> coarse_impulse_responses_;
@@ -791,6 +913,10 @@ index 33a1ebf..e645f2a 100644
 +    std::array<int, kShadowCandidates> proving_blocks = {};
 +    bool proved = false;
 +    int proved_offset_blocks = 0;
++    // The capture and error powers of each candidate's current proving run.
++    std::array<double, kShadowCandidates> proving_yy = {};
++    std::array<double, kShadowCandidates> proving_ee = {};
++    float proved_erle = 1.f;
 +    // For the log line of a shadow that ends unproved.
 +    int counted_blocks = 0;
 +    int best_run = 0;
@@ -815,6 +941,8 @@ index 33a1ebf..e645f2a 100644
 +    std::array<float, kKeptCandidateBlocks> kept_e2 = {};
 +    size_t next = 0;
 +    int blocks = 0;
++    float erle = 1.f;
++    bool in_use = false;
 +  };
 +  // Takes the candidate's estimate into `output` while it is the better one.
 +  void RunKeptCandidate(const RenderBuffer& render_buffer,
