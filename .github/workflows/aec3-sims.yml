@@ -1,0 +1,570 @@
+# The echo canceller's simulators and offline benches (the measures that do not run in real
+# time) on GitHub's Linux computers, for one candidate against main, by hand:
+#
+#   gh workflow run aec3-sims.yml --ref lab/ci-sims -f candidate_ref=<branch or commit> \
+#     [-f measures=aec3sim,patchsim,bench,simfeed,jpsim,lib] [-f main_ref=main]
+#
+# (ci-sims/run.sh on the PC dispatches, waits and prints the verdict.) The same commands and
+# judges as on the PC, so the numbers are comparable; main is measured here too and the
+# candidate only ever compared with main as measured here.
+#
+# plan:     the commits (candidate, main), the pinned WebRTC commits, and the jobs: main's
+#           parts that a run before already measured for this main commit and these tools
+#           are taken from the cache, not run again.
+# build:    one job per commit (one only for main against main): WebRTC's sources the
+#           simulators compile (tools/offline-bench/fetch-webrtc.sh: src at the pinned
+#           commit and three third_party folders, about 200 MB, kept in the cache), the
+#           commit's tools/webrtc/patches/webrtc applied, then ci/sims/apm_build.py (the
+#           audio processing as the PC's a10creplay.py compiles it, and the aec3sim, patchsim
+#           and jp drivers linked against it), tools/offline-bench/build.py (the bench
+#           driver) and simdump; ccache keeps the compiler's work between runs. The drivers
+#           go to the next jobs as the artifact drivers-<role> (and to the cache by commit).
+# measure:  one job per part (ci/sims/shard.sh): aec3sim v2 with the A10c judge's noise
+#           draws (cand; main-a, main-b = main's 6 draws), patchsim per seed set, the bench
+#           in three groups of scenarios (both chains, aec3 and ec3, on one corpus), simfeed,
+#           jpsim.
+# lib:      the candidate's fogata-libwebrtc as the series build it (tools/webrtc fetch.sh
+#           and build-linux.sh with ccache, the wrapper's tests included): the zip is the
+#           artifact lib-<commit>.
+# summary:  ci/sims/summary.py: RESULT.txt (what the PC's tools print) and VERDICT.txt (the
+#           verdict lines), the artifact sims-result, and the verdicts in the run's summary.
+# Nothing here signs, publishes or writes to the repository; the token only reads it. Nothing
+# recorded is used: every signal is synthetic (the jump simulator's two sounds in
+# ci/sims/sounds were made with tools/call-lab's tone.py speech and unmute-sound.sh).
+name: AEC3 sims
+
+run-name: "Sims: ${{ inputs.candidate_ref }} (${{ inputs.measures }})"
+
+on:
+  workflow_dispatch:
+    inputs:
+      candidate_ref:
+        description: The branch, tag or commit measured
+        required: true
+      main_ref:
+        description: What it is measured against
+        default: main
+      measures:
+        description: "Comma list: aec3sim, patchsim, bench, simfeed, jpsim, lib"
+        default: aec3sim,patchsim,bench,simfeed,jpsim
+  # So that GitHub lists the workflow from this branch, which is not the default one; a push
+  # only checks the scripts (job check).
+  push:
+    branches: [lab/ci-sims]
+    paths: [.github/workflows/aec3-sims.yml, ci/sims/**, tools/offline-bench/**]
+
+permissions:
+  contents: read
+
+env:
+  NUMPY_VERSION: "2.3.5"
+  # Ubuntu as it was at the start of the last run that passed (tools/ci-apt.sh); moved
+  # forward by hand, in a change with a run of its own.
+  CI_APT_SNAPSHOT: 20261201T124517Z
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  check:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The scripts compile
+        run: |
+          python3 -m py_compile ci/sims/*.py ci/sims/jpsim/*.py ci/sims/simfeed/*.py tools/offline-bench/*.py
+          bash -n ci/sims/shard.sh
+
+  plan:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      candidate: ${{ steps.refs.outputs.candidate }}
+      main: ${{ steps.refs.outputs.main }}
+      roles: ${{ steps.refs.outputs.roles }}
+      commits: ${{ steps.refs.outputs.commits }}
+      tools: ${{ steps.refs.outputs.tools }}
+      parts: ${{ steps.parts.outputs.parts }}
+      lib: ${{ steps.parts.outputs.lib }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Name the commits
+        id: refs
+        env:
+          CANDIDATE: ${{ inputs.candidate_ref }}
+          MAIN: ${{ inputs.main_ref }}
+        run: |
+          commit() {
+            git rev-parse --verify -q "origin/$1^{commit}" || git rev-parse --verify -q "$1^{commit}" ||
+              { echo "::error::no commit $1 (push the branch first)" >&2; return 1; }
+          }
+          cand=$(commit "$CANDIDATE") && main=$(commit "$MAIN")
+          pin() { git show "$1:tools/webrtc/pins.sh" | sed -n 's/^WEBRTC_COMMIT=//p'; }
+          commits=$(printf '%s\n' "$(pin "$main")" "$(pin "$cand")" | sort -u | tr '\n' ' ')
+          {
+            echo "candidate=$cand"
+            echo "main=$main"
+            # The same commit on both sides (main against main) is built once.
+            [[ $cand == "$main" ]] && echo 'roles=["main"]' || echo 'roles=["main","cand"]'
+            echo "commits=$commits"
+            # The simulators' sources and cases: main's kept parts belong to them.
+            echo "tools=$(git rev-parse HEAD:ci/sims | cut -c 1-12)-$(git rev-parse HEAD:tools/offline-bench | cut -c 1-12)"
+          } | tee -a "$GITHUB_OUTPUT"
+
+      - name: main's aec3sim draws 0-2 kept
+        id: k1
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/maincache
+          key: sims-main-aec3sim-main-a-${{ steps.refs.outputs.main }}-${{ steps.refs.outputs.tools }}
+          lookup-only: true
+      - name: main's aec3sim draws 3-5 kept
+        id: k2
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/maincache
+          key: sims-main-aec3sim-main-b-${{ steps.refs.outputs.main }}-${{ steps.refs.outputs.tools }}
+          lookup-only: true
+      - name: main's patchsim seeds 1234 kept
+        id: k3
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/maincache
+          key: sims-main-patchsim-s1234-${{ steps.refs.outputs.main }}-${{ steps.refs.outputs.tools }}
+          lookup-only: true
+      - name: main's patchsim seeds 5678 kept
+        id: k4
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/maincache
+          key: sims-main-patchsim-s5678-${{ steps.refs.outputs.main }}-${{ steps.refs.outputs.tools }}
+          lookup-only: true
+
+      - name: The parts
+        id: parts
+        env:
+          MEASURES: ${{ inputs.measures }}
+          K1: ${{ steps.k1.outputs.cache-hit }}
+          K2: ${{ steps.k2.outputs.cache-hit }}
+          K3: ${{ steps.k3.outputs.cache-hit }}
+          K4: ${{ steps.k4.outputs.cache-hit }}
+        run: |
+          python3 - <<'EOF' | tee -a "$GITHUB_OUTPUT"
+          import json, os
+          want = [m.strip() for m in os.environ['MEASURES'].split(',') if m.strip()]
+          known = {'aec3sim', 'patchsim', 'bench', 'simfeed', 'jpsim', 'lib'}
+          bad = [m for m in want if m not in known]
+          if bad:
+              raise SystemExit(f'unknown measures: {bad}')
+          kept = lambda k: os.environ.get(k) == 'true'
+          parts = []
+          if 'aec3sim' in want:
+              parts.append(dict(measure='aec3sim', shard='cand', parts='cand'))
+              if not kept('K1'):
+                  parts.append(dict(measure='aec3sim', shard='main-a', parts='main,mainN1,mainN2'))
+              if not kept('K2'):
+                  parts.append(dict(measure='aec3sim', shard='main-b', parts='mainN3,mainN4,mainN5'))
+          if 'patchsim' in want:
+              for s, k in (('s1234', 'K3'), ('s5678', 'K4')):
+                  parts.append(dict(measure='patchsim', shard=s, parts='cand' if kept(k) else 'main,cand'))
+          if 'bench' in want:
+              parts += [dict(measure='bench', shard=g, parts='') for g in ('b1', 'b2', 'b3')]
+          for m in ('simfeed', 'jpsim'):
+              if m in want:
+                  parts.append(dict(measure=m, shard=m, parts=''))
+          print('parts=' + json.dumps(parts))
+          print('lib=' + ('true' if 'lib' in want else 'false'))
+          EOF
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.parts != '[]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        role: ${{ fromJSON(needs.plan.outputs.roles) }}
+    env:
+      COMMIT: ${{ matrix.role == 'main' && needs.plan.outputs.main || needs.plan.outputs.candidate }}
+      # The same folders for every commit, so that ccache finds main's objects for a
+      # candidate's unchanged files.
+      B: ${{ github.workspace }}/../b
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Restore the drivers built before for this commit
+        id: kept
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ github.workspace }}/../drivers
+          key: sims-drivers-${{ env.COMMIT }}-${{ needs.plan.outputs.tools }}
+
+      - name: Install the compiler (Ubuntu at the pinned moment)
+        if: steps.kept.outputs.cache-hit != 'true'
+        timeout-minutes: 15
+        run: |
+          tools/ci-apt.sh clang ccache
+          clang++ --version | head -n 1
+          ccache --version | head -n 1
+
+      - name: Restore the WebRTC sources
+        if: steps.kept.outputs.cache-hit != 'true'
+        id: src
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ github.workspace }}/../webrtc-src
+          key: sims-webrtc-src-${{ needs.plan.outputs.commits }}
+
+      - name: Fetch the WebRTC sources
+        if: steps.kept.outputs.cache-hit != 'true' && steps.src.outputs.cache-hit != 'true'
+        timeout-minutes: 30
+        env:
+          COMMITS: ${{ needs.plan.outputs.commits }}
+        run: |
+          # shellcheck disable=SC2086
+          tools/offline-bench/fetch-webrtc.sh "$GITHUB_WORKSPACE/../webrtc-src" $COMMITS
+          du -sh "$GITHUB_WORKSPACE/../webrtc-src"
+
+      - name: Save the WebRTC sources
+        if: steps.kept.outputs.cache-hit != 'true' && steps.src.outputs.cache-hit != 'true' && matrix.role == 'main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ github.workspace }}/../webrtc-src
+          key: sims-webrtc-src-${{ needs.plan.outputs.commits }}
+
+      - name: Restore ccache's folder
+        if: steps.kept.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/sims-ccache
+          key: sims-ccache-${{ matrix.role }}-${{ github.run_id }}
+          restore-keys: |
+            sims-ccache-${{ matrix.role }}-
+            sims-ccache-
+
+      - name: Build
+        if: steps.kept.outputs.cache-hit != 'true'
+        id: build
+        env:
+          CCACHE_MAXSIZE: 600M
+          CCACHE_BASEDIR: ${{ github.workspace }}/..
+          CCACHE_SLOPPINESS: time_macros,include_file_mtime,include_file_ctime
+          CCACHE_NOHASHDIR: "true"
+        run: |
+          export CCACHE_DIR=$HOME/.cache/sims-ccache
+          # ccache in front of clang by name (its masquerade: a link called clang++).
+          mkdir -p "$B/ccbin"
+          ln -sf "$(command -v ccache)" "$B/ccbin/clang++" && ln -sf "$(command -v ccache)" "$B/ccbin/clang"
+          export CXX=$B/ccbin/clang++ CC=$B/ccbin/clang
+          mkdir -p "$B" "$GITHUB_WORKSPACE/../drivers/bench"
+          d=$(cd "$GITHUB_WORKSPACE/../drivers" && pwd)
+          git=$(cd "$GITHUB_WORKSPACE/../webrtc-src/webrtc" && pwd)
+          start=$SECONDS
+          python3 ci/sims/apm_build.py --repo . --ref "$COMMIT" --webrtc-git "$git" --out "$B/apm" --jobs "$(nproc)"
+          cp "$B/apm/aec3sim" "$B/apm/patchsim" "$B/apm/jp" "$B/apm/info.txt" "$d/"
+          cp "$B/apm/build/compile-failures.txt" "$d/apm-compile-failures.txt"
+          python3 tools/offline-bench/build.py --repo . --webrtc-git "$git" --out "$B/bench-out" \
+            --cache "$B/bench-cache" --jobs "$(nproc)" --variant "v=$COMMIT"
+          cp "$B/bench-out/trees/v/build/bench" "$B/bench-out/trees/v/info.json" "$B/bench-out/trees/v/manifest.txt" "$d/bench/"
+          "$CXX" -std=c++20 -O2 -w ci/sims/simdump.cc -o "$d/simdump"
+          {
+            echo "built in $((SECONDS - start)) s on $(nproc) processors"
+            clang++ --version | head -n 1
+          } | tee -a "$d/info.txt"
+          ccache -s || true
+          ls -la "$d" "$d/bench"
+
+      - name: Keep ccache's folder
+        if: steps.kept.outputs.cache-hit != 'true' && always() && steps.build.outcome != 'skipped'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/sims-ccache
+          key: sims-ccache-${{ matrix.role }}-${{ github.run_id }}
+
+      - name: Keep the drivers for this commit
+        if: steps.kept.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ github.workspace }}/../drivers
+          key: sims-drivers-${{ env.COMMIT }}-${{ needs.plan.outputs.tools }}
+
+      - name: Pack the drivers
+        run: |
+          # A tar keeps the executables' modes, which artifacts do not.
+          tar -C "$GITHUB_WORKSPACE/../drivers" -cf "$RUNNER_TEMP/drivers.tar" .
+          tar -tvf "$RUNNER_TEMP/drivers.tar"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: drivers-${{ matrix.role }}
+          path: ${{ runner.temp }}/drivers.tar
+          if-no-files-found: error
+          retention-days: 3
+
+  measure:
+    needs: [plan, build]
+    if: needs.plan.outputs.parts != '[]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.parts) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: numpy
+        run: python3 -m pip install --user --break-system-packages "numpy==$NUMPY_VERSION"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: drivers-*
+          path: ${{ runner.temp }}/dl
+      - name: Unpack the drivers
+        run: |
+          for r in main cand; do
+            [[ -f $RUNNER_TEMP/dl/drivers-$r/drivers.tar ]] || continue
+            mkdir -p "$RUNNER_TEMP/drivers/$r" && tar -C "$RUNNER_TEMP/drivers/$r" -xf "$RUNNER_TEMP/dl/drivers-$r/drivers.tar"
+            cat "$RUNNER_TEMP/drivers/$r/info.txt"
+          done
+          # Main against main: one build for both sides.
+          [[ -d $RUNNER_TEMP/drivers/cand ]] || ln -s main "$RUNNER_TEMP/drivers/cand"
+      - name: Run ${{ matrix.measure }} ${{ matrix.shard }}
+        env:
+          MEASURE: ${{ matrix.measure }}
+          SHARD: ${{ matrix.shard }}
+          PARTS: ${{ matrix.parts }}
+        run: |
+          export MAIN=$RUNNER_TEMP/drivers/main CAND=$RUNNER_TEMP/drivers/cand OUT=$RUNNER_TEMP/out/$MEASURE JOBS=$(nproc)
+          start=$SECONDS
+          ci/sims/shard.sh "$MEASURE" "$SHARD"
+          echo "$MEASURE $SHARD ($PARTS): $((SECONDS - start)) s on $(nproc) processors" | tee "$RUNNER_TEMP/out/time-$MEASURE-$SHARD.txt"
+      - name: Set main's parts apart for the cache
+        id: main
+        if: (matrix.measure == 'aec3sim' && matrix.shard != 'cand') || (matrix.measure == 'patchsim' && contains(matrix.parts, 'main'))
+        env:
+          MEASURE: ${{ matrix.measure }}
+          SHARD: ${{ matrix.shard }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/maincache/$MEASURE/$SHARD"
+          for f in "$RUNNER_TEMP/out/$MEASURE/$SHARD"/main*.json; do cp "$f" "$RUNNER_TEMP/maincache/$MEASURE/$SHARD/"; done
+          ls -R "$RUNNER_TEMP/maincache"
+      - name: Keep main's parts
+        if: steps.main.outcome == 'success'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/maincache
+          key: sims-main-${{ matrix.measure }}-${{ matrix.shard }}-${{ needs.plan.outputs.main }}-${{ needs.plan.outputs.tools }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: part-${{ matrix.measure }}-${{ matrix.shard }}
+          path: ${{ runner.temp }}/out
+          if-no-files-found: error
+          retention-days: 7
+
+  # As the series' builds (ci-series.yml on lab/ci-series), without the app.
+  lib:
+    needs: plan
+    if: needs.plan.outputs.lib == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ needs.plan.outputs.candidate }}
+      - name: Make room on the disk
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
+            /usr/share/swift /opt/hostedtoolcache/CodeQL /usr/local/share/powershell \
+            /usr/local/share/chromium /opt/az /opt/microsoft
+          work=$HOME/webrtc-work
+          if [[ -d /mnt ]] && (( $(df --output=avail -k /mnt | tail -n 1) > 40 * 1024 * 1024 )); then
+            sudo mkdir -p /mnt/webrtc-work && sudo chown "$(id -u):$(id -g)" /mnt/webrtc-work
+            work=/mnt/webrtc-work
+          fi
+          echo "WEBRTC_WORK=$work" >> "$GITHUB_ENV"
+          df -h / /mnt 2> /dev/null || df -h /
+      - name: Install the system packages (Ubuntu at the pinned moment)
+        timeout-minutes: 20
+        run: |
+          tools/ci-apt.sh \
+            clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libstdc++-12-dev \
+            libasound2-dev libpulse-dev libpipewire-0.3-dev dbus-x11 pipewire pipewire-pulse \
+            wireplumber pulseaudio-utils ccache unzip zstd
+      # The wrapper's tests run beside a sound server of the job's own, as in ci.yml.
+      - name: Start a sound server
+        run: |
+          runtime=$RUNNER_TEMP/xdg-runtime
+          mkdir -p "$runtime" && chmod 700 "$runtime"
+          export XDG_RUNTIME_DIR=$runtime
+          bus=unix:path=$runtime/bus
+          dbus-daemon --session --fork --address="$bus"
+          export DBUS_SESSION_BUS_ADDRESS=$bus
+          nohup pipewire > "$RUNNER_TEMP/pipewire.log" 2>&1 &
+          sleep 1
+          nohup wireplumber > "$RUNNER_TEMP/wireplumber.log" 2>&1 &
+          nohup pipewire-pulse > "$RUNNER_TEMP/pipewire-pulse.log" 2>&1 &
+          for _ in $(seq 30); do pactl info > /dev/null 2>&1 && break; sleep 1; done
+          pactl info
+          echo "XDG_RUNTIME_DIR=$runtime" >> "$GITHUB_ENV"
+          echo "DBUS_SESSION_BUS_ADDRESS=$bus" >> "$GITHUB_ENV"
+      # The series' ccache lineage (ccache-series-*), so both workflows share one cache entry.
+      - name: Name ccache's folder
+        run: |
+          {
+            echo "CCACHE_DIR=$HOME/.cache/fogata-ccache"
+            echo "CCACHE_MAXSIZE=3G"
+          } >> "$GITHUB_ENV"
+      - name: Restore ccache's folder
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/fogata-ccache
+          key: ccache-series-candidate-sims-${{ github.run_id }}
+          restore-keys: |
+            ccache-series-candidate-
+            ccache-series-
+      - name: Fetch WebRTC
+        timeout-minutes: 45
+        run: tools/webrtc/fetch.sh "$WEBRTC_WORK" linux
+      - name: Build the lab library
+        id: webrtc
+        timeout-minutes: 90
+        env:
+          CCACHE_BASEDIR: ${{ env.WEBRTC_WORK }}
+          CCACHE_SLOPPINESS: time_macros,include_file_mtime,include_file_ctime
+          CCACHE_NOHASHDIR: "true"
+        run: |
+          start=$SECONDS
+          echo 'cc_wrapper = "ccache"' >> tools/webrtc/args/linux-x64.gn
+          JOBS=$(( $(nproc) + 2 )) FOGATA_LIBWEBRTC_DIR=$RUNNER_TEMP/store \
+            tools/webrtc/build-linux.sh "$WEBRTC_WORK" 2>&1 | tee "$RUNNER_TEMP/lib-build.log"
+          git checkout -- tools/webrtc/args/linux-x64.gn
+          ccache -s || true
+          # shellcheck source=/dev/null
+          . tools/webrtc/pins.sh
+          zip=$RUNNER_TEMP/store/$LIBWEBRTC_VERSION/libwebrtc-linux-x64-release.zip
+          mkdir -p "$RUNNER_TEMP/lib"
+          cp "$zip" "$RUNNER_TEMP/lib/"
+          {
+            echo "libwebrtc $LIBWEBRTC_VERSION built from $(git rev-parse HEAD) (tools/webrtc/patches: $(ls tools/webrtc/patches/webrtc | wc -l) webrtc, $(ls tools/webrtc/patches/wrapper 2> /dev/null | wc -l) wrapper)"
+            echo "libwebrtc-linux-x64-release.zip sha256 $(sha256sum "$zip" | cut -d' ' -f1)"
+            grep -E '^\[  (PASSED|FAILED)' "$RUNNER_TEMP/lib-build.log" || true
+            echo "built in $((SECONDS - start)) s (fetch apart) on $(nproc) processors"
+          } | tee "$RUNNER_TEMP/lib/lib.txt"
+      - name: Keep ccache's folder
+        if: always() && steps.webrtc.outcome != 'skipped'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/fogata-ccache
+          key: ccache-series-candidate-sims-${{ github.run_id }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lib-${{ needs.plan.outputs.candidate }}
+          path: ${{ runner.temp }}/lib
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+  summary:
+    needs: [plan, measure, lib]
+    if: always() && needs.plan.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: numpy
+        run: python3 -m pip install --user --break-system-packages "numpy==$NUMPY_VERSION"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: part-*
+          path: ${{ runner.temp }}/parts
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.plan.outputs.lib == 'true'
+        with:
+          name: lib-${{ needs.plan.outputs.candidate }}
+          path: ${{ runner.temp }}/res/lib
+      - name: main's aec3sim draws 0-2
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/maincache
+          key: sims-main-aec3sim-main-a-${{ needs.plan.outputs.main }}-${{ needs.plan.outputs.tools }}
+      - name: Take them apart
+        run: mkdir -p "$RUNNER_TEMP/kept" && cp -r "$RUNNER_TEMP/maincache/." "$RUNNER_TEMP/kept/" 2> /dev/null; rm -rf "$RUNNER_TEMP/maincache"
+      - name: main's aec3sim draws 3-5
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/maincache
+          key: sims-main-aec3sim-main-b-${{ needs.plan.outputs.main }}-${{ needs.plan.outputs.tools }}
+      - name: Take them apart
+        run: cp -r "$RUNNER_TEMP/maincache/." "$RUNNER_TEMP/kept/" 2> /dev/null; rm -rf "$RUNNER_TEMP/maincache"
+      - name: main's patchsim seeds 1234
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/maincache
+          key: sims-main-patchsim-s1234-${{ needs.plan.outputs.main }}-${{ needs.plan.outputs.tools }}
+      - name: Take them apart
+        run: cp -r "$RUNNER_TEMP/maincache/." "$RUNNER_TEMP/kept/" 2> /dev/null; rm -rf "$RUNNER_TEMP/maincache"
+      - name: main's patchsim seeds 5678
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/maincache
+          key: sims-main-patchsim-s5678-${{ needs.plan.outputs.main }}-${{ needs.plan.outputs.tools }}
+      - name: Put the results together
+        env:
+          CANDIDATE_REF: ${{ inputs.candidate_ref }}
+          CANDIDATE: ${{ needs.plan.outputs.candidate }}
+          MAIN_REF: ${{ inputs.main_ref }}
+          MAIN: ${{ needs.plan.outputs.main }}
+          MEASURES: ${{ inputs.measures }}
+          TOOLS: ${{ needs.plan.outputs.tools }}
+          MEASURE_RESULT: ${{ needs.measure.result }}
+          LIB_RESULT: ${{ needs.lib.result }}
+        run: |
+          cp -r "$RUNNER_TEMP/maincache/." "$RUNNER_TEMP/kept/" 2> /dev/null || true
+          res=$RUNNER_TEMP/res
+          mkdir -p "$res"
+          # Each part's folder (its measure's results), then main's kept parts where no job ran them.
+          for p in "$RUNNER_TEMP"/parts/part-*; do
+            [[ -d $p ]] && cp -r "$p/." "$res/"
+          done
+          cp -rn "$RUNNER_TEMP/kept/." "$res/" 2> /dev/null || true
+          [[ -f $res/lib/lib.txt ]] || rm -rf "$res/lib"
+          {
+            echo "ci-sims RESULT (runner measures; compare only with main as measured here)"
+            echo "candidate $CANDIDATE_REF = $CANDIDATE"
+            echo "main $MAIN_REF = $MAIN"
+            echo "measures $MEASURES; tools $TOOLS; run $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            echo "jobs: measure $MEASURE_RESULT, lib $LIB_RESULT"
+            cat "$res"/time-*.txt 2> /dev/null || true
+            echo
+          } > "$RUNNER_TEMP/header.txt"
+          python3 ci/sims/summary.py "$res" "$RUNNER_TEMP/header.txt" "$RUNNER_TEMP/result"
+          { echo '```'; cat "$RUNNER_TEMP/result/VERDICT.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sims-result
+          path: ${{ runner.temp }}/result
+          if-no-files-found: error
+          retention-days: 30
+      - name: A part missing fails the run
+        env:
+          MEASURE_RESULT: ${{ needs.measure.result }}
+          LIB_RESULT: ${{ needs.lib.result }}
+        run: |
+          [[ $MEASURE_RESULT == success || $MEASURE_RESULT == skipped ]] && [[ $LIB_RESULT == success || $LIB_RESULT == skipped ]]
