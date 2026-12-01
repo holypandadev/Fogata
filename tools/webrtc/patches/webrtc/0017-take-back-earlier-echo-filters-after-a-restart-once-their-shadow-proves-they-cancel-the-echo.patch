@@ -1,6 +1,6 @@
-From bdf73f1219f5c30eec82e206a3c2e47327a74488 Mon Sep 17 00:00:00 2001
+From 2009d16f09bcc2df24f743de91080a5c9372316a Mon Sep 17 00:00:00 2001
 From: Holy Panda <239265931+holypandadev@users.noreply.github.com>
-Date: Tue, 1 Dec 2026 14:59:04 -0400
+Date: Tue, 1 Dec 2026 15:31:06 -0400
 Subject: [PATCH] take back earlier echo filters after a restart once their
  shadow proves they cancel the echo
 
@@ -26,20 +26,26 @@ blocks of theirs is not applied until the next restart or a delay further
 off. A shadow that does not prove changes nothing: the output is the same as
 without shadows, bit for bit. No shadow runs but after a restart: a delay
 the estimator finds otherwise is applied as before.
+
+After filters were taken back, the next restart caps the suppressor's gains
+at 0.3 for its first 10 blocks: the residual echo estimate then still holds
+only the decaying echo of before the restart, lower than without the filters
+taken back, and let a little more of the restart's echo through (+1 dB on
+average in the first 100 ms in the recorded call).
 ---
  modules/audio_processing/aec3/aec_state.cc    |  22 +-
  modules/audio_processing/aec3/aec_state.h     |  10 +
- .../audio_processing/aec3/block_processor.cc  | 122 ++++++++++-
+ .../audio_processing/aec3/block_processor.cc  | 124 ++++++++++-
  .../audio_processing/aec3/block_processor.h   |   4 +
- .../aec3/block_processor_unittest.cc          | 103 +++++++++
- modules/audio_processing/aec3/echo_remover.cc |  30 +++
+ .../aec3/block_processor_unittest.cc          | 163 ++++++++++++++
+ modules/audio_processing/aec3/echo_remover.cc |  57 +++++
  modules/audio_processing/aec3/echo_remover.h  |  19 ++
  .../audio_processing/aec3/erle_estimator.h    |  22 ++
  .../aec3/fullband_erle_estimator.h            |  21 ++
  .../aec3/subband_erle_estimator.h             |  39 ++++
  modules/audio_processing/aec3/subtractor.cc   | 204 ++++++++++++++++++
  modules/audio_processing/aec3/subtractor.h    |  52 +++++
- 12 files changed, 646 insertions(+), 2 deletions(-)
+ 12 files changed, 735 insertions(+), 2 deletions(-)
 
 diff --git a/modules/audio_processing/aec3/aec_state.cc b/modules/audio_processing/aec3/aec_state.cc
 index cf50821..6805887 100644
@@ -117,7 +123,7 @@ index 17649bf..fe025fc 100644
    size_t blocks_with_active_render_ = 0;
    bool capture_signal_saturation_ = false;
 diff --git a/modules/audio_processing/aec3/block_processor.cc b/modules/audio_processing/aec3/block_processor.cc
-index 0d42ab2..d704d17 100644
+index 0d42ab2..fdf85fe 100644
 --- a/modules/audio_processing/aec3/block_processor.cc
 +++ b/modules/audio_processing/aec3/block_processor.cc
 @@ -9,7 +9,10 @@
@@ -237,7 +243,7 @@ index 0d42ab2..d704d17 100644
    // Remove the echo from the capture signal.
    if (has_delay_estimator || render_buffer_->HasReceivedBufferDelay()) {
      echo_remover_->ProcessCapture(
-@@ -219,6 +293,44 @@ void BlockProcessorImpl::ProcessCapture(bool echo_path_gain_change,
+@@ -219,6 +293,46 @@ void BlockProcessorImpl::ProcessCapture(bool echo_path_gain_change,
    metrics_.UpdateCapture(false);
  }
  
@@ -253,6 +259,8 @@ index 0d42ab2..d704d17 100644
 +                          ? *shadow_source_slot_
 +                          : (last_shadow_slot_ + 1) % shadow_delays_.size();
 +  echo_remover_->KeepShadow(slot);
++  RTC_LOG(LS_INFO) << "AEC3: filters of delay " << delay << " kept in slot "
++                   << slot << " for a shadow at block " << capture_call_counter_;
 +  shadow_delays_[slot] = delay;
 +  last_shadow_slot_ = slot;
 +  shadow_source_slot_.reset();
@@ -282,7 +290,7 @@ index 0d42ab2..d704d17 100644
  void BlockProcessorImpl::BufferRender(const Block& block) {
    RTC_DCHECK_EQ(NumBandsForRate(sample_rate_hz_), block.NumBands());
    data_dumper_->DumpRaw("aec3_processblock_call_order",
-@@ -252,6 +364,10 @@ void BlockProcessorImpl::SetAudioBufferDelay(int delay_ms) {
+@@ -252,6 +366,10 @@ void BlockProcessorImpl::SetAudioBufferDelay(int delay_ms) {
  }
  
  void BlockProcessorImpl::RestartForRecording() {
@@ -293,7 +301,7 @@ index 0d42ab2..d704d17 100644
    // As a new block processor: nothing processed before fresh played sound arrives,
    // then aligned again from the first recorded block.
    render_properly_started_ = false;
-@@ -327,4 +443,8 @@ std::unique_ptr<BlockProcessor> BlockProcessor::Create(
+@@ -327,4 +445,8 @@ std::unique_ptr<BlockProcessor> BlockProcessor::Create(
        std::move(echo_remover));
  }
  
@@ -318,7 +326,7 @@ index 0412c87..3fcf954 100644
  
  #endif  // MODULES_AUDIO_PROCESSING_AEC3_BLOCK_PROCESSOR_H_
 diff --git a/modules/audio_processing/aec3/block_processor_unittest.cc b/modules/audio_processing/aec3/block_processor_unittest.cc
-index fa5d144..2651024 100644
+index fa5d144..5e594c4 100644
 --- a/modules/audio_processing/aec3/block_processor_unittest.cc
 +++ b/modules/audio_processing/aec3/block_processor_unittest.cc
 @@ -16,8 +16,12 @@
@@ -334,7 +342,7 @@ index fa5d144..2651024 100644
  #include "api/environment/environment.h"
  #include "modules/audio_processing/aec3/aec3_common.h"
  #include "modules/audio_processing/aec3/block.h"
-@@ -358,4 +362,103 @@ TEST(BlockProcessor, ExternalDelayAppliedCorrectlyWithInitialCaptureCalls) {
+@@ -358,4 +362,163 @@ TEST(BlockProcessor, ExternalDelayAppliedCorrectlyWithInitialCaptureCalls) {
    block_processor->ProcessCapture(false, false, nullptr, &capture_block);
  }
  
@@ -437,13 +445,85 @@ index fa5d144..2651024 100644
 +  }
 +}
 +
++// Fogata: after filters were taken back from a shadow, the next restart's
++// first blocks have their gains capped (EchoRemover, kCappedGainAfterTakeBack):
++// after a second of silence played, the echo of the restart (louder, another
++// output) is more than the residual echo estimate still holds, and is cut.
++TEST(BlockProcessor, GainsAreCappedAfterARestartFollowingATakeBack) {
++  constexpr int kSampleRateHz = 16000;
++  constexpr int kFirstRestart = 2500;
++  constexpr int kSecondRestart = 3200;
++  constexpr int kDelay = 200;
++  SetAec3ShadowsEnabledForTesting(true);
++  std::unique_ptr<BlockProcessor> block_processor(BlockProcessor::Create(
++      CreateTestEnvironment(), EchoCanceller3Config(), kSampleRateHz, 1, 1,
++      /*neural_residual_echo_estimator=*/nullptr));
++  Block render(NumBandsForRate(kSampleRateHz), 1);
++  Block capture(NumBandsForRate(kSampleRateHz), 1);
++  Random random(42U);
++  std::vector<float> x_history(4096, 0.f);
++  double in_energy = 0.0;
++  double out_energy = 0.0;
++  for (int b = 0; b < kSecondRestart + 12; ++b) {
++    if (b == kFirstRestart || b == kSecondRestart) {
++      block_processor->RestartForRecording();
++    }
++    std::span<float> x = render.View(/*band=*/0, 0);
++    RandomizeSampleVector(&random, x);
++    // Silence played in the second before the second restart.
++    if (b >= kSecondRestart - 250 && b < kSecondRestart) {
++      std::fill(x.begin(), x.end(), 0.f);
++    }
++    std::copy(x_history.begin() + kBlockSize, x_history.end(),
++              x_history.begin());
++    std::copy(x.begin(), x.end(), x_history.end() - kBlockSize);
++    std::span<float> y = capture.View(/*band=*/0, 0);
++    for (size_t k = 0; k < kBlockSize; ++k) {
++      // After the second restart the echo is louder (another output), than
++      // the residual echo estimate still holds.
++      const float g = b < kSecondRestart ? 0.5f : 4.f;
++      y[k] = g * x_history[x_history.size() - kBlockSize + k - kDelay] +
++             random.Rand<float>() * 10.f;
++    }
++    // The blocks 2 to 10 after the second restart (the gains capped).
++    const bool measured = b >= kSecondRestart + 2 && b < kSecondRestart + 10;
++    if (measured) {
++      for (float y_k : y) {
++        in_energy += y_k * y_k;
++      }
++    }
++    block_processor->BufferRender(render);
++    block_processor->ProcessCapture(false, false, nullptr, &capture);
++    if (measured) {
++      for (float y_k : y) {
++        out_energy += y_k * y_k;
++      }
++    }
++  }
++  // Without the cap, about 0.05 of the echo's energy goes through; with it,
++  // about 0.01.
++  EXPECT_LT(out_energy, 0.02 * in_energy);
++}
++
  }  // namespace webrtc
 \ No newline at end of file
 diff --git a/modules/audio_processing/aec3/echo_remover.cc b/modules/audio_processing/aec3/echo_remover.cc
-index 9919b6f..2ab1f94 100644
+index 9919b6f..75a7d38 100644
 --- a/modules/audio_processing/aec3/echo_remover.cc
 +++ b/modules/audio_processing/aec3/echo_remover.cc
-@@ -181,6 +181,36 @@ class EchoRemoverImpl final : public EchoRemover {
+@@ -47,6 +47,11 @@ namespace webrtc {
+ 
+ namespace {
+ 
++// Fogata: the cap on the suppressor's gains, and the blocks it lasts, after a
++// flush that follows filters taken back from a shadow.
++constexpr float kCappedGainAfterTakeBack = 0.3f;
++constexpr int kCappedGainBlocksAfterTakeBack = 10;
++
+ // Maximum number of channels for which the capture channel data is stored on
+ // the stack. If the number of channels are larger than this, they are stored
+ // using scratch memory that is pre-allocated on the heap. The reason for this
+@@ -181,6 +186,37 @@ class EchoRemoverImpl final : public EchoRemover {
      capture_output_used_ = capture_output_used;
    }
  
@@ -475,11 +555,54 @@ index 9919b6f..2ab1f94 100644
 +    subtractor_.UseShadowFilters(slot);
 +    aec_state_.UseKeptErle(slot);
 +    suppression_gain_.SetInitialState(false);
++    taken_back_since_flush_ = true;
 +  }
 +
   private:
    static std::atomic<int> instance_count_;
    const EchoCanceller3Config config_;
+@@ -208,6 +244,9 @@ class EchoRemoverImpl final : public EchoRemover {
+   size_t block_counter_ = 0;
+   int gain_change_hangover_ = 0;
+   bool refined_filter_output_last_selected_ = true;
++  // Fogata: see ProcessCapture, at a flush (kCappedGainAfterTakeBack).
++  bool taken_back_since_flush_ = false;
++  int capped_gain_blocks_ = 0;
+   bool ml_ree_was_active_ = false;
+ 
+   std::vector<std::array<float, kFftLengthBy2>> e_heap_;
+@@ -398,6 +437,17 @@ void EchoRemoverImpl::ProcessCapture(
+       }
+     }
+ 
++    // Fogata: the first blocks after a flush that follows filters taken back
++    // from a shadow (see UseShadow) have their gains capped: the residual echo
++    // estimate then still holds only the decaying echo of before the flush,
++    // lower than without the filters taken back, and let more of the echo of
++    // the restart through.
++    if (echo_path_variability.delay_change ==
++        EchoPathVariability::DelayAdjustment::kBufferFlush) {
++      capped_gain_blocks_ =
++          taken_back_since_flush_ ? kCappedGainBlocksAfterTakeBack : 0;
++      taken_back_since_flush_ = false;
++    }
+     subtractor_.HandleEchoPathChange(echo_path_variability);
+     aec_state_.HandleEchoPathChange(echo_path_variability);
+ 
+@@ -525,6 +575,13 @@ void EchoRemoverImpl::ProcessCapture(
+                               nearend_spectrum, echo_spectrum, R2, R2_unbounded,
+                               cng_.NoiseSpectrum(), render_signal_analyzer_,
+                               aec_state_, x, clock_drift, &high_bands_gain, &G);
++    if (capped_gain_blocks_ > 0) {
++      --capped_gain_blocks_;
++      for (float& g : G) {
++        g = std::min(g, kCappedGainAfterTakeBack);
++      }
++      high_bands_gain = std::min(high_bands_gain, kCappedGainAfterTakeBack);
++    }
+ 
+     suppression_filter_.ApplyGain(comfort_noise, high_band_comfort_noise, G,
+                                   high_bands_gain, Y_fft, y);
 diff --git a/modules/audio_processing/aec3/echo_remover.h b/modules/audio_processing/aec3/echo_remover.h
 index afacbdb..e77b703 100644
 --- a/modules/audio_processing/aec3/echo_remover.h
