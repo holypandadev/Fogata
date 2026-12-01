@@ -90,14 +90,33 @@ jobs:
           echo "TO=$TO" >> "$GITHUB_ENV"
           echo "from $FROM to $TO"
 
+      # Ubuntu as it was at the start of the last run that passed (tools/ci-apt.sh), and each
+      # 26.08 runtime at its commit then; moved forward by hand, in a change with a run of its own.
       - name: flatpak, a display and the runtime
+        env:
+          CI_APT_SNAPSHOT: 20261114T144851Z
+          RUNTIMES: >-
+            runtime/org.freedesktop.Platform/x86_64/26.08=df26daaf9d07610b4a72cc4585566194051275ac68396597b06474396f66427c
+            runtime/org.freedesktop.Platform.GL.default/x86_64/26.08=5aec1b8281d53c91bdac451eb577ec5331ca0e34d89cf0dcc8dba2360171eae6
+            runtime/org.freedesktop.Platform.GL.default/x86_64/26.08-extra=4d87aeea9f59d46e1d7189c0c7b5c6ab608ef6400ac0960f4561adb9933241ff
+            runtime/org.freedesktop.Platform.Locale/x86_64/26.08=66128243811b3893feeb70861f2876109be40e0c86f911dc9a64dc4f982ee35e
+            runtime/org.freedesktop.Platform.codecs-extra/x86_64/26.08-extra=2b9f95bc563d70b2530abecba6773b37e7d4785c9cf668301ae91a2782585280
         run: |
-          apt="sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30"
-          $apt update
-          $apt install -y --no-install-recommends flatpak xvfb dbus-x11 xdg-desktop-portal imagemagick xdotool
+          tools/ci-apt.sh flatpak xvfb dbus-x11 xdg-desktop-portal imagemagick xdotool
           flatpak --version
           flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
           flatpak install --user --noninteractive -y flathub org.freedesktop.Platform//26.08
+          for pin in $RUNTIMES; do
+            flatpak update --user --noninteractive -y --commit="${pin#*=}" "${pin%%=*}"
+          done
+          flatpak list --user --runtime --columns=ref,active
+          for pin in $RUNTIMES; do
+            ref=${pin%%=*} commit=${pin#*=}
+            [[ $(flatpak info --user --show-commit "${ref#runtime/}") == "$commit" ]] ||
+              { echo "::error::${ref#runtime/} is not at $commit"; exit 1; }
+          done
+          [[ $(flatpak list --user --runtime --columns=ref | wc -l) -eq $(wc -w <<< "$RUNTIMES") ]] ||
+            { echo "::error::a runtime not pinned here was installed"; exit 1; }
 
       - name: The first install of the newest release starts
         run: |
