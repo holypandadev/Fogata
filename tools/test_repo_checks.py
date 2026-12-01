@@ -517,6 +517,8 @@ class Workflows(unittest.TestCase):
     ACTIONS = {
         "actions/checkout", "actions/cache", "actions/cache/restore", "actions/cache/save",
         "actions/upload-artifact", "subosito/flutter-action", "taiki-e/install-action",
+        # The builds and the measures of ci-series.yml's own run, handed between its jobs.
+        "actions/download-artifact",
         "Swatinem/rust-cache",
         # The release builds' attestations (release-build.yml): a composite action around
         # actions/attest, which it pins by commit itself.
