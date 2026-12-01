@@ -57,6 +57,9 @@ on:
       repeats:
         description: JSON list of repeats
         default: "[1]"
+      light:
+        description: "1: lighten the runners' load around the copies (ci/series-run.sh, SERIES_LIGHT)"
+        default: "0"
   # So that GitHub lists the workflow from this branch, which is not the default one; a push
   # only fetches the lab's packages into the cache (job lab-packages).
   push:
@@ -469,6 +472,7 @@ jobs:
           SCENARIO: ${{ matrix.scenario }}
           SEED: ${{ matrix.seed }}
           REPEAT: ${{ matrix.repeat }}
+          SERIES_LIGHT: ${{ inputs.light }}
         run: |
           mkdir -p "$RESULTS"
           order="baseline candidate"
