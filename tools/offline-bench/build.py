@@ -410,9 +410,17 @@ def build_variant(args, name, spec, out, cache, driver_cc=HERE / 'bench.cc', fre
     elif frozen.exists() and driver_cc == HERE / 'bench.cc':  # the manifest depends on the driver
         if frozen.read_text() != text:
             a, bb = set(frozen.read_text().split('\n')), set(text.split('\n'))
-            die(f'{name}: the sources differ from the frozen {frozen.name}: ' +
-                '; '.join(sorted(x.split()[-1] for x in (a ^ bb) if x and not x.startswith('#')))[:800])
-        info['frozen'] = frozen.name
+            diff = sorted(x.split()[-1] for x in (a ^ bb) if x and not x.startswith('#'))
+            # BENCH_FROZEN=warn (ci/sims, another compiler than the PC's): the differing files
+            # are listed in <tree>/manifest-diff.txt and the build goes on, marked not frozen.
+            if os.environ.get('BENCH_FROZEN') == 'warn':
+                (tdir / 'manifest-diff.txt').write_text(''.join(
+                    f'{"only frozen" if x in a else "only here"}  {x}\n' for x in sorted(a ^ bb) if x and not x.startswith('#')))
+                say(f'{name}: {len(diff)} files differ from the frozen {frozen.name} (manifest-diff.txt)')
+            else:
+                die(f'{name}: the sources differ from the frozen {frozen.name}: ' + '; '.join(diff)[:800])
+        else:
+            info['frozen'] = frozen.name
     info['compiler'] = b.ver
     info['restart_api'] = b.restart_api
     (tdir / 'info.json').write_text(json.dumps(info, indent=1))

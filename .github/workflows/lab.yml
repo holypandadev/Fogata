@@ -14,7 +14,8 @@ name: Lab checks
 
 on:
   push:
-    branches: ["lab/**"]
+    # lab/ci-sims holds only the simulators' workflow (aec3-sims.yml) and its scripts.
+    branches: ["lab/**", "!lab/ci-sims"]
 
 permissions:
   contents: read

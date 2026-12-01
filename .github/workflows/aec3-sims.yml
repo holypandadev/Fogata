@@ -276,9 +276,10 @@ jobs:
           python3 ci/sims/apm_build.py --repo . --ref "$COMMIT" --webrtc-git "$git" --out "$B/apm" --jobs "$(nproc)"
           cp "$B/apm/aec3sim" "$B/apm/patchsim" "$B/apm/jp" "$B/apm/info.txt" "$d/"
           cp "$B/apm/build/compile-failures.txt" "$d/apm-compile-failures.txt"
-          python3 tools/offline-bench/build.py --repo . --webrtc-git "$git" --out "$B/bench-out" \
+          BENCH_FROZEN=warn python3 tools/offline-bench/build.py --repo . --webrtc-git "$git" --out "$B/bench-out" \
             --cache "$B/bench-cache" --jobs "$(nproc)" --variant "v=$COMMIT"
           cp "$B/bench-out/trees/v/build/bench" "$B/bench-out/trees/v/info.json" "$B/bench-out/trees/v/manifest.txt" "$d/bench/"
+          cp "$B/bench-out/trees/v/manifest-diff.txt" "$d/bench/" 2> /dev/null || true
           "$CXX" -std=c++20 -O2 -w ci/sims/simdump.cc -o "$d/simdump"
           {
             echo "built in $((SECONDS - start)) s on $(nproc) processors"
