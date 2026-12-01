@@ -27,7 +27,8 @@ static void first_frame_cb(MyApplication* self, FlView* view) {
 // machine, with the 26.08 runtime of 30 November 2026: "No available configurations for
 // the given pixel format"), the view gets no frame compositor: it never has a first
 // frame, so the window is never shown, and nothing can be dragged onto it. Flutter's
-// software renderer draws through cairo instead.
+// software renderer draws through cairo instead, with Skia: Impeller's text cannot be
+// drawn there (the engine aborts on "Impeller DlText cannot be drawn to a Skia canvas").
 static bool window_takes_opengl(GtkWidget* window) {
   gtk_widget_realize(window);
   g_autoptr(GError) error = nullptr;
@@ -135,12 +136,17 @@ static void my_application_activate(GApplication* application) {
 
   // Flutter reads its renderer from the environment as the view is made; one set by the
   // person stays as it is.
-  if (g_getenv("FLUTTER_LINUX_RENDERER") == nullptr &&
-      !window_takes_opengl(GTK_WIDGET(window))) {
+  const gchar* renderer = g_getenv("FLUTTER_LINUX_RENDERER");
+  bool software = g_strcmp0(renderer, "software") == 0;
+  if (renderer == nullptr && !window_takes_opengl(GTK_WIDGET(window))) {
     g_setenv("FLUTTER_LINUX_RENDERER", "software", TRUE);
+    software = true;
   }
 
   g_autoptr(FlDartProject) project = fl_dart_project_new();
+  if (software) {
+    fl_dart_project_set_enable_impeller(project, FALSE);
+  }
   fl_dart_project_set_dart_entrypoint_arguments(
       project, self->dart_entrypoint_arguments);
 
