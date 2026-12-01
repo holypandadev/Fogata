@@ -129,7 +129,9 @@ jobs:
             [[ $cand == "$main" ]] && echo 'roles=["main"]' || echo 'roles=["main","cand"]'
             echo "commits=$commits"
             # The simulators' sources and cases: main's kept parts belong to them.
-            echo "tools=$(git rev-parse HEAD:ci/sims | cut -c 1-12)-$(git rev-parse HEAD:tools/offline-bench | cut -c 1-12)"
+            # (only the files that make the numbers: drivers, build, cases)
+            sims=$(git ls-tree HEAD ci/sims/aec3sim.cc ci/sims/patchsim.cc ci/sims/jp.cc ci/sims/simdump.cc ci/sims/apm_build.py ci/sims/sims.py | sha1sum | cut -c 1-12)
+            echo "tools=$sims-$(git rev-parse HEAD:tools/offline-bench | cut -c 1-12)"
             # The bench's own folder: this branch's, or bench_ref's.
             if [[ -n $BENCH_REF ]]; then
               b=$(commit "$BENCH_REF") && echo "bench=$b" && echo "benchtree=$(git rev-parse "$b:tools/offline-bench" | cut -c 1-12)"
