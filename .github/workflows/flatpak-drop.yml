@@ -176,13 +176,13 @@ jobs:
             for pin in $RUNTIMES; do
               flatpak update --system --noninteractive -y --commit="${pin#*=}" "${pin%%=*}" >> /lab/runtime.log
             done
-            flatpak list --system --runtime --columns=ref,active | tee -a /lab/runtime.log
+            flatpak list --system --runtime --all --columns=ref,active | tee -a /lab/runtime.log
             for pin in $RUNTIMES; do
               ref=${pin%%=*} commit=${pin#*=}
               [[ $(flatpak info --system --show-commit "${ref#runtime/}") == "$commit" ]] ||
                 { echo "${ref#runtime/} is not at $commit" >&2; exit 1; }
             done
-            [[ $(flatpak list --system --runtime --columns=ref | wc -l) -eq $(wc -w <<< "$RUNTIMES") ]] ||
+            [[ $(flatpak list --system --runtime --all --columns=ref | wc -l) -eq $(wc -w <<< "$RUNTIMES") ]] ||
               { echo "a runtime not pinned above was installed" >&2; exit 1; }
             copies=()
             for name in before after; do
