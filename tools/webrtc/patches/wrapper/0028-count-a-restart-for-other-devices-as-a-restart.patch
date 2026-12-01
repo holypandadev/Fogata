@@ -1,0 +1,22 @@
+Count a restart for other devices as a restart in the audio state's echo test
+
+WebRTC patch 0017's tests mock AudioProcessing::RestartEchoControllerForOtherDevices,
+which the mock left to its default (a restart for recording) before. In
+test/echo_restart.test.cc a restart for other devices (a change of devices marked by
+another test's audio device module) still counts as a restart, as it did.
+
+diff --git a/test/echo_restart.test.cc b/test/echo_restart.test.cc
+index 612eab4..15de99e 100644
+--- a/test/echo_restart.test.cc
++++ b/test/echo_restart.test.cc
+@@ -34,6 +34,10 @@ TEST(EchoRestart, EchoControllerMadeAnewForACallAndRestartedForAnUnmute) {
+   int restarted = 0;
+   ON_CALL(*apm, RestartEchoControllerForRecording())
+       .WillByDefault([&restarted] { ++restarted; });
++  // A restart for other devices (a change marked by another test's audio device
++  // module) counts as a restart, as the mock's default did.
++  ON_CALL(*apm, RestartEchoControllerForOtherDevices())
++      .WillByDefault([&restarted] { ++restarted; });
+   auto adm = webrtc::test::MockAudioDeviceModule::CreateNice();
+   bool recording = false;
+   ON_CALL(*adm, Recording()).WillByDefault([&recording] { return recording; });

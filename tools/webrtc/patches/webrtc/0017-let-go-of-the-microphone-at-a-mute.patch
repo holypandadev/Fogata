@@ -1,0 +1,366 @@
+Let go of the microphone at a mute
+
+A microphone turned off in a call stopped the audio device's recording only once the app
+had stopped its voice streams (the voice channel only receiving, or its encoding stopped),
+one connection at a time, in each connection's turn: in the Linux call lab 28 to 209 ms
+after the mute (57 ms at the median, over 100 ms in 6 of 18 mutes; under load up to about
+1 s), with the system's microphone indicator on meanwhile.
+
+Recording now pauses as soon as no stream sends sound. The voice engine knows that at
+once: every sender's track disabled (Linux, Windows) or taken away (macOS) mutes its
+stream, and the engine keeps the streams that send sound (patch 0008,
+WebRtcVoiceEngine::SetSendStreamMuted). With none left it tells the audio state
+(AudioState::SetRecordingPaused): the device stops recording there and then, the streams
+staying as they are, and the call recording stopped in is noted as when a stream stops
+(patch 0010). A stream added while paused starts nothing; one sending sound again starts
+recording again, whether the app stopped the streams meanwhile or not. A shared screen's
+sound going out in the call's own channels sends sound, so recording goes on as before
+(on Linux from the silent input). The log says "AudioState: every stream that sends is
+muted: recording stops" and "AudioState: a stream sends sound again: recording starts
+again".
+
+The unmute that follows takes the path it took before: in the same call with the same
+devices, the echo controller is restarted for recording (patch 0010); after a change of
+devices, aligned again forgetting the transparent mode (patch 0016). Keeping AEC3's
+filters, delay and ERLE through the mute instead was tried and measured worse than this
+restart: in the call lab's unmute:speakers the other side's steady tone went back at -19
+to -33 dBFS before the first word in 5 of 8 calls (the restart: -56 to -77 dBFS, 8 of 8
+passed), and in the offline bench every variant let more echo through in double talk
+(+2.6 to +3.3 dB) and in the first second after the unmute.
+
+Measured with the system's microphone indicator's own signals: from the mute to the
+device stopped 8 to 33 ms on Linux (the recording stream gone from the sound server; the
+same session's main 53 ms to 1 s under load), 33 to 43 ms on macOS (the default input no
+longer running; main 26 to 48 ms: there the track taken off the senders stopped the
+stream at once already), 30 to 63 ms on Windows (the device's StopRecording).
+
+Tests: AudioStateTest.PausedRecordingStopsAtOnceAndStartsAgain,
+.PausedRecordingThenStreamsGoneStartsAtTheNextStream,
+.MicrophoneOnAgainInTheCallRestartsTheEchoControllerForRecording,
+.MicrophoneOnAgainAfterADeviceChangeRestartsForOtherDevices (audio_engine_tests).
+
+diff --git a/audio/audio_state.cc b/audio/audio_state.cc
+index 297d965..642a997 100644
+--- a/audio/audio_state.cc
++++ b/audio/audio_state.cc
+@@ -186,6 +186,41 @@ void AudioState::RemoveSendingStream(webrtc::AudioSendStream* stream) {
+   UpdateAudioTransportWithSendingStreams();
+ }
+ 
++// Fogata, patch 0017: a microphone turned off used to stop recording only once
++// the app had stopped its streams (the voice channel only receiving, or its
++// encoding stopped), one connection at a time: 28 to 209 ms after the mute in the
++// Linux call lab, with the system's microphone indicator on meanwhile. The voice
++// engine knows at once that no stream sends sound any more (every sender's track
++// disabled or taken away: WebRtcVoiceEngine::SetSendStreamMuted, patch 0008) and
++// pauses recording then: the device stops, the streams stay, and the next start
++// of recording is a microphone turned on again in the same call as when the
++// streams stopped (StartRecordingForCall). A stream that sends sound again
++// starts recording again, whether the streams stopped meanwhile or not.
++void AudioState::SetRecordingPaused(bool paused) {
++  RTC_DCHECK_RUN_ON(&worker_thread_checker_);
++  if (paused == recording_paused_) {
++    return;
++  }
++  recording_paused_ = paused;
++  auto* adm = config_.audio_device_module.get();
++  if (paused) {
++    if (!sending_streams_.empty() && adm->Recording()) {
++      RTC_LOG(LS_INFO) << "AudioState: every stream that sends is muted: "
++                          "recording stops";
++      adm->StopRecording();
++      stopped_in_call_ = !receiving_streams_.empty() && playout_enabled_;
++    }
++    return;
++  }
++  if (recording_enabled_ && !sending_streams_.empty() && !adm->Recording()) {
++    RTC_LOG(LS_INFO) << "AudioState: a stream sends sound again: recording "
++                        "starts again";
++    if (adm->InitRecording() == 0) {
++      StartRecordingForCall();
++    }
++  }
++}
++
+ void AudioState::SetStereoChannelSwapping(bool enable) {
+   RTC_DCHECK_RUN_ON(&worker_thread_checker_);
+   audio_transport_->SetStereoChannelSwapping(enable);
+@@ -240,6 +275,11 @@ void AudioState::UpdateAudioTransportWithSendingStreams() {
+ // headset, that there is no echo). A call's start makes it anew as above: between
+ // calls the room and the devices may have changed.
+ void AudioState::StartRecordingForCall() {
++  // Fogata, patch 0017: not while paused (every stream that sends muted); the
++  // pause's end starts it.
++  if (recording_paused_) {
++    return;
++  }
+   // Fogata, patch 0011: and with the same devices: any change of them seen since
+   // recording last started (MarkAudioDevicesChanged) may have changed the room (a
+   // headset taken off for speakers), and makes it anew.
+diff --git a/audio/audio_state.h b/audio/audio_state.h
+index 9dfa35a..a90a71d 100644
+--- a/audio/audio_state.h
++++ b/audio/audio_state.h
+@@ -47,6 +47,7 @@ class AudioState : public webrtc::AudioState {
+ 
+   void SetPlayout(bool enabled) override;
+   void SetRecording(bool enabled) override;
++  void SetRecordingPaused(bool paused) override;
+ 
+   void SetStereoChannelSwapping(bool enable) override;
+ 
+@@ -75,6 +76,8 @@ class AudioState : public webrtc::AudioState {
+       SequenceChecker::kDetached};
+   const AudioState::Config config_;
+   bool recording_enabled_ RTC_GUARDED_BY(&worker_thread_checker_) = true;
++  // Fogata, patch 0017: every stream that sends is muted (SetRecordingPaused).
++  bool recording_paused_ RTC_GUARDED_BY(&worker_thread_checker_) = false;
+   bool playout_enabled_ RTC_GUARDED_BY(&worker_thread_checker_) = true;
+   // Fogata: recording stopped while streams were received and played, and they
+   // have been ever since: the same call, the same room (StartRecordingForCall).
+diff --git a/audio/audio_state_unittest.cc b/audio/audio_state_unittest.cc
+index 7b6f9f5..53075e2 100644
+--- a/audio/audio_state_unittest.cc
++++ b/audio/audio_state_unittest.cc
+@@ -21,6 +21,7 @@
+ 
+ #include "absl/functional/any_invocable.h"
+ #include "absl/strings/string_view.h"
++#include "api/audio/audio_device.h"
+ #include "api/audio/audio_frame.h"
+ #include "api/audio/audio_frame_processor.h"
+ #include "api/audio/audio_mixer.h"
+@@ -519,6 +520,178 @@ TEST_P(AudioStateTest, AlwaysCallInitPlayoutBeforeStartPlayout) {
+   audio_state->RemoveReceivingStream(&stream);
+ }
+ 
++// Fogata, patch 0017: a microphone turned off and on again in a call that went on
++// playing, with the same devices: recording stops at the mute (the device is let
++// go) and the unmute restarts the echo controller for recording (patch 0010).
++TEST_P(AudioStateTest, MicrophoneOnAgainInTheCallRestartsTheEchoControllerForRecording) {
++  ConfigHelper helper(GetParam());
++  if (!helper.config().audio_processing) {
++    GTEST_SKIP() << "no audio processing";
++  }
++  scoped_refptr<internal::AudioState> audio_state(
++      make_ref_counted<internal::AudioState>(helper.config()));
++  auto* adm = reinterpret_cast<MockAudioDeviceModule*>(
++      helper.config().audio_device_module.get());
++  auto* ap = static_cast<MockAudioProcessing*>(audio_state->audio_processing());
++
++  MockAudioReceiveStream heard;
++  audio_state->AddReceivingStream(&heard);
++  MockAudioSendStream sent;
++  EXPECT_CALL(*ap, RestartEchoController());
++  audio_state->AddSendingStream(&sent, kSampleRate, kNumberOfChannels);
++  testing::Mock::VerifyAndClearExpectations(ap);
++
++  EXPECT_CALL(*adm, StopRecording());
++  audio_state->RemoveSendingStream(&sent);
++  testing::Mock::VerifyAndClearExpectations(adm);
++
++  EXPECT_CALL(*adm, StartRecording());
++  EXPECT_CALL(*ap, RestartEchoControllerForRecording());
++  EXPECT_CALL(*ap, RestartEchoControllerForOtherDevices()).Times(0);
++  EXPECT_CALL(*ap, RestartEchoController()).Times(0);
++  audio_state->AddSendingStream(&sent, kSampleRate, kNumberOfChannels);
++  testing::Mock::VerifyAndClearExpectations(ap);
++
++  audio_state->RemoveSendingStream(&sent);
++  audio_state->RemoveReceivingStream(&heard);
++}
++
++// Fogata, patch 0017: after a change of devices while the microphone was off, the
++// unmute still aligns the echo controller again forgetting the transparent mode
++// (patch 0016).
++TEST_P(AudioStateTest, MicrophoneOnAgainAfterADeviceChangeRestartsForOtherDevices) {
++  ConfigHelper helper(GetParam());
++  if (!helper.config().audio_processing) {
++    GTEST_SKIP() << "no audio processing";
++  }
++  scoped_refptr<internal::AudioState> audio_state(
++      make_ref_counted<internal::AudioState>(helper.config()));
++  auto* ap = static_cast<MockAudioProcessing*>(audio_state->audio_processing());
++
++  MockAudioReceiveStream heard;
++  audio_state->AddReceivingStream(&heard);
++  MockAudioSendStream sent;
++  audio_state->AddSendingStream(&sent, kSampleRate, kNumberOfChannels);
++  audio_state->RemoveSendingStream(&sent);
++
++  MarkAudioDevicesChanged();
++  EXPECT_CALL(*ap, RestartEchoControllerForOtherDevices());
++  EXPECT_CALL(*ap, RestartEchoControllerForRecording()).Times(0);
++  audio_state->AddSendingStream(&sent, kSampleRate, kNumberOfChannels);
++  testing::Mock::VerifyAndClearExpectations(ap);
++
++  audio_state->RemoveSendingStream(&sent);
++  audio_state->RemoveReceivingStream(&heard);
++}
++
++// Fogata, patch 0017: every stream that sends muted (the voice engine tells it as
++// a microphone's track is disabled or taken away): recording stops at once, with
++// the streams still there, and starts again as one sends sound again, the echo
++// controller restarted for recording as at any unmute. A stream added while
++// paused starts nothing.
++TEST_P(AudioStateTest, PausedRecordingStopsAtOnceAndStartsAgain) {
++  ConfigHelper helper(GetParam());
++  scoped_refptr<internal::AudioState> audio_state(
++      make_ref_counted<internal::AudioState>(helper.config()));
++  auto* adm = reinterpret_cast<MockAudioDeviceModule*>(
++      helper.config().audio_device_module.get());
++  bool recording = false;
++  ON_CALL(*adm, Recording()).WillByDefault([&] { return recording; });
++  ON_CALL(*adm, StartRecording()).WillByDefault([&] {
++    recording = true;
++    return 0;
++  });
++  ON_CALL(*adm, StopRecording()).WillByDefault([&] {
++    recording = false;
++    return 0;
++  });
++  auto* ap = static_cast<MockAudioProcessing*>(audio_state->audio_processing());
++
++  MockAudioReceiveStream heard;
++  audio_state->AddReceivingStream(&heard);
++  MockAudioSendStream sent;
++  audio_state->AddSendingStream(&sent, kSampleRate, kNumberOfChannels);
++  EXPECT_TRUE(recording);
++
++  EXPECT_CALL(*adm, StopRecording());
++  audio_state->SetRecordingPaused(true);
++  EXPECT_FALSE(recording);
++  testing::Mock::VerifyAndClearExpectations(adm);
++
++  // Another stream added while paused (a connection made while muted).
++  MockAudioSendStream sent_too;
++  EXPECT_CALL(*adm, StartRecording()).Times(0);
++  audio_state->AddSendingStream(&sent_too, kSampleRate, kNumberOfChannels);
++  EXPECT_FALSE(recording);
++  testing::Mock::VerifyAndClearExpectations(adm);
++
++  if (ap) {
++    EXPECT_CALL(*ap, RestartEchoControllerForRecording());
++    EXPECT_CALL(*ap, RestartEchoController()).Times(0);
++  }
++  EXPECT_CALL(*adm, StartRecording());
++  audio_state->SetRecordingPaused(false);
++  EXPECT_TRUE(recording);
++  testing::Mock::VerifyAndClearExpectations(adm);
++  if (ap) {
++    testing::Mock::VerifyAndClearExpectations(ap);
++  }
++
++  audio_state->RemoveSendingStream(&sent_too);
++  audio_state->RemoveSendingStream(&sent);
++  audio_state->RemoveReceivingStream(&heard);
++  EXPECT_FALSE(recording);
++}
++
++// Fogata, patch 0017: paused, then the streams stopped by the app (the step that
++// follows the mute), then the unmute's stream: recording starts with it and the
++// echo controller restarts for recording, as for a microphone turned on again in
++// the call.
++TEST_P(AudioStateTest, PausedRecordingThenStreamsGoneStartsAtTheNextStream) {
++  ConfigHelper helper(GetParam());
++  scoped_refptr<internal::AudioState> audio_state(
++      make_ref_counted<internal::AudioState>(helper.config()));
++  auto* adm = reinterpret_cast<MockAudioDeviceModule*>(
++      helper.config().audio_device_module.get());
++  bool recording = false;
++  ON_CALL(*adm, Recording()).WillByDefault([&] { return recording; });
++  ON_CALL(*adm, StartRecording()).WillByDefault([&] {
++    recording = true;
++    return 0;
++  });
++  ON_CALL(*adm, StopRecording()).WillByDefault([&] {
++    recording = false;
++    return 0;
++  });
++  auto* ap = static_cast<MockAudioProcessing*>(audio_state->audio_processing());
++
++  MockAudioReceiveStream heard;
++  audio_state->AddReceivingStream(&heard);
++  MockAudioSendStream sent;
++  audio_state->AddSendingStream(&sent, kSampleRate, kNumberOfChannels);
++  audio_state->SetRecordingPaused(true);
++  EXPECT_FALSE(recording);
++  audio_state->RemoveSendingStream(&sent);
++
++  // The unmute: the sender's track enabled again, then the stream started again.
++  EXPECT_CALL(*adm, StartRecording()).Times(0);
++  audio_state->SetRecordingPaused(false);
++  testing::Mock::VerifyAndClearExpectations(adm);
++  if (ap) {
++    EXPECT_CALL(*ap, RestartEchoControllerForRecording());
++    EXPECT_CALL(*ap, RestartEchoController()).Times(0);
++  }
++  EXPECT_CALL(*adm, StartRecording());
++  audio_state->AddSendingStream(&sent, kSampleRate, kNumberOfChannels);
++  EXPECT_TRUE(recording);
++  if (ap) {
++    testing::Mock::VerifyAndClearExpectations(ap);
++  }
++
++  audio_state->RemoveSendingStream(&sent);
++  audio_state->RemoveReceivingStream(&heard);
++}
++
+ TEST_P(AudioStateTest, CallStopPlayoutIfPlayoutIsInitialized) {
+   ConfigHelper helper(GetParam());
+   scoped_refptr<internal::AudioState> audio_state(
+diff --git a/call/audio_state.h b/call/audio_state.h
+index 1609537..c2b88d2 100644
+--- a/call/audio_state.h
++++ b/call/audio_state.h
+@@ -62,6 +62,12 @@ class AudioState : public RefCountInterface {
+ 
+   virtual void SetStereoChannelSwapping(bool enable) = 0;
+ 
++  // Fogata, patch 0017: every stream that sends is muted (a microphone turned
++  // off: its track disabled or taken away): the audio device stops recording at
++  // once, so that the system's microphone indicator goes off, and starts again
++  // as soon as one sends sound again. The streams themselves stay as they are.
++  virtual void SetRecordingPaused(bool /* paused */) {}
++
+   virtual void AddReceivingStream(AudioReceiveStreamInterface* stream) = 0;
+ 
+   virtual void RemoveReceivingStream(AudioReceiveStreamInterface* stream) = 0;
+diff --git a/media/engine/webrtc_voice_engine.cc b/media/engine/webrtc_voice_engine.cc
+index a0a2927..baa3a18 100644
+--- a/media/engine/webrtc_voice_engine.cc
++++ b/media/engine/webrtc_voice_engine.cc
+@@ -858,6 +858,11 @@ void WebRtcVoiceEngine::SetSendStreamMuted(const void* channel,
+   if (ap) {
+     ap->set_output_will_be_muted(unmuted_send_streams_.empty());
+   }
++  // Fogata, patch 0017: with no stream sending sound, recording pauses (the
++  // device is let go: the system's microphone indicator goes off at the mute).
++  if (audio_state_) {
++    audio_state_->SetRecordingPaused(unmuted_send_streams_.empty());
++  }
+ }
+ 
+ void WebRtcVoiceEngine::ForgetSendStream(const void* channel, uint32_t ssrc) {
+@@ -872,6 +877,9 @@ void WebRtcVoiceEngine::ForgetSendStream(const void* channel, uint32_t ssrc) {
+   if (ap) {
+     ap->set_output_will_be_muted(true);
+   }
++  if (audio_state_) {
++    audio_state_->SetRecordingPaused(true);
++  }
+ }
+ 
+ AudioState* WebRtcVoiceEngine::audio_state() {
+diff --git a/modules/audio_processing/include/mock_audio_processing.h b/modules/audio_processing/include/mock_audio_processing.h
+index b12b29a..c400f9a 100644
+--- a/modules/audio_processing/include/mock_audio_processing.h
++++ b/modules/audio_processing/include/mock_audio_processing.h
+@@ -183,6 +183,7 @@ class MockAudioProcessing : public AudioProcessing {
+   MOCK_METHOD(AudioProcessing::Config, GetConfig, (), (const, override));
+   MOCK_METHOD(void, RestartEchoController, (), (override));
+   MOCK_METHOD(void, RestartEchoControllerForRecording, (), (override));
++  MOCK_METHOD(void, RestartEchoControllerForOtherDevices, (), (override));
+ };
+ 
+ class MockAudioProcessingBuilder : public AudioProcessingBuilderInterface {
