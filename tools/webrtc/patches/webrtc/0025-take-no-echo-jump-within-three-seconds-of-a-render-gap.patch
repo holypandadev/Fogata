@@ -1,0 +1,108 @@
+From 35d60e5cc44cb98cb06087dae1fe6082b3deebf0 Mon Sep 17 00:00:00 2001
+From: Holy Panda <239265931+holypandadev@users.noreply.github.com>
+Date: Tue, 1 Dec 2026 14:33:10 -0400
+Subject: [PATCH] Take no echo jump within three seconds of a render gap
+
+In calls whose render came late in bursts (a render buffer underrun,
+then the render all at once) echo jumps were taken while the lags moved
+with the buffering, and the words that followed were cut more than
+without the jumps. No jump is now taken within three seconds of any
+reset of the delay estimate (an underrun resets it softly, an overrun
+hard; hard resets already held jumps back for five seconds); the lags
+are counted and logged as within 3 s of a render gap.
+---
+ .../aec3/matched_filter_lag_aggregator.cc     | 10 ++++++++++
+ .../aec3/matched_filter_lag_aggregator.h      |  3 ++-
+ .../matched_filter_lag_aggregator_unittest.cc | 20 +++++++++++++++++++
+ 3 files changed, 32 insertions(+), 1 deletion(-)
+
+diff --git a/modules/audio_processing/aec3/matched_filter_lag_aggregator.cc b/modules/audio_processing/aec3/matched_filter_lag_aggregator.cc
+index 3d0b0e9..faf520b 100644
+--- a/modules/audio_processing/aec3/matched_filter_lag_aggregator.cc
++++ b/modules/audio_processing/aec3/matched_filter_lag_aggregator.cc
+@@ -44,6 +44,9 @@ constexpr int kEchoJumpMinLagsNearMedian = 12;
+ // at the same place, and how much stronger the matched filters' peak there
+ // must be than the one at the reported delay (squared taps: 3 dB).
+ constexpr int kEchoJumpWindows = 3;
++// Fogata: how long after any reset of the delay estimate (a render buffer
++// underrun or overrun) no jump is taken.
++constexpr int kEchoJumpMinBlocksSinceReset = 3 * kNumBlocksPerSecond;
+ constexpr float kEchoJumpMinPeakRatio = 2.f;
+ // Fogata: the cap of the blocks counted since a reset or held back.
+ constexpr int kMaxBlocks = 3600 * kNumBlocksPerSecond;
+@@ -263,6 +266,11 @@ std::optional<int> MatchedFilterLagAggregator::FindEchoJump() {
+     // Since a soft reset (a render buffer underrun) the history is mostly
+     // empty: the delay estimate follows the lags by itself.
+     echo_jump_held_back_ = EchoJumpHeldBack::kHistoryNotFull;
++  } else if (blocks_since_reset_ < kEchoJumpMinBlocksSinceReset) {
++    // Fogata: the render has had a gap (a render buffer underrun resets the
++    // estimate softly; an overrun, hard): while it comes in bursts the lags
++    // move with the buffering, not with the echo.
++    echo_jump_held_back_ = EchoJumpHeldBack::kSoonAfterRenderGap;
+   } else if (num_near_reported > 0) {
+     echo_jump_held_back_ = EchoJumpHeldBack::kLagsAtReportedDelay;
+   } else if (median == 0) {
+@@ -337,6 +345,8 @@ void MatchedFilterLagAggregator::EndEchoJumpEpisode(int new_lag,
+                      << ms(EchoJumpHeldBack::kNotAllowed)
+                      << ", history not full since a soft reset "
+                      << ms(EchoJumpHeldBack::kHistoryNotFull)
++                     << ", within 3 s of a render gap "
++                     << ms(EchoJumpHeldBack::kSoonAfterRenderGap)
+                      << ", not confirmed yet "
+                      << ms(EchoJumpHeldBack::kNotConfirmedYet)
+                      << ", old place still in the matched filters "
+diff --git a/modules/audio_processing/aec3/matched_filter_lag_aggregator.h b/modules/audio_processing/aec3/matched_filter_lag_aggregator.h
+index 00c495b..bea87e2 100644
+--- a/modules/audio_processing/aec3/matched_filter_lag_aggregator.h
++++ b/modules/audio_processing/aec3/matched_filter_lag_aggregator.h
+@@ -80,6 +80,7 @@ class MatchedFilterLagAggregator {
+     kLagsAtFirstLag,
+     kNotAllowed,
+     kHistoryNotFull,
++    kSoonAfterRenderGap,
+     kNotConfirmedYet,
+     kOldPeakStillThere,
+   };
+@@ -202,7 +203,7 @@ class MatchedFilterLagAggregator {
+   // Logged when the reported delay changes or a hard reset comes
+   // (EndEchoJumpEpisode()).
+   EchoJumpHeldBack echo_jump_held_back_ = EchoJumpHeldBack::kNone;
+-  std::array<int, 10> echo_jump_held_back_blocks_ = {};
++  std::array<int, 11> echo_jump_held_back_blocks_ = {};
+   // Fogata: where the last window of recent lags would have been taken as a
+   // jump, waiting for the next lags to confirm it, and how many windows in a
+   // row gathered there; and whether the window changed in this block.
+diff --git a/modules/audio_processing/aec3/matched_filter_lag_aggregator_unittest.cc b/modules/audio_processing/aec3/matched_filter_lag_aggregator_unittest.cc
+index b9a723b..bbdf716 100644
+--- a/modules/audio_processing/aec3/matched_filter_lag_aggregator_unittest.cc
++++ b/modules/audio_processing/aec3/matched_filter_lag_aggregator_unittest.cc
+@@ -293,6 +293,26 @@ TEST(MatchedFilterLagAggregator, EchoJumpNeedsTheOldPeakToFade) {
+             aggregator.EchoJumpLagShift());
+ }
+ 
++// Within 3 s of a render buffer underrun (a soft reset of the estimate) the
++// render comes in bursts and the lags move with the buffering: no jump is
++// taken, even once the history is full again.
++TEST(MatchedFilterLagAggregator, EchoJumpIsHeldBackSoonAfterARenderGap) {
++  ApmDataDumper data_dumper(0);
++  EchoCanceller3Config config;
++  MatchedFilterLagAggregator aggregator(&data_dumper, /*max_filter_lag=*/800,
++                                        config.delay);
++  AggregateLag(aggregator, kOldLag, 6 * kNumBlocksPerSecond);
++  aggregator.Reset(/*hard_reset=*/false);
++  AggregateLag(aggregator, kOldLag, 2 * kNumBlocksPerSecond);
++  AggregateLag(aggregator, kNewLag, kLagsForAJump);
++  EXPECT_FALSE(aggregator.EchoJumpMovedTheDelay());
++  EXPECT_EQ(MatchedFilterLagAggregator::EchoJumpHeldBack::kSoonAfterRenderGap,
++            aggregator.echo_jump_held_back());
++  AggregateLag(aggregator, kOldLag, kNumBlocksPerSecond);
++  AggregateLag(aggregator, kNewLag, kLagsForAJump);
++  EXPECT_TRUE(aggregator.EchoJumpMovedTheDelay());
++}
++
+ // While the near end talks the matched filters may give no lag for a while
+ // after the jump; the move still holds when the moved delay is reported.
+ TEST(MatchedFilterLagAggregator, EchoJumpHoldsUntilTheMovedDelayIsReported) {
+-- 
+2.53.0
+
