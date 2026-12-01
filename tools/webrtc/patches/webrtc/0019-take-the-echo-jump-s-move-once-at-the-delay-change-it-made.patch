@@ -1,0 +1,850 @@
+From eed521752b79dc1469e82ef561e46ef9b6b81a96 Mon Sep 17 00:00:00 2001
+From: Holy Panda <239265931+holypandadev@users.noreply.github.com>
+Date: Tue, 1 Dec 2026 10:33:22 +0000
+Subject: [PATCH] Take the echo jump's move once, at the delay change it made
+
+The move a jump of the echo's delay makes stays pending until the next
+delay estimate, which may come late while the near end talks, and is
+taken once, at the delay change it made: a later change is not the
+jump's. The histories leave the recent lags, already at the new lag,
+where they are, and a jump waits for the history to fill again after a
+soft reset. The filters are moved only when the alignment leaves at
+most a block of the jump and the block does not reset the echo path
+anyway; otherwise they start again.
+---
+ .../aec3/adaptive_fir_filter_unittest.cc      |  45 +++++
+ .../audio_processing/aec3/block_processor.cc  |  41 +++-
+ .../aec3/block_processor_unittest.cc          | 180 +++++++++++++++++-
+ .../aec3/echo_path_delay_estimator.h          |  13 +-
+ .../aec3/matched_filter_lag_aggregator.cc     |  72 +++++--
+ .../aec3/matched_filter_lag_aggregator.h      |  48 +++--
+ .../matched_filter_lag_aggregator_unittest.cc | 115 +++++++++++
+ .../aec3/mock/mock_echo_remover.h             |   1 +
+ .../aec3/mock/mock_render_delay_controller.h  |   1 +
+ .../aec3/render_delay_controller.cc           |   4 +-
+ .../aec3/render_delay_controller.h            |   9 +-
+ 11 files changed, 474 insertions(+), 55 deletions(-)
+
+diff --git a/modules/audio_processing/aec3/adaptive_fir_filter_unittest.cc b/modules/audio_processing/aec3/adaptive_fir_filter_unittest.cc
+index 8dc65d9..09652d9 100644
+--- a/modules/audio_processing/aec3/adaptive_fir_filter_unittest.cc
++++ b/modules/audio_processing/aec3/adaptive_fir_filter_unittest.cc
+@@ -619,4 +619,49 @@ TEST_P(AdaptiveFirFilterMultiChannel, FilterAndAdapt) {
+   }
+ }
+ 
++// Fogata: the impulse response of a filter shifted for an echo jump is the one
++// it had, moved by the shift across the partitions, with what falls outside
++// the filter dropped.
++TEST(AdaptiveFirFilter, ShiftFilterMovesTheImpulseResponse) {
++  constexpr size_t kNumPartitions = 9;
++  constexpr int kLength = static_cast<int>(kNumPartitions * kFftLengthBy2);
++  ApmDataDumper data_dumper(42);
++  Aec3Fft fft;
++  for (int shift : {37, -150, 64, -1, kLength}) {
++    SCOPED_TRACE(shift);
++    AdaptiveFirFilter filter(kNumPartitions, kNumPartitions, 250, 1,
++                             DetectOptimization(), &data_dumper);
++    std::vector<float> impulse_response(kLength, 0.f);
++    impulse_response[100] = 1.f;
++    impulse_response[190] = -0.5f;
++    impulse_response[kLength - 20] = 0.25f;
++    std::vector<std::vector<FftData>> H(kNumPartitions,
++                                        std::vector<FftData>(1));
++    for (size_t p = 0; p < kNumPartitions; ++p) {
++      std::array<float, kFftLength> h;
++      std::copy_n(impulse_response.begin() + p * kFftLengthBy2, kFftLengthBy2,
++                  h.begin());
++      std::fill(h.begin() + kFftLengthBy2, h.end(), 0.f);
++      fft.Fft(&h, &H[p][0]);
++    }
++    filter.SetFilter(kNumPartitions, H);
++
++    filter.ShiftFilter(shift);
++
++    std::vector<float> shifted(kLength);
++    for (size_t p = 0; p < kNumPartitions; ++p) {
++      std::array<float, kFftLength> h;
++      fft.Ifft(filter.GetFilter()[p][0], &h);
++      for (size_t k = 0; k < kFftLengthBy2; ++k) {
++        shifted[p * kFftLengthBy2 + k] = h[k] / kFftLengthBy2;
++      }
++    }
++    for (int n = 0; n < kLength; ++n) {
++      const int m = n - shift;
++      const float expected = m >= 0 && m < kLength ? impulse_response[m] : 0.f;
++      EXPECT_NEAR(shifted[n], expected, 1e-5f) << n;
++    }
++  }
++}
++
+ }  // namespace webrtc
+diff --git a/modules/audio_processing/aec3/block_processor.cc b/modules/audio_processing/aec3/block_processor.cc
+index 2a18b0b..7df9855 100644
+--- a/modules/audio_processing/aec3/block_processor.cc
++++ b/modules/audio_processing/aec3/block_processor.cc
+@@ -11,8 +11,10 @@
+ 
+ #include <atomic>
+ #include <cstddef>
++#include <cstdlib>
+ #include <memory>
+ #include <optional>
++#include <string>
+ #include <utility>
+ 
+ #include "api/audio/echo_canceller3_config.h"
+@@ -211,6 +213,8 @@ void BlockProcessorImpl::ProcessCapture(bool echo_path_gain_change,
+ 
+     if (estimated_delay_) {
+       const int previous_delay = static_cast<int>(render_buffer_->Delay());
++      const EchoPathVariability::DelayAdjustment delay_change_before =
++          echo_path_variability.delay_change;
+       bool delay_change =
+           render_buffer_->AlignFromDelay(estimated_delay_->delay);
+       if (delay_change) {
+@@ -223,20 +227,39 @@ void BlockProcessorImpl::ProcessCapture(bool echo_path_gain_change,
+         // Fogata: a delay moved by a jump of the echo's delay that nothing
+         // marked leaves the echo path as it was, only later. The filters are
+         // kept, moved by what the render alignment, in whole blocks, left of
+-        // the jump, instead of starting again from nothing.
+-        const std::optional<int> echo_jump = delay_controller_->EchoJumpMove();
++        // the jump, instead of starting again from nothing. Not when the block
++        // resets the echo path anyway (a flush), nor when the alignment left
++        // more than a block of the jump (the delay clamped): the filters would
++        // be moved out of their place, so they start again.
++        const std::optional<int> echo_jump =
++            delay_controller_->TakeEchoJumpMove();
+         if (echo_jump) {
+-          echo_path_variability.delay_change =
+-              EchoPathVariability::DelayAdjustment::kNone;
+           const int filter_shift =
+               *echo_jump -
+               (static_cast<int>(render_buffer_->Delay()) - previous_delay) *
+                   static_cast<int>(kBlockSize);
+-          echo_remover_->ShiftFiltersForEchoJump(filter_shift);
+-          RTC_LOG(LS_INFO) << "AEC3: echo delay jumped " << *echo_jump
+-                           << " samples with nothing marked: render aligned "
+-                              "anew, filters kept and moved "
+-                           << filter_shift << " samples";
++          if (delay_change_before ==
++                  EchoPathVariability::DelayAdjustment::kNone &&
++              std::abs(filter_shift) <= static_cast<int>(kBlockSize)) {
++            echo_path_variability.delay_change =
++                EchoPathVariability::DelayAdjustment::kNone;
++            echo_remover_->ShiftFiltersForEchoJump(filter_shift);
++            RTC_LOG(LS_INFO) << "AEC3: echo delay jumped " << *echo_jump
++                             << " samples with nothing marked: render aligned "
++                                "anew, filters kept and moved "
++                             << filter_shift << " samples";
++          } else {
++            RTC_LOG(LS_INFO)
++                << "AEC3: echo delay jumped " << *echo_jump
++                << " samples with nothing marked: render aligned anew, filters "
++                   "started again ("
++                << (delay_change_before !=
++                            EchoPathVariability::DelayAdjustment::kNone
++                        ? "echo path reset in the same block"
++                        : "alignment left " + std::to_string(filter_shift) +
++                              " samples")
++                << ")";
++          }
+         }
+       }
+     }
+diff --git a/modules/audio_processing/aec3/block_processor_unittest.cc b/modules/audio_processing/aec3/block_processor_unittest.cc
+index ac77cf7..f6e7679 100644
+--- a/modules/audio_processing/aec3/block_processor_unittest.cc
++++ b/modules/audio_processing/aec3/block_processor_unittest.cc
+@@ -369,16 +369,27 @@ TEST(BlockProcessor, ExternalDelayAppliedCorrectlyWithInitialCaptureCalls) {
+ // amplitude, 960 samples later for 8 s and then 30.5 blocks later still,
+ // adding near-end white noise a quarter of the render's amplitude from 0.3 s
+ // after the jump when `near_end` is set. Returns the energy over 0.4-0.7 s after
+-// the jump of the echo, of the near end and of the output.
++// the jump of the echo, of the near end and of the output, and the energy of
++// the echo and of the linear filters' output from 20 ms to 50 ms after the
++// render was aligned anew. With `back` the echo jumps the other way, to the shorter delay.
+ struct EchoJumpEnergies {
+   float echo = 0.f;
+   float near_end = 0.f;
+   float output = 0.f;
++  int aligned_anew_at = -1;
++  float echo_soon_after = 0.f;
++  float linear_output_soon_after = 0.f;
+ };
+-EchoJumpEnergies RunEchoJump(bool near_end) {
++
++EchoJumpEnergies RunEchoJump(bool near_end, bool back = false) {
+   constexpr int kRate = 16000;
+-  constexpr int kDelayBefore = 960;
+-  constexpr int kDelayAfter = kDelayBefore + 30 * kBlockSize + kBlockSize / 2;
++  constexpr int kDelayShort = 960;
++  constexpr int kDelayLong = kDelayShort + 30 * kBlockSize + kBlockSize / 2;
++  const int kDelayBefore = back ? kDelayLong : kDelayShort;
++  const int kDelayAfter = back ? kDelayShort : kDelayLong;
++  // 20 ms to 50 ms after aligning anew, in blocks of 4 ms.
++  constexpr int kSoonAfterFrom = 5;
++  constexpr int kSoonAfterTo = 13;
+   constexpr int kBlocksBeforeJump = 8 * kNumBlocksPerSecond;
+   constexpr int kNearEndFrom = kBlocksBeforeJump + kNumBlocksPerSecond * 3 / 10;
+   constexpr int kMeasuredFrom = kBlocksBeforeJump + kNumBlocksPerSecond * 2 / 5;
+@@ -391,9 +402,12 @@ EchoJumpEnergies RunEchoJump(bool near_end) {
+   Random near_end_generator(7U);
+   Block render(NumBandsForRate(kRate), 1);
+   Block capture(NumBandsForRate(kRate), 1);
++  Block linear_output(/*num_bands=*/1, /*num_channels=*/1);
+   std::array<float, kBlockSize> near_end_block;
+   std::vector<float> played;
+   EchoJumpEnergies energies;
++  int delay_before_ms = -1;
++  int aligned_anew_at = -1;
+   for (int k = 0; k < kMeasuredTo; ++k) {
+     RandomizeSampleVector(&random_generator, render.View(0, 0));
+     played.insert(played.end(), render.begin(0, 0), render.end(0, 0));
+@@ -414,12 +428,34 @@ EchoJumpEnergies RunEchoJump(bool near_end) {
+       }
+     }
+     block_processor->BufferRender(render);
+-    block_processor->ProcessCapture(false, false, nullptr, &capture);
++    block_processor->ProcessCapture(false, false, &linear_output, &capture);
++    if (k >= kBlocksBeforeJump - 1 && aligned_anew_at < 0) {
++      EchoControl::Metrics metrics;
++      block_processor->GetMetrics(&metrics);
++      if (k == kBlocksBeforeJump - 1) {
++        delay_before_ms = metrics.delay_ms;
++      } else if (metrics.delay_ms != delay_before_ms) {
++        aligned_anew_at = k;
++      }
++    }
++    if (aligned_anew_at >= 0 && k >= aligned_anew_at + kSoonAfterFrom &&
++        k < aligned_anew_at + kSoonAfterTo) {
++      for (size_t n = 0; n < kBlockSize; ++n) {
++        const int i = static_cast<int>(played.size() - kBlockSize + n) - delay;
++        const float echo = i >= 0 ? 0.5f * played[i] : 0.f;
++        energies.echo_soon_after += echo * echo;
++      }
++      energies.linear_output_soon_after += std::inner_product(
++          linear_output.begin(0, 0), linear_output.end(0, 0),
++          linear_output.begin(0, 0), 0.f);
++    }
+     if (k >= kMeasuredFrom) {
+       energies.output += std::inner_product(
+           capture.begin(0, 0), capture.end(0, 0), capture.begin(0, 0), 0.f);
+     }
+   }
++  energies.aligned_anew_at =
++      aligned_anew_at < 0 ? -1 : aligned_anew_at - kBlocksBeforeJump;
+   return energies;
+ }
+ 
+@@ -439,4 +475,138 @@ TEST(BlockProcessor, EchoJumpLeavesTheNearEnd) {
+       << energies.output / energies.near_end;
+ }
+ 
++// The filters moved with the render take most of the echo away right after
++// the alignment, where filters started again would leave all of it.
++TEST(BlockProcessor, EchoJumpTakesTheEchoAwaySoonAfterAligningAnew) {
++  for (bool back : {false, true}) {
++    SCOPED_TRACE(back ? "back" : "forward");
++    const EchoJumpEnergies energies = RunEchoJump(/*near_end=*/false, back);
++    ASSERT_GE(energies.aligned_anew_at, 0);
++    ASSERT_LT(energies.aligned_anew_at, kNumBlocksPerSecond * 2 / 5);
++    // At least 6 dB down from 20 ms after aligning anew.
++    EXPECT_LT(energies.linear_output_soon_after,
++              0.25f * energies.echo_soon_after)
++        << energies.linear_output_soon_after / energies.echo_soon_after
++        << " at block "
++        << energies.aligned_anew_at;
++  }
++}
++
++TEST(BlockProcessor, EchoJumpBackKeepsTheEchoRemoved) {
++  const EchoJumpEnergies energies =
++      RunEchoJump(/*near_end=*/false, /*back=*/true);
++  // At least 30 dB down.
++  EXPECT_LT(energies.output, 0.001f * energies.echo)
++      << energies.output / energies.echo;
++}
++
++// Fogata: a delay change made by an echo jump, with a mock delay controller
++// that reports `delay_before` blocks and then, from block 100, `delay_after`,
++// with `echo_jump` samples taken as that change's jump; with recording started
++// again just before the change when `restart` is set. Returns the echo path
++// variability of the block of the change, and the filter shift asked for (or
++// nullopt when none).
++struct EchoJumpChange {
++  EchoPathVariability::DelayAdjustment delay_change =
++      EchoPathVariability::DelayAdjustment::kNone;
++  std::optional<int> filter_shift;
++};
++EchoJumpChange RunEchoJumpChange(size_t delay_before,
++                                 size_t delay_after,
++                                 int echo_jump,
++                                 bool restart) {
++  constexpr int kRate = 16000;
++  constexpr int kChangeBlock = 100;
++  const EchoCanceller3Config config;
++  auto delay_controller =
++      std::make_unique<NiceMock<test::MockRenderDelayController>>();
++  auto echo_remover = std::make_unique<NiceMock<test::MockEchoRemover>>();
++  test::MockRenderDelayController* delay_controller_pointer =
++      delay_controller.get();
++  test::MockEchoRemover* echo_remover_pointer = echo_remover.get();
++  std::unique_ptr<BlockProcessor> block_processor = BlockProcessor::Create(
++      config, kRate, /*num_render_channels=*/1, /*num_capture_channels=*/1,
++      std::unique_ptr<RenderDelayBuffer>(
++          RenderDelayBuffer::Create(config, kRate, 1)),
++      std::move(delay_controller), std::move(echo_remover));
++  int block = 0;
++  ON_CALL(*delay_controller_pointer, GetDelay)
++      .WillByDefault([&block, delay_before, delay_after](
++                         const DownsampledRenderBuffer&, size_t, const Block&) {
++        return DelayEstimate(DelayEstimate::Quality::kRefined,
++                             block < kChangeBlock ? delay_before : delay_after);
++      });
++  ON_CALL(*delay_controller_pointer, TakeEchoJumpMove)
++      .WillByDefault([&block, echo_jump]() -> std::optional<int> {
++        if (block == kChangeBlock) {
++          return echo_jump;
++        }
++        return std::nullopt;
++      });
++  EchoJumpChange change;
++  ON_CALL(*echo_remover_pointer, ShiftFiltersForEchoJump)
++      .WillByDefault([&change](int samples) { change.filter_shift = samples; });
++  ON_CALL(*echo_remover_pointer, ProcessCapture)
++      .WillByDefault([&block, &change](EchoPathVariability variability, bool,
++                                       const std::optional<DelayEstimate>&,
++                                       RenderBuffer*, Block*, Block*) {
++        if (block == kChangeBlock) {
++          change.delay_change = variability.delay_change;
++        }
++      });
++  Random random_generator(42U);
++  Block render(NumBandsForRate(kRate), 1);
++  Block capture(NumBandsForRate(kRate), 1);
++  for (block = 0; block <= kChangeBlock; ++block) {
++    if (restart && block == kChangeBlock) {
++      block_processor->RestartForRecording();
++    }
++    RandomizeSampleVector(&random_generator, render.View(0, 0));
++    RandomizeSampleVector(&random_generator, capture.View(0, 0));
++    block_processor->BufferRender(render);
++    block_processor->ProcessCapture(false, false, nullptr, &capture);
++  }
++  return change;
++}
++
++// A jump back, 30.5 blocks earlier: the render is aligned 30 blocks earlier
++// and the filters moved half a block earlier, keeping the echo path.
++TEST(BlockProcessor, EchoJumpBackMovesTheFiltersEarlier) {
++  const EchoJumpChange change = RunEchoJumpChange(
++      /*delay_before=*/37, /*delay_after=*/7,
++      /*echo_jump=*/-30 * static_cast<int>(kBlockSize) - 32, /*restart=*/false);
++  EXPECT_EQ(EchoPathVariability::DelayAdjustment::kNone, change.delay_change);
++  ASSERT_TRUE(change.filter_shift);
++  EXPECT_EQ(-32, *change.filter_shift);
++}
++
++// When the render alignment leaves more than a block of the jump (here the
++// delay clamped to what the render buffer holds), moving the filters would
++// move them out of their place: the echo path starts again instead.
++TEST(BlockProcessor, EchoJumpTheAlignmentLeavesMoreThanABlockOfStartsAgain) {
++  const EchoJumpChange change = RunEchoJumpChange(
++      /*delay_before=*/37, /*delay_after=*/5000,
++      /*echo_jump=*/(5000 - 37) * static_cast<int>(kBlockSize),
++      /*restart=*/false);
++  EXPECT_EQ(EchoPathVariability::DelayAdjustment::kNewDetectedDelay,
++            change.delay_change);
++  EXPECT_FALSE(change.filter_shift);
++}
++
++// A jump in the block where recording starts again leaves the echo path reset
++// that the restart brings, even when the render, aligned anew from its default
++// delay, is left within a block of the jump.
++TEST(BlockProcessor, EchoJumpAsRecordingStartsAgainLeavesTheReset) {
++  const EchoCanceller3Config config;
++  const int jump_from_default_delay =
++      (7 - static_cast<int>(config.delay.default_delay)) *
++          static_cast<int>(kBlockSize) +
++      32;
++  const EchoJumpChange change = RunEchoJumpChange(
++      /*delay_before=*/37, /*delay_after=*/7, jump_from_default_delay,
++      /*restart=*/true);
++  EXPECT_NE(EchoPathVariability::DelayAdjustment::kNone, change.delay_change);
++  EXPECT_FALSE(change.filter_shift);
++}
++
+ }  // namespace webrtc
+\ No newline at end of file
+diff --git a/modules/audio_processing/aec3/echo_path_delay_estimator.h b/modules/audio_processing/aec3/echo_path_delay_estimator.h
+index 42565a6..6063bda 100644
+--- a/modules/audio_processing/aec3/echo_path_delay_estimator.h
++++ b/modules/audio_processing/aec3/echo_path_delay_estimator.h
+@@ -66,14 +66,15 @@ class EchoPathDelayEstimator {
+   }
+ 
+   // Fogata: how far (samples) a jump of the echo's delay that nothing marked
+-  // moved the delay estimate, if it did within the last few blocks; nullopt
+-  // otherwise.
+-  std::optional<int> EchoJumpMove() const {
+-    if (!matched_filter_lag_aggregator_.EchoJumpMovedTheDelay()) {
++  // moved the delay estimate, if the last estimate was the one it moved to;
++  // nullopt otherwise. Taken once, at the delay change it made.
++  std::optional<int> TakeEchoJumpMove() {
++    const std::optional<int> lag_shift =
++        matched_filter_lag_aggregator_.TakeEchoJumpLagShift();
++    if (!lag_shift) {
+       return std::nullopt;
+     }
+-    return matched_filter_lag_aggregator_.EchoJumpLagShift() *
+-           static_cast<int>(down_sampling_factor_);
++    return *lag_shift * static_cast<int>(down_sampling_factor_);
+   }
+ 
+  private:
+diff --git a/modules/audio_processing/aec3/matched_filter_lag_aggregator.cc b/modules/audio_processing/aec3/matched_filter_lag_aggregator.cc
+index 223b0bd..b609ee2 100644
+--- a/modules/audio_processing/aec3/matched_filter_lag_aggregator.cc
++++ b/modules/audio_processing/aec3/matched_filter_lag_aggregator.cc
+@@ -89,6 +89,8 @@ void MatchedFilterLagAggregator::Reset(bool hard_reset) {
+   }
+   blocks_since_reset_ = 0;
+   last_reset_hard_ = hard_reset;
++  echo_jump_pending_ = false;
++  echo_jump_reported_ = false;
+   echo_jump_held_back_ = EchoJumpHeldBack::kNone;
+   if (hard_reset) {
+     significant_candidate_found_ = false;
+@@ -114,6 +116,7 @@ std::optional<DelayEstimate> MatchedFilterLagAggregator::Aggregate(
+     ++blocks_since_reset_;
+   }
+ 
++  echo_jump_reported_ = false;
+   std::optional<DelayEstimate> delay_estimate;
+   if (lag_estimate) {
+     const int lag =
+@@ -136,6 +139,12 @@ std::optional<DelayEstimate> MatchedFilterLagAggregator::Aggregate(
+       int reported_delay = pre_echo_lag_aggregator_ != nullptr
+                                ? pre_echo_lag_aggregator_->pre_echo_candidate()
+                                : candidate;
++      // Fogata: the first delay estimate after a jump moved the delay is
++      // the moved one when it is at the lag the jump moved to.
++      if (echo_jump_pending_) {
++        echo_jump_pending_ = false;
++        echo_jump_reported_ = candidate == reported_lag_;
++      }
+       if (reported_lag_ >= 0 && candidate != reported_lag_) {
+         EndEchoJumpEpisode(candidate, /*echo_jump=*/false);
+       }
+@@ -144,21 +153,22 @@ std::optional<DelayEstimate> MatchedFilterLagAggregator::Aggregate(
+     }
+   }
+ 
+-  if (blocks_since_echo_jump_move_ <= kEchoJumpMoveBlocks) {
+-    ++blocks_since_echo_jump_move_;
+-  }
+   const std::optional<int> echo_jump_lag = FindEchoJump();
+   if (echo_jump_lag) {
+     // The echo's delay jumped: the histories move with it, and the delay
+     // counts as reported where the lags gathered, so that the jump is not
+     // taken again before the next block reports it.
+     const int lag_shift = *echo_jump_lag - reported_lag_;
+-    highest_peak_aggregator_.Shift(lag_shift);
++    highest_peak_aggregator_.Shift(lag_shift, kNumRecentLags);
+     if (pre_echo_lag_aggregator_) {
+-      pre_echo_lag_aggregator_->Shift(lag_shift);
++      pre_echo_lag_aggregator_->Shift(lag_shift, kNumRecentLags);
+     }
+-    blocks_since_echo_jump_move_ = 0;
+-    echo_jump_lag_shift_ = lag_shift;
++    // A jump while an earlier one has not been reported yet adds to it: the
++    // render buffer has not moved for the earlier one.
++    echo_jump_lag_shift_ =
++        echo_jump_pending_ ? echo_jump_lag_shift_ + lag_shift : lag_shift;
++    echo_jump_pending_ = true;
++    echo_jump_reported_ = false;
+     EndEchoJumpEpisode(*echo_jump_lag, /*echo_jump=*/true);
+     reported_lag_ = *echo_jump_lag;
+   } else if (echo_jump_held_back_ != EchoJumpHeldBack::kNone) {
+@@ -205,6 +215,10 @@ std::optional<int> MatchedFilterLagAggregator::FindEchoJump() {
+     echo_jump_held_back_ = EchoJumpHeldBack::kNoSettledDelay;
+   } else if (blocks_since_hard_reset_ < kEchoJumpMinBlocksSinceHardReset) {
+     echo_jump_held_back_ = EchoJumpHeldBack::kSoonAfterHardReset;
++  } else if (!highest_peak_aggregator_.Full()) {
++    // Since a soft reset (a render buffer underrun) the history is mostly
++    // empty: the delay estimate follows the lags by itself.
++    echo_jump_held_back_ = EchoJumpHeldBack::kHistoryNotFull;
+   } else if (num_near_reported > 0) {
+     echo_jump_held_back_ = EchoJumpHeldBack::kLagsAtReportedDelay;
+   } else if (median == 0) {
+@@ -253,6 +267,8 @@ void MatchedFilterLagAggregator::EndEchoJumpEpisode(int new_lag,
+                      << ms(EchoJumpHeldBack::kLagsAtFirstLag)
+                      << ", narrow peak in the render "
+                      << ms(EchoJumpHeldBack::kNotAllowed)
++                     << ", history not full since a soft reset "
++                     << ms(EchoJumpHeldBack::kHistoryNotFull)
+                      << "); last reset of the delay estimate "
+                      << (last_reset_hard_ ? "hard" : "soft") << ", "
+                      << blocks_since_reset_ * kMsPerBlock << " ms before";
+@@ -270,15 +286,25 @@ void MatchedFilterLagAggregator::HighestPeakAggregator::Reset() {
+   std::fill(histogram_.begin(), histogram_.end(), 0);
+   histogram_data_.fill(0);
+   histogram_data_index_ = 0;
++  num_filled_ = 0;
+ }
+ 
+-void MatchedFilterLagAggregator::HighestPeakAggregator::Shift(int lag_shift) {
+-  std::fill(histogram_.begin(), histogram_.end(), 0);
++void MatchedFilterLagAggregator::HighestPeakAggregator::Shift(int lag_shift,
++                                                             int num_recent) {
++  const int size = static_cast<int>(histogram_data_.size());
+   const int max_lag = static_cast<int>(histogram_.size()) - 1;
+-  for (int& lag : histogram_data_) {
++  for (int age = num_recent; age < num_filled_; ++age) {
++    int& lag = histogram_data_[(histogram_data_index_ - 1 - age + 2 * size) %
++                               size];
+     lag = SafeClamp(lag + lag_shift, 0, max_lag);
++  }
++  // As Aggregate() keeps it: the places not filled since the last reset hold
++  // lag 0 and are taken off the histogram's first bin.
++  std::fill(histogram_.begin(), histogram_.end(), 0);
++  for (int lag : histogram_data_) {
+     ++histogram_[lag];
+   }
++  histogram_[0] -= size;
+   candidate_ =
+       std::distance(histogram_.begin(),
+                     std::max_element(histogram_.begin(), histogram_.end()));
+@@ -293,6 +319,8 @@ void MatchedFilterLagAggregator::HighestPeakAggregator::Aggregate(int lag) {
+   RTC_DCHECK_LE(0, histogram_data_[histogram_data_index_]);
+   ++histogram_[histogram_data_[histogram_data_index_]];
+   histogram_data_index_ = (histogram_data_index_ + 1) % histogram_data_.size();
++  num_filled_ =
++      std::min(num_filled_ + 1, static_cast<int>(histogram_data_.size()));
+   candidate_ =
+       std::distance(histogram_.begin(),
+                     std::max_element(histogram_.begin(), histogram_.end()));
+@@ -359,16 +387,24 @@ void MatchedFilterLagAggregator::PreEchoLagAggregator::Aggregate(
+   pre_echo_candidate_ = (pre_echo_candidate_block_size << block_size_log2_);
+ }
+ 
+-void MatchedFilterLagAggregator::PreEchoLagAggregator::Shift(int lag_shift) {
+-  std::fill(histogram_.begin(), histogram_.end(), 0);
++void MatchedFilterLagAggregator::PreEchoLagAggregator::Shift(int lag_shift,
++                                                            int num_recent) {
++  const int size = static_cast<int>(histogram_data_.size());
+   const int max_bin = static_cast<int>(histogram_.size()) - 1;
+-  for (int& bin : histogram_data_) {
+-    if (bin == kPreEchoHistogramDataNotUpdated) {
+-      continue;
++  for (int age = num_recent; age < size; ++age) {
++    int& bin =
++        histogram_data_[(histogram_data_index_ - 1 - age + 2 * size) % size];
++    if (bin != kPreEchoHistogramDataNotUpdated) {
++      bin = SafeClamp(
++          ((bin << block_size_log2_) + lag_shift) >> block_size_log2_, 0,
++          max_bin);
++    }
++  }
++  std::fill(histogram_.begin(), histogram_.end(), 0);
++  for (int bin : histogram_data_) {
++    if (bin != kPreEchoHistogramDataNotUpdated) {
++      ++histogram_[bin];
+     }
+-    bin = SafeClamp(((bin << block_size_log2_) + lag_shift) >> block_size_log2_,
+-                    0, max_bin);
+-    ++histogram_[bin];
+   }
+   pre_echo_candidate_ =
+       static_cast<int>(std::distance(
+diff --git a/modules/audio_processing/aec3/matched_filter_lag_aggregator.h b/modules/audio_processing/aec3/matched_filter_lag_aggregator.h
+index e5aca7a..2dc5660 100644
+--- a/modules/audio_processing/aec3/matched_filter_lag_aggregator.h
++++ b/modules/audio_processing/aec3/matched_filter_lag_aggregator.h
+@@ -78,17 +78,33 @@ class MatchedFilterLagAggregator {
+     kLagsAtReportedDelay,
+     kLagsAtFirstLag,
+     kNotAllowed,
++    kHistoryNotFull,
+   };
+   EchoJumpHeldBack echo_jump_held_back() const { return echo_jump_held_back_; }
+   void SetEchoJumpAllowed(bool allowed) { echo_jump_allowed_ = allowed; }
+ 
+-  // Fogata: whether a jump moved the reported delay within the last
+-  // kEchoJumpMoveBlocks blocks, and how far (down-sampled samples).
+-  static constexpr int kEchoJumpMoveBlocks = 4;
++  // Fogata: whether a jump moved the reported delay and the delay estimate
++  // that follows has not been returned yet, or was returned by the last
++  // Aggregate() call at the lag the jump moved to; and how far
++  // (down-sampled samples). While the near end talks the matched filters may
++  // give no lag for a while after the jump, and the moved delay is only
++  // returned with the next one.
+   bool EchoJumpMovedTheDelay() const {
+-    return blocks_since_echo_jump_move_ <= kEchoJumpMoveBlocks;
++    return echo_jump_pending_ || echo_jump_reported_;
+   }
+   int EchoJumpLagShift() const { return echo_jump_lag_shift_; }
++  // Fogata: for the block whose delay change the jump made, how far
++  // (down-sampled samples) it moved the delay; nullopt otherwise. Taken once:
++  // the jump is over afterwards, whatever the answer.
++  std::optional<int> TakeEchoJumpLagShift() {
++    std::optional<int> lag_shift;
++    if (echo_jump_reported_) {
++      lag_shift = echo_jump_lag_shift_;
++    }
++    echo_jump_pending_ = false;
++    echo_jump_reported_ = false;
++    return lag_shift;
++  }
+ 
+  private:
+   class PreEchoLagAggregator {
+@@ -96,9 +112,10 @@ class MatchedFilterLagAggregator {
+     PreEchoLagAggregator(size_t max_filter_lag, size_t down_sampling_factor);
+     void Reset();
+     void Aggregate(int pre_echo_lag);
+-    // Fogata: moves every lag in the history by `lag_shift` (down-sampled
+-    // samples).
+-    void Shift(int lag_shift);
++    // Fogata: moves the lags in the history by `lag_shift` (down-sampled
++    // samples), all but the `num_recent` aggregated last, which are already
++    // where the jump moved to.
++    void Shift(int lag_shift, int num_recent);
+     int pre_echo_candidate() const { return pre_echo_candidate_; }
+     void Dump(ApmDataDumper* const data_dumper);
+ 
+@@ -116,16 +133,24 @@ class MatchedFilterLagAggregator {
+     explicit HighestPeakAggregator(size_t max_filter_lag);
+     void Reset();
+     void Aggregate(int lag);
+-    // Fogata: moves every lag in the history by `lag_shift`.
+-    void Shift(int lag_shift);
++    // Fogata: moves the lags in the history by `lag_shift`, all but the
++    // `num_recent` aggregated last, which are already where the jump moved to;
++    // the places not filled since the last reset stay as they are.
++    void Shift(int lag_shift, int num_recent);
+     int candidate() const { return candidate_; }
+     std::span<const int> histogram() const { return histogram_; }
++    // Fogata: whether every place in the history holds a lag aggregated since
++    // the last reset.
++    bool Full() const {
++      return num_filled_ == static_cast<int>(histogram_data_.size());
++    }
+ 
+    private:
+     std::vector<int> histogram_;
+     std::array<int, 250> histogram_data_;
+     int histogram_data_index_ = 0;
+     int candidate_ = -1;
++    int num_filled_ = 0;
+   };
+ 
+   // Fogata: the lag (down-sampled samples, headroom taken off) the recent lags
+@@ -155,7 +180,8 @@ class MatchedFilterLagAggregator {
+   int blocks_since_hard_reset_ = 0;
+   int reported_lag_ = -1;
+   bool echo_jump_allowed_ = true;
+-  int blocks_since_echo_jump_move_ = kEchoJumpMoveBlocks + 1;
++  bool echo_jump_pending_ = false;
++  bool echo_jump_reported_ = false;
+   int echo_jump_lag_shift_ = 0;
+   // Fogata: what holds back recent lags away from the reported delay, and,
+   // since the reported delay last changed, for how many blocks each reason
+@@ -163,7 +189,7 @@ class MatchedFilterLagAggregator {
+   // Logged when the reported delay changes or a hard reset comes
+   // (EndEchoJumpEpisode()).
+   EchoJumpHeldBack echo_jump_held_back_ = EchoJumpHeldBack::kNone;
+-  std::array<int, 7> echo_jump_held_back_blocks_ = {};
++  std::array<int, 8> echo_jump_held_back_blocks_ = {};
+   int blocks_since_reset_ = 0;
+   bool last_reset_hard_ = true;
+ };
+diff --git a/modules/audio_processing/aec3/matched_filter_lag_aggregator_unittest.cc b/modules/audio_processing/aec3/matched_filter_lag_aggregator_unittest.cc
+index 5cd1000..0da14df 100644
+--- a/modules/audio_processing/aec3/matched_filter_lag_aggregator_unittest.cc
++++ b/modules/audio_processing/aec3/matched_filter_lag_aggregator_unittest.cc
+@@ -174,6 +174,121 @@ TEST(MatchedFilterLagAggregator, EchoJumpMovesTheDelayEstimateAtOnce) {
+   EXPECT_FALSE(aggregator.EchoJumpMovedTheDelay());
+ }
+ 
++// While the near end talks the matched filters may give no lag for a while
++// after the jump; the move still holds when the moved delay is reported.
++TEST(MatchedFilterLagAggregator, EchoJumpHoldsUntilTheMovedDelayIsReported) {
++  ApmDataDumper data_dumper(0);
++  EchoCanceller3Config config;
++  MatchedFilterLagAggregator aggregator(&data_dumper, /*max_filter_lag=*/800,
++                                        config.delay);
++  AggregateLag(aggregator, kOldLag, 6 * kNumBlocksPerSecond);
++  AggregateLag(aggregator, kNewLag, 16);
++  ASSERT_TRUE(aggregator.EchoJumpMovedTheDelay());
++  for (int k = 0; k < kNumBlocksPerSecond / 4; ++k) {
++    EXPECT_FALSE(aggregator.Aggregate(std::nullopt));
++    EXPECT_TRUE(aggregator.EchoJumpMovedTheDelay());
++  }
++  std::optional<DelayEstimate> estimate = AggregateLag(aggregator, kNewLag, 1);
++  ASSERT_TRUE(estimate);
++  EXPECT_EQ(SettledDelay(kNewLag), static_cast<int>(estimate->delay));
++  EXPECT_TRUE(aggregator.EchoJumpMovedTheDelay());
++  EXPECT_EQ(static_cast<int>(kNewLag - kOldLag), aggregator.EchoJumpLagShift());
++  // Once reported, the move is over.
++  AggregateLag(aggregator, kNewLag, 1);
++  EXPECT_FALSE(aggregator.EchoJumpMovedTheDelay());
++}
++
++// The move is taken once, at the delay change it made: a later delay change
++// is not the jump's.
++TEST(MatchedFilterLagAggregator, EchoJumpMoveIsTakenOnce) {
++  ApmDataDumper data_dumper(0);
++  EchoCanceller3Config config;
++  MatchedFilterLagAggregator aggregator(&data_dumper, /*max_filter_lag=*/800,
++                                        config.delay);
++  AggregateLag(aggregator, kOldLag, 6 * kNumBlocksPerSecond);
++  AggregateLag(aggregator, kNewLag, 16);
++  // Not before the moved delay is reported.
++  EXPECT_FALSE(aggregator.TakeEchoJumpLagShift());
++  AggregateLag(aggregator, kNewLag, 16);
++  AggregateLag(aggregator, kOldLag, 6 * kNumBlocksPerSecond);
++  AggregateLag(aggregator, kNewLag, 16);
++  ASSERT_TRUE(AggregateLag(aggregator, kNewLag, 1));
++  const std::optional<int> lag_shift = aggregator.TakeEchoJumpLagShift();
++  ASSERT_TRUE(lag_shift);
++  EXPECT_EQ(static_cast<int>(kNewLag - kOldLag), *lag_shift);
++  EXPECT_FALSE(aggregator.TakeEchoJumpLagShift());
++  EXPECT_FALSE(aggregator.EchoJumpMovedTheDelay());
++}
++
++// The lags that gathered where the echo's delay jumped to are already there:
++// only the older ones move. Were they moved too, the next lags at twice the
++// jump would take the delay estimate there 16 lags early.
++TEST(MatchedFilterLagAggregator, EchoJumpLeavesTheRecentLagsWhereTheyAre) {
++  for (bool detect_pre_echo : {true, false}) {
++    SCOPED_TRACE(detect_pre_echo);
++    ApmDataDumper data_dumper(0);
++    EchoCanceller3Config config;
++    config.delay.detect_pre_echo = detect_pre_echo;
++    MatchedFilterLagAggregator aggregator(&data_dumper, /*max_filter_lag=*/800,
++                                          config.delay);
++    // A jump of 10 blocks, from kOldLag to halfway to kNewLag.
++    constexpr size_t kJumpLag = (kOldLag + kNewLag) / 2;
++    constexpr size_t kTwiceTheJumpLag = kNewLag;
++    ASSERT_NE(SettledDelay(kJumpLag), SettledDelay(kTwiceTheJumpLag));
++    AggregateLag(aggregator, kOldLag, 6 * kNumBlocksPerSecond);
++    AggregateLag(aggregator, kJumpLag, 16);
++    ASSERT_TRUE(aggregator.EchoJumpMovedTheDelay());
++    aggregator.SetEchoJumpAllowed(false);
++    // 250 lags in the history: the 234 older ones moved to the new lag, the 16
++    // recent ones there already. 117 lags at twice the jump still leave the
++    // jump's lag the highest peak (133 to 117); with the recent ones moved
++    // too, they would not (117 to 133).
++    std::optional<DelayEstimate> estimate =
++        AggregateLag(aggregator, kTwiceTheJumpLag, 117);
++    ASSERT_TRUE(estimate);
++    EXPECT_EQ(SettledDelay(kJumpLag), static_cast<int>(estimate->delay));
++    estimate = AggregateLag(aggregator, kTwiceTheJumpLag, 17);
++    ASSERT_TRUE(estimate);
++    EXPECT_EQ(SettledDelay(kTwiceTheJumpLag),
++              static_cast<int>(estimate->delay));
++  }
++}
++
++// Right after a soft reset (a render buffer underrun) the history holds only
++// the lags since: the delay estimate follows them by itself, with no jump.
++TEST(MatchedFilterLagAggregator, EchoJumpSoonAfterASoftResetIsHeldBack) {
++  ApmDataDumper data_dumper(0);
++  EchoCanceller3Config config;
++  MatchedFilterLagAggregator aggregator(&data_dumper, /*max_filter_lag=*/800,
++                                        config.delay);
++  AggregateLag(aggregator, kOldLag, 6 * kNumBlocksPerSecond);
++  aggregator.Reset(/*hard_reset=*/false);
++  AggregateLag(aggregator, kNewLag, 16);
++  EXPECT_FALSE(aggregator.EchoJumpMovedTheDelay());
++  EXPECT_EQ(MatchedFilterLagAggregator::EchoJumpHeldBack::kHistoryNotFull,
++            aggregator.echo_jump_held_back());
++  std::optional<DelayEstimate> estimate =
++      AggregateLag(aggregator, kNewLag, kNumBlocksPerSecond);
++  ASSERT_TRUE(estimate);
++  EXPECT_EQ(SettledDelay(kNewLag), static_cast<int>(estimate->delay));
++  EXPECT_FALSE(aggregator.EchoJumpMovedTheDelay());
++}
++
++// A reset before the moved delay is reported ends the move.
++TEST(MatchedFilterLagAggregator, EchoJumpEndsWithAReset) {
++  ApmDataDumper data_dumper(0);
++  EchoCanceller3Config config;
++  MatchedFilterLagAggregator aggregator(&data_dumper, /*max_filter_lag=*/800,
++                                        config.delay);
++  AggregateLag(aggregator, kOldLag, 6 * kNumBlocksPerSecond);
++  AggregateLag(aggregator, kNewLag, 16);
++  ASSERT_TRUE(aggregator.EchoJumpMovedTheDelay());
++  aggregator.Reset(/*hard_reset=*/false);
++  EXPECT_FALSE(aggregator.EchoJumpMovedTheDelay());
++  AggregateLag(aggregator, kNewLag, kNumBlocksPerSecond);
++  EXPECT_FALSE(aggregator.EchoJumpMovedTheDelay());
++}
++
+ TEST(MatchedFilterLagAggregator, EchoJumpBackIsTakenToo) {
+   ApmDataDumper data_dumper(0);
+   EchoCanceller3Config config;
+diff --git a/modules/audio_processing/aec3/mock/mock_echo_remover.h b/modules/audio_processing/aec3/mock/mock_echo_remover.h
+index ec7277b..a1fdb38 100644
+--- a/modules/audio_processing/aec3/mock/mock_echo_remover.h
++++ b/modules/audio_processing/aec3/mock/mock_echo_remover.h
+@@ -50,6 +50,7 @@ class MockEchoRemover : public EchoRemover {
+               SetCaptureOutputUsage,
+               (bool capture_output_used),
+               (override));
++  MOCK_METHOD(void, ShiftFiltersForEchoJump, (int samples), (override));
+ };
+ 
+ }  // namespace test
+diff --git a/modules/audio_processing/aec3/mock/mock_render_delay_controller.h b/modules/audio_processing/aec3/mock/mock_render_delay_controller.h
+index 01f410e..4d389fc 100644
+--- a/modules/audio_processing/aec3/mock/mock_render_delay_controller.h
++++ b/modules/audio_processing/aec3/mock/mock_render_delay_controller.h
+@@ -37,6 +37,7 @@ class MockRenderDelayController : public RenderDelayController {
+                const Block& capture),
+               (override));
+   MOCK_METHOD(bool, HasClockdrift, (), (const, override));
++  MOCK_METHOD(std::optional<int>, TakeEchoJumpMove, (), (override));
+ };
+ 
+ }  // namespace test
+diff --git a/modules/audio_processing/aec3/render_delay_controller.cc b/modules/audio_processing/aec3/render_delay_controller.cc
+index 126603d..22fbc73 100644
+--- a/modules/audio_processing/aec3/render_delay_controller.cc
++++ b/modules/audio_processing/aec3/render_delay_controller.cc
+@@ -51,8 +51,8 @@ class RenderDelayControllerImpl final : public RenderDelayController {
+   void SetEchoJumpAllowed(bool allowed) override {
+     delay_estimator_.SetEchoJumpAllowed(allowed);
+   }
+-  std::optional<int> EchoJumpMove() const override {
+-    return delay_estimator_.EchoJumpMove();
++  std::optional<int> TakeEchoJumpMove() override {
++    return delay_estimator_.TakeEchoJumpMove();
+   }
+ 
+  private:
+diff --git a/modules/audio_processing/aec3/render_delay_controller.h b/modules/audio_processing/aec3/render_delay_controller.h
+index 0b6e808..0d46554 100644
+--- a/modules/audio_processing/aec3/render_delay_controller.h
++++ b/modules/audio_processing/aec3/render_delay_controller.h
+@@ -49,10 +49,11 @@ class RenderDelayController {
+   // the delay at once.
+   virtual void SetEchoJumpAllowed(bool /* allowed */) {}
+ 
+-  // Fogata: how far (samples) a jump of the echo's delay that nothing marked
+-  // moved the delay, if it did within the last few blocks (the echo path
+-  // stayed as it was, only later); nullopt otherwise.
+-  virtual std::optional<int> EchoJumpMove() const { return std::nullopt; }
++  // Fogata: at a delay change, how far (samples) a jump of the echo's delay
++  // that nothing marked moved the delay, if the change is that move (the echo
++  // path stayed as it was, only later); nullopt otherwise. Taken once: a later
++  // delay change is not the jump's.
++  virtual std::optional<int> TakeEchoJumpMove() { return std::nullopt; }
+ };
+ }  // namespace webrtc
+ 
+-- 
+2.43.0
+
