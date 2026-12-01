@@ -1,9 +1,7 @@
 """The measures of one series run (ci/series-run.sh), written to <run>/metrics.json and printed.
 
-Whether the run counts (`valid`): no xrun in its own sound server, by pw-top's ERR column
-(pwtop.log, the most a node had, summed over nodes) and by the server's logs (session/
-pipewire*.log, lines with "xrun"), and no underrun in the copies' logs (a.out, b.out, c.out:
-WebRTC's "Playout underflow", or "underrun").
+Whether the run counts (`valid_window`, see validity()): no xrun or underrun inside the
+measured window; `valid` is the strict rule (any at all, pw-top's counts included).
 
 The measures, per scenario, as the PC's series print them:
   music-start    echo_1_6   the echo's level at b 1-6 s after a saw b connected, dB
@@ -32,7 +30,7 @@ The measures, per scenario, as the PC's series print them:
                  bursts     jumps with a burst
   unmute-*       passed     1 when the lab's judgement passed (mic.sh's exit status)
 Usage: series_metrics.py <run> [--print]  (--print: only print, write nothing)"""
-import json, pathlib, re, sys, wave
+import json, pathlib, re, sys, time, wave
 import numpy as np
 
 
@@ -135,25 +133,89 @@ def jump(run):
     return m
 
 
+def window(run):
+    """The measured window, in seconds since the epoch: from the moment a saw b connected
+    (mark-a-connected; restart-echo and device-echo runs: a watching b's screen,
+    mark-a-watching) to the run's end (rig-end, or series.json's end)."""
+    start = end = None
+    for name in ('mark-a-connected', 'mark-a-watching'):
+        f = run / 'meet' / name
+        if f.exists() and f.read_text().strip():
+            start = int(f.read_text().split()[0]) / 1000
+            break
+    if (run / 'meet' / 'rig-end').exists():
+        end = (run / 'meet' / 'rig-end').stat().st_mtime
+    elif (run / 'series.json').exists():
+        end = float(json.loads((run / 'series.json').read_text()).get('ended', 0)) or None
+    return start, end
+
+
+def clock(hms, near):
+    """A log's time of day (local, as the logs write it) as seconds since the epoch, on the day
+    nearest to `near`."""
+    h, m, sec = hms.split(':')
+    day = time.localtime(near)
+    t = time.mktime((day.tm_year, day.tm_mon, day.tm_mday, int(h), int(m), 0, 0, 0, -1)) + float(sec)
+    return min((t - 86400, t, t + 86400), key=lambda x: abs(x - near))
+
+
 def validity(run):
-    v = dict(pw_err=0, pw_samples=0, pw_log_xruns=0, app_underruns=0)
+    """Whether the run counts. The validation's rule (director, 2026-12-01; `valid_window`): a
+    run is dropped only for an xrun or an underrun inside the measured window (window()): a line
+    of the session's PipeWire logs with "xrun" in it, or a copy's "Playout underflow" or
+    "underrun"; pw-top's xrun counts (over each node's whole life) are not used.
+    `valid_window_err` also drops a run whose pw-top count of a node rose between two samples
+    both taken in the window; `valid` is the strict rule (anything at all, the counts
+    included). Both kept for comparison."""
+    v = dict(pw_err=0, pw_samples=0, pw_log_xruns=0, app_underruns=0,
+             pw_err_rises_in_window=0, pw_log_xruns_in_window=0, app_underruns_in_window=0)
+    start, end = window(run)
+    v['window'] = [start, end]
+
+    def inside(t):
+        return start is not None and t >= start and (end is None or t <= end)
+
     p = run / 'pwtop.log'
     if p.exists():
-        most = {}
+        most, last, at, frame = {}, {}, None, 0
         for line in p.read_text().split('\n'):
             if line.startswith('== '):
                 v['pw_samples'] += 1
+                prev_at, at, frame = at, float(line.split()[1]), 0
                 continue
             t = line.split()
+            if t[:1] == ['S'] and t[1:2] == ['ID']:
+                frame += 1  # pw-top -n 2: the second frame has each node's count so far (the first, 0)
+                continue
             if len(t) > 9 and t[1].isdigit() and t[8].isdigit():
-                key = (t[1], t[-1])
-                most[key] = max(most.get(key, 0), int(t[8]))
+                key, n = (t[1], t[-1]), int(t[8])
+                most[key] = max(most.get(key, 0), n)
+                if frame == 2:
+                    if key in last and n > last[key][0] and inside(last[key][1]) and inside(at):
+                        v['pw_err_rises_in_window'] += n - last[key][0]
+                    last[key] = (n, at)
         v['pw_err'] = sum(most.values())
+    near = start or time.time()
     for log in list((run / 'session').glob('pipewire*.log')) + list(run.glob('session-pipewire*.log')):
-        v['pw_log_xruns'] += sum(1 for line in log.read_text(errors='replace').split('\n') if 'xrun' in line.lower())
+        for line in log.read_text(errors='replace').split('\n'):
+            if 'xrun' in line.lower():
+                v['pw_log_xruns'] += 1
+                m = re.match(r'\[\w\]\[(\d\d:\d\d:\d\d\.\d+)\]', line)
+                if m and inside(clock(m.group(1), near)):
+                    v['pw_log_xruns_in_window'] += 1
     for out in run.glob('[abc].out'):
-        v['app_underruns'] += len(re.findall(r'(?i)playout underflow|underrun', out.read_text(errors='replace')))
+        for line in out.read_text(errors='replace').split('\n'):
+            if re.search(r'(?i)playout underflow|underrun', line):
+                v['app_underruns'] += 1
+                m = re.search(r'(\d\d:\d\d:\d\d\.\d+)', line)
+                if m and inside(clock(m.group(1), near)):
+                    v['app_underruns_in_window'] += 1
     v['valid'] = v['pw_err'] == 0 and v['pw_log_xruns'] == 0 and v['app_underruns'] == 0
+    # The director's rule: pw-top's counts not used; xruns the server logged and underruns the
+    # copies logged in the window. valid_window_err also counts pw-top's rises in the window.
+    v['valid_window'] = (start is not None and v['pw_log_xruns_in_window'] == 0
+                         and v['app_underruns_in_window'] == 0)
+    v['valid_window_err'] = v['valid_window'] and v['pw_err_rises_in_window'] == 0
     return v
 
 

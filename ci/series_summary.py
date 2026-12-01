@@ -11,11 +11,17 @@
       this run (--same: both builds are main, the noise check; otherwise the agreement with
       the PC's A2 v3 - main), and five lines for RESUMEN
   series_summary.py verdict <main x3 metrics.jsonl> <A2 v3 metrics.jsonl>
-  [--rule strict|no-pw-err|none] with any of them: which runs are dropped (see RULE)
+  [--rule window|window-err|strict|none] with any of them: which runs are dropped (see RULE)
       the validation's verdict from both runs, with its numbers
 
-The validation (director, 2026-12-01). Validity: drop runs with any xrun or ERR in pw-top or
-an underrun in the copies' logs; more than 10 % dropped: FAIL (the runners are unusable).
+The validation (director, 2026-12-01). Validity: a run is dropped for an xrun or an underrun
+inside its measured window (from the call connected to the end; RULE window); pw-top's xrun
+counts over each node's life are not used, and window-err and strict are told beside it. More
+than 10 % dropped: FAIL (the runners are unusable); a candidate dropped more than 10 points
+more often than the baseline is marked worse.
+Notes: in GitHub's runs every run had pw-top xrun counts of a few on its streams (1-9 rises in
+the window in the first two); a check of the same runs on the PC (2026-12-01, 6 runs) is not a
+fair baseline: the PC had a load of 48-50 on 16 threads meanwhile (counts in the thousands).
 Per measure:
 - noise: main against main in Actions, the spread (max - min) of each build's median over the
   seeds across the 3 repeats, at most 1.25 times the PC's (PC_NOISE);
@@ -113,18 +119,25 @@ def g(x):
     return 'n/a' if x is None or x != x else f'{x:.2f}'
 
 
-# --rule: which runs are dropped. strict (the validation's): any xrun in pw-top's ERR or the
-# server's log, or any underrun in the copies' logs. no-pw-err: pw-top's ERR not counted (in
-# GitHub every run had a few, at the streams' starts), the rest as strict. none: nothing dropped.
-RULE = 'strict'
+# --rule: which runs are dropped (ci/series_metrics.py's validity()).
+#   window      (default, the director's of 2026-12-01) an xrun the server logged or an
+#               underrun a copy logged inside the measured window (from connected to the end)
+#   window-err  the same, and a rise of pw-top's xrun count of a node inside the window
+#   strict      anything at all: pw-top's counts over the nodes' lives, every xrun or underrun
+#   none        nothing dropped
+RULE = 'window'
+RULES = ('window', 'window-err', 'strict', 'none')
+# The guard: a candidate whose share of runs with an event in the window is more than this many
+# points above the baseline's is marked worse.
+GUARD_POINTS = 10.0
 
 
 def counts(r):
     if RULE == 'none':
         return True
-    if RULE == 'no-pw-err':
-        return not r.get('pw_log_xruns', 0) and not r.get('app_underruns', 0)
-    return bool(r.get('valid'))
+    if RULE == 'strict':
+        return bool(r.get('valid'))
+    return bool(r.get('valid_window_err' if RULE == 'window-err' else 'valid_window'))
 
 
 class Series:
@@ -161,23 +174,25 @@ class Series:
 
 
 def validity_lines(s):
-    xr = sum(1 for r in s.made if r.get('pw_err', 0) or r.get('pw_log_xruns', 0))
-    un = sum(1 for r in s.made if r.get('app_underruns', 0))
     nos = sum(1 for r in s.made if not r.get('pw_samples'))
-    # On the PC (a2v3m) 10 of 64 runs had exactly one "Playout underflow", as a's playout
-    # started, before the call connected: told apart here, not counted otherwise.
-    one = sum(1 for r in s.dropped if r.get('app_underruns', 0) == 1
-              and not r.get('pw_err', 0) and not r.get('pw_log_xruns', 0))
     ok = s.dropped_pct() <= MAX_DROPPED
     errs = [r.get('pw_err', 0) for r in s.made]
-    return ok, [f"- rule: {RULE}; pw-top's ERR per run (the most each node had, summed): "
-                f"0 in {sum(1 for e in errs if not e)} of {len(errs)} runs, median {med(errs):.0f}, most {max(errs, default=0)}",f"- runs: {len(s.rows)} reported, {len(s.made)} measured, {len(s.failed)} without measures "
+    rises = [r.get('pw_err_rises_in_window', 0) for r in s.made]
+    shares = {}
+    for lab in ('baseline', 'candidate'):
+        rr = [r for r in s.made if r.get('label') == lab]
+        shares[lab] = 100.0 * sum(1 for r in rr if not counts(r)) / len(rr) if rr else float('nan')
+    worse = shares['candidate'] - shares['baseline'] > GUARD_POINTS
+    return ok, [f"- rule: {RULE}; dropped per build: baseline {shares['baseline']:.1f} %, candidate {shares['candidate']:.1f} %"
+                + (f" (WORSE: the candidate more than {GUARD_POINTS:.0f} points above)" if worse else ''),
+                f"- pw-top's xrun count per run (the most each node had, summed): "
+                f"0 in {sum(1 for e in errs if not e)} of {len(errs)} runs, median {med(errs):.0f}, most {max(errs, default=0)}; "
+                f"its rises inside the window: 0 in {sum(1 for e in rises if not e)} runs, median {med(rises):.0f}",
+                f"- in the window: runs with an xrun the server logged {sum(1 for r in s.made if r.get('pw_log_xruns_in_window', 0))}, "
+                f"with an underrun a copy logged {sum(1 for r in s.made if r.get('app_underruns_in_window', 0))}",f"- runs: {len(s.rows)} reported, {len(s.made)} measured, {len(s.failed)} without measures "
                 f"(the lab made no usable recording)",
-                f"- dropped: {len(s.dropped)} of {len(s.made)} = {s.dropped_pct():.1f} % "
-                f"(an xrun in pw-top's ERR or the server's log: {xr}; an underrun in the copies' logs: {un}); "
+                f"- dropped: {len(s.dropped)} of {len(s.made)} = {s.dropped_pct():.1f} % under the rule {RULE}; "
                 f"runs where pw-top could not be read: {nos}",
-                f"- of the dropped, with a single underrun and nothing else: {one} "
-                f"({100.0 * (len(s.dropped) - one) / len(s.made) if s.made else float('nan'):.1f} % dropped without them)",
                 f"- validity: {'PASS' if ok else 'FAIL'} (at most {MAX_DROPPED:.0f} % dropped)"]
 
 
@@ -277,6 +292,14 @@ def verdict(main_path, a2_path):
     vm, vlm = validity_lines(m)
     va, vla = validity_lines(a)
     out += ["Main x3:"] + vlm + ["", "A2 v3:"] + vla + [""]
+    global RULE
+    kept = RULE
+    for other in [x for x in ('window', 'window-err', 'strict') if x != kept]:
+        RULE = other
+        mo, ao = Series(load(main_path)), Series(load(a2_path))
+        out.append(f"With the rule {other}: dropped {mo.dropped_pct():.1f} % (main x3), {ao.dropped_pct():.1f} % (A2 v3)")
+    RULE = kept
+    out.append("")
     nc, ac = noise_checks(m), agreement_checks(a)
     hok_m, hl_m = hold_check(m, True)
     hok_a, hl_a = hold_check(a)
@@ -306,7 +329,7 @@ if __name__ == '__main__':
     a = sys.argv[1:]
     if '--rule' in a:
         RULE = a[a.index('--rule') + 1]
-        assert RULE in ('strict', 'no-pw-err', 'none'), RULE
+        assert RULE in RULES, RULE
         del a[a.index('--rule'):a.index('--rule') + 2]
     if a[:1] == ['collect'] and len(a) == 3:
         collect(a[1], a[2])
