@@ -1,0 +1,158 @@
+From 5dab54792b5ec23434016c00966bb467dac4f299 Mon Sep 17 00:00:00 2001
+From: Holy Panda <239265931+holypandadev@users.noreply.github.com>
+Date: Tue, 1 Dec 2026 09:07:21 -0400
+Subject: [PATCH] Take echo jumps from two blocks on when the lags have settled
+
+Jumps of the echo's delay of 10 to 30 ms (3 to 7 blocks) were not taken
+as echo jumps, since the recent lags had to gather more than 8 blocks
+away from the reported delay. The histogram moved the delay by itself
+about half a second late, and the near end was suppressed and the echo
+let through meanwhile. The lags now have to gather more than 2 blocks
+away.
+
+With 2 blocks a sweep of lags (lags that keep moving, as upstream's
+LagEstimateInvarianceRequiredForAggregatedLag feeds) gathered within a
+block of its median and was taken as a jump. The medians of the older
+and the newer half of the 16 recent lags now have to be within a quarter
+of a block of each other; otherwise the lags count as scattered.
+---
+ .../aec3/matched_filter_lag_aggregator.cc     | 30 +++++++++--
+ .../aec3/matched_filter_lag_aggregator.h      |  2 +-
+ .../matched_filter_lag_aggregator_unittest.cc | 52 +++++++++++++++++++
+ 3 files changed, 78 insertions(+), 6 deletions(-)
+
+diff --git a/modules/audio_processing/aec3/matched_filter_lag_aggregator.cc b/modules/audio_processing/aec3/matched_filter_lag_aggregator.cc
+index b609ee2..3c0f5c8 100644
+--- a/modules/audio_processing/aec3/matched_filter_lag_aggregator.cc
++++ b/modules/audio_processing/aec3/matched_filter_lag_aggregator.cc
+@@ -34,9 +34,11 @@ constexpr int kPreEchoHistogramDataNotUpdated = -1;
+ 
+ // Fogata: how long after a hard reset, and how far from the reported delay
+ // (in blocks), the recent lags must be to be taken as a jump of the echo's
+-// delay; how many of them must gather within a block of their median.
++// delay; how many of them must gather within a block of their median. Jumps
++// of 10 to 30 ms are taken too: with 8 blocks they were left to the
++// histogram, which moved the delay about half a second late.
+ constexpr int kEchoJumpMinBlocksSinceHardReset = 5 * kNumBlocksPerSecond;
+-constexpr int kEchoJumpMinDistanceBlocks = 8;
++constexpr int kEchoJumpMinDistanceBlocks = 2;
+ constexpr int kEchoJumpMinLagsNearMedian = 12;
+ // Fogata: the cap of the blocks counted since a reset or held back.
+ constexpr int kMaxBlocks = 3600 * kNumBlocksPerSecond;
+@@ -181,8 +183,10 @@ std::optional<DelayEstimate> MatchedFilterLagAggregator::Aggregate(
+ 
+ // Fogata: the recent lags are taken as a jump of the echo's delay that nothing
+ // marked when a delay has been reported, the window is full, the median is
+-// more than 8 blocks away from the reported delay, at least 12 of the lags are
+-// within a block of their median, the estimate is settled (a significant
++// more than 2 blocks away from the reported delay, at least 12 of the lags are
++// within a block of their median, the medians of the older and the newer half
++// of them are within a quarter of a block of each other (lags still moving,
++// as a sweep, are no jump), the estimate is settled (a significant
+ // candidate, 5 s since a hard reset) and none of the lags is within a block of
+ // the reported delay. When the median is away but one of the others does not
+ // hold, the first that does not is kept as what held the jump back.
+@@ -209,7 +213,23 @@ std::optional<int> MatchedFilterLagAggregator::FindEchoJump() {
+       ++num_near_median;
+     }
+   }
+-  if (num_near_median < kEchoJumpMinLagsNearMedian) {
++  // The window is full: the oldest lag is the one written over next.
++  constexpr int kHalf = kNumRecentLags / 2;
++  std::array<int, kHalf> older_half;
++  std::array<int, kHalf> newer_half;
++  for (int k = 0; k < kHalf; ++k) {
++    older_half[k] = recent_lags_[(recent_lags_index_ + k) % kNumRecentLags];
++    newer_half[k] =
++        recent_lags_[(recent_lags_index_ + kHalf + k) % kNumRecentLags];
++  }
++  std::nth_element(older_half.begin(), older_half.begin() + kHalf / 2,
++                   older_half.end());
++  std::nth_element(newer_half.begin(), newer_half.begin() + kHalf / 2,
++                   newer_half.end());
++  const bool halves_agree =
++      std::abs(older_half[kHalf / 2] - newer_half[kHalf / 2]) <=
++      block_lag_ / 4;
++  if (num_near_median < kEchoJumpMinLagsNearMedian || !halves_agree) {
+     echo_jump_held_back_ = EchoJumpHeldBack::kLagsScattered;
+   } else if (!significant_candidate_found_) {
+     echo_jump_held_back_ = EchoJumpHeldBack::kNoSettledDelay;
+diff --git a/modules/audio_processing/aec3/matched_filter_lag_aggregator.h b/modules/audio_processing/aec3/matched_filter_lag_aggregator.h
+index 2dc5660..9e31460 100644
+--- a/modules/audio_processing/aec3/matched_filter_lag_aggregator.h
++++ b/modules/audio_processing/aec3/matched_filter_lag_aggregator.h
+@@ -62,7 +62,7 @@ class MatchedFilterLagAggregator {
+   int ReportedLag() const { return reported_lag_; }
+ 
+   // Fogata: a jump of the echo's delay that nothing marked. When the recent
+-  // lags gather more than 8 blocks away from the reported delay, the
++  // lags gather more than 2 blocks away from the reported delay, the
+   // aggregators' histories are moved by as much, so that the next reported
+   // delay is where they gathered, unless something below holds them back:
+   // kNone when they are taken as a jump or are not away from it. Lags gathered
+diff --git a/modules/audio_processing/aec3/matched_filter_lag_aggregator_unittest.cc b/modules/audio_processing/aec3/matched_filter_lag_aggregator_unittest.cc
+index 0da14df..5bad230 100644
+--- a/modules/audio_processing/aec3/matched_filter_lag_aggregator_unittest.cc
++++ b/modules/audio_processing/aec3/matched_filter_lag_aggregator_unittest.cc
+@@ -174,6 +174,58 @@ TEST(MatchedFilterLagAggregator, EchoJumpMovesTheDelayEstimateAtOnce) {
+   EXPECT_FALSE(aggregator.EchoJumpMovedTheDelay());
+ }
+ 
++// A jump of 3 blocks (12 ms) moves the delay estimate at once too; one of 2
++// blocks does not.
++TEST(MatchedFilterLagAggregator, EchoJumpOfThreeBlocksMovesTheDelayEstimate) {
++  constexpr size_t kThreeBlocksLater = kOldLag + 3 * kBlockSize / 4;
++  ApmDataDumper data_dumper(0);
++  EchoCanceller3Config config;
++  MatchedFilterLagAggregator aggregator(&data_dumper, /*max_filter_lag=*/800,
++                                        config.delay);
++  AggregateLag(aggregator, kOldLag, 6 * kNumBlocksPerSecond);
++  AggregateLag(aggregator, kThreeBlocksLater, 16);
++  EXPECT_TRUE(aggregator.EchoJumpMovedTheDelay());
++  EXPECT_EQ(static_cast<int>(3 * kBlockSize / 4),
++            aggregator.EchoJumpLagShift());
++  std::optional<DelayEstimate> estimate =
++      AggregateLag(aggregator, kThreeBlocksLater, 1);
++  ASSERT_TRUE(estimate);
++  EXPECT_EQ(SettledDelay(kThreeBlocksLater), static_cast<int>(estimate->delay));
++}
++
++TEST(MatchedFilterLagAggregator, EchoJumpOfTwoBlocksLeavesTheDelayEstimate) {
++  constexpr size_t kTwoBlocksLater = kOldLag + 2 * kBlockSize / 4;
++  ApmDataDumper data_dumper(0);
++  EchoCanceller3Config config;
++  MatchedFilterLagAggregator aggregator(&data_dumper, /*max_filter_lag=*/800,
++                                        config.delay);
++  std::optional<DelayEstimate> estimate =
++      AggregateLag(aggregator, kOldLag, 6 * kNumBlocksPerSecond);
++  ASSERT_TRUE(estimate);
++  const size_t old_delay = estimate->delay;
++  estimate = AggregateLag(aggregator, kTwoBlocksLater, 16);
++  EXPECT_FALSE(aggregator.EchoJumpMovedTheDelay());
++  ASSERT_TRUE(estimate);
++  EXPECT_EQ(old_delay, estimate->delay);
++}
++
++// Lags still moving, as a sweep, gather around their median but are no jump:
++// the older and the newer half of the window are apart.
++TEST(MatchedFilterLagAggregator, EchoJumpLeavesLagsStillMoving) {
++  ApmDataDumper data_dumper(0);
++  EchoCanceller3Config config;
++  MatchedFilterLagAggregator aggregator(&data_dumper, /*max_filter_lag=*/800,
++                                        config.delay);
++  AggregateLag(aggregator, kOldLag, 6 * kNumBlocksPerSecond);
++  for (size_t k = 0; k < 16; ++k) {
++    const size_t lag = kOldLag + 4 * kBlockSize / 4 + k;
++    aggregator.Aggregate(MatchedFilter::LagEstimate(lag, lag));
++  }
++  EXPECT_FALSE(aggregator.EchoJumpMovedTheDelay());
++  EXPECT_EQ(MatchedFilterLagAggregator::EchoJumpHeldBack::kLagsScattered,
++            aggregator.echo_jump_held_back());
++}
++
+ // While the near end talks the matched filters may give no lag for a while
+ // after the jump; the move still holds when the moved delay is reported.
+ TEST(MatchedFilterLagAggregator, EchoJumpHoldsUntilTheMovedDelayIsReported) {
+-- 
+2.53.0
+
