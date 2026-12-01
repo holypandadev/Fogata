@@ -4,13 +4,17 @@
 // moves, so a receiver can tell they change. It runs until it is ended (SIGTERM, SIGINT);
 // ending it is a camera unplugged.
 //
-//     camera_source <description> [<V4L2 bus>]
+//     camera_source [--fail] <description> [<V4L2 bus>]
 //
+// --fail: a camera that is listed but never starts: it refuses the format a stream links
+// to it with (pw_stream_set_error), as a camera that fails as it is opened, so a test can
+// see what an application tells then.
 // <V4L2 bus> gives the node the property PipeWire's V4L2 nodes carry
 // (api.v4l2.cap.bus_info), so a test can check that a camera keeps the id V4L2 gives it.
 //
 //     cc -O2 -o camera_source camera_source.c $(pkg-config --cflags --libs libpipewire-0.3)
 
+#include <errno.h>
 #include <pipewire/pipewire.h>
 #include <signal.h>
 #include <spa/param/buffers.h>
@@ -28,6 +32,7 @@ struct camera {
   struct spa_video_info_raw format;
   int stride;
   unsigned frame;
+  int fail;
 };
 
 static void on_timeout(void* data, uint64_t expirations) {
@@ -79,6 +84,11 @@ static void on_state_changed(void* data, enum pw_stream_state old,
 static void on_param_changed(void* data, uint32_t id, const struct spa_pod* param) {
   struct camera* camera = data;
   if (param == NULL || id != SPA_PARAM_Format) return;
+  if (camera->fail) {
+    fprintf(stderr, "camera_source: refusing the format, as asked\n");
+    pw_stream_set_error(camera->stream, -EIO, "the made-up camera refuses to start");
+    return;
+  }
   if (spa_format_video_raw_parse(param, &camera->format) < 0) return;
   camera->stride = SPA_ROUND_UP_N(camera->format.size.width * 2, 4);
   fprintf(stderr, "camera_source: format %ux%u\n", camera->format.size.width,
@@ -121,11 +131,17 @@ static const struct spa_pod* format(struct spa_pod_builder* b, uint32_t width,
 }
 
 int main(int argc, char* argv[]) {
+  struct camera camera = {0};
+  if (argc > 1 && strcmp(argv[1], "--fail") == 0) {
+    camera.fail = 1;
+    argv[1] = argv[0];
+    argv++;
+    argc--;
+  }
   if (argc < 2) {
-    fprintf(stderr, "usage: camera_source <description> [<V4L2 bus>]\n");
+    fprintf(stderr, "usage: camera_source [--fail] <description> [<V4L2 bus>]\n");
     return 2;
   }
-  struct camera camera = {0};
   pw_init(&argc, &argv);
   camera.loop = pw_main_loop_new(NULL);
   struct pw_loop* loop = pw_main_loop_get_loop(camera.loop);

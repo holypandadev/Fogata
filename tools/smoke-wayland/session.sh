@@ -28,6 +28,9 @@
 #   SMOKE_WIDTH and SMOKE_HEIGHT set each output's size (1600 by 900), SMOKE_OUTPUTS how
 #   many there are (1), side by side from the left; the portal's dialog lists the
 #   leftmost first, which the picker shares.
+#   SMOKE_VIDEO names V4L2 nodes of the computer (/dev/videoN, separated by spaces) to give
+#   the session, for a test of a real (or loopback) camera through WirePlumber and the
+#   Camera portal; only those come in, and nothing else of /dev.
 # Exits 3, naming it, when the session cannot be built on this computer (a program missing,
 # no unprivileged namespaces, the portal offering no screen sharing), else the command's own
 # status.
@@ -106,8 +109,16 @@ if [ "${SMOKE_GPU:-1}" != 0 ]; then
     done
   fi
 fi
+given=" "
+for node in ${SMOKE_VIDEO:-}; do
+  case $node in /dev/video[0-9]*) ;; *) fail "SMOKE_VIDEO: $node is no /dev/videoN" ;; esac
+  [ -c "$HOSTDEV/${node#/dev/}" ] || fail "SMOKE_VIDEO: no $node on this computer"
+  touch "$node" && mount --bind "$HOSTDEV/${node#/dev/}" "$node" || fail "cannot give $node"
+  given+="$node "
+done
 umount -l "$HOSTDEV" || fail "cannot let the real /dev go"
 for dev in /dev/video* /dev/media* /dev/dri/card* /dev/snd; do
+  [[ $given == *" $dev "* ]] && continue
   [ -e "$dev" ] && fail "$dev still there"
 done
 
