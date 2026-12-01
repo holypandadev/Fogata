@@ -33,6 +33,12 @@
 # --repeat   the repeat's number, written down with the run (default 1)
 # --sounds   the folder with music.wav and voice.wav (default ci/sounds)
 #
+# SERIES_LIGHT=1 lightens the computer's load around the copies without changing what is
+# measured (a check for GitHub's 4-processor computers): the display 960x540 (SCREEN), Mesa's
+# renderer one thread a copy (LAB_LP_THREADS=1), no pw-top sampling, the copies at nice -5 and
+# the session's PipeWire, WirePlumber and pipewire-pulse at nice -10 (with sudo -n, where it is
+# allowed; what was done goes to light.log), and top -b every 2 s (top.log).
+#
 # Writes under <out>/runs/ the lab's run folder, and in it series.json (scenario, seed,
 # label, exit status, times), pwtop.log (pw-top -b of the run's own sound server every 5 s,
 # from inside its session), pwtop.txt (the last of them), pwmeta.txt (that server's clock
@@ -128,6 +134,11 @@ case "$scenario" in
   *) echo "unknown scenario $scenario" >&2; exit 2 ;;
 esac
 
+light=${SERIES_LIGHT:-0}
+if [ "$light" = 1 ]; then
+  export SCREEN=${SCREEN:-960x540} LAB_LP_THREADS=${LAB_LP_THREADS:-1}
+fi
+
 log=$out/logs/$scenario-seed$seed-$label.log
 before=$(ls "$CALL_LAB_RUNS")
 started=$(date +%s)
@@ -149,7 +160,41 @@ inner() { # the host PID of the newest lab session under this job's runs folder
   done
   echo "$best"
 }
+lightlog=$out/logs/light-$$.log toplog=$out/logs/top-$$.log
+: > "$lightlog"
+if [ "$light" = 1 ]; then
+  # top's summary and its 12 busiest processes every 2 s.
+  nice -n 19 top -b -d 2 -w 200 | nice -n 19 awk '/^top -/{n=0} n++ < 19' > "$toplog" 2>&1 &
+  topper=$!
+  (
+    declare -A done_
+    while kill -0 "$lab" 2> /dev/null; do
+      # Linux's nice is a thread's: every thread, new ones as they come.
+      boost() { # pid nice what
+        local t new=()
+        for t in /proc/"$1"/task/*; do
+          t=${t##*/}
+          [ -n "${done_[$t]:-}" ] && continue
+          done_[$t]=1
+          new+=("$t")
+        done
+        [ ${#new[@]} -gt 0 ] && sudo -n renice -n "$2" -p "${new[@]}" > /dev/null 2>&1 &&
+          echo "$(date +%s) $3 $1: ${#new[@]} threads at $2" >> "$lightlog"
+      }
+      for q in $(pgrep -f "^$BUNDLE" 2> /dev/null); do boost "$q" -5 copy; done
+      for q in $(pgrep -x 'pipewire|pipewire-pulse|wireplumber' 2> /dev/null); do
+        [ "$(readlink "/proc/$q/ns/user" 2> /dev/null)" != "$mine" ] || continue
+        boost "$q" -10 "$(cat "/proc/$q/comm" 2> /dev/null)"
+      done
+      sleep 1
+    done
+  ) &
+fi
 while kill -0 "$lab" 2> /dev/null; do
+  if [ "$light" = 1 ]; then
+    sleep 2
+    continue
+  fi
   p=$(inner)
   if [ -n "$p" ]; then
     snap=$(timeout 10 nsenter -t "$p" -U -m --preserve-credentials \
@@ -164,6 +209,7 @@ while kill -0 "$lab" 2> /dev/null; do
 done
 wait "$lab"
 status=$?
+[ -n "${topper:-}" ] && kill "$topper" 2> /dev/null
 ended=$(date +%s)
 
 # The run folder this command made (the lab prints it last, indented).
@@ -180,6 +226,9 @@ fi
 cp "$log" "$run/series.log"
 mv "$samples" "$run/pwtop.log"
 [ -f "$meta" ] && mv "$meta" "$run/pwmeta.txt"
+[ -s "$lightlog" ] && mv "$lightlog" "$run/light.log" || rm -f "$lightlog"
+[ -f "$toplog" ] && mv "$toplog" "$run/top.log"
+[ "$light" = 1 ] && echo "SERIES_LIGHT=1 SCREEN=$SCREEN LAB_LP_THREADS=$LAB_LP_THREADS" >> "$run/settings.txt"
 # The last sample of pw-top (one batch iteration).
 awk '/^== /{buf=""; next} {buf = buf $0 "\n"} END {printf "%s", buf}' "$run/pwtop.log" > "$run/pwtop.txt"
 python3 -I - "$run/series.json" "$scenario" "$seed" "$label" "$status" "$started" "$ended" "$BUNDLE" "$repeat" << 'PY'
