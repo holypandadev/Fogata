@@ -149,12 +149,18 @@ def validity_lines(s):
     xr = sum(1 for r in s.made if r.get('pw_err', 0) or r.get('pw_log_xruns', 0))
     un = sum(1 for r in s.made if r.get('app_underruns', 0))
     nos = sum(1 for r in s.made if not r.get('pw_samples'))
+    # On the PC (a2v3m) 10 of 64 runs had exactly one "Playout underflow", as a's playout
+    # started, before the call connected: told apart here, not counted otherwise.
+    one = sum(1 for r in s.dropped if r.get('app_underruns', 0) == 1
+              and not r.get('pw_err', 0) and not r.get('pw_log_xruns', 0))
     ok = s.dropped_pct() <= MAX_DROPPED
     return ok, [f"- runs: {len(s.rows)} reported, {len(s.made)} measured, {len(s.failed)} without measures "
                 f"(the lab made no usable recording)",
                 f"- dropped: {len(s.dropped)} of {len(s.made)} = {s.dropped_pct():.1f} % "
                 f"(an xrun in pw-top's ERR or the server's log: {xr}; an underrun in the copies' logs: {un}); "
                 f"runs where pw-top could not be read: {nos}",
+                f"- of the dropped, with a single underrun and nothing else: {one} "
+                f"({100.0 * (len(s.dropped) - one) / len(s.made) if s.made else float('nan'):.1f} % dropped without them)",
                 f"- validity: {'PASS' if ok else 'FAIL'} (at most {MAX_DROPPED:.0f} % dropped)"]
 
 
