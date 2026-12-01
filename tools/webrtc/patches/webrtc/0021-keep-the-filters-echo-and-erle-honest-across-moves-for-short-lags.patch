@@ -1,0 +1,858 @@
+Keep the filters' echo and the ERLE honest across moves of the render buffer for short lags
+
+Patch 0019 moves the linear filters with the render buffer when it moves for lags sooner than
+the delay headroom, and moves them back when the buffer leaves that delay without a new delay
+found. Several cases left the filters without the echo while the rest of the echo canceller
+went on as if they held it:
+- The move back after a reset had no check: from a short delay of 0, a render overrun puts the
+  buffer back at the default 4-5 blocks, the filters move 4-5 blocks earlier and drop the
+  partitions that hold an echo of a few milliseconds; the short lags then take the buffer down
+  again in the same block and the filters move back, empty. The ERLE learnt on the echo stayed,
+  and words said a few seconds later were cut by 7 to 32 dB in the simulator (mic gaps of 60
+  and 100 ms every 8 s with a 2 ms echo).
+- The filter analyzer took what was left after a move that lost the peak for a filter to judge
+  the next move on.
+- The filters moved all their partitions, also the one past the size in use after a reset,
+  which then came back into the filter.
+- The reverb went on from where the buffer read before the move.
+- A change of the suppressor's configuration kept the unexplained echo seen before it.
+
+Now:
+- The buffer's move back and a move for short lags in the same block are one move.
+- A move the filters keep the echo through shifts them as before. One that would lose it, for
+  short lags with nothing resetting the filters and no echo lost to a move before, starts them
+  again as a new delay; otherwise they are moved and, unless something resets them in that
+  block, the move counts as a gain change, so that the ERLE starts again too.
+- When a move takes the peak out of a filter, the filter analyzer counts no consistent filter
+  and judges no move to keep the echo until a whole pass over the filter has found a peak
+  again (EchoRemover::FiltersLostTheEchoToAShift).
+- Only the partitions in use move; the ones past them are cleared.
+- The residual echo estimator's reverb takes in the render the buffer went past after a move
+  down, and does not take in again what it reads a second time after a move up.
+- A change of the suppressor's configuration forgets the unexplained echo, as a delay change
+  does.
+
+Unit tests: ShiftPartitionsMovesOnlyThePartitionsInUse, ShiftThatLosesThePeakLeavesNoConsistentPeak,
+ShortLagMoveThatLosesTheEchoStartsTheErleAgain, ReverbCatchesUpWithAMoveDown,
+ReverbDoesNotTakeInTheRenderAgainAfterAMoveUp, ConfigChangeForgetsTheUnexplainedEcho; each fails
+without its change.
+
+diff --git a/modules/audio_processing/aec3/adaptive_fir_filter.cc b/modules/audio_processing/aec3/adaptive_fir_filter.cc
+index 1923e56..eabca50 100644
+--- a/modules/audio_processing/aec3/adaptive_fir_filter.cc
++++ b/modules/audio_processing/aec3/adaptive_fir_filter.cc
+@@ -531,7 +531,10 @@ void AdaptiveFirFilter::SetSizePartitions(size_t size, bool immediate_effect) {
+ }
+ 
+ void AdaptiveFirFilter::ShiftPartitions(int k) {
+-  const int num_partitions = static_cast<int>(max_size_partitions_);
++  // Fogata: only the partitions in use move; the ones past them are cleared,
++  // so that a partition left there before the filter shrank (a reset makes it
++  // shorter for a while) cannot come back into the filter with the move.
++  const int num_partitions = static_cast<int>(current_size_partitions_);
+   if (k > 0) {
+     for (int p = num_partitions - 1; p >= 0; --p) {
+       for (size_t ch = 0; ch < num_render_channels_; ++ch) {
+@@ -553,6 +556,13 @@ void AdaptiveFirFilter::ShiftPartitions(int k) {
+       }
+     }
+   }
++  if (k != 0) {
++    for (size_t p = current_size_partitions_; p < max_size_partitions_; ++p) {
++      for (size_t ch = 0; ch < num_render_channels_; ++ch) {
++        H_[p][ch].Clear();
++      }
++    }
++  }
+ }
+ 
+ void AdaptiveFirFilter::UpdateSize() {
+diff --git a/modules/audio_processing/aec3/adaptive_fir_filter_unittest.cc b/modules/audio_processing/aec3/adaptive_fir_filter_unittest.cc
+index 9ab24ea..0a03212 100644
+--- a/modules/audio_processing/aec3/adaptive_fir_filter_unittest.cc
++++ b/modules/audio_processing/aec3/adaptive_fir_filter_unittest.cc
+@@ -493,6 +493,51 @@ TEST(AdaptiveFirFilterTest, ShiftPartitions) {
+   }
+ }
+ 
++// Fogata: a filter made shorter keeps what its last partitions held until it
++// grows again; a move only shifts the partitions in use and clears the rest,
++// so that what was left past them never comes back into the filter.
++TEST(AdaptiveFirFilterTest, ShiftPartitionsMovesOnlyThePartitionsInUse) {
++  ApmDataDumper data_dumper(42);
++  constexpr size_t kNumPartitions = 6;
++  AdaptiveFirFilter filter(kNumPartitions, kNumPartitions, 250, 1,
++                           DetectOptimization(), &data_dumper);
++  std::vector<std::vector<FftData>> H(kNumPartitions,
++                                      std::vector<FftData>(1));
++  for (size_t p = 0; p < kNumPartitions; ++p) {
++    H[p][0].re.fill(1.f + p);
++    H[p][0].im.fill(-1.f - p);
++  }
++  const auto is_zero = [&](size_t p) {
++    const FftData& h = filter.GetFilter()[p][0];
++    for (size_t k = 0; k < kFftLengthBy2Plus1; ++k) {
++      if (h.re[k] != 0.f || h.im[k] != 0.f) {
++        return false;
++      }
++    }
++    return true;
++  };
++
++  filter.SetFilter(kNumPartitions, H);
++  filter.SetSizePartitions(kNumPartitions - 1, /*immediate_effect=*/true);
++  ASSERT_EQ(kNumPartitions - 1, filter.SizePartitions());
++  filter.ShiftPartitions(-1);
++  for (size_t p = 0; p + 2 < kNumPartitions; ++p) {
++    EXPECT_EQ(2.f + p, filter.GetFilter()[p][0].re[0]);
++  }
++  EXPECT_TRUE(is_zero(kNumPartitions - 2));
++  EXPECT_TRUE(is_zero(kNumPartitions - 1));
++
++  filter.SetSizePartitions(kNumPartitions, /*immediate_effect=*/true);
++  filter.SetFilter(kNumPartitions, H);
++  filter.SetSizePartitions(kNumPartitions - 1, /*immediate_effect=*/true);
++  filter.ShiftPartitions(1);
++  EXPECT_TRUE(is_zero(0));
++  for (size_t p = 1; p + 1 < kNumPartitions; ++p) {
++    EXPECT_EQ(static_cast<float>(p), filter.GetFilter()[p][0].re[0]);
++  }
++  EXPECT_TRUE(is_zero(kNumPartitions - 1));
++}
++
+ class AdaptiveFirFilterMultiChannel
+     : public ::testing::Test,
+       public ::testing::WithParamInterface<std::tuple<size_t, size_t>> {};
+diff --git a/modules/audio_processing/aec3/aec_state.h b/modules/audio_processing/aec3/aec_state.h
+index 2a5f3a5..cc4c04c 100644
+--- a/modules/audio_processing/aec3/aec_state.h
++++ b/modules/audio_processing/aec3/aec_state.h
+@@ -132,6 +132,12 @@ class AecState {
+     return filter_analyzer_.PeaksStayWithin(k);
+   }
+ 
++  // Fogata: whether a move of the linear filters took the echo's direct path
++  // out of them, and the filter analysis has not found it again since.
++  bool FiltersLostTheEchoToAShift() const {
++    return filter_analyzer_.PeakLostByShift();
++  }
++
+   // Returns the decay factor for the echo reverberation. The parameter `mild`
+   // indicates which exponential decay to return. The default one or a milder
+   // one that can be used during nearend regions.
+diff --git a/modules/audio_processing/aec3/block_processor.cc b/modules/audio_processing/aec3/block_processor.cc
+index 0beb89e..6727176 100644
+--- a/modules/audio_processing/aec3/block_processor.cc
++++ b/modules/audio_processing/aec3/block_processor.cc
+@@ -85,6 +85,16 @@ class BlockProcessorImpl final : public BlockProcessor {
+   // The render buffer's delay after its last move to an echo sooner than the
+   // delay headroom, while the buffer stays there.
+   std::optional<size_t> short_lag_buffer_delay_;
++
++  // Fogata: moves the filters `k` blocks with the render buffer. When the
++  // move would take the echo's direct path out of them: a move for short lags
++  // with nothing else resetting them and no echo already lost to a move starts
++  // them again as a new delay; otherwise they are moved and, unless something
++  // resets them in this block, the move counts as a gain change, so that the
++  // ERLE learnt on the echo they no longer hold starts again too.
++  void MoveFilters(int k,
++                   bool from_short_lags,
++                   EchoPathVariability& echo_path_variability);
+ };
+ 
+ std::atomic<int> BlockProcessorImpl::instance_count_(0);
+@@ -189,11 +199,13 @@ void BlockProcessorImpl::ProcessCapture(bool echo_path_gain_change,
+   // sooner than the delay headroom without a new delay found (a reset at a
+   // restart of the recording, a flush or an underrun), the filters are moved
+   // as the buffer was, as the echo path is not known to have changed and
+-  // resets clear nothing of the filters.
++  // resets clear nothing of the filters. When the delay controller moves the
++  // buffer for short lags again in the same block, the two moves are one.
++  std::optional<int> move_back;
+   if (short_lag_buffer_delay_ &&
+       render_buffer_->Delay() != *short_lag_buffer_delay_) {
+-    echo_remover_->ShiftFilters(static_cast<int>(*short_lag_buffer_delay_) -
+-                                static_cast<int>(render_buffer_->Delay()));
++    move_back = static_cast<int>(*short_lag_buffer_delay_) -
++                static_cast<int>(render_buffer_->Delay());
+     short_lag_buffer_delay_ = std::nullopt;
+   }
+ 
+@@ -222,14 +234,13 @@ void BlockProcessorImpl::ProcessCapture(bool echo_path_gain_change,
+         const int shift = static_cast<int>(buffer_delay_before) -
+                           static_cast<int>(render_buffer_->Delay());
+         if (delay_controller_->DelayFromShortLags()) {
+-          if (echo_remover_->FiltersKeepTheEchoWhenShifted(shift)) {
+-            echo_remover_->ShiftFilters(shift);
+-          } else {
+-            echo_path_variability.delay_change =
+-                EchoPathVariability::DelayAdjustment::kNewDetectedDelay;
+-          }
++          MoveFilters(move_back.value_or(0) + shift, /*from_short_lags=*/true,
++                      echo_path_variability);
++          move_back = std::nullopt;
+           short_lag_buffer_delay_ = render_buffer_->Delay();
+         } else {
++          // A new delay starts the filters again: nothing to move back.
++          move_back = std::nullopt;
+           short_lag_buffer_delay_ = std::nullopt;
+           echo_path_variability.delay_change =
+               EchoPathVariability::DelayAdjustment::kNewDetectedDelay;
+@@ -243,6 +254,10 @@ void BlockProcessorImpl::ProcessCapture(bool echo_path_gain_change,
+     render_buffer_->AlignFromExternalDelay();
+   }
+ 
++  if (move_back) {
++    MoveFilters(*move_back, /*from_short_lags=*/false, echo_path_variability);
++  }
++
+   // Remove the echo from the capture signal.
+   if (has_delay_estimator || render_buffer_->HasReceivedBufferDelay()) {
+     echo_remover_->ProcessCapture(
+@@ -254,6 +269,31 @@ void BlockProcessorImpl::ProcessCapture(bool echo_path_gain_change,
+   metrics_.UpdateCapture(false);
+ }
+ 
++void BlockProcessorImpl::MoveFilters(
++    int k,
++    bool from_short_lags,
++    EchoPathVariability& echo_path_variability) {
++  if (k == 0) {
++    return;
++  }
++  if (echo_remover_->FiltersKeepTheEchoWhenShifted(k)) {
++    echo_remover_->ShiftFilters(k);
++    return;
++  }
++  const bool reset = echo_path_variability.delay_change !=
++                     EchoPathVariability::DelayAdjustment::kNone;
++  if (from_short_lags && !reset &&
++      !echo_remover_->FiltersLostTheEchoToAShift()) {
++    echo_path_variability.delay_change =
++        EchoPathVariability::DelayAdjustment::kNewDetectedDelay;
++    return;
++  }
++  echo_remover_->ShiftFilters(k);
++  if (!reset) {
++    echo_path_variability.gain_change = true;
++  }
++}
++
+ void BlockProcessorImpl::BufferRender(const Block& block) {
+   RTC_DCHECK_EQ(NumBandsForRate(sample_rate_hz_), block.NumBands());
+   data_dumper_->DumpRaw("aec3_processblock_call_order",
+diff --git a/modules/audio_processing/aec3/block_processor_unittest.cc b/modules/audio_processing/aec3/block_processor_unittest.cc
+index 4f17d5b..e7dedc4 100644
+--- a/modules/audio_processing/aec3/block_processor_unittest.cc
++++ b/modules/audio_processing/aec3/block_processor_unittest.cc
+@@ -548,4 +548,140 @@ TEST(BlockProcessor, ShortLagMoveTheFiltersCannotFollowStartsThemAgain) {
+   EXPECT_EQ(DelayAdjustment::kNone, delay_changes.back());
+ }
+ 
++// Fogata: a move of the filters that takes the echo out of them, with nothing
++// resetting them, starts the ERLE again (a gain change) instead of leaving the
++// ERLE learnt on the echo they no longer hold; a move for short lags that would
++// lose it starts the filters again unless they already lost it to a move; and
++// the buffer's move back after a reset and a move for short lags in the same
++// block are one move.
++TEST(BlockProcessor, ShortLagMoveThatLosesTheEchoStartsTheErleAgain) {
++  constexpr int kSampleRateHz = 16000;
++  auto render_delay_buffer_mock =
++      std::make_unique<NiceMock<test::MockRenderDelayBuffer>>(kSampleRateHz,
++                                                              1);
++  auto render_delay_controller_mock =
++      std::make_unique<NiceMock<test::MockRenderDelayController>>();
++  auto echo_remover_mock = std::make_unique<NiceMock<test::MockEchoRemover>>();
++
++  size_t buffer_delay = 5;
++  std::optional<DelayEstimate> delay;
++  bool from_short_lags = false;
++  bool echo_lost = false;
++  RenderDelayBuffer::BufferingEvent render_event =
++      RenderDelayBuffer::BufferingEvent::kNone;
++  ON_CALL(*render_delay_buffer_mock, Insert(_)).WillByDefault([&](const Block&) {
++    return render_event;
++  });
++  ON_CALL(*render_delay_buffer_mock, PrepareCaptureProcessing())
++      .WillByDefault(Return(RenderDelayBuffer::BufferingEvent::kNone));
++  ON_CALL(*render_delay_buffer_mock, Delay()).WillByDefault([&] {
++    return buffer_delay;
++  });
++  ON_CALL(*render_delay_buffer_mock, AlignFromDelay(_))
++      .WillByDefault([&](size_t new_delay) {
++        const bool change = new_delay != buffer_delay;
++        buffer_delay = new_delay;
++        return change;
++      });
++  ON_CALL(*render_delay_controller_mock, GetDelay(_, _, _))
++      .WillByDefault([&] { return delay; });
++  ON_CALL(*render_delay_controller_mock, DelayFromShortLags())
++      .WillByDefault([&] { return from_short_lags; });
++
++  std::vector<int> shifts;
++  std::vector<EchoPathVariability> variabilities;
++  ON_CALL(*echo_remover_mock, ShiftFilters(_)).WillByDefault([&](int k) {
++    shifts.push_back(k);
++  });
++  // The echo's direct path is at the filters' block 2: it stays within them
++  // for moves from -2 to 10 blocks, unless a move lost it already.
++  ON_CALL(*echo_remover_mock, FiltersKeepTheEchoWhenShifted(_))
++      .WillByDefault([&](int k) { return !echo_lost && k >= -2 && k <= 10; });
++  ON_CALL(*echo_remover_mock, FiltersLostTheEchoToAShift()).WillByDefault([&] {
++    return echo_lost;
++  });
++  ON_CALL(*echo_remover_mock, ProcessCapture(_, _, _, _, _, _))
++      .WillByDefault([&](EchoPathVariability echo_path_variability, bool,
++                         const std::optional<DelayEstimate>&, RenderBuffer*,
++                         Block*, Block*) {
++        variabilities.push_back(echo_path_variability);
++      });
++
++  std::unique_ptr<BlockProcessor> block_processor(BlockProcessor::Create(
++      EchoCanceller3Config(), kSampleRateHz, 1, 1,
++      std::move(render_delay_buffer_mock),
++      std::move(render_delay_controller_mock), std::move(echo_remover_mock)));
++  Block render_block(NumBandsForRate(kSampleRateHz), 1);
++  Block capture_block(NumBandsForRate(kSampleRateHz), 1);
++  const auto process = [&] {
++    block_processor->BufferRender(render_block);
++    block_processor->ProcessCapture(false, false, nullptr, &capture_block);
++  };
++  using DelayAdjustment = EchoPathVariability::DelayAdjustment;
++
++  // A move for short lags from 5 to 0 the filters follow.
++  delay = DelayEstimate(DelayEstimate::Quality::kCoarse, 0);
++  from_short_lags = true;
++  process();
++  EXPECT_EQ(std::vector<int>({5}), shifts);
++  EXPECT_EQ(DelayAdjustment::kNone, variabilities.back().delay_change);
++  EXPECT_FALSE(variabilities.back().gain_change);
++
++  // An underrun puts the buffer back at 5 (no reset of the filters): the move
++  // back takes the echo out of them. They move, and the ERLE starts again.
++  delay = std::nullopt;
++  from_short_lags = false;
++  buffer_delay = 5;
++  process();
++  EXPECT_EQ(std::vector<int>({5, -5}), shifts);
++  EXPECT_EQ(DelayAdjustment::kNone, variabilities.back().delay_change);
++  EXPECT_TRUE(variabilities.back().gain_change);
++  echo_lost = true;
++
++  // The short lags take the buffer down again: with the echo already lost to
++  // a move, the filters move (no new delay) and the ERLE starts again.
++  delay = DelayEstimate(DelayEstimate::Quality::kCoarse, 0);
++  from_short_lags = true;
++  process();
++  EXPECT_EQ(std::vector<int>({5, -5, 5}), shifts);
++  EXPECT_EQ(DelayAdjustment::kNone, variabilities.back().delay_change);
++  EXPECT_TRUE(variabilities.back().gain_change);
++  echo_lost = false;
++
++  // A reset puts the buffer back at 5 and the short lags take it down to 0 in
++  // the same block: one move of 0 blocks, nothing shifted, nothing started.
++  delay = DelayEstimate(DelayEstimate::Quality::kCoarse, 0);
++  buffer_delay = 5;
++  process();
++  EXPECT_EQ(std::vector<int>({5, -5, 5}), shifts);
++  EXPECT_EQ(DelayAdjustment::kNone, variabilities.back().delay_change);
++  EXPECT_FALSE(variabilities.back().gain_change);
++
++  // After a flush (a reset of the filters' state), a move that loses the echo
++  // moves them without a gain change: the flush starts the ERLE again.
++  delay = std::nullopt;
++  from_short_lags = false;
++  render_event = RenderDelayBuffer::BufferingEvent::kRenderOverrun;
++  block_processor->BufferRender(render_block);
++  render_event = RenderDelayBuffer::BufferingEvent::kNone;
++  buffer_delay = 5;
++  block_processor->ProcessCapture(false, false, nullptr, &capture_block);
++  EXPECT_EQ(std::vector<int>({5, -5, 5, -5}), shifts);
++  EXPECT_EQ(DelayAdjustment::kBufferFlush, variabilities.back().delay_change);
++  EXPECT_FALSE(variabilities.back().gain_change);
++
++  // A move for short lags that would lose the echo, with nothing resetting
++  // the filters and no echo lost before, starts them again as a new delay.
++  delay = DelayEstimate(DelayEstimate::Quality::kCoarse, 16);
++  from_short_lags = false;
++  process();
++  delay = DelayEstimate(DelayEstimate::Quality::kCoarse, 0);
++  from_short_lags = true;
++  const size_t shifts_before = shifts.size();
++  process();
++  EXPECT_EQ(shifts_before, shifts.size());
++  EXPECT_EQ(DelayAdjustment::kNewDetectedDelay,
++            variabilities.back().delay_change);
++}
++
+ }  // namespace webrtc
+diff --git a/modules/audio_processing/aec3/echo_remover.cc b/modules/audio_processing/aec3/echo_remover.cc
+index 1bbd2da..e49ef4e 100644
+--- a/modules/audio_processing/aec3/echo_remover.cc
++++ b/modules/audio_processing/aec3/echo_remover.cc
+@@ -184,12 +184,17 @@ class EchoRemoverImpl final : public EchoRemover {
+   void ShiftFilters(int k) override {
+     subtractor_.ShiftFilters(k);
+     aec_state_.ShiftFilters(k);
++    residual_echo_estimator_.ShiftReverb(k);
+   }
+ 
+   bool FiltersKeepTheEchoWhenShifted(int k) const override {
+     return aec_state_.FiltersKeepTheEchoWhenShifted(k);
+   }
+ 
++  bool FiltersLostTheEchoToAShift() const override {
++    return aec_state_.FiltersLostTheEchoToAShift();
++  }
++
+  private:
+   static std::atomic<int> instance_count_;
+   const EchoCanceller3Config config_;
+diff --git a/modules/audio_processing/aec3/echo_remover.h b/modules/audio_processing/aec3/echo_remover.h
+index 98561b4..2528964 100644
+--- a/modules/audio_processing/aec3/echo_remover.h
++++ b/modules/audio_processing/aec3/echo_remover.h
+@@ -70,6 +70,10 @@ class EchoRemover {
+   // Returns whether the linear filters would keep the echo's direct path if
+   // they were moved `k` blocks later (earlier when `k` is negative).
+   virtual bool FiltersKeepTheEchoWhenShifted(int k) const = 0;
++
++  // Fogata: whether a move of the filters took the echo's direct path out of
++  // them, and the filter analysis has not found it again since.
++  virtual bool FiltersLostTheEchoToAShift() const = 0;
+ };
+ 
+ }  // namespace webrtc
+diff --git a/modules/audio_processing/aec3/filter_analyzer.cc b/modules/audio_processing/aec3/filter_analyzer.cc
+index 5aca1ac..ef1caa3 100644
+--- a/modules/audio_processing/aec3/filter_analyzer.cc
++++ b/modules/audio_processing/aec3/filter_analyzer.cc
+@@ -96,12 +96,34 @@ void FilterAnalyzer::Shift(int k) {
+     }
+     filter_delays_blocks_[ch] = st.peak_index >> kBlockSizeLog2;
+     st.consistent_filter_detector.Shift(k, st.peak_index, h.size());
++    // Fogata: a move that took the peak out of the filter took the echo's
++    // direct path with it: what is left is not a consistent filter, and no
++    // further move can be judged on it, until a whole pass of the analysis
++    // has found a peak again.
++    if (h.empty() || peak < 0 || peak >= static_cast<int>(h.size())) {
++      st.consistent_estimate = false;
++      st.consistent_filter_detector.Reset();
++      st.blocks_until_peak_known =
++          static_cast<int>(h.size() >> kBlockSizeLog2) + 1;
++    }
+   }
+   min_filter_delay_blocks_ = *std::min_element(filter_delays_blocks_.begin(),
+                                                filter_delays_blocks_.end());
+ }
+ 
++bool FilterAnalyzer::PeakLostByShift() const {
++  for (const auto& st : filter_analysis_states_) {
++    if (st.blocks_until_peak_known > 0) {
++      return true;
++    }
++  }
++  return false;
++}
++
+ bool FilterAnalyzer::PeaksStayWithin(int k) const {
++  if (PeakLostByShift()) {
++    return false;
++  }
+   for (size_t ch = 0; ch < h_highpass_.size(); ++ch) {
+     const int num_blocks =
+         static_cast<int>(h_highpass_[ch].size() >> kBlockSizeLog2);
+@@ -181,6 +203,12 @@ void FilterAnalyzer::AnalyzeRegion(
+         h_highpass_[ch], region_,
+         render_buffer.GetBlock(-filter_delays_blocks_[ch]), st_ch.peak_index,
+         filter_delays_blocks_[ch]);
++    // Fogata: after a move that lost the peak, one block of the filter is
++    // analyzed per call; the peak is known again after a whole pass.
++    if (st_ch.blocks_until_peak_known > 0) {
++      --st_ch.blocks_until_peak_known;
++      st_ch.consistent_estimate = false;
++    }
+   }
+ }
+ 
+diff --git a/modules/audio_processing/aec3/filter_analyzer.h b/modules/audio_processing/aec3/filter_analyzer.h
+index 2e7aa8d..5853156 100644
+--- a/modules/audio_processing/aec3/filter_analyzer.h
++++ b/modules/audio_processing/aec3/filter_analyzer.h
+@@ -49,6 +49,10 @@ class FilterAnalyzer {
+   // when `k` is negative).
+   bool PeaksStayWithin(int k) const;
+ 
++  // Fogata: whether a move of the filters took the peak of a filter out of it,
++  // and no whole pass of the analysis has found a peak since.
++  bool PeakLostByShift() const;
++
+   // Updates the estimates with new input data.
+   void Update(std::span<const std::vector<float>> filters_time_domain,
+               const RenderBuffer& render_buffer,
+@@ -133,12 +137,16 @@ class FilterAnalyzer {
+       peak_index = 0;
+       gain = default_gain;
+       consistent_filter_detector.Reset();
++      blocks_until_peak_known = 0;
+     }
+ 
+     float gain;
+     size_t peak_index;
+     int filter_length_blocks;
+     bool consistent_estimate = false;
++    // Fogata: blocks of analysis left before the peak a move lost is known
++    // again (0: not lost).
++    int blocks_until_peak_known = 0;
+     ConsistentFilterDetector consistent_filter_detector;
+   };
+ 
+diff --git a/modules/audio_processing/aec3/filter_analyzer_unittest.cc b/modules/audio_processing/aec3/filter_analyzer_unittest.cc
+index 54e1f23..8e2f5d2 100644
+--- a/modules/audio_processing/aec3/filter_analyzer_unittest.cc
++++ b/modules/audio_processing/aec3/filter_analyzer_unittest.cc
+@@ -105,6 +105,46 @@ TEST(FilterAnalyzer, ShiftFindsThePeakAgainWhenItLeavesTheFilter) {
+   EXPECT_EQ(4, analyzer.MinFilterDelayBlocks());
+ }
+ 
++// Fogata: a move that takes the peak out of the filter leaves no consistent
++// peak: the filter is not consistent, and no further move is judged to keep the
++// echo, until a whole pass of the analysis has found a peak again.
++TEST(FilterAnalyzer, ShiftThatLosesThePeakLeavesNoConsistentPeak) {
++  EchoCanceller3Config config;
++  std::unique_ptr<RenderDelayBuffer> render_delay_buffer(
++      RenderDelayBuffer::Create(config, 16000, 1));
++  FilterAnalyzer analyzer(config, 1);
++  const std::vector<float> h =
++      FilterWithPeaks(config, {{2 * kBlockSize + 10, 1.f},
++                               {8 * kBlockSize + 10, 0.4f}});
++  ASSERT_GE(Analyze(analyzer, *render_delay_buffer, h, 600), 0);
++  EXPECT_FALSE(analyzer.PeakLostByShift());
++
++  // Within the filter the peak moves and stays known.
++  analyzer.Shift(2);
++  EXPECT_FALSE(analyzer.PeakLostByShift());
++  EXPECT_TRUE(analyzer.PeaksStayWithin(0));
++  analyzer.Shift(-2);
++
++  // Four blocks sooner it leaves the filter: what is left (the second peak,
++  // now at block 4) is no echo path to judge moves on.
++  analyzer.Shift(-4);
++  EXPECT_TRUE(analyzer.PeakLostByShift());
++  EXPECT_FALSE(analyzer.PeaksStayWithin(0));
++  EXPECT_FALSE(analyzer.PeaksStayWithin(1));
++  const std::vector<float> h_left =
++      FilterWithPeaks(config, {{4 * kBlockSize + 10, 0.4f}});
++  EXPECT_EQ(-1, Analyze(analyzer, *render_delay_buffer, h_left, 1));
++  const int num_blocks =
++      static_cast<int>(config.filter.refined.length_blocks);
++  EXPECT_EQ(-1, Analyze(analyzer, *render_delay_buffer, h_left, num_blocks - 1));
++  EXPECT_TRUE(analyzer.PeakLostByShift());
++
++  // After a whole pass the peak found is known again.
++  Analyze(analyzer, *render_delay_buffer, h_left, 1);
++  EXPECT_FALSE(analyzer.PeakLostByShift());
++  EXPECT_TRUE(analyzer.PeaksStayWithin(0));
++}
++
+ // Verifies whether the peak would stay within the filter for a shift.
+ TEST(FilterAnalyzer, PeaksStayWithinTheFilter) {
+   EchoCanceller3Config config;
+diff --git a/modules/audio_processing/aec3/mock/mock_echo_remover.h b/modules/audio_processing/aec3/mock/mock_echo_remover.h
+index d8b09bd..e4841bf 100644
+--- a/modules/audio_processing/aec3/mock/mock_echo_remover.h
++++ b/modules/audio_processing/aec3/mock/mock_echo_remover.h
+@@ -52,6 +52,7 @@ class MockEchoRemover : public EchoRemover {
+               (override));
+   MOCK_METHOD(void, ShiftFilters, (int k), (override));
+   MOCK_METHOD(bool, FiltersKeepTheEchoWhenShifted, (int k), (const, override));
++  MOCK_METHOD(bool, FiltersLostTheEchoToAShift, (), (const, override));
+ };
+ 
+ }  // namespace test
+diff --git a/modules/audio_processing/aec3/residual_echo_estimator.cc b/modules/audio_processing/aec3/residual_echo_estimator.cc
+index 44e6015..6675627 100644
+--- a/modules/audio_processing/aec3/residual_echo_estimator.cc
++++ b/modules/audio_processing/aec3/residual_echo_estimator.cc
+@@ -338,6 +338,7 @@ void ResidualEchoEstimator::Estimate(
+ 
+ void ResidualEchoEstimator::Reset() {
+   echo_reverb_.Reset();
++  reverb_shift_blocks_ = 0;
+   X2_noise_floor_counter_.fill(config_.echo_model.noise_floor_hold);
+   X2_noise_floor_.fill(config_.echo_model.min_noise_floor_power);
+   if (neural_residual_echo_estimator_) {
+@@ -394,31 +395,59 @@ void ResidualEchoEstimator::UpdateReverb(ReverbType reverb_type,
+ 
+   // Compute render power for the reverb.
+   std::array<float, kFftLengthBy2Plus1> render_power_data;
+-  std::span<const std::array<float, kFftLengthBy2Plus1>> X2 =
+-      render_buffer.Spectrum(first_reverb_partition);
+-  std::span<const float, kFftLengthBy2Plus1> render_power = X2[/*channel=*/0];
+-  if (num_render_channels_ > 1) {
+-    render_power_data.fill(0.f);
+-    for (size_t ch = 0; ch < num_render_channels_; ++ch) {
+-      const auto& channel_power = X2[ch];
+-      for (size_t k = 0; k < kFftLengthBy2Plus1; ++k) {
+-        render_power_data[k] += channel_power[k];
++  auto render_power_at = [&](size_t partition) {
++    std::span<const std::array<float, kFftLengthBy2Plus1>> X2 =
++        render_buffer.Spectrum(partition);
++    std::span<const float, kFftLengthBy2Plus1> render_power =
++        X2[/*channel=*/0];
++    if (num_render_channels_ > 1) {
++      render_power_data.fill(0.f);
++      for (size_t ch = 0; ch < num_render_channels_; ++ch) {
++        const auto& channel_power = X2[ch];
++        for (size_t k = 0; k < kFftLengthBy2Plus1; ++k) {
++          render_power_data[k] += channel_power[k];
++        }
+       }
++      render_power = render_power_data;
+     }
+-    render_power = render_power_data;
+-  }
++    return render_power;
++  };
+ 
+   // Update the reverb estimate.
+   float reverb_decay = aec_state.ReverbDecay(/*mild=*/dominant_nearend);
+-  if (reverb_type == ReverbType::kLinear) {
+-    echo_reverb_.UpdateReverb(
+-        render_power, aec_state.GetReverbFrequencyResponse(), reverb_decay);
+-  } else {
+-    const float echo_path_gain =
+-        GetEchoPathGain(aec_state, /*gain_for_early_reflections=*/false);
+-    echo_reverb_.UpdateReverbNoFreqShaping(render_power, echo_path_gain,
+-                                           reverb_decay);
++  const float echo_path_gain =
++      reverb_type == ReverbType::kLinear
++          ? 0.f
++          : GetEchoPathGain(aec_state, /*gain_for_early_reflections=*/false);
++  auto take_in = [&](std::span<const float, kFftLengthBy2Plus1> power) {
++    if (reverb_type == ReverbType::kLinear) {
++      echo_reverb_.UpdateReverb(
++          power, aec_state.GetReverbFrequencyResponse(), reverb_decay);
++    } else {
++      echo_reverb_.UpdateReverbNoFreqShaping(power, echo_path_gain,
++                                             reverb_decay);
++    }
++  };
++
++  // Fogata: after the render buffer moved up (see ShiftReverb), the blocks it
++  // reads again were taken in already: the reverb only decays over them.
++  if (reverb_shift_blocks_ < 0) {
++    ++reverb_shift_blocks_;
++    static constexpr std::array<float, kFftLengthBy2Plus1> kNoPower = {};
++    take_in(kNoPower);
++    return;
++  }
++  // Fogata: after it moved down, the blocks it went past are taken in first,
++  // the oldest first, as if it had read them.
++  if (reverb_shift_blocks_ > 0) {
++    constexpr int kMaxBlocksCaughtUp = 16;
++    for (int b = std::min(reverb_shift_blocks_, kMaxBlocksCaughtUp); b >= 1;
++         --b) {
++      take_in(render_power_at(first_reverb_partition + b));
++    }
++    reverb_shift_blocks_ = 0;
+   }
++  take_in(render_power_at(first_reverb_partition));
+ }
+ // Adds the estimated power of the reverb to the residual echo power.
+ void ResidualEchoEstimator::AddReverb(
+diff --git a/modules/audio_processing/aec3/residual_echo_estimator.h b/modules/audio_processing/aec3/residual_echo_estimator.h
+index 26a9f90..44f9414 100644
+--- a/modules/audio_processing/aec3/residual_echo_estimator.h
++++ b/modules/audio_processing/aec3/residual_echo_estimator.h
+@@ -54,6 +54,12 @@ class ResidualEchoEstimator {
+   // used.
+   bool IsMlReeActive() const { return ml_ree_state_ == MlReeState::kActive; }
+ 
++  // Fogata: the render buffer moved `k` blocks down (up when `k` is negative)
++  // with the linear filters. The reverb takes in the render it went past at
++  // its next update after a move down, and does not take in again the render
++  // it reads a second time after a move up.
++  void ShiftReverb(int k) { reverb_shift_blocks_ += k; }
++
+  private:
+   enum class ReverbType { kLinear, kNonLinear };
+ 
+@@ -99,6 +105,9 @@ class ResidualEchoEstimator {
+   std::array<float, kFftLengthBy2Plus1> X2_noise_floor_;
+   std::array<int, kFftLengthBy2Plus1> X2_noise_floor_counter_;
+   ReverbModel echo_reverb_;
++  // Fogata: blocks the render buffer moved down (up when negative) since the
++  // reverb was last updated.
++  int reverb_shift_blocks_ = 0;
+   NeuralResidualEchoEstimator* neural_residual_echo_estimator_;
+   MlReeState ml_ree_state_ = MlReeState::kUninitialized;
+   bool has_logged_neural_echo_estimator_status_ = false;
+diff --git a/modules/audio_processing/aec3/residual_echo_estimator_unittest.cc b/modules/audio_processing/aec3/residual_echo_estimator_unittest.cc
+index 69702c0..4cea9ce 100644
+--- a/modules/audio_processing/aec3/residual_echo_estimator_unittest.cc
++++ b/modules/audio_processing/aec3/residual_echo_estimator_unittest.cc
+@@ -231,6 +231,99 @@ TEST(ResidualEchoEstimatorMultiChannel, ReverbTest) {
+   }
+ }
+ 
++namespace {
++
++// Fogata: one render burst through AEC3's nonlinear echo model (no linear
++// filter yet), the render buffer moved `move` blocks down (up when negative)
++// at block `move_at` after the burst and, with `shift_reverb`, the residual
++// echo estimator told so. Returns the residual echo's energy summed over the
++// blocks after the move, where only the reverb is left of the burst.
++float ReverbEnergyAfterAMove(int move, int burst_age_at_move,
++                             bool shift_reverb) {
++  EchoCanceller3Config config;
++  config.ep_strength.default_len = 0.95f;
++  const Environment env = CreateTestEnvironment();
++  std::unique_ptr<RenderDelayBuffer> render_delay_buffer(
++      RenderDelayBuffer::Create(config, 16000, 1));
++  AecState aec_state(env, config, 1);
++  ResidualEchoEstimator estimator(env, config, 1, nullptr);
++  Block x(NumBandsForRate(16000), 1);
++  std::array<float, kFftLengthBy2> zeros{};
++  std::vector<std::array<float, kFftLengthBy2>> y(1, zeros);
++  std::vector<std::array<float, kFftLengthBy2Plus1>> S2(1), Y2(1), E2(1),
++      R2(1), R2_unbounded(1);
++  S2[0].fill(0.f);
++  Y2[0].fill(0.f);
++  E2[0].fill(0.f);
++  Random random(42);
++  float energy = 0.f;
++  int age = -1;
++  bool moved = false;
++  for (int b = 0; b < 200; ++b) {
++    const bool burst = b == 100;
++    for (size_t n = 0; n < kBlockSize; ++n) {
++      x.View(/*band=*/0, /*channel=*/0)[n] =
++          burst ? (random.Rand<float>() - 0.5f) * 60000.f : 0.f;
++    }
++    render_delay_buffer->Insert(x);
++    render_delay_buffer->PrepareCaptureProcessing();
++    if (b == 0) {
++      // A delay set, as the delay controller sets one, so that the moves
++      // below are by exactly the blocks asked.
++      render_delay_buffer->AlignFromDelay(5);
++    }
++    if (burst) {
++      age = 0;
++    } else if (age >= 0) {
++      ++age;
++    }
++    if (!moved && age >= 0 &&
++        age == static_cast<int>(render_delay_buffer->Delay()) +
++                   burst_age_at_move) {
++      const size_t before = render_delay_buffer->Delay();
++      render_delay_buffer->AlignFromDelay(before - move);
++      EXPECT_EQ(move, static_cast<int>(before) -
++                          static_cast<int>(render_delay_buffer->Delay()));
++      if (shift_reverb) {
++        estimator.ShiftReverb(move);
++      }
++      moved = true;
++    }
++    estimator.Estimate(aec_state, *render_delay_buffer->GetRenderBuffer(), y,
++                       y, S2, Y2, E2, /*dominant_nearend=*/false, R2,
++                       R2_unbounded);
++    if (moved) {
++      energy += std::accumulate(R2[0].begin(), R2[0].end(), 0.f);
++    }
++  }
++  EXPECT_TRUE(moved);
++  return energy;
++}
++
++}  // namespace
++
++// Fogata: a move down past render the reverb had not taken in yet (a burst
++// just ahead of where the buffer read) takes it in at the next update, as if
++// the buffer had read it; without it the burst is never in the reverb.
++TEST(ResidualEchoEstimatorMultiChannel, ReverbCatchesUpWithAMoveDown) {
++  const float caught_up = ReverbEnergyAfterAMove(6, -2, true);
++  const float missed = ReverbEnergyAfterAMove(6, -2, false);
++  EXPECT_GT(caught_up, 0.f);
++  EXPECT_GT(caught_up, 10.f * missed);
++}
++
++// Fogata: after a move up, the render the buffer reads again (a burst the
++// reverb took in already) is not taken in a second time: the reverb is about
++// what it is without the move, not twice it.
++TEST(ResidualEchoEstimatorMultiChannel, ReverbDoesNotTakeInTheRenderAgainAfterAMoveUp) {
++  const float without_move = ReverbEnergyAfterAMove(0, 3, false);
++  const float shifted = ReverbEnergyAfterAMove(-6, 3, true);
++  const float taken_twice = ReverbEnergyAfterAMove(-6, 3, false);
++  ASSERT_GT(without_move, 0.f);
++  EXPECT_LE(shifted, 1.1f * without_move);
++  EXPECT_GE(taken_twice, 1.5f * without_move);
++}
++
+ class FakeNeuralResidualEchoEstimator : public NeuralResidualEchoEstimator {
+  public:
+   explicit FakeNeuralResidualEchoEstimator(bool is_initialized)
+diff --git a/modules/audio_processing/aec3/suppression_gain.cc b/modules/audio_processing/aec3/suppression_gain.cc
+index f91c03d..6f8c705 100644
+--- a/modules/audio_processing/aec3/suppression_gain.cc
++++ b/modules/audio_processing/aec3/suppression_gain.cc
+@@ -431,6 +431,9 @@ void SuppressionGain::GetGain(
+ 
+   if (config_changed) {
+     UpdateStateDependingOnConfig(suppressor_config);
++    // Fogata: the echo the old configuration left unexplained says nothing of
++    // the new one's.
++    ResetUnexplainedEcho();
+   }
+ 
+   // Choose residual echo spectrum for dominant nearend detection.
+diff --git a/modules/audio_processing/aec3/suppression_gain_unittest.cc b/modules/audio_processing/aec3/suppression_gain_unittest.cc
+index 7e2e72c..68aa528 100644
+--- a/modules/audio_processing/aec3/suppression_gain_unittest.cc
++++ b/modules/audio_processing/aec3/suppression_gain_unittest.cc
+@@ -206,12 +206,14 @@ struct ChannelBlock {
+ };
+ 
+ // Runs `num_blocks` blocks, block `k` fed per channel as `block(ch, k)`, calls
+-// ResetUnexplainedEcho() before block `reset_at` and returns, per block,
+-// whether the suppressor is in the dominant nearend state after it.
++// ResetUnexplainedEcho() before block `reset_at`, gives a config change at block
++// `config_changed_at` and returns, per block, whether the suppressor is in the
++// dominant nearend state after it.
+ std::vector<bool> NearendStates(size_t num_capture_channels,
+                                 int num_blocks,
+                                 std::function<ChannelBlock(size_t, int)> block,
+-                                int reset_at = -1) {
++                                int reset_at = -1,
++                                int config_changed_at = -1) {
+   constexpr size_t kNumRenderChannels = 1;
+   constexpr int kSampleRateHz = 16000;
+   constexpr size_t kNumBands = NumBandsForRate(kSampleRateHz);
+@@ -243,7 +245,8 @@ std::vector<bool> NearendStates(size_t num_capture_channels,
+           ch, b.refined_filter_adds_energy ? 2.f * kY2 : 0.5f * kY2,
+           b.coarse_output_share * kY2, kY2, b.refined_output_in_use);
+     }
+-    suppression_gain.GetGain(config.suppressor, /*config_changed=*/false, E2,
++    suppression_gain.GetGain(config.suppressor,
++                             /*config_changed=*/k == config_changed_at, E2,
+                              S2, R2, R2, N2, analyzer, aec_state, x,
+                              /*clock_drift=*/false, &high_bands_gain, &g);
+     states.push_back(suppression_gain.IsDominantNearend());
+@@ -380,4 +383,17 @@ TEST(SuppressionGainTest, DelayChangeForgetsTheUnexplainedEcho) {
+   EXPECT_TRUE(states[111]);
+ }
+ 
++// Fogata: a change of the suppressor's configuration (the neural residual echo
++// estimator taking over or giving back) forgets the unexplained echo seen
++// before it, as a change of delay does; without it, single blocks of
++// unexplained echo right after it are not taken for the nearend.
++TEST(SuppressionGainTest, ConfigChangeForgetsTheUnexplainedEcho) {
++  const auto block = [](size_t, int k) {
++    return k < 100 || k % 10 == 0 ? Unexplained() : Clean();
++  };
++  EXPECT_FALSE(NearendStates(1, 200, block)[111]);
++  EXPECT_TRUE(NearendStates(1, 200, block, /*reset_at=*/-1,
++                            /*config_changed_at=*/100)[111]);
++}
++
+ }  // namespace webrtc
