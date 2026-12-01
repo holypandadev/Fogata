@@ -24,7 +24,8 @@ The measures, per scenario, as the PC's series print them:
                             before it (median over the run's changes)
                  echo_0_1   the same 0-1 s after
                  bursts     changes with a burst of echo
-  jump-*         over20_ms  time in the first 2 s after a jump more than 20 dB over the
+  jump-*, srcmove, sinkmove
+                 over20_ms  time in the first 2 s after a jump more than 20 dB over the
                             steady level, ms (median over the run's jumps; device_echo.py)
                  words_lost a's words after a jump, dB lost (median sub-word), when said
                  bursts     jumps with a burst
@@ -221,7 +222,8 @@ def validity(run):
 
 MEASURES = {'music-start': music_start, 'dt-start': dt_start, 'headset-start': headset_start,
             'restart-far': restart, 'restart-same': restart,
-            'jump-plain': jump, 'jump-music': jump, 'jump-voice': jump}
+            'jump-plain': jump, 'jump-music': jump, 'jump-voice': jump,
+            'srcmove': jump, 'sinkmove': jump}
 
 
 def measure(run, scenario):

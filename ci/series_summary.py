@@ -76,7 +76,8 @@ ITEMS = [  # (scenario, measure, the item's name, timing)
 ]
 HOLD = ('headset-start', 'held_s')
 SCENARIOS = ['music-start', 'dt-start', 'headset-start', 'restart-far', 'restart-same',
-             'jump-plain', 'jump-music', 'jump-voice', 'unmute-headset', 'unmute-speakers']
+             'jump-plain', 'jump-music', 'jump-voice', 'srcmove', 'sinkmove',
+             'unmute-headset', 'unmute-speakers']
 MEASURES = {
     'music-start': ['echo_1_6', 'floor', 'loudest5s'], 'dt-start': ['start_vs_ref', 'held'],
     'headset-start': ['held_s', 'first3s'],
@@ -84,6 +85,7 @@ MEASURES = {
     'restart-same': ['words_lost', 'dt05_lost', 'reconv_1_2', 'echo_0_1', 'bursts'],
     'jump-plain': ['over20_ms', 'bursts'], 'jump-music': ['over20_ms', 'words_lost', 'bursts'],
     'jump-voice': ['over20_ms', 'words_lost', 'bursts'],
+    'srcmove': ['over20_ms', 'words_lost', 'bursts'], 'sinkmove': ['over20_ms', 'words_lost', 'bursts'],
     'unmute-headset': ['passed'], 'unmute-speakers': ['passed'],
 }
 MAX_DROPPED = 10.0

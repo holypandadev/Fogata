@@ -16,6 +16,12 @@
 #            jump-plain      device-echo.sh jump (the loop's delay 60 -> 180 -> 60 ms, unmarked)
 #            jump-music      the same with b playing music and a's words after each jump
 #            jump-voice      the same with b talking
+#            srcmove         device-echo.sh srcmove: a's recording moved by PulseAudio to its other
+#                            input on the same microphone (no path change), and back
+#            sinkmove        device-echo.sh sinkmove: a's playout moved by PulseAudio to its other
+#                            output (looped back 180 ms later instead of 60), and back
+#                            (both: a's words 0.5, 3.5, 10 and 13 s after the even moves, as
+#                            jump-music has them; the odd moves measure the echo)
 #            unmute-headset  mic.sh unmute:headset (judged)
 #            unmute-speakers mic.sh unmute:speakers (judged)
 # --seed     which part of the far side's recording b starts from: the file is rotated by
@@ -110,6 +116,12 @@ case "$scenario" in
     [ "$scenario" != jump-plain ] &&
       prog='export PROG_EVEN="0:jump:180 0:E:jump 0.5:words:dt0.5 3.5:words:dt3.5 10:words:ref10 13:words:ref13"; '
     cmd=(bash -c ". \"$LAB/device-echo-cases.sh\" jump && ${prog}exec \"$LAB/device-echo.sh\" jump") ;;
+  srcmove | sinkmove)
+    f=$(far voice) || exit 1
+    vars=(FAR_FILE="$f" RIG_ENV="FOGATA_WEBRTC_FIELD_TRIALS=$TRIALS")
+    if [ "$scenario" = srcmove ]; then move=movesrc:laba_mic2; else move=movesink:laba_other; fi
+    prog="export PROG_EVEN=\"0:$move 0:E:moved 0.5:words:dt0.5 3.5:words:dt3.5 10:words:ref10 13:words:ref13\"; "
+    cmd=(bash -c ". \"$LAB/device-echo-cases.sh\" $scenario && ${prog}exec \"$LAB/device-echo.sh\" $scenario") ;;
   unmute-headset | unmute-speakers)
     vars=(UNMUTE_TRIALS="$TRIALS")
     cmd=("$LAB/mic.sh" "unmute:${scenario#unmute-}") ;;
@@ -180,7 +192,7 @@ PY
 # The lab's own analysis of the run where the measures need it.
 case "$scenario" in
   restart-*) python3 -I "$LAB/restart_echo.py" "$run" > "$run/restart-echo.txt" 2>&1 ;;
-  jump-*) python3 -I "$LAB/device_echo.py" "$run" > "$run/device-echo.txt" 2>&1 ;;
+  jump-* | srcmove | sinkmove) python3 -I "$LAB/device_echo.py" "$run" > "$run/device-echo.txt" 2>&1 ;;
 esac
 python3 -I "$HERE/ci/series_metrics.py" "$run" > "$run/metrics.txt" 2>&1 ||
   echo "series_metrics.py failed: $(tail -n 1 "$run/metrics.txt")" >&2
