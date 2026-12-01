@@ -1,0 +1,177 @@
+From 16082d38d8be0d801e9fa8d955963e9a50424d00 Mon Sep 17 00:00:00 2001
+From: Holy Panda <239265931+holypandadev@users.noreply.github.com>
+Date: Tue, 1 Dec 2026 17:44:55 -0400
+Subject: [PATCH] Take no echo jump within three seconds of a gap of the
+ capture
+
+When the capture stopped for a while (the microphone's stream missed
+100 to 300 ms) and the render kept coming, the echo moved with the gap
+and the jump was taken, keeping the filters: the echo let through was
+about half of what it was without the jumps, but the near end's words
+were cut 0.4 to 0.9 dB more. Without the jump the delay change that
+follows resets the echo path as it always did.
+
+A gap of the capture is now more than 8 render blocks buffered between
+two capture blocks with no render buffer underrun in the second before
+(render that comes late is not one). No echo jump is taken within three
+seconds of one.
+---
+ .../audio_processing/aec3/block_processor.cc  | 35 +++++++++++-
+ .../aec3/block_processor_unittest.cc          | 53 +++++++++++++++++++
+ .../aec3/mock/mock_render_delay_controller.h  |  1 +
+ 3 files changed, 88 insertions(+), 1 deletion(-)
+
+diff --git a/modules/audio_processing/aec3/block_processor.cc b/modules/audio_processing/aec3/block_processor.cc
+index 7df9855..ccdb378 100644
+--- a/modules/audio_processing/aec3/block_processor.cc
++++ b/modules/audio_processing/aec3/block_processor.cc
+@@ -35,6 +35,16 @@
+ namespace webrtc {
+ namespace {
+ 
++// Fogata: a gap of the capture is more than kCaptureGapMinBlocks render blocks
++// buffered between two capture blocks with no render buffer underrun in the
++// second before (render that comes late is no gap of the capture). Within
++// kEchoJumpAfterCaptureGapBlocks of one no echo jump is taken: the echo may
++// have moved with the gap, and the delay change that follows resets the echo
++// path as without the jumps, which kept the near end's words better than
++// keeping the filters did.
++constexpr int kCaptureGapMinBlocks = 8;
++constexpr int kEchoJumpAfterCaptureGapBlocks = 3 * kNumBlocksPerSecond;
++
+ enum class BlockProcessorApiCall { kCapture, kRender };
+ 
+ class BlockProcessorImpl final : public BlockProcessor {
+@@ -87,6 +97,13 @@ class BlockProcessorImpl final : public BlockProcessor {
+   // underruns since then.
+   std::optional<size_t> last_underrun_log_block_;
+   int underruns_not_logged_ = 0;
++  // Fogata: a gap of the capture: render blocks buffered since the last
++  // capture block, the blocks since the last render buffer underrun and since
++  // the last gap of the capture; capped.
++  int render_blocks_since_capture_ = 0;
++  int blocks_since_underrun_ = kMaxGapBlocks;
++  int blocks_since_capture_gap_ = kMaxGapBlocks;
++  static constexpr int kMaxGapBlocks = 10 * kNumBlocksPerSecond;
+   std::optional<DelayEstimate> estimated_delay_;
+ };
+ 
+@@ -177,7 +194,18 @@ void BlockProcessorImpl::ProcessCapture(bool echo_path_gain_change,
+   RenderDelayBuffer::BufferingEvent buffer_event =
+       render_buffer_->PrepareCaptureProcessing();
+   // Reset the delay controller at render buffer underrun.
++  // Fogata: more render blocks than a few since the last capture block, with
++  // no underrun in the last second, is a gap of the capture.
++  blocks_since_underrun_ = std::min(blocks_since_underrun_ + 1, kMaxGapBlocks);
++  blocks_since_capture_gap_ =
++      std::min(blocks_since_capture_gap_ + 1, kMaxGapBlocks);
++  if (render_blocks_since_capture_ > kCaptureGapMinBlocks &&
++      blocks_since_underrun_ > kNumBlocksPerSecond) {
++    blocks_since_capture_gap_ = 0;
++  }
++  render_blocks_since_capture_ = 0;
+   if (buffer_event == RenderDelayBuffer::BufferingEvent::kRenderUnderrun) {
++    blocks_since_underrun_ = 0;
+     if (delay_controller_)
+       delay_controller_->Reset(false);
+     // Fogata: logged at most once a second, with how many were not.
+@@ -206,7 +234,10 @@ void BlockProcessorImpl::ProcessCapture(bool echo_path_gain_change,
+     // alignment.
+     // Fogata: a jump of the echo's delay that nothing marked moves the delay
+     // estimate at once, unless the render signal had a narrow peak lately.
+-    delay_controller_->SetEchoJumpAllowed(echo_remover_->EchoJumpAllowed());
++    // Nor within 3 s of a gap of the capture.
++    delay_controller_->SetEchoJumpAllowed(
++        echo_remover_->EchoJumpAllowed() &&
++        blocks_since_capture_gap_ >= kEchoJumpAfterCaptureGapBlocks);
+     estimated_delay_ = delay_controller_->GetDelay(
+         render_buffer_->GetDownsampledRenderBuffer(), render_buffer_->Delay(),
+         *capture_block);
+@@ -294,6 +325,8 @@ void BlockProcessorImpl::BufferRender(const Block& block) {
+                         RenderDelayBuffer::BufferingEvent::kNone);
+ 
+   render_properly_started_ = true;
++  render_blocks_since_capture_ =
++      std::min(render_blocks_since_capture_ + 1, kMaxGapBlocks);
+   if (delay_controller_)
+     delay_controller_->LogRenderCall();
+ }
+diff --git a/modules/audio_processing/aec3/block_processor_unittest.cc b/modules/audio_processing/aec3/block_processor_unittest.cc
+index 0b5751a..a65d3e4 100644
+--- a/modules/audio_processing/aec3/block_processor_unittest.cc
++++ b/modules/audio_processing/aec3/block_processor_unittest.cc
+@@ -629,6 +629,59 @@ EchoJumpChange RunEchoJumpChange(size_t delay_before,
+   return change;
+ }
+ 
++// Fogata: whether echo jumps are allowed in the capture block that follows
++// `gap_blocks` render blocks buffered while no capture came.
++bool EchoJumpAllowedAfterACaptureGap(int gap_blocks) {
++  constexpr int kRate = 16000;
++  constexpr int kGapBlock = 400;
++  const EchoCanceller3Config config;
++  auto delay_controller =
++      std::make_unique<NiceMock<test::MockRenderDelayController>>();
++  test::MockRenderDelayController* delay_controller_pointer =
++      delay_controller.get();
++  std::unique_ptr<BlockProcessor> block_processor = BlockProcessor::Create(
++      config, kRate, /*num_render_channels=*/1, /*num_capture_channels=*/1,
++      std::unique_ptr<RenderDelayBuffer>(
++          RenderDelayBuffer::Create(config, kRate, 1)),
++      std::move(delay_controller),
++      std::make_unique<NiceMock<test::MockEchoRemover>>());
++  int block = 0;
++  ON_CALL(*delay_controller_pointer, GetDelay)
++      .WillByDefault([](const DownsampledRenderBuffer&, size_t, const Block&) {
++        return DelayEstimate(DelayEstimate::Quality::kRefined, 7);
++      });
++  bool allowed = true;
++  ON_CALL(*delay_controller_pointer, SetEchoJumpAllowed)
++      .WillByDefault([&block, &allowed](bool echo_jump_allowed) {
++        if (block == kGapBlock) {
++          allowed = echo_jump_allowed;
++        }
++      });
++  Random random_generator(42U);
++  Block render(NumBandsForRate(kRate), 1);
++  Block capture(NumBandsForRate(kRate), 1);
++  for (block = 0; block <= kGapBlock; ++block) {
++    const int render_blocks = block == kGapBlock ? gap_blocks : 1;
++    for (int k = 0; k < render_blocks; ++k) {
++      RandomizeSampleVector(&random_generator, render.View(0, 0));
++      block_processor->BufferRender(render);
++    }
++    RandomizeSampleVector(&random_generator, capture.View(0, 0));
++    block_processor->ProcessCapture(false, false, nullptr, &capture);
++  }
++  return allowed;
++}
++
++// Right after a gap of the capture (here 25 and 80 render blocks: 100 and
++// 320 ms) no echo jump is taken; with the render and capture alternating, or
++// a few render blocks in a row, jumps stay allowed.
++TEST(BlockProcessor, EchoJumpIsHeldBackAfterACaptureGap) {
++  EXPECT_FALSE(EchoJumpAllowedAfterACaptureGap(80));
++  EXPECT_FALSE(EchoJumpAllowedAfterACaptureGap(25));
++  EXPECT_TRUE(EchoJumpAllowedAfterACaptureGap(3));
++  EXPECT_TRUE(EchoJumpAllowedAfterACaptureGap(1));
++}
++
+ // A jump back, 30.5 blocks earlier: the render is aligned 30 blocks earlier
+ // and the filters moved half a block earlier, keeping the echo path.
+ TEST(BlockProcessor, EchoJumpBackMovesTheFiltersEarlier) {
+diff --git a/modules/audio_processing/aec3/mock/mock_render_delay_controller.h b/modules/audio_processing/aec3/mock/mock_render_delay_controller.h
+index 4d389fc..a2633df 100644
+--- a/modules/audio_processing/aec3/mock/mock_render_delay_controller.h
++++ b/modules/audio_processing/aec3/mock/mock_render_delay_controller.h
+@@ -38,6 +38,7 @@ class MockRenderDelayController : public RenderDelayController {
+               (override));
+   MOCK_METHOD(bool, HasClockdrift, (), (const, override));
+   MOCK_METHOD(std::optional<int>, TakeEchoJumpMove, (), (override));
++  MOCK_METHOD(void, SetEchoJumpAllowed, (bool allowed), (override));
+ };
+ 
+ }  // namespace test
+-- 
+2.53.0
+
