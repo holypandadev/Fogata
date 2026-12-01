@@ -74,6 +74,20 @@ MicrophoneOnAgainAfterADeviceChangeDoesNotResume. Wrapper patch 0028 tests the r
 through a real audio processing (test/echo_call.test.cc) and counts it in
 test/echo_restart.test.cc.
 
+Kept as it was, the ERLE let a steady far tone's echo through right after unmutes in the
+call lab's unmute:speakers (b's 440 Hz tone back at -19 to -33 dBFS 0.25-0.35 s after the
+unmute, before a's first word, where main's restart held it at -56 to -77 dBFS: the delay
+of a steady tone is ambiguous, and the linear estimate a kept ERLE trusts was wrong in the
+first half second). So a resume starts a guard (AecState::StartResumeGuard): the filters,
+the delay, the ERLE and the ERL are kept, but the residual echo is estimated as with no
+usable linear filter, and the suppressor is in its initial state, as after main's
+restart, until the kept filters show on the signal recorded now that they cancel (any
+filter converged, as the subtractor's analysis judges it, in 10 blocks with render in a
+row); then the kept ERLE and ERL count again ("AEC3: the filters kept through the gap
+cancel again after N blocks with render"). A delay other than the kept one found during
+the guard, or a guard that runs out without proof (2.5 s with render), takes main's
+restart for recording (the transparent mode stays).
+
 diff --git a/api/audio/audio_processing.h b/api/audio/audio_processing.h
 index a915dd1..8d86965 100644
 --- a/api/audio/audio_processing.h
@@ -453,8 +467,125 @@ index a2363f5..f5f13ec 100644
        "../../../rtc_base:stringutils",
        "../../../test:create_test_environment",
        "../../../test:create_test_field_trials",
+diff --git a/modules/audio_processing/aec3/aec_state.cc b/modules/audio_processing/aec3/aec_state.cc
+index cf50821..76cb7ef 100644
+--- a/modules/audio_processing/aec3/aec_state.cc
++++ b/modules/audio_processing/aec3/aec_state.cc
+@@ -34,6 +34,7 @@
+ #include "modules/audio_processing/aec3/transparent_mode.h"
+ #include "modules/audio_processing/logging/apm_data_dumper.h"
+ #include "rtc_base/checks.h"
++#include "rtc_base/logging.h"
+ 
+ namespace webrtc {
+ namespace {
+@@ -140,6 +141,19 @@ AecState::AecState(const Environment& env,
+ 
+ AecState::~AecState() = default;
+ 
++void AecState::StartResumeGuard() {
++  resume_guard_ = true;
++  resume_guard_expired_ = false;
++  resume_proof_blocks_ = 0;
++  resume_guard_blocks_ = 0;
++}
++
++bool AecState::TakeResumeGuardExpired() {
++  const bool expired = resume_guard_expired_;
++  resume_guard_expired_ = false;
++  return expired;
++}
++
+ void AecState::HandleEchoPathChange(
+     const EchoPathVariability& echo_path_variability) {
+   const auto full_reset = [&]() {
+@@ -163,6 +177,9 @@ void AecState::HandleEchoPathChange(
+ 
+   if (echo_path_variability.delay_change !=
+       EchoPathVariability::DelayAdjustment::kNone) {
++    // Fogata, patch 0017: what the guard waited for starts over too.
++    resume_guard_ = false;
++    resume_guard_expired_ = false;
+     full_reset();
+   } else if (echo_path_variability.gain_change) {
+     erle_estimator_.Reset(false);
+@@ -267,6 +284,27 @@ void AecState::Update(
+   // Update the decision on whether to use the initial state parameter set.
+   initial_state_.Update(active_render, SaturatedCapture());
+ 
++  // Fogata, patch 0017: the guard after a resume.
++  if (resume_guard_ && active_render) {
++    constexpr int kResumeProofBlocks = 10;
++    constexpr int kResumeGuardMaxBlocks = 625;  // 2.5 s with render.
++    resume_proof_blocks_ = any_filter_converged ? resume_proof_blocks_ + 1 : 0;
++    ++resume_guard_blocks_;
++    if (resume_proof_blocks_ >= kResumeProofBlocks) {
++      resume_guard_ = false;
++      RTC_LOG(LS_INFO) << "AEC3: the filters kept through the gap cancel again "
++                          "after "
++                       << resume_guard_blocks_
++                       << " blocks with render: the kept ERLE and ERL count";
++    } else if (resume_guard_blocks_ >= kResumeGuardMaxBlocks) {
++      resume_guard_ = false;
++      resume_guard_expired_ = true;
++      RTC_LOG(LS_INFO) << "AEC3: the filters kept through the gap did not "
++                          "prove they cancel in "
++                       << resume_guard_blocks_ << " blocks with render";
++    }
++  }
++
+   // Detect whether the transparent mode should be activated.
+   if (transparent_state_) {
+     transparent_state_->Update(
+diff --git a/modules/audio_processing/aec3/aec_state.h b/modules/audio_processing/aec3/aec_state.h
+index 17649bf..9a226c3 100644
+--- a/modules/audio_processing/aec3/aec_state.h
++++ b/modules/audio_processing/aec3/aec_state.h
+@@ -53,15 +53,27 @@ class AecState {
+   // echo.
+   bool UsableLinearEstimate() const {
+     return filter_quality_state_.LinearFilterUsable() &&
+-           config_.filter.use_linear_filter;
++           config_.filter.use_linear_filter && !resume_guard_;
+   }
+ 
+   // Returns whether the echo subtractor output should be used as output.
+   bool UseLinearFilterOutput() const {
+     return filter_quality_state_.LinearFilterUsable() &&
+-           config_.filter.use_linear_filter;
++           config_.filter.use_linear_filter && !resume_guard_;
+   }
+ 
++  // Fogata, patch 0017: after a resume (BlockProcessor::ResumeForRecording) the
++  // filters, the delay, the ERLE and the ERL are kept, but until the filters show
++  // on the signal recorded now that they cancel (any filter converged, as the
++  // subtractor's analysis judges it, in kResumeProofBlocks blocks in a row with
++  // render), the residual echo is estimated as with no usable linear filter, as
++  // after main's restart for recording. Then the kept ERLE and ERL count again.
++  void StartResumeGuard();
++  bool ResumeGuardActive() const { return resume_guard_; }
++  // The guard ran out without proof (kResumeGuardMaxBlocks blocks with render):
++  // true once, then false.
++  bool TakeResumeGuardExpired();
++
+   // Returns whether the render signal is currently active.
+   bool ActiveRender() const { return blocks_with_active_render_ > 200; }
+ 
+@@ -162,6 +174,12 @@ class AecState {
+   }
+ 
+  private:
++  // Fogata, patch 0017: see StartResumeGuard.
++  bool resume_guard_ = false;
++  bool resume_guard_expired_ = false;
++  int resume_proof_blocks_ = 0;
++  int resume_guard_blocks_ = 0;
++
+   static std::atomic<int> instance_count_;
+   std::unique_ptr<ApmDataDumper> data_dumper_;
+   const EchoCanceller3Config config_;
 diff --git a/modules/audio_processing/aec3/block_processor.cc b/modules/audio_processing/aec3/block_processor.cc
-index 0d42ab2..4a3fcf5 100644
+index 0d42ab2..af17dd0 100644
 --- a/modules/audio_processing/aec3/block_processor.cc
 +++ b/modules/audio_processing/aec3/block_processor.cc
 @@ -13,6 +13,7 @@
@@ -563,7 +694,22 @@ index 0d42ab2..4a3fcf5 100644
        if (delay_change) {
          LoggingSeverity log_level =
              config_.delay.log_warning_on_delay_changes ? LS_WARNING : LS_INFO;
-@@ -203,6 +255,9 @@ void BlockProcessorImpl::ProcessCapture(bool echo_path_gain_change,
+@@ -199,10 +251,24 @@ void BlockProcessorImpl::ProcessCapture(bool echo_path_gain_change,
+                              << " at block " << capture_call_counter_;
+         echo_path_variability.delay_change =
+             EchoPathVariability::DelayAdjustment::kNewDetectedDelay;
++        // Fogata, patch 0017: another delay while the kept filters have not
++        // shown yet that they cancel: main's restart for recording instead
++        // (the transparent mode stays).
++        if (echo_remover_->ResumeGuardActive()) {
++          echo_path_variability.delay_change =
++              EchoPathVariability::DelayAdjustment::kBufferFlush;
++          echo_path_variability.recording_restarted = true;
++          RTC_LOG(LS_INFO) << "AEC3: another delay before the filters kept "
++                              "through the gap proved they cancel: restarted "
++                              "for recording";
++        }
+       }
      }
  
      echo_path_variability.clock_drift = delay_controller_->HasClockdrift();
@@ -573,7 +719,7 @@ index 0d42ab2..4a3fcf5 100644
  
    } else {
      render_buffer_->AlignFromExternalDelay();
-@@ -254,6 +309,7 @@ void BlockProcessorImpl::SetAudioBufferDelay(int delay_ms) {
+@@ -254,6 +320,7 @@ void BlockProcessorImpl::SetAudioBufferDelay(int delay_ms) {
  void BlockProcessorImpl::RestartForRecording() {
    // As a new block processor: nothing processed before fresh played sound arrives,
    // then aligned again from the first recorded block.
@@ -581,7 +727,7 @@ index 0d42ab2..4a3fcf5 100644
    render_properly_started_ = false;
    capture_properly_started_ = false;
    recording_restarted_ = true;
-@@ -262,6 +318,26 @@ void BlockProcessorImpl::RestartForRecording() {
+@@ -262,6 +329,26 @@ void BlockProcessorImpl::RestartForRecording() {
  void BlockProcessorImpl::RestartForOtherDevices() {
    RestartForRecording();
    other_devices_ = true;
@@ -903,25 +1049,29 @@ index 902ba34..cb92ec0 100644
    class NeuralResidualEchoEstimatorMock : public NeuralResidualEchoEstimator {
     public:
 diff --git a/modules/audio_processing/aec3/echo_remover.cc b/modules/audio_processing/aec3/echo_remover.cc
-index 9919b6f..9fb2a23 100644
+index 9919b6f..aba4f8c 100644
 --- a/modules/audio_processing/aec3/echo_remover.cc
 +++ b/modules/audio_processing/aec3/echo_remover.cc
-@@ -177,6 +177,8 @@ class EchoRemoverImpl final : public EchoRemover {
+@@ -177,6 +177,11 @@ class EchoRemoverImpl final : public EchoRemover {
      echo_leakage_detected_ = leakage_detected;
    }
  
 +  void StartResumeCheck(size_t skip_blocks) override;
++  bool ResumeGuardActive() const override {
++    return aec_state_.ResumeGuardActive();
++  }
 +
    void SetCaptureOutputUsage(bool capture_output_used) override {
      capture_output_used_ = capture_output_used;
    }
-@@ -209,6 +211,14 @@ class EchoRemoverImpl final : public EchoRemover {
+@@ -209,6 +214,15 @@ class EchoRemoverImpl final : public EchoRemover {
    int gain_change_hangover_ = 0;
    bool refined_filter_output_last_selected_ = true;
    bool ml_ree_was_active_ = false;
 +  // Fogata, patch 0017: the check after a resume (StartResumeCheck).
 +  bool resume_check_ = false;
 +  bool resume_reset_due_ = false;
++  bool resume_guarded_ = false;
 +  int resume_check_blocks_ = 0;
 +  size_t resume_check_skip_ = 0;
 +  int resume_check_echo_blocks_ = 0;
@@ -930,7 +1080,7 @@ index 9919b6f..9fb2a23 100644
  
    std::vector<std::array<float, kFftLengthBy2>> e_heap_;
    std::vector<std::array<float, kFftLengthBy2Plus1>> Y2_heap_;
-@@ -291,6 +301,16 @@ void EchoRemoverImpl::GetMetrics(EchoControl::Metrics* metrics) const {
+@@ -291,6 +305,22 @@ void EchoRemoverImpl::GetMetrics(EchoControl::Metrics* metrics) const {
        Log2TodB(aec_state_.FullBandErleLog2());
  }
  
@@ -938,6 +1088,12 @@ index 9919b6f..9fb2a23 100644
 +  resume_check_ = true;
 +  resume_check_skip_ = skip_blocks;
 +  resume_reset_due_ = false;
++  // Until the kept filters show they cancel what is recorded now, the residual
++  // echo is estimated and suppressed as after main's restart for recording
++  // (AecState::StartResumeGuard), the kept ERLE and ERL kept aside.
++  aec_state_.StartResumeGuard();
++  suppression_gain_.SetInitialState(true);
++  resume_guarded_ = true;
 +  resume_check_blocks_ = 0;
 +  resume_check_echo_blocks_ = 0;
 +  resume_check_e2_ = 0.0;
@@ -947,7 +1103,7 @@ index 9919b6f..9fb2a23 100644
  void EchoRemoverImpl::ProcessCapture(
      EchoPathVariability echo_path_variability,
      bool capture_signal_saturation,
-@@ -382,6 +402,16 @@ void EchoRemoverImpl::ProcessCapture(
+@@ -382,6 +412,16 @@ void EchoRemoverImpl::ProcessCapture(
  
    aec_state_.UpdateCaptureSaturation(capture_signal_saturation);
  
@@ -964,7 +1120,18 @@ index 9919b6f..9fb2a23 100644
    if (echo_path_variability.AudioPathChanged()) {
      // Ensure that the gain change is only acted on once per frame.
      if (echo_path_variability.gain_change) {
-@@ -424,6 +454,53 @@ void EchoRemoverImpl::ProcessCapture(
+@@ -400,6 +440,10 @@ void EchoRemoverImpl::ProcessCapture(
+ 
+     subtractor_.HandleEchoPathChange(echo_path_variability);
+     aec_state_.HandleEchoPathChange(echo_path_variability);
++    if (echo_path_variability.delay_change !=
++        EchoPathVariability::DelayAdjustment::kNone) {
++      resume_guarded_ = false;
++    }
+ 
+     if (echo_path_variability.delay_change !=
+         EchoPathVariability::DelayAdjustment::kNone) {
+@@ -424,6 +468,53 @@ void EchoRemoverImpl::ProcessCapture(
    subtractor_.Process(*render_buffer, *y, render_signal_analyzer_, aec_state_,
                        subtractor_output);
  
@@ -1018,11 +1185,30 @@ index 9919b6f..9fb2a23 100644
    const bool ml_ree_is_active = residual_echo_estimator_.IsMlReeActive();
  
    // Compute spectra.
+@@ -471,6 +562,18 @@ void EchoRemoverImpl::ProcessCapture(
+                     subtractor_.FilterImpulseResponses(), *render_buffer, E2,
+                     Y2, subtractor_output);
+ 
++  // Fogata, patch 0017: the guard after a resume ended: proven, the suppressor
++  // leaves its initial state; run out without proof, AEC3 takes main's restart
++  // for recording at the next block (the transparent mode stays).
++  if (resume_guarded_ && !aec_state_.ResumeGuardActive()) {
++    resume_guarded_ = false;
++    if (aec_state_.TakeResumeGuardExpired()) {
++      resume_reset_due_ = true;
++    } else {
++      suppression_gain_.SetInitialState(false);
++    }
++  }
++
+   // Choose the linear output.
+   const auto& Y_fft = aec_state_.UseLinearFilterOutput() ? E : Y;
+ 
 diff --git a/modules/audio_processing/aec3/echo_remover.h b/modules/audio_processing/aec3/echo_remover.h
-index afacbdb..7f86292 100644
+index afacbdb..64dd2be 100644
 --- a/modules/audio_processing/aec3/echo_remover.h
 +++ b/modules/audio_processing/aec3/echo_remover.h
-@@ -61,6 +61,16 @@ class EchoRemover {
+@@ -61,6 +61,20 @@ class EchoRemover {
    // resulting output is anyway not used, for instance when the endpoint is
    // muted.
    virtual void SetCaptureOutputUsage(bool capture_output_used) = 0;
@@ -1036,6 +1222,10 @@ index afacbdb..7f86292 100644
 +  // reach that far back into the sound played during the gap, which the render
 +  // buffer does not hold.
 +  virtual void StartResumeCheck(size_t /* skip_blocks */) {}
++
++  // Fogata, patch 0017: whether the kept filters have yet to show, after a
++  // resume, that they cancel what is recorded now (AecState::StartResumeGuard).
++  virtual bool ResumeGuardActive() const { return false; }
  };
  
  }  // namespace webrtc
