@@ -1,0 +1,114 @@
+From 807714e235e1a3bed5a21c7982c17a9d1fbc4f50 Mon Sep 17 00:00:00 2001
+From: Holy Panda <239265931+holypandadev@users.noreply.github.com>
+Date: Tue, 1 Dec 2026 09:38:11 +0000
+Subject: [PATCH] Log what the learning from poorly exciting render did, every
+ 10 s it did anything
+
+With the filters let learn from poorly exciting render beside a reference echo
+removal, a call's log did not tell whether that learning ever ran, nor whether the
+output then came from the improved filters or from the reference. Every 10 s in
+which it did anything, the echo remover now logs for how long the filters learned
+from poorly excited render, for how long the output differed from the reference's,
+and in what share of the bands that differed the improved filters' output was the
+one taken. Nothing else changes: the output is the same, sample for sample.
+---
+ modules/audio_processing/aec3/echo_remover.cc | 48 +++++++++++++++++++
+ 1 file changed, 48 insertions(+)
+
+diff --git a/modules/audio_processing/aec3/echo_remover.cc b/modules/audio_processing/aec3/echo_remover.cc
+index 5ae2ff7..a8c71af 100644
+--- a/modules/audio_processing/aec3/echo_remover.cc
++++ b/modules/audio_processing/aec3/echo_remover.cc
+@@ -226,6 +226,14 @@ class EchoRemoverImpl final : public EchoRemover {
+   std::array<SubtractorOutput, 1> reference_subtractor_output_;
+   std::array<float, kFftLengthBy2Plus1> error_smoothed_{};
+   std::array<float, kFftLengthBy2Plus1> reference_error_smoothed_{};
++  // Fogata: over the blocks since the last such log line, how many saw the
++  // refined filter learn from poorly excited render, and how many bands took
++  // the improved output or the reference's where the two differed.
++  int activity_log_blocks_ = 0;
++  int poorly_excited_learning_blocks_ = 0;
++  int improved_bands_ = 0;
++  int reference_bands_ = 0;
++  int differing_blocks_ = 0;
+   SuppressionGain suppression_gain_;
+   ComfortNoiseGenerator cng_;
+   SuppressionFilter suppression_filter_;
+@@ -491,6 +499,11 @@ void EchoRemoverImpl::ProcessCapture(
+   subtractor_.SetLearnWithPoorExcitation(
+       reference_subtractor_ && aec_state_.FilterConvergenceSeen() &&
+       !suppression_gain_.IsDominantNearend());
++  if (reference_subtractor_ && aec_state_.FilterConvergenceSeen() &&
++      !suppression_gain_.IsDominantNearend() &&
++      render_signal_analyzer_.PoorSignalExcitation()) {
++    ++poorly_excited_learning_blocks_;
++  }
+ 
+   // Perform linear echo cancellation.
+   subtractor_.Process(*render_buffer, *y, render_signal_analyzer_, aec_state_,
+@@ -690,6 +703,7 @@ void EchoRemoverImpl::ProcessCapture(
+       std::array<FftData, 1> Y_out;
+       std::array<FftData, 1> comfort_noise_out;
+       std::array<float, kFftLengthBy2Plus1> G_out;
++      bool outputs_differ = false;
+       for (size_t k = 0; k < kFftLengthBy2Plus1; ++k) {
+         error_smoothed_[k] +=
+             kReferenceErrorSmoothing * (E2_unbounded[k] - error_smoothed_[k]);
+@@ -715,6 +729,14 @@ void EchoRemoverImpl::ProcessCapture(
+         } else {
+           use_reference = p_reference < p;
+         }
++        // Fogata: count the bands where the two outputs differ, by the one
++        // taken.
++        if (!reference_only && (Y_fft[0].re[k] != Y_reference.re[k] ||
++                                Y_fft[0].im[k] != Y_reference.im[k] ||
++                                G[k] != reference_G[k])) {
++          outputs_differ = true;
++          ++(use_reference ? reference_bands_ : improved_bands_);
++        }
+         if (use_reference) {
+           Y_out[0].re[k] = Y_reference.re[k];
+           Y_out[0].im[k] = Y_reference.im[k];
+@@ -732,6 +754,9 @@ void EchoRemoverImpl::ProcessCapture(
+           }
+         }
+       }
++      if (outputs_differ) {
++        ++differing_blocks_;
++      }
+       // The improved filters take no echo away in the higher bands, which have
+       // no linear filter: these take the reference's gain and comfort noise,
+       // as AEC3 has them.
+@@ -746,6 +771,29 @@ void EchoRemoverImpl::ProcessCapture(
+     G.fill(0.f);
+   }
+ 
++  // Fogata: what the learning from poorly excited render did over the last
++  // 10 s, when it did anything.
++  if (reference_subtractor_ &&
++      ++activity_log_blocks_ >= 10 * kNumBlocksPerSecond) {
++    if (poorly_excited_learning_blocks_ > 0 || differing_blocks_ > 0) {
++      const int bands = improved_bands_ + reference_bands_;
++      RTC_LOG(LS_INFO)
++          << "AEC3: over the last 10 s the filters learned from poorly "
++             "excited render "
++          << poorly_excited_learning_blocks_ * 1000 / kNumBlocksPerSecond
++          << " ms; output differed from the reference's "
++          << differing_blocks_ * 1000 / kNumBlocksPerSecond
++          << " ms, from the improved filters in "
++          << (bands > 0 ? 100 * improved_bands_ / bands : 0)
++          << "% of those bands";
++    }
++    activity_log_blocks_ = 0;
++    poorly_excited_learning_blocks_ = 0;
++    improved_bands_ = 0;
++    reference_bands_ = 0;
++    differing_blocks_ = 0;
++  }
++
+   // Update the metrics.
+   metrics_.Update(aec_state_, cng_.NoiseSpectrum()[0], G);
+ 
+-- 
+2.43.0
+
