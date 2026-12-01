@@ -109,13 +109,13 @@ jobs:
           for pin in $RUNTIMES; do
             flatpak update --user --noninteractive -y --commit="${pin#*=}" "${pin%%=*}"
           done
-          flatpak list --user --runtime --columns=ref,active
+          flatpak list --user --runtime --all --columns=ref,active
           for pin in $RUNTIMES; do
             ref=${pin%%=*} commit=${pin#*=}
             [[ $(flatpak info --user --show-commit "${ref#runtime/}") == "$commit" ]] ||
               { echo "::error::${ref#runtime/} is not at $commit"; exit 1; }
           done
-          [[ $(flatpak list --user --runtime --columns=ref | wc -l) -eq $(wc -w <<< "$RUNTIMES") ]] ||
+          [[ $(flatpak list --user --runtime --all --columns=ref | wc -l) -eq $(wc -w <<< "$RUNTIMES") ]] ||
             { echo "::error::a runtime not pinned here was installed"; exit 1; }
 
       - name: The first install of the newest release starts
