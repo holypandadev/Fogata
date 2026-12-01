@@ -1,0 +1,17 @@
+Candidate kZ on kX (aec3sim only)
+
+diff --git a/modules/audio_processing/aec3/block_processor.cc b/modules/audio_processing/aec3/block_processor.cc
+index a3128d4..85351c0 100644
+--- a/modules/audio_processing/aec3/block_processor.cc
++++ b/modules/audio_processing/aec3/block_processor.cc
+@@ -242,6 +242,10 @@ void BlockProcessorImpl::ProcessCapture(bool echo_path_gain_change,
+     if (realign) {
+       const size_t delay = *short_lag_buffer_delay_;
+       render_buffer_->AlignFromDelay(delay);
++      // KZW: after the realign, the delay controller estimates the delay anew.
++      if (realign_after_underruns && delay_controller_) {
++        delay_controller_->Reset(false);
++      }
+       RTC_LOG(LS_INFO) << "AEC3: render back after "
+                        << (realign_after_underruns ? "underruns" : "a burst")
+                        << " at block " << capture_call_counter_
