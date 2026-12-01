@@ -1,6 +1,9 @@
 #include "my_application.h"
 
+#include <errno.h>
 #include <flutter_linux/flutter_linux.h>
+#include <stdio.h>
+#include <unistd.h>
 #ifdef GDK_WINDOWING_X11
 #include <gdk/gdkx.h>
 #endif
@@ -11,6 +14,8 @@
 struct _MyApplication {
   GtkApplication parent_instance;
   char** dart_entrypoint_arguments;
+  // The command line as it came, to start again with (start_again_in_software).
+  char** arguments;
   // The engine, from the window's destruction until the main loop has ended.
   FlEngine* engine;
 };
@@ -26,9 +31,8 @@ static void first_frame_cb(MyApplication* self, FlView* view) {
 // default renderer. Where it cannot (Mesa in software with no GPU, as in a virtual
 // machine, with the 26.08 runtime of 30 November 2026: "No available configurations for
 // the given pixel format"), the view gets no frame compositor: it never has a first
-// frame, so the window is never shown, and nothing can be dragged onto it. Flutter's
-// software renderer draws through cairo instead, with Skia: Impeller's text cannot be
-// drawn there (the engine aborts on "Impeller DlText cannot be drawn to a Skia canvas").
+// frame, so the window is never shown, and nothing can be dragged onto it. The context
+// tried is dropped at once; the trial costs about 25 ms with Mesa in software.
 static bool window_takes_opengl(GtkWidget* window) {
   gtk_widget_realize(window);
   g_autoptr(GError) error = nullptr;
@@ -40,6 +44,22 @@ static bool window_takes_opengl(GtkWidget* window) {
     return false;
   }
   return true;
+}
+
+// Starts the program again, in place, with FLUTTER_LINUX_RENDERER=software: Flutter reads
+// its renderer from the environment only, and by now GTK's threads run, so the variable
+// is given to the new program rather than set here (setenv while another thread may read
+// the environment is how a start crashed in getenv on 2026-11-18, docs/ci.md). Returns
+// only when the program could not be started again.
+static void start_again_in_software(MyApplication* self) {
+  if (self->arguments == nullptr || self->arguments[0] == nullptr) return;
+  g_auto(GStrv) environment = g_get_environ();
+  environment =
+      g_environ_setenv(environment, "FLUTTER_LINUX_RENDERER", "software", TRUE);
+  fflush(nullptr);
+  execve("/proc/self/exe", self->arguments, environment);
+  g_warning("Cannot start again with Flutter's software renderer: %s",
+            g_strerror(errno));
 }
 
 // The view's widgets, kept from the window's destruction until the engine has shut down.
@@ -134,17 +154,17 @@ static void my_application_activate(GApplication* application) {
     gtk_window_set_icon_from_file(window, icon, nullptr);
   }
 
-  // Flutter reads its renderer from the environment as the view is made; one set by the
-  // person stays as it is.
+  // Flutter's renderer: the one the environment names (the person's, or the one this
+  // program started itself again with), else OpenGL where GTK can draw with it, else its
+  // software renderer, which draws through cairo with Skia: Impeller's text cannot be
+  // drawn there (the engine aborts on "Impeller DlText cannot be drawn to a Skia
+  // canvas"), so Impeller is turned off with it.
   const gchar* renderer = g_getenv("FLUTTER_LINUX_RENDERER");
-  bool software = g_strcmp0(renderer, "software") == 0;
   if (renderer == nullptr && !window_takes_opengl(GTK_WIDGET(window))) {
-    g_setenv("FLUTTER_LINUX_RENDERER", "software", TRUE);
-    software = true;
+    start_again_in_software(self);
   }
-
   g_autoptr(FlDartProject) project = fl_dart_project_new();
-  if (software) {
+  if (g_strcmp0(renderer, "software") == 0) {
     fl_dart_project_set_enable_impeller(project, FALSE);
   }
   fl_dart_project_set_dart_entrypoint_arguments(
@@ -177,6 +197,7 @@ static gboolean my_application_local_command_line(GApplication* application,
   MyApplication* self = MY_APPLICATION(application);
   // Strip out the first argument as it is the binary name.
   self->dart_entrypoint_arguments = g_strdupv(*arguments + 1);
+  self->arguments = g_strdupv(*arguments);
 
   g_autoptr(GError) error = nullptr;
   if (!g_application_register(application, nullptr, &error)) {
@@ -213,6 +234,7 @@ static void my_application_shutdown(GApplication* application) {
 static void my_application_dispose(GObject* object) {
   MyApplication* self = MY_APPLICATION(object);
   g_clear_pointer(&self->dart_entrypoint_arguments, g_strfreev);
+  g_clear_pointer(&self->arguments, g_strfreev);
   // After the main loop: the engine shuts down here, unless something else still holds it.
   g_clear_object(&self->engine);
   G_OBJECT_CLASS(my_application_parent_class)->dispose(object);
