@@ -108,6 +108,29 @@ fn the_lab_build_has_every_lab_subcommand_and_flag() {
     }
 }
 
+/// Windows gives a program's main thread 1 MiB of stack; the lab build's help once
+/// passed it there. Here every lab help runs with a main stack that small.
+#[cfg(all(unix, feature = "lab"))]
+#[test]
+fn every_lab_help_fits_a_main_stack_as_small_as_windows_gives() {
+    for args in LAB {
+        let output = Command::new("sh")
+            .arg("-c")
+            .arg(r#"ulimit -s 1024 && exec "$0" "$@""#)
+            .arg(env!("CARGO_BIN_EXE_fogata"))
+            .args(args)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{args:?}: {:?} {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
 /// `fogata update status` on an empty data folder, with `args` and `env`.
 fn status(args: &[&str], env: &[(&str, &str)]) -> std::process::Output {
     let dir = folder("status");

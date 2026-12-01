@@ -262,9 +262,25 @@ fn parse_hex(text: &str) -> Result<HexBytes, String> {
 #[derive(Clone, Debug)]
 struct HexBytes(Vec<u8>);
 
-#[tokio::main]
-async fn main() -> Result<()> {
-    let cli = Cli::parse();
+fn main() -> Result<()> {
+    // clap's parse of this many subcommands goes deep in a debug build, and the command's
+    // future holds every subcommand's state: the lab build passed Windows' 1 MiB main
+    // stack with clap 4.6.10. Everything runs on a thread of its own with room to spare.
+    std::thread::Builder::new()
+        .name("fogata".into())
+        .stack_size(8 << 20)
+        .spawn(|| {
+            let cli = Cli::parse();
+            tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()?
+                .block_on(Box::pin(run(cli)))
+        })?
+        .join()
+        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+}
+
+async fn run(cli: Cli) -> Result<()> {
     let filter = if cli.verbose {
         "warn,fogata=debug,fogata_net=debug"
     } else {
