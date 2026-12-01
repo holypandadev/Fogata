@@ -33,7 +33,7 @@
 # ci/sims/sounds were made with tools/call-lab's tone.py speech and unmute-sound.sh).
 name: AEC3 sims
 
-run-name: "Sims: ${{ inputs.candidate_ref }} (${{ inputs.measures }})"
+run-name: "Sims: ${{ inputs.candidate_ref }} (${{ inputs.measures }})${{ inputs.bench_ref && format(' bench {0}', inputs.bench_ref) || '' }}"
 
 on:
   workflow_dispatch:
@@ -45,8 +45,17 @@ on:
         description: What it is measured against
         default: main
       measures:
-        description: "Comma list: aec3sim, patchsim, bench, simfeed, jpsim, lib"
+        description: "Comma list: aec3sim, jit12 (aec3sim's JIT with seeds 1-12), patchsim, bench, simfeed, jpsim, lib"
         default: aec3sim,patchsim,bench,simfeed,jpsim
+      bench_groups:
+        description: "The bench's groups of scenarios (ci/sims/shard.sh): b1 A1/A2, b2 A6/A10b/A7, b3 A8/A10c, b4 A6 return and A10b loud echo"
+        default: b1,b2,b3,b4
+      bench_ref:
+        description: "Take tools/offline-bench (corpus, metrics, driver) from this ref instead (e.g. the candidate's sims/ branch with new scenarios)"
+        default: ""
+      bench_scenarios:
+        description: "With bench_ref: its scenarios to run, space-separated, as one group bx in place of bench_groups"
+        default: ""
   # So that GitHub lists the workflow from this branch, which is not the default one; a push
   # only checks the scripts (job check).
   push:
@@ -90,6 +99,8 @@ jobs:
       roles: ${{ steps.refs.outputs.roles }}
       commits: ${{ steps.refs.outputs.commits }}
       tools: ${{ steps.refs.outputs.tools }}
+      bench: ${{ steps.refs.outputs.bench }}
+      benchtree: ${{ steps.refs.outputs.benchtree }}
       parts: ${{ steps.parts.outputs.parts }}
       lib: ${{ steps.parts.outputs.lib }}
     steps:
@@ -102,6 +113,7 @@ jobs:
         env:
           CANDIDATE: ${{ inputs.candidate_ref }}
           MAIN: ${{ inputs.main_ref }}
+          BENCH_REF: ${{ inputs.bench_ref }}
         run: |
           commit() {
             git rev-parse --verify -q "origin/$1^{commit}" || git rev-parse --verify -q "$1^{commit}" ||
@@ -118,6 +130,12 @@ jobs:
             echo "commits=$commits"
             # The simulators' sources and cases: main's kept parts belong to them.
             echo "tools=$(git rev-parse HEAD:ci/sims | cut -c 1-12)-$(git rev-parse HEAD:tools/offline-bench | cut -c 1-12)"
+            # The bench's own folder: this branch's, or bench_ref's.
+            if [[ -n $BENCH_REF ]]; then
+              b=$(commit "$BENCH_REF") && echo "bench=$b" && echo "benchtree=$(git rev-parse "$b:tools/offline-bench" | cut -c 1-12)"
+            else
+              echo "bench=" && echo "benchtree=$(git rev-parse HEAD:tools/offline-bench | cut -c 1-12)"
+            fi
           } | tee -a "$GITHUB_OUTPUT"
 
       - name: main's aec3sim draws 0-2 kept
@@ -153,6 +171,8 @@ jobs:
         id: parts
         env:
           MEASURES: ${{ inputs.measures }}
+          GROUPS_: ${{ inputs.bench_groups }}
+          BX: ${{ inputs.bench_scenarios }}
           K1: ${{ steps.k1.outputs.cache-hit }}
           K2: ${{ steps.k2.outputs.cache-hit }}
           K3: ${{ steps.k3.outputs.cache-hit }}
@@ -161,7 +181,7 @@ jobs:
           python3 - <<'EOF' | tee -a "$GITHUB_OUTPUT"
           import json, os
           want = [m.strip() for m in os.environ['MEASURES'].split(',') if m.strip()]
-          known = {'aec3sim', 'patchsim', 'bench', 'simfeed', 'jpsim', 'lib'}
+          known = {'aec3sim', 'jit12', 'patchsim', 'bench', 'simfeed', 'jpsim', 'lib'}
           bad = [m for m in want if m not in known]
           if bad:
               raise SystemExit(f'unknown measures: {bad}')
@@ -177,8 +197,9 @@ jobs:
               for s, k in (('s1234', 'K3'), ('s5678', 'K4')):
                   parts.append(dict(measure='patchsim', shard=s, parts='cand' if kept(k) else 'main,cand'))
           if 'bench' in want:
-              parts += [dict(measure='bench', shard=g, parts='') for g in ('b1', 'b2', 'b3')]
-          for m in ('simfeed', 'jpsim'):
+              groups = ['bx'] if os.environ.get('BX', '').strip() else [g.strip() for g in os.environ['GROUPS_'].split(',') if g.strip()]
+              parts += [dict(measure='bench', shard=g, parts='') for g in groups]
+          for m in ('jit12', 'simfeed', 'jpsim'):
               if m in want:
                   parts.append(dict(measure=m, shard=m, parts=''))
           print('parts=' + json.dumps(parts))
@@ -205,12 +226,18 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
 
+      - name: The bench of bench_ref
+        if: needs.plan.outputs.bench != ''
+        env:
+          BENCH: ${{ needs.plan.outputs.bench }}
+        run: rm -rf tools/offline-bench && git checkout "$BENCH" -- tools/offline-bench && git log -1 --format='bench from %h %s' "$BENCH"
+
       - name: Restore the drivers built before for this commit
         id: kept
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ github.workspace }}/../drivers
-          key: sims-drivers-${{ env.COMMIT }}-${{ needs.plan.outputs.tools }}
+          key: sims-drivers-${{ env.COMMIT }}-${{ needs.plan.outputs.tools }}-${{ needs.plan.outputs.benchtree }}
 
       - name: Install the compiler (Ubuntu at the pinned moment)
         if: steps.kept.outputs.cache-hit != 'true'
@@ -300,7 +327,7 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ github.workspace }}/../drivers
-          key: sims-drivers-${{ env.COMMIT }}-${{ needs.plan.outputs.tools }}
+          key: sims-drivers-${{ env.COMMIT }}-${{ needs.plan.outputs.tools }}-${{ needs.plan.outputs.benchtree }}
 
       - name: Pack the drivers
         env:
@@ -330,6 +357,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: ${{ needs.plan.outputs.bench != '' && '0' || '1' }}
+      - name: The bench of bench_ref
+        if: needs.plan.outputs.bench != ''
+        env:
+          BENCH: ${{ needs.plan.outputs.bench }}
+        run: rm -rf tools/offline-bench && git checkout "$BENCH" -- tools/offline-bench && git log -1 --format='bench from %h %s' "$BENCH"
       - name: numpy
         run: python3 -m pip install --user --break-system-packages "numpy==$NUMPY_VERSION"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -353,10 +386,11 @@ jobs:
           MEASURE: ${{ matrix.measure }}
           SHARD: ${{ matrix.shard }}
           PARTS: ${{ matrix.parts }}
+          BENCH_SCENARIOS: ${{ inputs.bench_scenarios }}
         run: |
           export MAIN=$RUNNER_TEMP/drivers/main CAND=$RUNNER_TEMP/drivers/cand OUT=$RUNNER_TEMP/out/$MEASURE JOBS=$(nproc)
           start=$SECONDS
-          ci/sims/shard.sh "$MEASURE" "$SHARD"
+          bash ci/sims/shard.sh "$MEASURE" "$SHARD"
           echo "$MEASURE $SHARD ($PARTS): $((SECONDS - start)) s on $(nproc) processors" | tee "$RUNNER_TEMP/out/time-$MEASURE-$SHARD.txt"
       - name: Set main's parts apart for the cache
         id: main
@@ -494,6 +528,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: ${{ needs.plan.outputs.bench != '' && '0' || '1' }}
+      - name: The bench of bench_ref
+        if: needs.plan.outputs.bench != ''
+        env:
+          BENCH: ${{ needs.plan.outputs.bench }}
+        run: rm -rf tools/offline-bench && git checkout "$BENCH" -- tools/offline-bench
       - name: numpy
         run: python3 -m pip install --user --break-system-packages "numpy==$NUMPY_VERSION"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -513,21 +553,28 @@ jobs:
           path: ${{ runner.temp }}/maincache
           key: sims-main-aec3sim-main-a-${{ needs.plan.outputs.main }}-${{ needs.plan.outputs.tools }}
       - name: Take them apart
-        run: mkdir -p "$RUNNER_TEMP/kept" && cp -r "$RUNNER_TEMP/maincache/." "$RUNNER_TEMP/kept/" 2> /dev/null; rm -rf "$RUNNER_TEMP/maincache"
+        run: |
+          mkdir -p "$RUNNER_TEMP/kept"
+          if [[ -d $RUNNER_TEMP/maincache ]]; then cp -r "$RUNNER_TEMP/maincache/." "$RUNNER_TEMP/kept/"; fi
+          rm -rf "$RUNNER_TEMP/maincache"
       - name: main's aec3sim draws 3-5
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/maincache
           key: sims-main-aec3sim-main-b-${{ needs.plan.outputs.main }}-${{ needs.plan.outputs.tools }}
       - name: Take them apart
-        run: cp -r "$RUNNER_TEMP/maincache/." "$RUNNER_TEMP/kept/" 2> /dev/null; rm -rf "$RUNNER_TEMP/maincache"
+        run: |
+          if [[ -d $RUNNER_TEMP/maincache ]]; then cp -r "$RUNNER_TEMP/maincache/." "$RUNNER_TEMP/kept/"; fi
+          rm -rf "$RUNNER_TEMP/maincache"
       - name: main's patchsim seeds 1234
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/maincache
           key: sims-main-patchsim-s1234-${{ needs.plan.outputs.main }}-${{ needs.plan.outputs.tools }}
       - name: Take them apart
-        run: cp -r "$RUNNER_TEMP/maincache/." "$RUNNER_TEMP/kept/" 2> /dev/null; rm -rf "$RUNNER_TEMP/maincache"
+        run: |
+          if [[ -d $RUNNER_TEMP/maincache ]]; then cp -r "$RUNNER_TEMP/maincache/." "$RUNNER_TEMP/kept/"; fi
+          rm -rf "$RUNNER_TEMP/maincache"
       - name: main's patchsim seeds 5678
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -541,20 +588,23 @@ jobs:
           MAIN: ${{ needs.plan.outputs.main }}
           MEASURES: ${{ inputs.measures }}
           TOOLS: ${{ needs.plan.outputs.tools }}
+          BENCH_REF: ${{ inputs.bench_ref }}
+          BENCH_COMMIT: ${{ needs.plan.outputs.bench }}
           MEASURE_RESULT: ${{ needs.measure.result }}
           LIB_RESULT: ${{ needs.lib.result }}
         run: |
-          cp -r "$RUNNER_TEMP/maincache/." "$RUNNER_TEMP/kept/" 2> /dev/null || true
+          if [[ -d $RUNNER_TEMP/maincache ]]; then cp -r "$RUNNER_TEMP/maincache/." "$RUNNER_TEMP/kept/"; fi
           res=$RUNNER_TEMP/res
           mkdir -p "$res"
           # Each part's folder (its measure's results), then main's kept parts where no job ran them.
-          [[ -d $RUNNER_TEMP/parts ]] && cp -r "$RUNNER_TEMP/parts/." "$res/"
+          if [[ -d $RUNNER_TEMP/parts ]]; then cp -r "$RUNNER_TEMP/parts/." "$res/"; fi
           cp -rn "$RUNNER_TEMP/kept/." "$res/" 2> /dev/null || true
           [[ -f $res/lib/lib.txt ]] || rm -rf "$res/lib"
           {
             echo "ci-sims RESULT (runner measures; compare only with main as measured here)"
             echo "candidate $CANDIDATE_REF = $CANDIDATE"
             echo "main $MAIN_REF = $MAIN"
+            echo "bench ${BENCH_REF:-of lab/ci-sims} ${BENCH_COMMIT}"
             echo "measures $MEASURES; tools $TOOLS; run $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
             echo "jobs: measure $MEASURE_RESULT, lib $LIB_RESULT"
             cat "$res"/time-*.txt 2> /dev/null || true

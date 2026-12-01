@@ -12,18 +12,21 @@ repo=$(cd "$here/../.." && pwd)
 jobs=${JOBS:-4}
 mkdir -p "$OUT"
 
-# The bench's scenarios in three groups of about the same corpus.
+# The bench's scenarios in groups of about the same corpus; bx = BENCH_SCENARIOS (the
+# workflow's input bench_scenarios, for scenarios of a bench taken from another ref).
 bench_scenarios() {
   case $1 in
     b1) echo a1_unmute_silent a2_music_start a2_headset_start a2_far_restart ;;
-    b2) echo a6_output_change a6_output_return a10b_headset_to_speakers a7_srcmove a7_srcmove_marked a7_srcmove_same ;;
+    b2) echo a6_output_change a10b_headset_to_speakers a7_srcmove a7_srcmove_marked a7_srcmove_same ;;
     b3) echo a8_drop a8_drop_ref a8_jitter a10c_mid a10c_reopen ;;
+    b4) echo a6_output_return a10b_loud_echo a10b_loud_echo_ctl ;;
+    bx) echo "${BENCH_SCENARIOS:?}" ;;
     *) echo "no bench group $1" >&2; return 1 ;;
   esac
 }
 
 case $measure in
-  aec3sim | patchsim)
+  aec3sim | patchsim | jit12)
     # PARTS: only these parts (main's kept ones are left out by the workflow).
     python3 "$here/sims.py" run "$measure" "$shard" ${PARTS:+--parts "$PARTS"} \
       --main "$MAIN" --cand "$CAND" --out "$OUT/$shard" --jobs "$jobs"

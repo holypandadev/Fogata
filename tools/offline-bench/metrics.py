@@ -145,6 +145,13 @@ def measure(call_dir, out_wav, log_txt=None):
             wv.append(v)
     if wv:
         res['words_mean'] = round(float(np.mean(wv)), 2)
+    starts = [res[k] for k in res if k.startswith('words_start.')]
+    if starts:
+        res['words_start'] = round(float(np.mean(starts)), 2)
+        for tag in ('e6', 'e10'):
+            v = [res[k] for k in res if k.startswith(f'words_start.{tag}.')]
+            if v:
+                res[f'words_start_{tag}'] = round(float(np.mean(v)), 2)
     early = [res[k] for k in res if k.startswith('words_early.')]
     if early:
         res['words_early'] = round(float(np.mean(early)), 2)

@@ -56,6 +56,10 @@ def main():
         t = text_of(S.main_report, 'aec3sim', res / 'aec3sim')
         body.append('==== aec3sim v2 (80 calls) and the A10c judge (owner rule 5, main with 6 noise draws)\n' + t)
         top += [f'aec3sim: {l.strip()}' for l in t.split('\n') if l.startswith(('VERDICT', 'aec3sim: parts missing')) or 'echo check:' in l]
+    if (res / 'jit12').is_dir():
+        t = text_of(S.main_report, 'jit12', res / 'jit12')
+        body.append('==== aec3sim JIT group, seeds 1-12 (72 calls)\n' + t)
+        top += [f'jit12: {l}' for l in t.split('\n') if l.startswith('VERDICT')]
     if (res / 'patchsim').is_dir():
         t = text_of(S.main_report, 'patchsim', res / 'patchsim')
         body.append('==== patchsim (run3.py cases, main vs candidate, per seed set)\n' + t)

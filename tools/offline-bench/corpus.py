@@ -283,6 +283,32 @@ def a6_output_change(seed, rep):
     return c
 
 
+def _loud_echo(name, seed, rep, echo):
+    c = Call(name, seed, 50, rep)
+    c.far_speech(0.0)
+    c.path(0, ir(c, 'spk', 40, gain_db=-6.0 if echo else -150.0))
+    for k in range(16):
+        t = 6.0 + 2.5 * k
+        lvl, tag = (-12.0, 'e6') if k % 2 == 0 else (-16.0, 'e10')
+        c.word(t, 0.6, f'{tag}.{k}', level_db=lvl)
+        c.words.append((t, t + 0.2, f'start.{tag}.{k}'))
+    c.goal = {'words_start': 'higher'}
+    return c
+
+
+def a10b_loud_echo(seed, rep):
+    """A10b: the near side talks under an echo louder than its voice (echo about 6 and
+    10 dB over the words at the microphone, a stable path, the far side talking all
+    along): AEC3 cuts the words' starts. Words of 0.6 s every 2.5 s from 6 s; measured
+    whole and in their first 0.2 s (start.*). Compare with a10b_loud_echo_ctl."""
+    return _loud_echo('a10b_loud_echo', seed, rep, True)
+
+
+def a10b_loud_echo_ctl(seed, rep):
+    """The control of a10b_loud_echo: the same far side and words, no echo path."""
+    return _loud_echo('a10b_loud_echo_ctl', seed, rep, False)
+
+
 def a6_output_return(seed, rep):
     """A6 as recorded live (a6share restart-far): two outputs, looped into the
     microphone, whose echo comes 60 ms (A) and 180 ms (B) after what is played, ABABABA, a change every 10 s: capture
@@ -469,10 +495,10 @@ def a10c_reopen(seed, rep):
 
 
 SCENARIOS = {f.__name__: f for f in (a1_unmute_silent, a2_music_start, a2_headset_start, a2_far_restart,
-                                     a6_output_change, a6_output_return, a10b_headset_to_speakers, a7_srcmove, a7_srcmove_marked, a7_srcmove_same, a8_drop,
+                                     a6_output_change, a6_output_return, a10b_loud_echo, a10b_loud_echo_ctl, a10b_headset_to_speakers, a7_srcmove, a7_srcmove_marked, a7_srcmove_same, a8_drop,
                                      a8_drop_ref, a8_jitter, a10c_mid, a10c_reopen)}
 ITEMS = {'A1': ['a1_unmute_silent'], 'A2': ['a2_music_start', 'a2_headset_start', 'a2_far_restart'],
-         'A6': ['a6_output_change', 'a6_output_return'], 'A10b': ['a10b_headset_to_speakers'], 'A7': ['a7_srcmove', 'a7_srcmove_marked', 'a7_srcmove_same'],
+         'A6': ['a6_output_change', 'a6_output_return'], 'A10b': ['a10b_headset_to_speakers', 'a10b_loud_echo', 'a10b_loud_echo_ctl'], 'A7': ['a7_srcmove', 'a7_srcmove_marked', 'a7_srcmove_same'],
          'A8': ['a8_drop', 'a8_jitter'], 'A10c': ['a10c_mid', 'a10c_reopen']}
 
 

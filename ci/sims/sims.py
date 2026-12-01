@@ -105,6 +105,29 @@ def report_aec3sim(res):
             print(f'VERDICT-RULE {n}: ' + ('NO WORSE than ' + ref if not bad2 else 'WORSE than ' + ref + ' in ' + ', '.join(bad2)))
 
 
+# ---------------------------------------------------------------- jit12: aec3sim's JIT group with 12 seeds
+
+JIT12 = [('JIT', ['jit', m, g, str(s), '40']) for m in 'CR' for g in ('60', '100', '300') for s in range(1, 13)]
+
+
+def report_jit12(res):
+    """aec3sim's group line and standard rule for the JIT group over seeds 1-12 (72 calls)."""
+    ix = range(len(JIT12))
+    for n in ('main', 'cand'):
+        w = [x for i in ix for x in res[n][i][0]]
+        lk10 = sum(res[n][i][2] for i in ix); leak = max(res[n][i][1] for i in ix)
+        line = f'JIT12   words {sum(w) / len(w):6.2f} dB  lk10 {lk10:4d}  max leak {leak:5.1f}'
+        if n == 'cand':
+            d = [x - y for i in ix for x, y in zip(res[n][i][0], res['main'][i][0])]
+            r10 = sum(res['main'][i][2] for i in ix)
+            dm = sum(d) / len(d); w3 = sum(x <= -3 for x in d)
+            line += (f'  | dwords {dm:+.2f}  worse>=1 {sum(x <= -1 for x in d)}  better>=1 {sum(x >= 1 for x in d)}  '
+                     f'worse>=3 {w3}  better>=3 {sum(x >= 3 for x in d)}  dlk10 {lk10 - r10:+d}')
+            bad = dm < -0.1 or w3 > sum(x >= 3 for x in d) or lk10 > r10 * 1.05 + 2
+        print(f'{n:5} {line}')
+    print('VERDICT jit12 cand: ' + ('WORSE than main' if bad else 'NO WORSE than main'))
+
+
 # ---------------------------------------------------------------- patchsim (wt4/realign/run3.py)
 
 def patchsim_cases(SE):
@@ -154,14 +177,14 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     sub = ap.add_subparsers(dest='cmd', required=True)
     r = sub.add_parser('run')
-    r.add_argument('measure', choices=['aec3sim', 'patchsim'])
+    r.add_argument('measure', choices=['aec3sim', 'patchsim', 'jit12'])
     r.add_argument('shard')
     r.add_argument('--parts', help='only these parts (names), default all of the shard')
     r.add_argument('--main'); r.add_argument('--cand')
     r.add_argument('--out', required=True)
     r.add_argument('--jobs', type=int, default=os.cpu_count() or 4)
     p = sub.add_parser('report')
-    p.add_argument('measure', choices=['aec3sim', 'patchsim'])
+    p.add_argument('measure', choices=['aec3sim', 'patchsim', 'jit12'])
     p.add_argument('dir')
     a = ap.parse_args()
     if a.cmd == 'run':
@@ -176,6 +199,15 @@ def main():
                     res = list(ex.map(lambda c: run_aec3sim(exe, c[1], draw), G))
                 (out / f'{name}.json').write_text(json.dumps(res))
                 print(f'aec3sim {name}: {len(res)} calls', flush=True)
+        elif a.measure == 'jit12':
+            for name in ('main', 'cand'):
+                if want and name not in want:
+                    continue
+                exe = pathlib.Path(a.cand if name == 'cand' else a.main) / 'aec3sim'
+                with cf.ThreadPoolExecutor(a.jobs) as ex:
+                    res = list(ex.map(lambda c: run_aec3sim(exe, c[1], 0), JIT12))
+                (out / f'{name}.json').write_text(json.dumps(res))
+                print(f'jit12 {name}: {len(res)} calls', flush=True)
         else:
             SE = a.shard[1:]
             cases = patchsim_cases(SE)
@@ -200,6 +232,8 @@ def main_report(measure, d):
         if missing:
             print('aec3sim: parts missing: ' + ', '.join(missing))
         report_aec3sim(res)
+    elif measure == 'jit12':
+        report_jit12({f.stem: json.loads(f.read_text()) for f in d.glob('*/*.json')})
     else:
         for sd in sorted(d.iterdir()):
             res = {f.stem: json.loads(f.read_text()) for f in sd.glob('*.json')}
