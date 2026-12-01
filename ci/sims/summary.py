@@ -54,10 +54,17 @@ def main():
     # Only the measures asked for (MEASURES, the workflow's input): main's kept parts of
     # other measures come out of the cache too and are left out.
     asked = [m.strip() for m in os.environ.get('MEASURES', '').split(',') if m.strip()]
+    ignored = []
     for d in list(res.iterdir()) if res.is_dir() else []:
         if asked and d.is_dir() and d.name not in asked:
+            ignored.append(d.name)
             shutil.rmtree(d)
     body, top = [], []
+    if ignored:
+        top.append('note: parts of measures not asked for (kept from earlier runs) left out: ' + ', '.join(sorted(ignored)))
+    missing = [m for m in asked if m != 'lib' and not (res / m).is_dir()]
+    if missing:
+        top.append('MISSING: no results for ' + ', '.join(missing))
     if (res / 'aec3sim').is_dir():
         t = text_of(S.main_report, 'aec3sim', res / 'aec3sim')
         body.append('==== aec3sim v2 (80 calls) and the A10c judge (owner rule 5, main with 6 noise draws)\n' + t)
