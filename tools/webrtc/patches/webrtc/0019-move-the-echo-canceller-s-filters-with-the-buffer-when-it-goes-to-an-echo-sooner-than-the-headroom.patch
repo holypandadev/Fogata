@@ -17,11 +17,19 @@ what they learnt of the echo stays where the echo is. When the buffer later leav
 delay without a delay found (a reset at a restart of the recording, a flush, an
 underrun), the filters are moved back with it. The buffer goes to one block before the
 echo (the last short lag, in blocks, less one), not to 0, so that the filters keep as
-much of the echo's start as they can, and never above where it stood before the first
-such move. A delay from short lags neither counts as a steady estimate nor resets the
-estimator, so the histogram goes on and still finds an echo the buffer can reach.
-AecState does not take that delay as an external delay: the buffer then stands at the
-echo itself, not the headroom before it, so the filter's own delay is used.
+much of the echo's start as they can. A delay from short lags neither counts as a steady
+estimate nor resets the estimator, so the histogram goes on and still finds an echo the
+buffer can reach. AecState does not take that delay as an external delay: the buffer
+then stands at the echo itself, not the headroom before it, so the filter's own delay is
+used.
+
+A move the filters cannot follow starts them over as before: when the buffer moves by
+as many blocks as the filter holds or more (from an echo of 180 ms to one of 2 ms it
+moves 37 blocks, and the filter holds 13), or the filter's peak would leave it, nothing
+of the echo would be left in the filters, and zeroing them without a new delay kept the
+ERLE learnt before and let the echo through. The filter analyzer's peak moves with the
+filters; when it leaves them, the largest of what is left is the peak, not the filter's
+edge, and the part around the peak that the consistency check leaves out moves too.
 
 Making the filters longer (8 blocks more, as the headroom) brought the words back to main
 too, but a change of output in a call to a nearer echo (30 to 2 ms) then let through 6 dB
@@ -42,10 +50,14 @@ change (runs with 1 dB or more of it than main):
   With main's code run twice the same way (dither), the last grid moves in 9 runs and
   words by 0.01 dB: most of these 14 are noise, the rest are the nearer echo now within
   the filter's reach, cancelled as AEC3 cancels any echo it reaches.
+No move for short lags in these grids goes beyond 3 blocks, so a move the filters cannot
+follow does not come up there; every run is as before it was handled.
 Unit tests: a filter's partitions moved both ways, the ones left behind cleared; a move
 to an echo sooner than the headroom shifts the filters instead of starting them again,
 shifts them back when the buffer leaves that delay without a new delay found, and any
-other new delay still starts them again.
+other new delay still starts them again; a move the filters cannot follow starts them
+again; the analyzer's peak and the part the consistency check leaves out move with the
+filters, and the peak is found again when it leaves them.
 
 diff --git a/modules/audio_processing/aec3/adaptive_fir_filter.cc b/modules/audio_processing/aec3/adaptive_fir_filter.cc
 --- a/modules/audio_processing/aec3/adaptive_fir_filter.cc
@@ -181,13 +193,20 @@ diff --git a/modules/audio_processing/aec3/aec_state.cc b/modules/audio_processi
 diff --git a/modules/audio_processing/aec3/aec_state.h b/modules/audio_processing/aec3/aec_state.h
 --- a/modules/audio_processing/aec3/aec_state.h
 +++ b/modules/audio_processing/aec3/aec_state.h
-@@ -121,6 +121,10 @@ class AecState {
+@@ -121,6 +121,17 @@ class AecState {
    // Takes appropriate action at an echo path change.
    void HandleEchoPathChange(const EchoPathVariability& echo_path_variability);
  
 +  // Moves what is known of the linear filters `k` blocks later (earlier when
 +  // `k` is negative), as they were moved (see Subtractor::ShiftFilters).
 +  void ShiftFilters(int k) { filter_analyzer_.Shift(k); }
++
++  // Returns whether the echo's direct path in the linear filters would stay
++  // within them if they were moved `k` blocks later (earlier when `k` is
++  // negative).
++  bool FiltersKeepTheEchoWhenShifted(int k) const {
++    return filter_analyzer_.PeaksStayWithin(k);
++  }
 +
    // Returns the decay factor for the echo reverberation. The parameter `mild`
    // indicates which exponential decay to return. The default one or a milder
@@ -233,7 +252,7 @@ diff --git a/modules/audio_processing/aec3/block_processor.cc b/modules/audio_pr
      if (estimated_delay_) {
        bool delay_change =
            render_buffer_->AlignFromDelay(estimated_delay_->delay);
-@@ -197,8 +214,18 @@ void BlockProcessorImpl::ProcessCapture(bool echo_path_gain_change,
+@@ -197,8 +214,26 @@ void BlockProcessorImpl::ProcessCapture(bool echo_path_gain_change,
              config_.delay.log_warning_on_delay_changes ? LS_WARNING : LS_INFO;
          RTC_LOG_V(log_level) << "Delay changed to " << estimated_delay_->delay
                               << " at block " << capture_call_counter_;
@@ -241,10 +260,18 @@ diff --git a/modules/audio_processing/aec3/block_processor.cc b/modules/audio_pr
 -            EchoPathVariability::DelayAdjustment::kNewDetectedDelay;
 +        // Fogata: a move to an echo sooner than the delay headroom keeps the
 +        // echo path as it is: the filters are moved with the buffer instead of
-+        // starting again.
++        // starting again, as long as they keep the echo's direct path. A move
++        // the filters cannot follow (the echo went from far to near, as when
++        // the output changes in a call) starts them again, as any new delay.
++        const int shift = static_cast<int>(buffer_delay_before) -
++                          static_cast<int>(render_buffer_->Delay());
 +        if (delay_controller_->DelayFromShortLags()) {
-+          echo_remover_->ShiftFilters(static_cast<int>(buffer_delay_before) -
-+                                      static_cast<int>(render_buffer_->Delay()));
++          if (echo_remover_->FiltersKeepTheEchoWhenShifted(shift)) {
++            echo_remover_->ShiftFilters(shift);
++          } else {
++            echo_path_variability.delay_change =
++                EchoPathVariability::DelayAdjustment::kNewDetectedDelay;
++          }
 +          short_lag_buffer_delay_ = render_buffer_->Delay();
 +        } else {
 +          short_lag_buffer_delay_ = std::nullopt;
@@ -265,7 +292,7 @@ diff --git a/modules/audio_processing/aec3/block_processor_unittest.cc b/modules
  
  #include "api/audio/echo_canceller3_config.h"
  #include "api/environment/environment.h"
-@@ -358,4 +359,99 @@ TEST(BlockProcessor, ExternalDelayAppliedCorrectlyWithInitialCaptureCalls) {
+@@ -358,4 +359,193 @@ TEST(BlockProcessor, ExternalDelayAppliedCorrectlyWithInitialCaptureCalls) {
    block_processor->ProcessCapture(false, false, nullptr, &capture_block);
  }
  
@@ -310,6 +337,8 @@ diff --git a/modules/audio_processing/aec3/block_processor_unittest.cc b/modules
 +  ON_CALL(*echo_remover_mock, ShiftFilters(_)).WillByDefault([&](int k) {
 +    shifts.push_back(k);
 +  });
++  ON_CALL(*echo_remover_mock, FiltersKeepTheEchoWhenShifted(_))
++      .WillByDefault(Return(true));
 +  ON_CALL(*echo_remover_mock, ProcessCapture(_, _, _, _, _, _))
 +      .WillByDefault([&](EchoPathVariability echo_path_variability, bool,
 +                         const std::optional<DelayEstimate>&, RenderBuffer*,
@@ -366,6 +395,98 @@ diff --git a/modules/audio_processing/aec3/block_processor_unittest.cc b/modules
 +  EXPECT_EQ(DelayAdjustment::kNewDetectedDelay, delay_changes.back());
 +}
 +
++// Verifies that a move of the render buffer to an echo sooner than the delay
++// headroom that the filters cannot follow, as from an echo far behind the
++// buffer to one right at it, starts the filters again instead of shifting them
++// out of reach, and that the filters learnt there are shifted back when the
++// buffer leaves that delay without a new delay found.
++TEST(BlockProcessor, ShortLagMoveTheFiltersCannotFollowStartsThemAgain) {
++  constexpr int kSampleRateHz = 16000;
++  auto render_delay_buffer_mock =
++      std::make_unique<NiceMock<test::MockRenderDelayBuffer>>(kSampleRateHz,
++                                                              1);
++  auto render_delay_controller_mock =
++      std::make_unique<NiceMock<test::MockRenderDelayController>>();
++  auto echo_remover_mock = std::make_unique<NiceMock<test::MockEchoRemover>>();
++
++  size_t buffer_delay = 37;
++  std::optional<DelayEstimate> delay;
++  bool from_short_lags = false;
++  ON_CALL(*render_delay_buffer_mock, Insert(_))
++      .WillByDefault(Return(RenderDelayBuffer::BufferingEvent::kNone));
++  ON_CALL(*render_delay_buffer_mock, PrepareCaptureProcessing())
++      .WillByDefault(Return(RenderDelayBuffer::BufferingEvent::kNone));
++  ON_CALL(*render_delay_buffer_mock, Delay()).WillByDefault([&] {
++    return buffer_delay;
++  });
++  ON_CALL(*render_delay_buffer_mock, AlignFromDelay(_))
++      .WillByDefault([&](size_t new_delay) {
++        const bool change = new_delay != buffer_delay;
++        buffer_delay = new_delay;
++        return change;
++      });
++  ON_CALL(*render_delay_controller_mock, GetDelay(_, _, _))
++      .WillByDefault([&] { return delay; });
++  ON_CALL(*render_delay_controller_mock, DelayFromShortLags())
++      .WillByDefault([&] { return from_short_lags; });
++
++  std::vector<int> shifts;
++  std::vector<int> asked;
++  std::vector<EchoPathVariability::DelayAdjustment> delay_changes;
++  ON_CALL(*echo_remover_mock, ShiftFilters(_)).WillByDefault([&](int k) {
++    shifts.push_back(k);
++  });
++  // The filters keep the echo for moves of fewer than 13 blocks.
++  ON_CALL(*echo_remover_mock, FiltersKeepTheEchoWhenShifted(_))
++      .WillByDefault([&](int k) {
++        asked.push_back(k);
++        return k < 13;
++      });
++  ON_CALL(*echo_remover_mock, ProcessCapture(_, _, _, _, _, _))
++      .WillByDefault([&](EchoPathVariability echo_path_variability, bool,
++                         const std::optional<DelayEstimate>&, RenderBuffer*,
++                         Block*, Block*) {
++        delay_changes.push_back(echo_path_variability.delay_change);
++      });
++
++  std::unique_ptr<BlockProcessor> block_processor(BlockProcessor::Create(
++      EchoCanceller3Config(), kSampleRateHz, 1, 1,
++      std::move(render_delay_buffer_mock),
++      std::move(render_delay_controller_mock), std::move(echo_remover_mock)));
++  Block render_block(NumBandsForRate(kSampleRateHz), 1);
++  Block capture_block(NumBandsForRate(kSampleRateHz), 1);
++  const auto process = [&] {
++    block_processor->BufferRender(render_block);
++    block_processor->ProcessCapture(false, false, nullptr, &capture_block);
++  };
++  using DelayAdjustment = EchoPathVariability::DelayAdjustment;
++
++  // The buffer stands at a far echo.
++  delay = DelayEstimate(DelayEstimate::Quality::kRefined, 37);
++  process();
++  EXPECT_EQ(DelayAdjustment::kNone, delay_changes.back());
++
++  // The echo comes right at the buffer's start: a move of 37 blocks, more
++  // than the filters hold, starts them again and shifts nothing.
++  delay = DelayEstimate(DelayEstimate::Quality::kCoarse, 0);
++  from_short_lags = true;
++  process();
++  EXPECT_EQ(std::vector<int>({37}), asked);
++  EXPECT_TRUE(shifts.empty());
++  EXPECT_EQ(DelayAdjustment::kNewDetectedDelay, delay_changes.back());
++
++  // What the filters learn there is shifted back with the buffer when it
++  // leaves that delay without a new delay found.
++  delay = std::nullopt;
++  from_short_lags = false;
++  process();
++  EXPECT_TRUE(shifts.empty());
++  buffer_delay = 4;
++  process();
++  EXPECT_EQ(std::vector<int>({-4}), shifts);
++  EXPECT_EQ(DelayAdjustment::kNone, delay_changes.back());
++}
++
 +}  // namespace webrtc
 diff --git a/modules/audio_processing/aec3/delay_estimate.h b/modules/audio_processing/aec3/delay_estimate.h
 --- a/modules/audio_processing/aec3/delay_estimate.h
@@ -405,7 +526,7 @@ diff --git a/modules/audio_processing/aec3/echo_path_delay_estimator.cc b/module
 diff --git a/modules/audio_processing/aec3/echo_remover.cc b/modules/audio_processing/aec3/echo_remover.cc
 --- a/modules/audio_processing/aec3/echo_remover.cc
 +++ b/modules/audio_processing/aec3/echo_remover.cc
-@@ -181,6 +181,11 @@ class EchoRemoverImpl final : public EchoRemover {
+@@ -181,6 +181,15 @@ class EchoRemoverImpl final : public EchoRemover {
      capture_output_used_ = capture_output_used;
    }
  
@@ -414,13 +535,17 @@ diff --git a/modules/audio_processing/aec3/echo_remover.cc b/modules/audio_proce
 +    aec_state_.ShiftFilters(k);
 +  }
 +
++  bool FiltersKeepTheEchoWhenShifted(int k) const override {
++    return aec_state_.FiltersKeepTheEchoWhenShifted(k);
++  }
++
   private:
    static std::atomic<int> instance_count_;
    const EchoCanceller3Config config_;
 diff --git a/modules/audio_processing/aec3/echo_remover.h b/modules/audio_processing/aec3/echo_remover.h
 --- a/modules/audio_processing/aec3/echo_remover.h
 +++ b/modules/audio_processing/aec3/echo_remover.h
-@@ -61,6 +61,11 @@ class EchoRemover {
+@@ -61,6 +61,15 @@ class EchoRemover {
    // resulting output is anyway not used, for instance when the endpoint is
    // muted.
    virtual void SetCaptureOutputUsage(bool capture_output_used) = 0;
@@ -429,6 +554,10 @@ diff --git a/modules/audio_processing/aec3/echo_remover.h b/modules/audio_proces
 +  // (earlier when `k` is negative), as the render buffer's delay went `k`
 +  // blocks down (or up) without a change of the echo path.
 +  virtual void ShiftFilters(int k) = 0;
++
++  // Returns whether the linear filters would keep the echo's direct path if
++  // they were moved `k` blocks later (earlier when `k` is negative).
++  virtual bool FiltersKeepTheEchoWhenShifted(int k) const = 0;
  };
  
  }  // namespace webrtc
@@ -443,7 +572,7 @@ diff --git a/modules/audio_processing/aec3/filter_analyzer.cc b/modules/audio_pr
  #include <numeric>
  #include <span>
  #include <vector>
-@@ -68,6 +69,32 @@ FilterAnalyzer::FilterAnalyzer(const EchoCanceller3Config& config,
+@@ -68,6 +69,50 @@ FilterAnalyzer::FilterAnalyzer(const EchoCanceller3Config& config,
  
  FilterAnalyzer::~FilterAnalyzer() = default;
  
@@ -461,40 +590,82 @@ diff --git a/modules/audio_processing/aec3/filter_analyzer.cc b/modules/audio_pr
 +      std::copy(h.begin() + m, h.end(), h.begin());
 +      std::fill(h.end() - m, h.end(), 0.f);
 +    }
++    // The peak moves with the filter; when it went out of the filter, the
++    // largest of what is left is the peak, not the filter's edge.
 +    FilterAnalysisState& st = filter_analysis_states_[ch];
 +    const int peak = static_cast<int>(st.peak_index) + shift;
-+    st.peak_index = h.empty() ? 0
-+                              : static_cast<size_t>(std::clamp(
-+                                    peak, 0, static_cast<int>(h.size()) - 1));
++    if (h.empty()) {
++      st.peak_index = 0;
++    } else if (peak >= 0 && peak < static_cast<int>(h.size())) {
++      st.peak_index = static_cast<size_t>(peak);
++    } else {
++      st.peak_index = FindPeakIndex(h, 0, 0, h.size() - 1);
++    }
 +    filter_delays_blocks_[ch] = st.peak_index >> kBlockSizeLog2;
-+    st.consistent_filter_detector.Shift(k);
++    st.consistent_filter_detector.Shift(k, st.peak_index, h.size());
 +  }
 +  min_filter_delay_blocks_ = *std::min_element(filter_delays_blocks_.begin(),
 +                                               filter_delays_blocks_.end());
 +}
 +
++bool FilterAnalyzer::PeaksStayWithin(int k) const {
++  for (size_t ch = 0; ch < h_highpass_.size(); ++ch) {
++    const int num_blocks =
++        static_cast<int>(h_highpass_[ch].size() >> kBlockSizeLog2);
++    const int moved = filter_delays_blocks_[ch] + k;
++    if (moved < 0 || moved >= num_blocks) {
++      return false;
++    }
++  }
++  return true;
++}
++
  void FilterAnalyzer::Reset() {
    blocks_since_reset_ = 0;
    ResetRegion();
-@@ -213,6 +240,14 @@ FilterAnalyzer::ConsistentFilterDetector::ConsistentFilterDetector(
+@@ -213,6 +258,27 @@ FilterAnalyzer::ConsistentFilterDetector::ConsistentFilterDetector(
    Reset();
  }
  
-+void FilterAnalyzer::ConsistentFilterDetector::Shift(int k) {
++void FilterAnalyzer::ConsistentFilterDetector::Shift(int k,
++                                                     size_t peak_index,
++                                                     size_t filter_size) {
 +  if (consistent_delay_reference_ >= 0) {
 +    consistent_delay_reference_ = consistent_delay_reference_ + k >= 0
 +                                      ? consistent_delay_reference_ + k
 +                                      : -10;
 +  }
++  // The part of the filter around the peak that the floor leaves out moves
++  // with the peak, as Detect sets it at the start of each pass.
++  SetFloorLimits(peak_index, filter_size);
++}
++
++void FilterAnalyzer::ConsistentFilterDetector::SetFloorLimits(
++    size_t peak_index,
++    size_t filter_size) {
++  filter_floor_low_limit_ = peak_index < 64 ? 0 : peak_index - 64;
++  filter_floor_high_limit_ =
++      peak_index > filter_size - 129 ? 0 : peak_index + 128;
 +}
 +
  void FilterAnalyzer::ConsistentFilterDetector::Reset() {
    significant_peak_ = false;
    filter_floor_accum_ = 0.f;
+@@ -232,9 +298,7 @@ bool FilterAnalyzer::ConsistentFilterDetector::Detect(
+   if (region.start_sample_ == 0) {
+     filter_floor_accum_ = 0.f;
+     filter_secondary_peak_ = 0.f;
+-    filter_floor_low_limit_ = peak_index < 64 ? 0 : peak_index - 64;
+-    filter_floor_high_limit_ =
+-        peak_index > filter_to_analyze.size() - 129 ? 0 : peak_index + 128;
++    SetFloorLimits(peak_index, filter_to_analyze.size());
+   }
+ 
+   float filter_floor_accum = filter_floor_accum_;
 diff --git a/modules/audio_processing/aec3/filter_analyzer.h b/modules/audio_processing/aec3/filter_analyzer.h
 --- a/modules/audio_processing/aec3/filter_analyzer.h
 +++ b/modules/audio_processing/aec3/filter_analyzer.h
-@@ -39,6 +39,11 @@ class FilterAnalyzer {
+@@ -39,6 +39,16 @@ class FilterAnalyzer {
    // Resets the analysis.
    void Reset();
  
@@ -503,18 +674,181 @@ diff --git a/modules/audio_processing/aec3/filter_analyzer.h b/modules/audio_pro
 +  // down (or up).
 +  void Shift(int k);
 +
++  // Returns whether the peak of every filter, the echo's direct path, would
++  // stay within the filter if the filters were moved `k` blocks later (earlier
++  // when `k` is negative).
++  bool PeaksStayWithin(int k) const;
++
    // Updates the estimates with new input data.
    void Update(std::span<const std::vector<float>> filters_time_domain,
                const RenderBuffer& render_buffer,
-@@ -90,6 +95,8 @@ class FilterAnalyzer {
+@@ -90,6 +100,9 @@ class FilterAnalyzer {
     public:
      explicit ConsistentFilterDetector(const EchoCanceller3Config& config);
      void Reset();
-+    // Moves the delay that the filter's shape kept `k` blocks later.
-+    void Shift(int k);
++    // Moves the delay that the filter's shape kept `k` blocks later, and the
++    // part around the peak (now at `peak_index`) that the floor leaves out.
++    void Shift(int k, size_t peak_index, size_t filter_size);
      bool Detect(std::span<const float> filter_to_analyze,
                  const FilterRegion& region,
                  const Block& x_block,
+@@ -97,6 +110,8 @@ class FilterAnalyzer {
+                 int delay_blocks);
+ 
+    private:
++    void SetFloorLimits(size_t peak_index, size_t filter_size);
++
+     bool significant_peak_;
+     float filter_floor_accum_;
+     float filter_secondary_peak_;
+diff --git a/modules/audio_processing/aec3/filter_analyzer_unittest.cc b/modules/audio_processing/aec3/filter_analyzer_unittest.cc
+--- a/modules/audio_processing/aec3/filter_analyzer_unittest.cc
++++ b/modules/audio_processing/aec3/filter_analyzer_unittest.cc
+@@ -10,10 +10,16 @@
+ 
+ #include "modules/audio_processing/aec3/filter_analyzer.h"
+ 
++#include <algorithm>
+ #include <cstddef>
++#include <memory>
++#include <utility>
+ #include <vector>
+ 
+ #include "api/audio/echo_canceller3_config.h"
++#include "modules/audio_processing/aec3/aec3_common.h"
++#include "modules/audio_processing/aec3/block.h"
++#include "modules/audio_processing/aec3/render_delay_buffer.h"
+ #include "test/gtest.h"
+ 
+ namespace webrtc {
+@@ -31,4 +37,127 @@ TEST(FilterAnalyzer, FilterResize) {
+   }
+ }
+ 
++namespace {
++
++// Feeds the analyzer `num_blocks` blocks of the filter `h` with an active
++// render signal and returns the block, counted from 0, after which it first
++// found the filter consistent (or -1).
++int Analyze(FilterAnalyzer& analyzer,
++            RenderDelayBuffer& render_delay_buffer,
++            const std::vector<float>& h,
++            int num_blocks) {
++  Block x(NumBandsForRate(16000), 1);
++  int first_consistent = -1;
++  for (int k = 0; k < num_blocks; ++k) {
++    for (size_t n = 0; n < kBlockSize; ++n) {
++      x.View(/*band=*/0, /*channel=*/0)[n] = (n % 2 ? 1000.f : -1000.f);
++    }
++    render_delay_buffer.Insert(x);
++    render_delay_buffer.PrepareCaptureProcessing();
++    bool consistent = false;
++    float gain = 0.f;
++    std::vector<std::vector<float>> filters(1, h);
++    analyzer.Update(filters, *render_delay_buffer.GetRenderBuffer(),
++                    &consistent, &gain);
++    if (consistent && first_consistent < 0) {
++      first_consistent = k;
++    }
++  }
++  return first_consistent;
++}
++
++std::vector<float> FilterWithPeaks(
++    const EchoCanceller3Config& config,
++    const std::vector<std::pair<size_t, float>>& peaks) {
++  std::vector<float> h(GetTimeDomainLength(config.filter.refined.length_blocks),
++                       0.f);
++  for (const auto& [index, value] : peaks) {
++    h[index] = value;
++  }
++  return h;
++}
++
++}  // namespace
++
++// Verifies that a peak moved out of the filter is not kept at the filter's
++// edge: the largest of what is left of the filter becomes the peak.
++TEST(FilterAnalyzer, ShiftFindsThePeakAgainWhenItLeavesTheFilter) {
++  EchoCanceller3Config config;
++  std::unique_ptr<RenderDelayBuffer> render_delay_buffer(
++      RenderDelayBuffer::Create(config, 16000, 1));
++  FilterAnalyzer analyzer(config, 1);
++  const std::vector<float> h =
++      FilterWithPeaks(config, {{2 * kBlockSize + 10, 1.f},
++                               {8 * kBlockSize + 10, 0.4f}});
++  Analyze(analyzer, *render_delay_buffer, h, 40);
++  ASSERT_EQ(2, analyzer.FilterDelaysBlocks()[0]);
++
++  // The peak moves with the filter while it stays in it.
++  analyzer.Shift(3);
++  EXPECT_EQ(5, analyzer.FilterDelaysBlocks()[0]);
++  analyzer.Shift(-3);
++  EXPECT_EQ(2, analyzer.FilterDelaysBlocks()[0]);
++
++  // Four blocks sooner the peak leaves the filter; the second one, then at
++  // block 4, is the largest left.
++  analyzer.Shift(-4);
++  EXPECT_EQ(4, analyzer.FilterDelaysBlocks()[0]);
++  EXPECT_EQ(4, analyzer.MinFilterDelayBlocks());
++}
++
++// Verifies whether the peak would stay within the filter for a shift.
++TEST(FilterAnalyzer, PeaksStayWithinTheFilter) {
++  EchoCanceller3Config config;
++  std::unique_ptr<RenderDelayBuffer> render_delay_buffer(
++      RenderDelayBuffer::Create(config, 16000, 1));
++  FilterAnalyzer analyzer(config, 1);
++  const std::vector<float> h =
++      FilterWithPeaks(config, {{2 * kBlockSize + 10, 1.f}});
++  Analyze(analyzer, *render_delay_buffer, h, 40);
++  ASSERT_EQ(2, analyzer.FilterDelaysBlocks()[0]);
++  const int num_blocks =
++      static_cast<int>(config.filter.refined.length_blocks);
++  EXPECT_TRUE(analyzer.PeaksStayWithin(0));
++  EXPECT_TRUE(analyzer.PeaksStayWithin(num_blocks - 3));
++  EXPECT_FALSE(analyzer.PeaksStayWithin(num_blocks - 2));
++  EXPECT_FALSE(analyzer.PeaksStayWithin(37));
++  EXPECT_TRUE(analyzer.PeaksStayWithin(-2));
++  EXPECT_FALSE(analyzer.PeaksStayWithin(-3));
++}
++
++// Verifies that a shift in the middle of a pass over the filter moves the part
++// around the peak that the filter's floor leaves out, so that the moved peak
++// is not counted as the floor and the filter is found consistent as soon as
++// without the shift.
++TEST(FilterAnalyzer, ShiftMovesThePartAroundThePeakOutOfTheFloor) {
++  EchoCanceller3Config config;
++  constexpr size_t kPeak = kBlockSize + 6;
++  constexpr int kShift = 5;
++  const std::vector<float> h = FilterWithPeaks(config, {{kPeak, 1.f}});
++  const std::vector<float> h_shifted =
++      FilterWithPeaks(config, {{kPeak + kShift * kBlockSize, 1.f}});
++
++  // Without a shift.
++  std::unique_ptr<RenderDelayBuffer> render_delay_buffer(
++      RenderDelayBuffer::Create(config, 16000, 1));
++  FilterAnalyzer analyzer(config, 1);
++  const int without_shift = Analyze(analyzer, *render_delay_buffer, h, 600);
++  ASSERT_GT(without_shift, 0);
++
++  // The same filter moved some blocks before it is found consistent, in the
++  // middle of a pass over the filter.
++  const int before_shift = without_shift - 60;
++  ASSERT_NE(0, before_shift % config.filter.refined.length_blocks);
++  std::unique_ptr<RenderDelayBuffer> render_delay_buffer2(
++      RenderDelayBuffer::Create(config, 16000, 1));
++  FilterAnalyzer analyzer2(config, 1);
++  ASSERT_EQ(-1, Analyze(analyzer2, *render_delay_buffer2, h, before_shift));
++  analyzer2.Shift(kShift);
++  EXPECT_EQ(1 + kShift, analyzer2.FilterDelaysBlocks()[0]);
++  const int after_shift =
++      Analyze(analyzer2, *render_delay_buffer2, h_shifted, 600);
++  ASSERT_GE(after_shift, 0);
++  EXPECT_EQ(without_shift, before_shift + after_shift);
++}
++
+ }  // namespace webrtc
 diff --git a/modules/audio_processing/aec3/matched_filter_lag_aggregator.cc b/modules/audio_processing/aec3/matched_filter_lag_aggregator.cc
 --- a/modules/audio_processing/aec3/matched_filter_lag_aggregator.cc
 +++ b/modules/audio_processing/aec3/matched_filter_lag_aggregator.cc
@@ -532,11 +866,12 @@ diff --git a/modules/audio_processing/aec3/matched_filter_lag_aggregator.cc b/mo
 diff --git a/modules/audio_processing/aec3/mock/mock_echo_remover.h b/modules/audio_processing/aec3/mock/mock_echo_remover.h
 --- a/modules/audio_processing/aec3/mock/mock_echo_remover.h
 +++ b/modules/audio_processing/aec3/mock/mock_echo_remover.h
-@@ -50,6 +50,7 @@ class MockEchoRemover : public EchoRemover {
+@@ -50,6 +50,8 @@ class MockEchoRemover : public EchoRemover {
                SetCaptureOutputUsage,
                (bool capture_output_used),
                (override));
 +  MOCK_METHOD(void, ShiftFilters, (int k), (override));
++  MOCK_METHOD(bool, FiltersKeepTheEchoWhenShifted, (int k), (const, override));
  };
  
  }  // namespace test
@@ -570,27 +905,23 @@ diff --git a/modules/audio_processing/aec3/render_delay_controller.cc b/modules/
  
   private:
    static std::atomic<int> instance_count_;
-@@ -57,6 +59,10 @@ class RenderDelayControllerImpl final : public RenderDelayController {
+@@ -57,6 +59,7 @@ class RenderDelayControllerImpl final : public RenderDelayController {
    EchoPathDelayEstimator delay_estimator_;
    RenderDelayControllerMetrics metrics_;
    std::optional<DelayEstimate> delay_samples_;
 +  bool delay_from_short_lags_ = false;
-+  // The buffer's delay before its first move to an echo sooner than the
-+  // headroom; such moves never take the buffer above it.
-+  std::optional<size_t> buffer_delay_before_short_moves_;
    size_t capture_call_counter_ = 0;
    DelayEstimate::Quality last_delay_estimate_quality_;
  };
-@@ -100,6 +106,8 @@ RenderDelayControllerImpl::~RenderDelayControllerImpl() = default;
+@@ -100,6 +103,7 @@ RenderDelayControllerImpl::~RenderDelayControllerImpl() = default;
  void RenderDelayControllerImpl::Reset(bool reset_delay_confidence) {
    delay_ = std::nullopt;
    delay_samples_ = std::nullopt;
 +  delay_from_short_lags_ = false;
-+  buffer_delay_before_short_moves_ = std::nullopt;
    delay_estimator_.Reset(reset_delay_confidence);
    if (reset_delay_confidence) {
      last_delay_estimate_quality_ = DelayEstimate::Quality::kCoarse;
-@@ -116,14 +124,30 @@ std::optional<DelayEstimate> RenderDelayControllerImpl::GetDelay(
+@@ -116,14 +120,26 @@ std::optional<DelayEstimate> RenderDelayControllerImpl::GetDelay(
  
    auto delay_samples = delay_estimator_.EstimateDelay(render_buffer, capture);
  
@@ -605,19 +936,15 @@ diff --git a/modules/audio_processing/aec3/render_delay_controller.cc b/modules/
 -    delay_samples = std::nullopt;
 +  // stays and the filter keeps what it learnt. The buffer goes to one block
 +  // before the echo, not to 0, so that the filter keeps as much of the echo's
-+  // tail as it can, and never above where it stood before the first such move.
++  // tail as it can; as the echo comes before where the buffer stands, the move
++  // always takes the buffer down.
 +  delay_from_short_lags_ = false;
 +  if (delay_samples && delay_estimator_.ShortDelayFound()) {
 +    const int short_delay_blocks =
 +        delay_estimator_.LastShortDelay() / static_cast<int>(kBlockSize);
 +    const int buffer_delay_blocks = static_cast<int>(render_delay_buffer_delay);
 +    if (short_delay_blocks < buffer_delay_blocks) {
-+      if (!buffer_delay_before_short_moves_) {
-+        buffer_delay_before_short_moves_ = render_delay_buffer_delay;
-+      }
-+      const int target_blocks =
-+          std::min(std::max(short_delay_blocks - 1, 0),
-+                   static_cast<int>(*buffer_delay_before_short_moves_));
++      const int target_blocks = std::max(short_delay_blocks - 1, 0);
 +      delay_samples->delay = static_cast<size_t>(target_blocks) * kBlockSize;
 +      delay_samples->from_short_lags = true;
 +      delay_from_short_lags_ = true;
