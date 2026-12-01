@@ -460,7 +460,7 @@ jobs:
           done
           rm -rf "$RUNNER_TEMP/apps"
           # Every library the build links must be here.
-          missing=$(cd "$RUNNER_TEMP/baseline" && ldd fogata lib/*.so 2> /dev/null | grep 'not found' | sort -u)
+          missing=$(cd "$RUNNER_TEMP/baseline" && ldd fogata lib/*.so 2> /dev/null | grep 'not found' | sort -u || true)
           [[ -z $missing ]] || { echo "::error::libraries missing: $missing"; exit 1; }
 
       - name: Run the scenario on both builds
