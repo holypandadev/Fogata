@@ -5,7 +5,7 @@
 
 # The version CI installs (.github/workflows/ci.yml): an older one stops with this version in
 # its message, and check.sh names it in the command that installs it.
-nextest-version = { required = "0.9.151" }
+nextest-version = { required = "0.9.152" }
 
 # The tests that start devices talking over this computer's network, at most two at a time on
 # the whole computer. They ran one at a time before (one test binary after another, each such
