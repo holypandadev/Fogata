@@ -25,6 +25,15 @@
 # versions the lists no longer give too; a release's own version stays in the lists beside
 # its update, so at most one more version of a package may be kept. Without it, nothing
 # changes.
+#
+# CI_APT_SNAPSHOT=<YYYYMMDDTHHMMSSZ>, when set, fetches Ubuntu as it was at that moment, from
+# Ubuntu's own archive of every moment (snapshot.ubuntu.com) in place of the mirrors: the
+# same versions of the packages and of all they pull in, on any day, so that an update of
+# Ubuntu changes nothing here until a workflow names a later moment, in a change of its own
+# with a run of its own. The moment a workflow names is that of its last run that passed.
+# GitHub's image takes Ubuntu from the list of mirrors only, so the list becomes that one
+# address (apt's own APT::Snapshot leaves a list of mirrors as it is); without such a list,
+# APT::Snapshot asks it of whatever the sources name.
 set -uo pipefail
 
 list=/etc/apt/apt-mirrors.txt
@@ -73,6 +82,19 @@ check_archives() {
   echo "archives kept from before: $kept as the lists give them, $deleted deleted"
 }
 
+snapshot=${CI_APT_SNAPSHOT:-}
+if [[ -n $snapshot ]]; then
+  [[ $snapshot =~ ^[0-9]{8}T[0-9]{6}Z$ ]] ||
+    { echo "::error::CI_APT_SNAPSHOT is no moment (YYYYMMDDTHHMMSSZ): $snapshot"; exit 2; }
+  echo "Ubuntu as it was at $snapshot (snapshot.ubuntu.com)"
+  if [[ -f $list ]]; then
+    url=https://snapshot.ubuntu.com/ubuntu/$snapshot/
+    printf '%s\tpriority:1\n' "$url" | sudo tee "$list" > /dev/null
+    others=("$url" "$url" "$url" "$url")
+  else
+    apt+=(-o "APT::Snapshot=$snapshot")
+  fi
+fi
 [[ -f $list ]] && echo "mirrors: $(tr -s '\t\n' ' ' < "$list")"
 fetched=
 checked=
@@ -80,7 +102,7 @@ for try in 0 1 2 3 4; do
   if (( try > 0 )); then
     mirror=${others[try - 1]}
     echo "::warning::Ubuntu's packages did not come in time (try $try); asking $mirror"
-    [[ ! -f $list ]] || printf '%s\tpriority:1\n' "$mirror" | sudo tee "$list" > /dev/null
+    [[ ! -f $list || -n $snapshot ]] || printf '%s\tpriority:1\n' "$mirror" | sudo tee "$list" > /dev/null
   fi
   sudo timeout 120 "${apt[@]}" update || continue
   if [[ -n $archives && -z $checked ]]; then

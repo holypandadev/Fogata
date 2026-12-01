@@ -32,10 +32,22 @@ env:
   FOGATA_UPDATE_WEB: "off"
   # The earlier commit asked for, or none.
   BEFORE: ${{ inputs.before || '' }}
-  # The session's system, pinned by its digest as the actions are by their commits. What
-  # its apt and Flathub install in it is not pinned: the newest of Ubuntu 26.04 and of the
-  # 26.08 runtime, as a person's computer would have.
+  # The session's system, pinned by its digest as the actions are by their commits, and what
+  # its apt and Flathub install in it pinned too, to what the last run that passed had: Ubuntu
+  # (the runner's packages and the session's) as it was at that run's start
+  # (snapshot.ubuntu.com, tools/ci-apt.sh), and each 26.08 runtime at its commit then. An
+  # update of either changes nothing here until these name it, in a change of its own with a
+  # run of its own. (Flathub's runtimes of 30 November 2026, Mesa 26.2.8 and
+  # freedesktop-sdk 26.08.5, with the session's Ubuntu of that day, made every drag here end
+  # with no drop.)
   IMAGE: ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db
+  CI_APT_SNAPSHOT: 20261127T005129Z
+  RUNTIMES: >-
+    runtime/org.freedesktop.Platform/x86_64/26.08=df26daaf9d07610b4a72cc4585566194051275ac68396597b06474396f66427c
+    runtime/org.freedesktop.Platform.GL.default/x86_64/26.08=5aec1b8281d53c91bdac451eb577ec5331ca0e34d89cf0dcc8dba2360171eae6
+    runtime/org.freedesktop.Platform.GL.default/x86_64/26.08-extra=4d87aeea9f59d46e1d7189c0c7b5c6ab608ef6400ac0960f4561adb9933241ff
+    runtime/org.freedesktop.Platform.Locale/x86_64/26.08=66128243811b3893feeb70861f2876109be40e0c86f911dc9a64dc4f982ee35e
+    runtime/org.freedesktop.Platform.codecs-extra/x86_64/26.08-extra=2b9f95bc563d70b2530abecba6773b37e7d4785c9cf668301ae91a2782585280
 
 defaults:
   run:
@@ -140,12 +152,17 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           mkdir -p "$RUNNER_TEMP/lab"
           # shellcheck disable=SC2016
-          docker run --rm --privileged -v "$GITHUB_WORKSPACE:/work" -v "$RUNNER_TEMP/bundles:/bundles:ro" \
-            -v "$RUNNER_TEMP/lab:/lab" -w /work "$IMAGE" bash -c '
+          # The image has no certificates yet to reach snapshot.ubuntu.com with: the runner's.
+          docker run --rm --privileged -e CI_APT_SNAPSHOT -e RUNTIMES \
+            -v /etc/ssl/certs/ca-certificates.crt:/runner-ca.crt:ro -v "$GITHUB_WORKSPACE:/work" \
+            -v "$RUNNER_TEMP/bundles:/bundles:ro" -v "$RUNNER_TEMP/lab:/lab" -w /work "$IMAGE" bash -c '
             set -euo pipefail
             export DEBIAN_FRONTEND=noninteractive
-            apt-get -o Acquire::Retries=3 update > /lab/apt.log
-            apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
+            apt=(apt-get -o Acquire::Retries=3 -o Acquire::https::CAInfo=/runner-ca.crt
+              -o "APT::Snapshot=$CI_APT_SNAPSHOT")
+            echo "Ubuntu as it was at $CI_APT_SNAPSHOT (snapshot.ubuntu.com)"
+            "${apt[@]}" update > /lab/apt.log
+            "${apt[@]}" install -y --no-install-recommends \
               ca-certificates flatpak fuse3 dbus-daemon dbus-bin util-linux kwin-wayland xwayland \
               xdg-desktop-portal xdg-desktop-portal-kde pipewire wireplumber pipewire-pulse \
               pulseaudio-utils at-spi2-core python3 python3-dbus python3-gi gir1.2-atspi-2.0 \
@@ -155,6 +172,18 @@ jobs:
             echo "xdg-desktop-portal $(dpkg-query -W -f "\${Version}" xdg-desktop-portal), kwin $(dpkg-query -W -f "\${Version}" kwin-wayland), gtk $(dpkg-query -W -f "\${Version}" libgtk-3-0t64)"
             flatpak remote-add --system --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
             flatpak install --system --noninteractive -y flathub org.freedesktop.Platform//26.08 > /lab/runtime.log
+            # Each runtime back to its commit named above, and checked.
+            for pin in $RUNTIMES; do
+              flatpak update --system --noninteractive -y --commit="${pin#*=}" "${pin%%=*}" >> /lab/runtime.log
+            done
+            flatpak list --system --runtime --columns=ref,active | tee -a /lab/runtime.log
+            for pin in $RUNTIMES; do
+              ref=${pin%%=*} commit=${pin#*=}
+              [[ $(flatpak info --system --show-commit "${ref#runtime/}") == "$commit" ]] ||
+                { echo "${ref#runtime/} is not at $commit" >&2; exit 1; }
+            done
+            [[ $(flatpak list --system --runtime --columns=ref | wc -l) -eq $(wc -w <<< "$RUNTIMES") ]] ||
+              { echo "a runtime not pinned above was installed" >&2; exit 1; }
             copies=()
             for name in before after; do
               [[ -e /bundles/$name.tar ]] || continue
