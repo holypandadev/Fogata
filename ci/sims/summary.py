@@ -10,7 +10,7 @@ jpsim/jpsim.txt, lib/lib.txt. The bench's groups are put together as bench.py wo
 for all of their scenarios at once: VERDICT from every group's worse and better measures,
 each item's line from its goal measures (report.json items_detail).
 """
-import contextlib, io, json, pathlib, sys
+import contextlib, io, json, os, pathlib, shutil, sys
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -51,6 +51,12 @@ def bench_chain(d):
 def main():
     res, header, out = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]), pathlib.Path(sys.argv[3])
     out.mkdir(parents=True, exist_ok=True)
+    # Only the measures asked for (MEASURES, the workflow's input): main's kept parts of
+    # other measures come out of the cache too and are left out.
+    asked = [m.strip() for m in os.environ.get('MEASURES', '').split(',') if m.strip()]
+    for d in list(res.iterdir()) if res.is_dir() else []:
+        if asked and d.is_dir() and d.name not in asked:
+            shutil.rmtree(d)
     body, top = [], []
     if (res / 'aec3sim').is_dir():
         t = text_of(S.main_report, 'aec3sim', res / 'aec3sim')
