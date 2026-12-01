@@ -7,6 +7,10 @@
 //     opens as a call opens it, its pictures reaching Flutter at the size asked;
 //   denied: no camera is listed, the settings say the system refused it, and opening one
 //     fails with [CameraDenied].
+// FOGATA_TEST_CAMERA_OPEN says what opening the granted camera must do: "pictures" (the
+// default, as above), "busy" (another application streams it: [CameraBusy], with
+// PipeWire's EBUSY in what goes to the day's log) or "failed" (its stream fails as it
+// starts: told as a camera that failed, with why in the day's log).
 // It writes "passed", or why it failed, to $FOGATA_TEST_OUT/camera-result.txt.
 import 'dart:io';
 
@@ -69,7 +73,15 @@ Future<void> _camera(WidgetTester tester) async {
   final id = _env['FOGATA_TEST_CAMERA_ID'];
   if (id != null) expect(camera.first.deviceId, id);
 
+  final open = _env['FOGATA_TEST_CAMERA_OPEN'] ?? 'pictures';
+  if (open != 'pictures') {
+    await _refused(open, camera.first.deviceId);
+    return;
+  }
+
+  final watch = Stopwatch()..start();
   final stream = await openCameraStream(camera.first.deviceId);
+  _log('opened in ${watch.elapsedMilliseconds} ms');
   final renderer = RTCVideoRenderer();
   await renderer.initialize();
   renderer.srcObject = stream;
@@ -92,4 +104,39 @@ Future<void> _camera(WidgetTester tester) async {
   }
   await stream.dispose();
   await renderer.dispose();
+}
+
+/// Opening camera [id] must fail as [open] says ("busy" or "failed"), quickly (the plugin
+/// waits at most a second for PipeWire's answer), leaving the cause in what goes to the
+/// day's log (debugPrint, which the app routes there).
+Future<void> _refused(String open, String id) async {
+  final printed = <String>[];
+  final print = debugPrint;
+  debugPrint = (message, {wrapWidth}) {
+    printed.add(message ?? '');
+    print(message, wrapWidth: wrapWidth);
+  };
+  Object? failure;
+  final watch = Stopwatch()..start();
+  try {
+    final stream = await openCameraStream(id);
+    await stream.dispose();
+  } catch (e) {
+    failure = e;
+  } finally {
+    debugPrint = print;
+  }
+  _log('failure after ${watch.elapsedMilliseconds} ms: $failure');
+  _log('logged: $printed');
+  expect(watch.elapsedMilliseconds, lessThan(3000));
+  if (open == 'busy') {
+    expect(failure, isA<CameraBusy>());
+    expect(cameraFailure(failure), l10n.devicesCameraBusy);
+    expect(printed, contains(contains(': -16 (')));
+  } else {
+    expect(failure, isNotNull);
+    expect('$failure', contains('the camera did not start'));
+    expect(cameraFailure(failure), l10n.devicesCameraFailed('linux'));
+    expect(printed, contains(contains('camera did not start')));
+  }
 }

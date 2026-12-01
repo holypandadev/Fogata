@@ -652,6 +652,10 @@ dev.holypanda.fogata`, change the answer later). Refused, or on a system without
 Camera interface, the settings and the call say so. A camera chosen in an earlier Flatpak
 stays chosen (its id is its V4L2 bus either way). `tools/beta/test-flatpak-camera.sh` tries
 it in a Flatpak with these permissions, in a session of its own with a made-up camera.
+`tools/beta/test-camera-portal-failures.sh` tries a portal camera that cannot start there: one
+that fails as it starts (told so, PipeWire's words in the day's log) and, with root's
+`modprobe v4l2loopback exclusive_caps=1 max_openers=10 card_label="Fogata busy test"`, one
+another application streams (told "another application is using the camera").
 
 The data key is not kept in the Secret Service: `--talk-name=org.freedesktop.secrets` would
 let the application read every secret the person keeps there. It is sealed with the secret

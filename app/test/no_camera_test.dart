@@ -156,8 +156,9 @@ void main() {
     } catch (e) {
       failure = e;
     }
-    expect(failure, isA<PlatformException>());
-    expect(printed, contains(contains('PipeWire stream paused')));
+    // The plugin's error as flutter_webrtc passes it on: not one of the mapped failures.
+    expect('$failure', contains('the camera did not start'));
+    expect(printed, contains(contains('Format negotiation failed')));
     // Told as a camera that failed, not as one of the failures with words of their own.
     expect(
       cameraFailure(failure),
