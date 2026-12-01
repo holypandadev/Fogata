@@ -103,6 +103,9 @@ jobs:
         timeout-minutes: 20
         env:
           CI_APT_ARCHIVES: /tmp/fogata-apt
+          # Ubuntu as it was at the start of the last run that passed (tools/ci-apt.sh);
+          # moved forward by hand, in a change with a run of its own.
+          CI_APT_SNAPSHOT: 20261201T124517Z
         run: |
           # Fetched with a time of its own, from another mirror when one stalls (see the script).
           tools/ci-apt.sh \
@@ -272,6 +275,9 @@ jobs:
         timeout-minutes: 20
         env:
           CI_APT_ARCHIVES: /tmp/fogata-apt
+          # Ubuntu as it was at the start of the last run that passed (tools/ci-apt.sh);
+          # moved forward by hand, in a change with a run of its own.
+          CI_APT_SNAPSHOT: 20261201T124517Z
         run: |
           # Fetched with a time of its own, from another mirror when one stalls (see the script).
           tools/ci-apt.sh \
