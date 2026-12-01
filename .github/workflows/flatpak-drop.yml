@@ -151,8 +151,8 @@ jobs:
         run: |
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           mkdir -p "$RUNNER_TEMP/lab"
-          # shellcheck disable=SC2016
           # The image has no certificates yet to reach snapshot.ubuntu.com with: the runner's.
+          # shellcheck disable=SC2016
           docker run --rm --privileged -e CI_APT_SNAPSHOT -e RUNTIMES \
             -v /etc/ssl/certs/ca-certificates.crt:/runner-ca.crt:ro -v "$GITHUB_WORKSPACE:/work" \
             -v "$RUNNER_TEMP/bundles:/bundles:ro" -v "$RUNNER_TEMP/lab:/lab" -w /work "$IMAGE" bash -c '
