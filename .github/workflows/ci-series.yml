@@ -11,10 +11,13 @@
 #          its patches, builds, runs the wrapper's tests and packs the archive), and the debug
 #          build of the call test (flutter build linux --debug -t integration_test/call_test.dart)
 #          with that libwebrtc.so put in its lib/, as rel5 and a6main are on the PC. The bundle is
-#          the artifact app-<target>. WebRTC's tree (about 20 GB fetched) is not kept between
+#          the artifact app-<target>, one tar compressed with zstd. WebRTC's tree (about 20 GB fetched) is not kept between
 #          runs: it is larger than the repository's whole cache (10 GB); ccache's folder (at most
 #          4 GB) keeps the compiler's work.
-# series:  one job per scenario x seed x repeat, each running both builds in turn on the same
+# lab-packages: on a computer as fresh as the series' ones, the Ubuntu packages the lab needs,
+#          fetched once and kept in the cache, which every series job installs with dpkg alone.
+# series:  one job per scenario x seed x repeat, setting up in a minute or two (the harness's
+#          tools/ and ci/ only, the kept packages, both builds; no Flutter, Rust or WebRTC tools), each running both builds in turn on the same
 #          computer (baseline first on odd seed + repeat, candidate first on even ones, as the PC
 #          alternates), with the lab of the harness commit (ci/series-run.sh: each run in a sound
 #          session of the lab's own, session.sh, its PipeWire's quantum fixed at 480 by lab.sh as
@@ -26,7 +29,9 @@
 #          validation, written to the run's summary; the runs' measures are the artifact
 #          series-metrics.
 # Nothing here signs or publishes anything, and the token can only read the repository. The
-# series' sounds are unpacked with the secret SERIES_SOUNDS_KEY (ci/sounds.sh).
+# series' sounds are unpacked with the secret SERIES_SOUNDS_KEY (ci/sounds.sh): without it every
+# series job fails at that step; once it is set, `gh run rerun <run> --failed` runs the series
+# and the summary again with the builds already made (their artifacts are kept 14 days).
 name: Series
 
 run-name: "Series: ${{ inputs.candidate_ref }} against ${{ inputs.baseline_ref }}"
@@ -147,7 +152,7 @@ jobs:
           tools/ci-apt.sh \
             clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libstdc++-12-dev \
             libasound2-dev libpulse-dev libpipewire-0.3-dev dbus-x11 pipewire pipewire-pulse \
-            wireplumber pulseaudio-utils ccache unzip
+            wireplumber pulseaudio-utils ccache unzip zstd
 
       - name: Name the Ubuntu packages kept
         id: apt-kept
@@ -270,19 +275,67 @@ jobs:
             echo "libwebrtc $LIBWEBRTC_VERSION, built here from tools/webrtc/patches"
             echo "libwebrtc.so sha256 $(sha256sum "$bundle/lib/libwebrtc.so" | cut -d' ' -f1)"
           } | tee "$bundle/BUILD.txt"
-          # A tar keeps the executable's mode, which artifacts do not.
-          tar -C "$bundle" -cf "$RUNNER_TEMP/app-$TARGET.tar" .
-          ls -la "$RUNNER_TEMP/app-$TARGET.tar"
+          # A tar keeps the executable's mode, which artifacts do not; zstd makes it small.
+          du -sh "$bundle"
+          tar -C "$bundle" -cf - . | zstd -q -T0 -12 -o "$RUNNER_TEMP/app-$TARGET.tar.zst"
+          ls -la "$RUNNER_TEMP/app-$TARGET.tar.zst"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: app-${{ matrix.target }}
-          path: ${{ runner.temp }}/app-${{ matrix.target }}.tar
+          path: ${{ runner.temp }}/app-${{ matrix.target }}.tar.zst
           if-no-files-found: error
-          retention-days: 7
+          compression-level: 0
+          retention-days: 14
+
+  # The lab's packages, fetched on a fresh computer (only what its image lacks) and kept in the
+  # cache under the image's version and the list's hash; the series jobs install them with
+  # dpkg, without asking Ubuntu's mirrors anything.
+  lab-packages:
+    needs: refs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      key: ${{ steps.key.outputs.key }}
+    env:
+      PACKAGES: >-
+        xvfb x11-utils pipewire pipewire-pulse wireplumber pulseaudio-utils pipewire-alsa
+        libasound2-plugins libgtk-3-0t64 libpulse0 libpipewire-0.3-0t64 libxres1 libgbm1
+        ffmpeg python3-numpy zstd
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ needs.refs.outputs.harness }}
+          sparse-checkout: tools
+      - name: Name the packages' cache
+        id: key
+        run: echo "key=lab-debs-${ImageOS:-ubuntu24}-${ImageVersion:-0}-$(sha256sum <<< "$PACKAGES" | cut -c 1-12)" | tee -a "$GITHUB_OUTPUT"
+      - name: Restore the packages
+        id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/lab-debs/*.deb
+          key: ${{ steps.key.outputs.key }}
+      - name: Fetch the packages
+        if: steps.cache.outputs.cache-hit != 'true'
+        timeout-minutes: 20
+        env:
+          CI_APT_ARCHIVES: /tmp/lab-debs
+        run: |
+          # shellcheck disable=SC2086
+          tools/ci-apt.sh $PACKAGES
+          ls /tmp/lab-debs/*.deb | wc -l
+          du -sh /tmp/lab-debs
+      - name: Keep the packages
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/lab-debs/*.deb
+          key: ${{ steps.key.outputs.key }}
 
   series:
-    needs: [refs, build]
+    needs: [refs, build, lab-packages]
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     strategy:
@@ -293,53 +346,14 @@ jobs:
         seed: ${{ fromJSON(inputs.seeds) }}
         repeat: ${{ fromJSON(inputs.repeats) }}
     steps:
+      # The lab and the series' scripts only.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           ref: ${{ needs.refs.outputs.harness }}
-
-      - name: Restore the Ubuntu packages
-        id: apt-cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: /tmp/fogata-apt/*.deb
-          key: apt-series-run-ubuntu-24.04
-          restore-keys: apt-series-run-ubuntu-24.04-
-
-      - name: Install the system packages
-        timeout-minutes: 20
-        env:
-          CI_APT_ARCHIVES: /tmp/fogata-apt
-        run: |
-          # The libraries the bundle links (as call-checks.yml has them), the lab's tools,
-          # and gdb for the lab's stacks of a copy that hangs (lab_stuck).
-          tools/ci-apt.sh \
-            libgtk-3-dev liblzma-dev libasound2-dev libpulse-dev libpipewire-0.3-dev libxres1 libgbm1 \
-            xvfb x11-utils dbus-x11 pipewire pipewire-pulse wireplumber pulseaudio-utils pipewire-alsa \
-            libasound2-plugins ffmpeg python3-numpy gpg gdb
-          # The lab's sound sessions are unprivileged user namespaces, which Ubuntu's AppArmor
-          # refuses by default.
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          runtime=$RUNNER_TEMP/xdg-runtime
-          mkdir -p "$runtime" && chmod 700 "$runtime"
-          echo "XDG_RUNTIME_DIR=$runtime" >> "$GITHUB_ENV"
-          echo "RESULTS=$RUNNER_TEMP/results" >> "$GITHUB_ENV"
-
-      - name: Name the Ubuntu packages kept
-        id: apt-kept
-        if: always()
-        env:
-          PREFIX: ${{ steps.apt-cache.outputs.cache-primary-key }}
-        run: |
-          cd /tmp/fogata-apt 2> /dev/null && [[ -n $PREFIX ]] || exit 0
-          names=$(LC_ALL=C ls -- *.deb 2> /dev/null) || exit 0
-          echo "key=$PREFIX-$(sha256sum <<< "$names" | cut -c 1-16)" >> "$GITHUB_OUTPUT"
-      - name: Keep the Ubuntu packages
-        if: always() && strategy.job-index == 0 && steps.apt-kept.outputs.key != '' && steps.apt-kept.outputs.key != steps.apt-cache.outputs.cache-matched-key
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: /tmp/fogata-apt/*.deb
-          key: ${{ steps.apt-kept.outputs.key }}
+          sparse-checkout: |
+            tools
+            ci
 
       - name: Unpack the series' sounds
         env:
@@ -351,6 +365,39 @@ jobs:
             *) ci/sounds.sh ;;
           esac
 
+      - name: Restore the lab's packages
+        id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/lab-debs/*.deb
+          key: ${{ needs.lab-packages.outputs.key }}
+
+      - name: Install the lab's packages
+        timeout-minutes: 20
+        run: |
+          start=$(date +%s)
+          # No manual pages' index to rebuild after each package.
+          sudo rm -f /var/lib/man-db/auto-update
+          if [[ -n $(ls /tmp/lab-debs/*.deb 2> /dev/null) ]] &&
+            sudo DEBIAN_FRONTEND=noninteractive dpkg -i --force-confdef --force-confold /tmp/lab-debs/*.deb > "$RUNNER_TEMP/dpkg.log" 2>&1; then
+            echo "installed $(ls /tmp/lab-debs/*.deb | wc -l) kept packages with dpkg"
+          else
+            tail -n 20 "$RUNNER_TEMP/dpkg.log" 2> /dev/null || true
+            echo "::warning::the kept packages did not install alone; asking Ubuntu's mirrors"
+            # shellcheck disable=SC2086
+            tools/ci-apt.sh xvfb x11-utils pipewire pipewire-pulse wireplumber pulseaudio-utils \
+              pipewire-alsa libasound2-plugins libgtk-3-0t64 libpulse0 libpipewire-0.3-0t64 libxres1 \
+              libgbm1 ffmpeg python3-numpy zstd
+          fi
+          echo "packages: $(( $(date +%s) - start )) s"
+          # The lab's sound sessions are unprivileged user namespaces, which Ubuntu's AppArmor
+          # refuses by default.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          runtime=$RUNNER_TEMP/xdg-runtime
+          mkdir -p "$runtime" && chmod 700 "$runtime"
+          echo "XDG_RUNTIME_DIR=$runtime" >> "$GITHUB_ENV"
+          echo "RESULTS=$RUNNER_TEMP/results" >> "$GITHUB_ENV"
+
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: app-*
@@ -360,7 +407,8 @@ jobs:
         run: |
           for target in candidate baseline; do
             mkdir -p "$RUNNER_TEMP/$target"
-            tar -C "$RUNNER_TEMP/$target" -xf "$RUNNER_TEMP/apps/app-$target/app-$target.tar"
+            zstd -q -d -c "$RUNNER_TEMP/apps/app-$target/app-$target.tar.zst" | tar -C "$RUNNER_TEMP/$target" -xf -
+            rm -f "$RUNNER_TEMP/apps/app-$target/app-$target.tar.zst"
             cat "$RUNNER_TEMP/$target/BUILD.txt"
           done
 
@@ -424,6 +472,9 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ needs.refs.outputs.harness }}
+          sparse-checkout: |
+            tools
+            ci
 
       - name: Install numpy
         timeout-minutes: 10
