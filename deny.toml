@@ -92,15 +92,15 @@ deny = [
     { crate = "spake2", deny-multiple-versions = true },
     { crate = "universal-hash", deny-multiple-versions = true },
     { crate = "x25519-dalek", deny-multiple-versions = true },
-    { crate = "curve25519-dalek@4", wrappers = ["snow"], reason = "the old generation: snow 0.10 only" },
-    { crate = "sha2@0.10", wrappers = ["snow"], reason = "the old generation: snow 0.10 only" },
-    { crate = "blake2@0.10", wrappers = ["snow"], reason = "the old generation: snow 0.10 only" },
-    { crate = "chacha20poly1305@0.10", wrappers = ["snow"], reason = "the old generation: snow 0.10 only" },
-    { crate = "aes-gcm@0.10", wrappers = ["snow"], reason = "the old generation: snow 0.10 only" },
-    { crate = "digest@0.10", wrappers = ["blake2", "md-5", "sha2"], reason = "the old generation: blake2/sha2 0.10 and md-5 0.10 only" },
+    { crate = "curve25519-dalek@4", reason = "the old generation" },
+    { crate = "sha2@0.10", reason = "the old generation" },
+    { crate = "blake2@0.10", reason = "the old generation" },
+    { crate = "chacha20poly1305@0.10", reason = "the old generation" },
+    { crate = "aes-gcm@0.10", reason = "the old generation" },
+    { crate = "digest@0.10", wrappers = ["md-5"], reason = "the old generation: md-5 0.10 only" },
     { crate = "rand@0.9", wrappers = ["stun", "turn", "webrtc-util"], reason = "the WebRTC crates only" },
     { crate = "getrandom@0.2", wrappers = ["ring"], reason = "ring 0.17 only" },
-    { crate = "getrandom@0.3", wrappers = ["libp2p-noise", "rand_core", "snow"], reason = "libp2p-noise 0.47, snow 0.10 and rand_core 0.9 only" },
+    { crate = "getrandom@0.3", wrappers = ["libp2p-noise", "rand_core"], reason = "libp2p-noise 0.47 and rand_core 0.9 only" },
 ]
 skip = [
     # digest 0.10 under md-5 0.10, which stun 0.17, the vendored turn 0.17 and
