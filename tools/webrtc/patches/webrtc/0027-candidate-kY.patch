@@ -1,0 +1,74 @@
+Candidate kY for aec3sim (no unit tests yet)
+
+diff --git a/modules/audio_processing/aec3/block_processor.cc b/modules/audio_processing/aec3/block_processor.cc
+index 43fc7a8..af724c2 100644
+--- a/modules/audio_processing/aec3/block_processor.cc
++++ b/modules/audio_processing/aec3/block_processor.cc
+@@ -86,6 +86,7 @@ class BlockProcessorImpl final : public BlockProcessor {
+   // delay headroom, while the buffer stays there.
+   int underruns_at_short_lag_delay_ = 0;
+   bool render_since_last_capture_ = false;
++  int renders_since_last_capture_ = 0;
+   std::optional<size_t> short_lag_buffer_delay_;
+ 
+   // Fogata: moves the filters `k` blocks with the render buffer. When the
+@@ -193,8 +194,26 @@ void BlockProcessorImpl::ProcessCapture(bool echo_path_gain_change,
+   const bool realign_after_underruns =
+       underruns_at_short_lag_delay_ >= kMinUnderrunsForAGap &&
+       render_since_last_capture_ && short_lag_buffer_delay_.has_value();
++  // Fogata: likewise when the render came in a burst since the last capture
++  // block (a gap in the capture: the render went on and the buffer now holds
++  // as many surplus blocks as the gap was long). Read on, the filters would
++  // see render that much older than the capture's echo until the excess is
++  // noticed some 2 s later, and the delay estimator finds a far lag of the
++  // gap's length (taken at once by patch 0022's shortcut); the buffer drops
++  // the surplus at once instead, at the same delay: nothing else changes.
++  // Longer bursts (a gap of more than 200 ms) are left to the excess render
++  // detection, as before: dropping them at once let more echo through in the
++  // words after a gap of 300 ms.
++  constexpr int kRenderBurstBlocks = 8;
++  constexpr int kMaxRenderBurstBlocks = 50;
++  const bool realign_after_burst =
++      renders_since_last_capture_ > kRenderBurstBlocks &&
++      renders_since_last_capture_ <= kMaxRenderBurstBlocks &&
++      short_lag_buffer_delay_.has_value();
++  const bool realign = realign_after_underruns || realign_after_burst;
+   render_since_last_capture_ = false;
+-  if (realign_after_underruns) {
++  renders_since_last_capture_ = 0;
++  if (realign) {
+     render_buffer_->Reset();
+   }
+   RenderDelayBuffer::BufferingEvent buffer_event =
+@@ -215,16 +234,18 @@ void BlockProcessorImpl::ProcessCapture(bool echo_path_gain_change,
+   if (buffer_event == RenderDelayBuffer::BufferingEvent::kRenderUnderrun) {
+     if (short_lag_buffer_delay_) {
+       ++underruns_at_short_lag_delay_;
+-    } else if (delay_controller_) {
++    }
++    if (delay_controller_) {
+       delay_controller_->Reset(false);
+     }
+-  } else if (underruns_at_short_lag_delay_ > 0) {
++  } else {
+     underruns_at_short_lag_delay_ = 0;
+-    if (realign_after_underruns) {
++    if (realign) {
+       const size_t delay = *short_lag_buffer_delay_;
+       render_buffer_->AlignFromDelay(delay);
+-      RTC_LOG(LS_INFO) << "AEC3: render back after underruns at block "
+-                       << capture_call_counter_
++      RTC_LOG(LS_INFO) << "AEC3: render back after "
++                       << (realign_after_underruns ? "underruns" : "a burst")
++                       << " at block " << capture_call_counter_
+                        << ", the buffer aligned anew at delay " << delay;
+     }
+   }
+@@ -364,6 +385,7 @@ void BlockProcessorImpl::BufferRender(const Block& block) {
+ 
+   render_event_ = render_buffer_->Insert(block);
+   render_since_last_capture_ = true;
++  ++renders_since_last_capture_;
+ 
+   metrics_.UpdateRender(render_event_ !=
+                         RenderDelayBuffer::BufferingEvent::kNone);
