@@ -11,6 +11,7 @@
       this run (--same: both builds are main, the noise check; otherwise the agreement with
       the PC's A2 v3 - main), and five lines for RESUMEN
   series_summary.py verdict <main x3 metrics.jsonl> <A2 v3 metrics.jsonl>
+  [--rule strict|no-pw-err|none] with any of them: which runs are dropped (see RULE)
       the validation's verdict from both runs, with its numbers
 
 The validation (director, 2026-12-01). Validity: drop runs with any xrun or ERR in pw-top or
@@ -112,13 +113,27 @@ def g(x):
     return 'n/a' if x is None or x != x else f'{x:.2f}'
 
 
+# --rule: which runs are dropped. strict (the validation's): any xrun in pw-top's ERR or the
+# server's log, or any underrun in the copies' logs. no-pw-err: pw-top's ERR not counted (in
+# GitHub every run had a few, at the streams' starts), the rest as strict. none: nothing dropped.
+RULE = 'strict'
+
+
+def counts(r):
+    if RULE == 'none':
+        return True
+    if RULE == 'no-pw-err':
+        return not r.get('pw_log_xruns', 0) and not r.get('app_underruns', 0)
+    return bool(r.get('valid'))
+
+
 class Series:
     def __init__(self, rows):
         self.rows = rows
         self.made = [r for r in rows if r.get('metrics')]
         self.failed = [r for r in rows if not r.get('metrics')]
-        self.dropped = [r for r in self.made if not r.get('valid')]
-        self.valid = [r for r in self.made if r.get('valid')]
+        self.dropped = [r for r in self.made if not counts(r)]
+        self.valid = [r for r in self.made if counts(r)]
         self.by = collections.defaultdict(dict)  # (scenario, label) -> {(seed, repeat): metrics}
         for r in self.valid:
             self.by[(r['scenario'], r['label'])][(r['seed'], r.get('repeat', 1))] = r['metrics']
@@ -154,7 +169,9 @@ def validity_lines(s):
     one = sum(1 for r in s.dropped if r.get('app_underruns', 0) == 1
               and not r.get('pw_err', 0) and not r.get('pw_log_xruns', 0))
     ok = s.dropped_pct() <= MAX_DROPPED
-    return ok, [f"- runs: {len(s.rows)} reported, {len(s.made)} measured, {len(s.failed)} without measures "
+    errs = [r.get('pw_err', 0) for r in s.made]
+    return ok, [f"- rule: {RULE}; pw-top's ERR per run (the most each node had, summed): "
+                f"0 in {sum(1 for e in errs if not e)} of {len(errs)} runs, median {med(errs):.0f}, most {max(errs, default=0)}",f"- runs: {len(s.rows)} reported, {len(s.made)} measured, {len(s.failed)} without measures "
                 f"(the lab made no usable recording)",
                 f"- dropped: {len(s.dropped)} of {len(s.made)} = {s.dropped_pct():.1f} % "
                 f"(an xrun in pw-top's ERR or the server's log: {xr}; an underrun in the copies' logs: {un}); "
@@ -287,6 +304,10 @@ def verdict(main_path, a2_path):
 
 if __name__ == '__main__':
     a = sys.argv[1:]
+    if '--rule' in a:
+        RULE = a[a.index('--rule') + 1]
+        assert RULE in ('strict', 'no-pw-err', 'none'), RULE
+        del a[a.index('--rule'):a.index('--rule') + 2]
     if a[:1] == ['collect'] and len(a) == 3:
         collect(a[1], a[2])
     elif a[:1] == ['summary'] and len(a) >= 2:
