@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds WebRTC.framework for macOS (arm64 and x86_64 in one) on a Mac, from a work folder
 # made by `fetch.sh <work> mac`, with patches/webrtc and patches/apple, and packs
-# WebRTC.xcframework (with WebRTC's licence and NOTICE.md) into
+# WebRTC.xcframework (with WebRTC's licence, NOTICE.md and PATCHES.txt) into
 # <work>/dist/<version>/WebRTC.xcframework.zip, printing its SHA-256. See MACOS.md.
 #
 #     tools/webrtc/build-macos.sh <work> [--no-prepare]
@@ -58,6 +58,10 @@ python3 -B "$src/tools_webrtc/libs/generate_licenses.py" --target //sdk:mac_fram
 python3 -I -c 'import html, sys; print(html.unescape(open(sys.argv[1]).read()), end="")' \
     "$notice/LICENSE.md" > "$joined/WebRTC.xcframework/NOTICE.md"
 rm -rf "${notice:?}"
+# The patches it was built with, which CI compares with a branch's (check-own-library.py).
+{ printf '# The patches %s was built with (tools/webrtc/patches in Fogata): the\n' "$LIBWEBRTC_VERSION"
+  printf '# SHA-256 of each from its first `diff --git` line, then its set and file.\n'
+  python3 -I -B "$here/check-own-library.py" manifest --apple; } > "$joined/WebRTC.xcframework/PATCHES.txt"
 
 dist=$work/dist/$LIBWEBRTC_VERSION
 mkdir -p "$dist"

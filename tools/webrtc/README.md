@@ -88,7 +88,8 @@ into `<work>/dist`:
 
     fogata-libwebrtc.m158.8127.4/libwebrtc-linux-x64-release.zip   (+ .sha256)
 
-laid out like webrtc-sdk's archives (`linux-x64-release/{lib,include,LICENSE,NOTICE.md}`).
+laid out like webrtc-sdk's archives (`linux-x64-release/{lib,include,LICENSE,NOTICE.md}`),
+with `PATCHES.txt` beside them (below).
 `NOTICE.md` holds the licence of WebRTC and of every library built into it, as WebRTC's
 own `tools_webrtc/libs/generate_licenses.py` lists them for the target. The same sources
 give the same archive, byte for byte (see "Checking an archive").
@@ -105,6 +106,19 @@ is the version, at `<download_url>/<version>/<archive name>` (the ini's `downloa
 new version is published there, with both archives, before the ini names it.
 
 Whatever the place, the archive must have the SHA-256 the ini names.
+
+## A branch's patches and its library
+
+Each archive carries `PATCHES.txt` (the macOS one in `WebRTC.xcframework/`): the patches it
+was built with, one line each, `<sha256>  <set>/<file>`, the SHA-256 taken from the patch's
+first `diff --git` line on, so a patch's header can be reworded without a new library
+(`check-own-library.py manifest` prints it for the tree; `package.py` and `build-macos.sh` put
+it in). CI and the Call checks start with `check-own-library.py`: it downloads the Linux archive
+the ini names (checked against its SHA-256), reads its list and fails unless `patches/webrtc`
+and `patches/wrapper` are exactly those patches, and unless the macOS podspec takes the same
+version. A branch that adds or changes a WebRTC or wrapper patch fails there until a library
+built with it is published and named. The libraries published before the list (8127.3 to
+8127.5) are known by a table in the script. `test-check-own-library.py` tests it.
 
 ## Checking an archive
 

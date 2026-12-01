@@ -30,5 +30,5 @@ Pod::Spec.new do |s|
 
   s.osx.deployment_target = '12.0'
   s.vendored_frameworks = 'WebRTC.xcframework'
-  s.preserve_paths = 'WebRTC.xcframework/NOTICE.md'
+  s.preserve_paths = ['WebRTC.xcframework/NOTICE.md', 'WebRTC.xcframework/PATCHES.txt']
 end
