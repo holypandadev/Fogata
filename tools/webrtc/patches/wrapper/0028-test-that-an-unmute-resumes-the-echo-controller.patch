@@ -9,11 +9,28 @@ test); the mock's restart for other devices counts as a restart, as the default 
 test/echo_call.test.cc's echo controller cannot resume, so the audio processing restarts
 it for recording there as before, and its counts stand.
 
+test/echo_call.test.cc's EchoCallRoom.AnUnmuteKeepsTheDelayFound runs a call through the
+audio state with a real audio processing and WebRTC's own AEC3 (the other side's noise
+heard 60 ms later at half its level, 8 s, a mute, 2 s of the other side alone, the unmute)
+and checks, from the processing's statistics, that AEC3 still has the delay it had found
+in the unmute's first five frames (56 ms here). With the unmute restarting AEC3 for
+recording instead (patch 0010's path) the delay reads 0 ms in those frames and the test
+fails; after a change of devices while muted (patch 0016's restart) it is not kept, which
+the test checks too.
+
 diff --git a/test/echo_call.test.cc b/test/echo_call.test.cc
-index f0d7848..1f959d3 100644
+index f0d7848..85ac882 100644
 --- a/test/echo_call.test.cc
 +++ b/test/echo_call.test.cc
-@@ -42,6 +42,12 @@ using ::testing::Return;
+@@ -8,6 +8,7 @@
+ 
+ #include <cstdint>
+ #include <memory>
++#include <random>
+ #include <utility>
+ #include <vector>
+ 
+@@ -42,6 +43,12 @@ using ::testing::Return;
  // transparent mode; each is counted as a restart too.
  int restarts_for_other_devices = 0;
  
@@ -26,7 +43,7 @@ index f0d7848..1f959d3 100644
  // An echo controller that restarts for recording, counting each restart.
  class Restartable : public webrtc::EchoControl {
   public:
-@@ -62,6 +68,13 @@ class Restartable : public webrtc::EchoControl {
+@@ -62,6 +69,13 @@ class Restartable : public webrtc::EchoControl {
      ++restarts_for_other_devices;
      return RestartForRecording();
    }
@@ -40,7 +57,7 @@ index f0d7848..1f959d3 100644
  
   private:
    int* const restarted_;
-@@ -672,3 +685,55 @@ TEST_F(EchoCall, AChangeMarkedWhileStoppedIsForgottenAtTheUnmute) {
+@@ -672,3 +686,165 @@ TEST_F(EchoCall, AChangeMarkedWhileStoppedIsForgottenAtTheUnmute) {
    state_->RemoveSendingStream(&voice_);
    state_->RemoveReceivingStream(&heard_);
  }
@@ -95,6 +112,116 @@ index f0d7848..1f959d3 100644
 +  state_->RemoveSendingStream(&voice_);
 +  state_->RemoveReceivingStream(&heard_);
 +  can_resume = false;
++}
++
++namespace {
++
++// 10 ms at 48 kHz in one channel.
++constexpr size_t kRoomFrame = 480;
++
++// A call with speakers through the audio state and a real audio processing with
++// WebRTC's own AEC3: the other side's noise played (given to the processing as
++// played sound) and heard 60 ms later at half its level, the microphone's own
++// stream sending. Returns AEC3's delay (the processing's statistics) at the last
++// frame before a mute and over the first 5 frames after the unmute, which came
++// after 2 s of the other side's sound with nothing recorded; `other_devices`
++// marks a change of devices while muted (WebRTC patch 0016's restart).
++std::pair<int, std::vector<int>> DelayAroundAnUnmute(bool other_devices) {
++  auto apm =
++      webrtc::BuiltinAudioProcessingBuilder().Build(webrtc::CreateTestEnvironment());
++  webrtc::AudioProcessing::Config config;
++  config.echo_canceller.enabled = true;
++  apm->ApplyConfig(config);
++  auto adm = webrtc::test::MockAudioDeviceModule::CreateNice();
++  bool recording = false;
++  ON_CALL(*adm, Recording()).WillByDefault([&] { return recording; });
++  ON_CALL(*adm, StartRecording()).WillByDefault([&] {
++    recording = true;
++    return 0;
++  });
++  ON_CALL(*adm, StopRecording()).WillByDefault([&] {
++    recording = false;
++    return 0;
++  });
++  webrtc::AudioState::Config state_config;
++  state_config.audio_mixer = webrtc::AudioMixerImpl::Create();
++  state_config.audio_processing = apm;
++  state_config.audio_device_module = adm;
++  auto state = webrtc::make_ref_counted<webrtc::internal::AudioState>(state_config);
++  webrtc::test::MockAudioReceiveStream heard;
++  webrtc::test::MockAudioSendStream voice;
++  EXPECT_CALL(voice, SendAudioDataForMock(_)).Times(AnyNumber());
++
++  std::mt19937 random(5);
++  std::normal_distribution<float> far(0.f, 3000.f), room(0.f, 20.f);
++  std::vector<int16_t> played;
++  const webrtc::StreamConfig mono(48000, 1);
++  auto play = [&] {
++    std::vector<int16_t> frame(kRoomFrame);
++    for (auto& x : frame) {
++      x = static_cast<int16_t>(far(random));
++      played.push_back(x);
++    }
++    apm->ProcessReverseStream(frame.data(), mono, mono, frame.data());
++  };
++  auto record = [&] {
++    std::vector<int16_t> frame(kRoomFrame);
++    const size_t end = played.size();
++    for (size_t i = 0; i < kRoomFrame; ++i) {
++      const size_t n = end - kRoomFrame + i;
++      const float echo = n >= 2880 ? 0.5f * played[n - 2880] : 0.f;
++      frame[i] = static_cast<int16_t>(echo + room(random));
++    }
++    uint32_t new_level = 0;
++    state->audio_transport()->RecordedDataIsAvailable(
++        frame.data(), kRoomFrame, 2, 1, 48000, 0, 0, 0, false, new_level);
++  };
++
++  state->AddReceivingStream(&heard);
++  state->AddSendingStream(&voice, 48000, 1);
++  for (int f = 0; f < 800; ++f) {
++    play();
++    record();
++  }
++  const int before = apm->GetStatistics().delay_ms.value_or(-1);
++  state->RemoveSendingStream(&voice);
++  for (int f = 0; f < 200; ++f) {
++    play();
++  }
++  if (other_devices) {
++    webrtc::MarkAudioDevicesChanged();
++  }
++  state->AddSendingStream(&voice, 48000, 1);
++  std::vector<int> after;
++  for (int f = 0; f < 5; ++f) {
++    play();
++    record();
++    after.push_back(apm->GetStatistics().delay_ms.value_or(-1));
++  }
++  state->RemoveSendingStream(&voice);
++  state->RemoveReceivingStream(&heard);
++  return {before, after};
++}
++
++}  // namespace
++
++// WebRTC patch 0017, through what the processing reports: a microphone turned off
++// and on again in the call with the same devices resumes AEC3 with the delay it
++// had found, from the unmute's first frames on (where patch 0010's restart for
++// recording aligned again from the reported delay and lost it for the first
++// 60 blocks or so, and with it the filters). After a change of devices while
++// muted, patch 0016's restart still aligns anew: the delay is not kept there,
++// which shows the test tells the two apart.
++TEST(EchoCallRoom, AnUnmuteKeepsTheDelayFound) {
++  const auto [before, after] = DelayAroundAnUnmute(false);
++  ASSERT_GT(before, 0) << "AEC3 found no delay before the mute";
++  for (int delay : after) {
++    EXPECT_EQ(delay, before) << "AEC3 reset its delay at the unmute";
++  }
++  const auto [before_too, after_change] = DelayAroundAnUnmute(true);
++  EXPECT_EQ(before_too, before);
++  EXPECT_NE(after_change.front(), before_too)
++      << "a change of devices should align anew";
 +}
 diff --git a/test/echo_restart.test.cc b/test/echo_restart.test.cc
 index 612eab4..1675139 100644
