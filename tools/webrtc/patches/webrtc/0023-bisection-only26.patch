@@ -1,0 +1,41 @@
+Bisection stack only26 (no unit tests), for aec3sim only
+
+diff --git a/modules/audio_processing/aec3/block_processor.cc b/modules/audio_processing/aec3/block_processor.cc
+index 6727176..71c36b9 100644
+--- a/modules/audio_processing/aec3/block_processor.cc
++++ b/modules/audio_processing/aec3/block_processor.cc
+@@ -276,22 +276,29 @@ void BlockProcessorImpl::MoveFilters(
+   if (k == 0) {
+     return;
+   }
++  const bool reset = echo_path_variability.delay_change !=
++                     EchoPathVariability::DelayAdjustment::kNone;
++  if (reset && !from_short_lags) {
++    return;
++  }
+   if (echo_remover_->FiltersKeepTheEchoWhenShifted(k)) {
+     echo_remover_->ShiftFilters(k);
+     return;
+   }
+-  const bool reset = echo_path_variability.delay_change !=
+-                     EchoPathVariability::DelayAdjustment::kNone;
+   if (from_short_lags && !reset &&
+       !echo_remover_->FiltersLostTheEchoToAShift()) {
+     echo_path_variability.delay_change =
+         EchoPathVariability::DelayAdjustment::kNewDetectedDelay;
+     return;
+   }
+-  echo_remover_->ShiftFilters(k);
+-  if (!reset) {
+-    echo_path_variability.gain_change = true;
++  // A move that takes the echo's direct path out of the filters, in a block
++  // that starts them again anyway (a restart of the recording, a flush of the
++  // buffer): they start again as without the move, with nothing moved.
++  if (reset) {
++    return;
+   }
++  echo_remover_->ShiftFilters(k);
++  echo_path_variability.gain_change = true;
+ }
+ 
+ void BlockProcessorImpl::BufferRender(const Block& block) {
