@@ -1,0 +1,93 @@
+From c60e869b87d732e91d28ad5030f3aeff8f3e6bba Mon Sep 17 00:00:00 2001
+From: Holy Panda <239265931+holypandadev@users.noreply.github.com>
+Date: Tue, 1 Dec 2026 08:19:16 -0400
+Subject: [PATCH] Keep only the partitions the filters use when keeping them for an echo jump
+
+An echo path reset shrinks the filters from 13 partitions to 12 without
+zeroing partition 12, which keeps the old path until the filters grow
+back over it. Filters kept in that window carried it, and taking them
+back after the growth put the old path at 768-832 samples into the
+refined and coarse filters. KeepFilters() now zeroes the partitions past
+each filter's size in the kept copy.
+---
+ modules/audio_processing/aec3/subtractor.cc   | 17 +++++++--
+ .../aec3/subtractor_unittest.cc               | 35 +++++++++++++++++++
+ 2 files changed, 50 insertions(+), 2 deletions(-)
+
+diff --git a/modules/audio_processing/aec3/subtractor.cc b/modules/audio_processing/aec3/subtractor.cc
+index c465798..cf4e239 100644
+--- a/modules/audio_processing/aec3/subtractor.cc
++++ b/modules/audio_processing/aec3/subtractor.cc
+@@ -205,10 +205,23 @@ bool Subtractor::ShiftFilters(int samples) {
+ }
+ 
+ void Subtractor::KeepFilters() {
++  // Fogata: only the partitions a filter uses are kept, the others as zeros.
++  // A filter shrunk by an echo path reset leaves the old path in the
++  // partitions past its size until it grows back over them and zeroes them;
++  // taking those back after the growth would bring the old path back.
++  const auto keep = [](const AdaptiveFirFilter& filter,
++                       std::vector<std::vector<FftData>>& kept) {
++    kept = filter.GetFilter();
++    for (size_t p = filter.SizePartitions(); p < kept.size(); ++p) {
++      for (FftData& kept_p_ch : kept[p]) {
++        kept_p_ch.Clear();
++      }
++    }
++  };
+   for (size_t ch = 0; ch < num_capture_channels_; ++ch) {
+     KeptFilters& kept = kept_filters_[ch];
+-    kept.refined = refined_filters_[ch]->GetFilter();
+-    kept.coarse = coarse_filter_[ch]->GetFilter();
++    keep(*refined_filters_[ch], kept.refined);
++    keep(*coarse_filter_[ch], kept.coarse);
+     kept.refined_impulse_response = refined_impulse_responses_[ch];
+     if (ch < coarse_impulse_responses_.size()) {
+       kept.coarse_impulse_response = coarse_impulse_responses_[ch];
+diff --git a/modules/audio_processing/aec3/subtractor_unittest.cc b/modules/audio_processing/aec3/subtractor_unittest.cc
+index 4c6e8a3..76906ff 100644
+--- a/modules/audio_processing/aec3/subtractor_unittest.cc
++++ b/modules/audio_processing/aec3/subtractor_unittest.cc
+@@ -497,4 +497,39 @@ TEST(Subtractor, EchoJumpTakesTheKeptFiltersBackOnce) {
+   EXPECT_EQ(peak, subtractor.Peak());
+ }
+ 
++// Filters kept while an echo path reset has shrunk them from 13 partitions to
++// 12 are taken back after they grew to 13 again with nothing in partition 12:
++// the old path the shrink left there is not kept.
++TEST(Subtractor, EchoJumpTakesBackNothingPastTheSizeTheFiltersWereKeptAt) {
++  SubtractorWithEcho subtractor;
++  constexpr size_t kLastPartition = 12;
++  const auto last_partition_energy = [&] {
++    const std::array<float, kFftLengthBy2Plus1>& H2 =
++        subtractor.subtractor().FilterFrequencyResponses()[0][kLastPartition];
++    return std::accumulate(H2.begin(), H2.end(), 0.f);
++  };
++  // Out of the initial state the filters grow to 13 partitions in 250 blocks
++  // and adapt partition 12 too.
++  subtractor.subtractor().ExitInitialState();
++  subtractor.Process(1000, kEchoDelay);
++  ASSERT_EQ(kLastPartition + 1,
++            subtractor.subtractor().FilterFrequencyResponses()[0].size());
++  ASSERT_GT(last_partition_energy(), 0.f);
++  // The reset shrinks them back to 12 partitions; they still take the echo
++  // away well and are kept.
++  subtractor.subtractor().HandleEchoPathChange(EchoPathVariability(
++      false, EchoPathVariability::DelayAdjustment::kNewDetectedDelay, false));
++  subtractor.Process(100, kEchoDelay);
++  ASSERT_EQ(kLastPartition,
++            subtractor.subtractor().FilterFrequencyResponses()[0].size());
++  // They grow to 13 partitions again with a near end as loud as the echo, so
++  // nothing is kept meanwhile.
++  subtractor.subtractor().ExitInitialState();
++  subtractor.Process(300, kEchoDelay, /*near_end_gain=*/1.f);
++  ASSERT_TRUE(subtractor.subtractor().ShiftFilters(0));
++  ASSERT_EQ(kLastPartition + 1,
++            subtractor.subtractor().FilterFrequencyResponses()[0].size());
++  EXPECT_EQ(0.f, last_partition_energy());
++}
++
+ }  // namespace webrtc
+-- 
+2.53.0
+
