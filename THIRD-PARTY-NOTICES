@@ -3859,7 +3859,7 @@ Licence text: the same as adler2 2.0.1's, above.
 
 -------------------------------------------------------------------------------
 
-aws-lc-rs 1.18.2
+aws-lc-rs 1.19.0
 https://github.com/aws/aws-lc-rs
 Licence: ISC AND (Apache-2.0 OR ISC) (here: ISC)
 
@@ -4068,7 +4068,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
 -------------------------------------------------------------------------------
 
-aws-lc-sys 0.46.0
+aws-lc-sys 0.47.0
 https://github.com/aws/aws-lc-rs
 Licence: ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0) (here: ISC AND Apache-2.0 AND MIT AND BSD-3-Clause AND MIT-0)
 
@@ -10704,7 +10704,7 @@ Licence text: the same as hyper-rustls 0.27.10's, above.
 
 -------------------------------------------------------------------------------
 
-rustls-pki-types 1.15.1
+rustls-pki-types 1.16.0
 https://github.com/rustls/pki-types
 Licence: MIT OR Apache-2.0 (here: MIT)
 
@@ -10764,7 +10764,7 @@ SOFTWARE.
 
 -------------------------------------------------------------------------------
 
-rustls-webpki 0.103.16
+rustls-webpki 0.103.17
 https://github.com/rustls/webpki
 Licence: ISC
 
@@ -11255,7 +11255,7 @@ Licence text: the same as easyfft 0.4.2's, above.
 
 -------------------------------------------------------------------------------
 
-stun 0.17.2
+stun 0.17.3
 https://github.com/webrtc-rs/webrtc/tree/master/stun
 Licence: MIT/Apache-2.0 (here: MIT)
 
@@ -11712,7 +11712,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 -------------------------------------------------------------------------------
 
-tokio 1.53.3
+tokio 1.54.1
 https://github.com/tokio-rs/tokio
 Licence: MIT
 
@@ -11804,7 +11804,7 @@ DEALINGS IN THE SOFTWARE.
 tokio-util 0.7.20
 https://github.com/tokio-rs/tokio
 Licence: MIT
-Licence text: the same as tokio 1.53.3's, above.
+Licence text: the same as tokio 1.54.1's, above.
 
 -------------------------------------------------------------------------------
 
@@ -12048,7 +12048,7 @@ THE SOFTWARE.
 turn 0.17.2
 https://github.com/webrtc-rs/webrtc/tree/master/turn
 Licence: MIT/Apache-2.0 (here: MIT)
-Licence text: the same as stun 0.17.2's, above.
+Licence text: the same as stun 0.17.3's, above.
 
 -------------------------------------------------------------------------------
 
@@ -12396,10 +12396,10 @@ SOFTWARE.
 
 -------------------------------------------------------------------------------
 
-webrtc-util 0.17.2
+webrtc-util 0.17.3
 https://github.com/webrtc-rs/webrtc/tree/master/util
 Licence: MIT/Apache-2.0 (here: MIT)
-Licence text: the same as stun 0.17.2's, above.
+Licence text: the same as stun 0.17.3's, above.
 
 -------------------------------------------------------------------------------
 
