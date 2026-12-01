@@ -13296,7 +13296,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 -------------------------------------------------------------------------------
 
-crypto 3.0.7
+crypto 3.0.8
 https://pub.dev/packages/crypto
 
 Copyright 2015, the Dart project authors.
@@ -13849,7 +13849,7 @@ Licence text: the same as cross_file 0.3.5+5's, above.
 
 -------------------------------------------------------------------------------
 
-file_selector_macos 0.9.5+1
+file_selector_macos 0.9.5+2
 https://pub.dev/packages/file_selector_macos
 Licence text: the same as cross_file 0.3.5+5's, above.
 
@@ -14223,7 +14223,7 @@ SOFTWARE.
 
 -------------------------------------------------------------------------------
 
-meta 1.18.3
+meta 1.19.0
 https://pub.dev/packages/meta
 
 Copyright 2016, the Dart project authors.
@@ -14484,7 +14484,7 @@ Licence text: the same as http 1.6.0's, above.
 
 -------------------------------------------------------------------------------
 
-synchronized 3.5.0
+synchronized 3.6.1+1
 https://pub.dev/packages/synchronized
 
 MIT License
@@ -14592,7 +14592,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 -------------------------------------------------------------------------------
 
-web 1.1.1
+web 1.1.2
 https://pub.dev/packages/web
 
 Copyright 2023, the Dart project authors.
