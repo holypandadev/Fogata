@@ -303,14 +303,16 @@ jobs:
           key: sims-drivers-${{ env.COMMIT }}-${{ needs.plan.outputs.tools }}
 
       - name: Pack the drivers
+        env:
+          ROLE: ${{ matrix.role }}
         run: |
           # A tar keeps the executables' modes, which artifacts do not.
-          tar -C "$GITHUB_WORKSPACE/../drivers" -cf "$RUNNER_TEMP/drivers.tar" .
-          tar -tvf "$RUNNER_TEMP/drivers.tar"
+          tar -C "$GITHUB_WORKSPACE/../drivers" -cf "$RUNNER_TEMP/drivers-$ROLE.tar" .
+          tar -tvf "$RUNNER_TEMP/drivers-$ROLE.tar"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: drivers-${{ matrix.role }}
-          path: ${{ runner.temp }}/drivers.tar
+          path: ${{ runner.temp }}/drivers-${{ matrix.role }}.tar
           if-no-files-found: error
           retention-days: 3
 
@@ -336,9 +338,12 @@ jobs:
           path: ${{ runner.temp }}/dl
       - name: Unpack the drivers
         run: |
+          # (download-artifact puts a lone artifact's files straight into the folder, several
+          # each into a folder of its own: the tar is looked for by name.)
           for r in main cand; do
-            [[ -f $RUNNER_TEMP/dl/drivers-$r/drivers.tar ]] || continue
-            mkdir -p "$RUNNER_TEMP/drivers/$r" && tar -C "$RUNNER_TEMP/drivers/$r" -xf "$RUNNER_TEMP/dl/drivers-$r/drivers.tar"
+            tarf=$(find "$RUNNER_TEMP/dl" -name "drivers-$r.tar" | head -n 1)
+            [[ -n $tarf ]] || continue
+            mkdir -p "$RUNNER_TEMP/drivers/$r" && tar -C "$RUNNER_TEMP/drivers/$r" -xf "$tarf"
             cat "$RUNNER_TEMP/drivers/$r/info.txt"
           done
           # Main against main: one build for both sides.
@@ -495,6 +500,8 @@ jobs:
         with:
           pattern: part-*
           path: ${{ runner.temp }}/parts
+          # Each part's files are under <measure>/, so they go together into one folder.
+          merge-multiple: true
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: needs.plan.outputs.lib == 'true'
         with:
@@ -541,9 +548,7 @@ jobs:
           res=$RUNNER_TEMP/res
           mkdir -p "$res"
           # Each part's folder (its measure's results), then main's kept parts where no job ran them.
-          for p in "$RUNNER_TEMP"/parts/part-*; do
-            [[ -d $p ]] && cp -r "$p/." "$res/"
-          done
+          [[ -d $RUNNER_TEMP/parts ]] && cp -r "$RUNNER_TEMP/parts/." "$res/"
           cp -rn "$RUNNER_TEMP/kept/." "$res/" 2> /dev/null || true
           [[ -f $res/lib/lib.txt ]] || rm -rf "$res/lib"
           {
