@@ -1,0 +1,92 @@
+From 8f017e9d74dd26938809d40b43868d302ee4970f Mon Sep 17 00:00:00 2001
+From: Holy Panda <239265931+holypandadev@users.noreply.github.com>
+Date: Tue, 1 Dec 2026 19:13:41 -0400
+Subject: [PATCH] Take no echo jump to within two blocks of the first lag
+
+In calls with render jitter the lags of a dense room swapped by about
+four blocks, and a swap that landed near the first lag was taken as a
+jump towards no delay. The render alignment stops at no delay, so it
+left most of the jump to the filters, which then started again; the near
+end's next words were cut by up to 21 dB more than without the jump,
+where the delay did not move at all.
+
+Lags that gather within the first two blocks of lags are now held back
+as lags at the first lag, as those gathered at the first lag alone were.
+---
+ .../aec3/matched_filter_lag_aggregator.cc        |  8 +++++++-
+ .../aec3/matched_filter_lag_aggregator.h         |  5 +++--
+ .../matched_filter_lag_aggregator_unittest.cc    | 16 ++++++++++++++++
+ 3 files changed, 26 insertions(+), 3 deletions(-)
+
+diff --git a/modules/audio_processing/aec3/matched_filter_lag_aggregator.cc b/modules/audio_processing/aec3/matched_filter_lag_aggregator.cc
+index faf520b..9a8c28c 100644
+--- a/modules/audio_processing/aec3/matched_filter_lag_aggregator.cc
++++ b/modules/audio_processing/aec3/matched_filter_lag_aggregator.cc
+@@ -40,6 +40,8 @@ constexpr int kPreEchoHistogramDataNotUpdated = -1;
+ constexpr int kEchoJumpMinBlocksSinceHardReset = 5 * kNumBlocksPerSecond;
+ constexpr int kEchoJumpMinDistanceBlocks = 2;
+ constexpr int kEchoJumpMinLagsNearMedian = 12;
++// Fogata: how many blocks of lags from the first a jump must land beyond.
++constexpr int kEchoJumpMinLagBlocks = 2;
+ // Fogata: how many windows of recent lags in a row, one lag apart, must gather
+ // at the same place, and how much stronger the matched filters' peak there
+ // must be than the one at the reported delay (squared taps: 3 dB).
+@@ -273,7 +275,11 @@ std::optional<int> MatchedFilterLagAggregator::FindEchoJump() {
+     echo_jump_held_back_ = EchoJumpHeldBack::kSoonAfterRenderGap;
+   } else if (num_near_reported > 0) {
+     echo_jump_held_back_ = EchoJumpHeldBack::kLagsAtReportedDelay;
+-  } else if (median == 0) {
++  } else if (median <= kEchoJumpMinLagBlocks * block_lag_) {
++    // Fogata: the render alignment cannot follow a jump to within the first
++    // blocks of lags (it stops at no delay), and what it leaves of the jump
++    // makes the filters start again, which keeps the near end worse than the
++    // histogram moving the delay by itself.
+     echo_jump_held_back_ = EchoJumpHeldBack::kLagsAtFirstLag;
+   } else if (!echo_jump_allowed_) {
+     echo_jump_held_back_ = EchoJumpHeldBack::kNotAllowed;
+diff --git a/modules/audio_processing/aec3/matched_filter_lag_aggregator.h b/modules/audio_processing/aec3/matched_filter_lag_aggregator.h
+index bea87e2..911b120 100644
+--- a/modules/audio_processing/aec3/matched_filter_lag_aggregator.h
++++ b/modules/audio_processing/aec3/matched_filter_lag_aggregator.h
+@@ -67,8 +67,9 @@ class MatchedFilterLagAggregator {
+   // aggregators' histories are moved by as much, so that the next reported
+   // delay is where they gathered, unless something below holds them back:
+   // kNone when they are taken as a jump or are not away from it. Lags gathered
+-  // at the first lag (0: the echo comes before the matched filters' first lag,
+-  // so how far it jumped is not known) are not taken, nor are lags while a
++  // within the first two blocks of lags (the echo may come before the matched
++  // filters' first lag, so how far it jumped is not known, and the render
++  // alignment cannot follow it there) are not taken, nor are lags while a
+   // jump is not allowed (SetEchoJumpAllowed(): a narrow peak in the render
+   // signal lately, whose lags can gather away from the echo's delay).
+   enum class EchoJumpHeldBack {
+diff --git a/modules/audio_processing/aec3/matched_filter_lag_aggregator_unittest.cc b/modules/audio_processing/aec3/matched_filter_lag_aggregator_unittest.cc
+index bbdf716..8645d1d 100644
+--- a/modules/audio_processing/aec3/matched_filter_lag_aggregator_unittest.cc
++++ b/modules/audio_processing/aec3/matched_filter_lag_aggregator_unittest.cc
+@@ -313,6 +313,22 @@ TEST(MatchedFilterLagAggregator, EchoJumpIsHeldBackSoonAfterARenderGap) {
+   EXPECT_TRUE(aggregator.EchoJumpMovedTheDelay());
+ }
+ 
++// A jump to within two blocks of the first lag is held back: the render
++// alignment stops at no delay and the filters would start again.
++TEST(MatchedFilterLagAggregator, EchoJumpToTheFirstBlocksIsHeldBack) {
++  ApmDataDumper data_dumper(0);
++  EchoCanceller3Config config;
++  MatchedFilterLagAggregator aggregator(&data_dumper, /*max_filter_lag=*/800,
++                                        config.delay);
++  const size_t headroom = static_cast<size_t>(HeadroomLags(config));
++  constexpr size_t kBlock = kBlockSize / 4;
++  AggregateLag(aggregator, headroom + 6 * kBlock, 6 * kNumBlocksPerSecond);
++  AggregateLag(aggregator, headroom + 2 * kBlock, kLagsForAJump);
++  EXPECT_FALSE(aggregator.EchoJumpMovedTheDelay());
++  EXPECT_EQ(MatchedFilterLagAggregator::EchoJumpHeldBack::kLagsAtFirstLag,
++            aggregator.echo_jump_held_back());
++}
++
+ // While the near end talks the matched filters may give no lag for a while
+ // after the jump; the move still holds when the moved delay is reported.
+ TEST(MatchedFilterLagAggregator, EchoJumpHoldsUntilTheMovedDelayIsReported) {
+-- 
+2.53.0
+
