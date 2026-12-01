@@ -343,6 +343,7 @@ jobs:
       PACKAGES: >-
         xvfb x11-utils pipewire pipewire-pulse wireplumber pulseaudio-utils pipewire-alsa
         libasound2-plugins libgtk-3-0t64 libpulse0 libpipewire-0.3-0t64 libxres1 libgbm1
+        libegl1 libgles2 libgl1 libegl-mesa0 libgl1-mesa-dri libglx-mesa0
         ffmpeg python3-numpy zstd
     steps:
       # tools/ci-apt.sh of this workflow's own commit.
@@ -428,7 +429,8 @@ jobs:
             # shellcheck disable=SC2086
             tools/ci-apt.sh xvfb x11-utils pipewire pipewire-pulse wireplumber pulseaudio-utils \
               pipewire-alsa libasound2-plugins libgtk-3-0t64 libpulse0 libpipewire-0.3-0t64 libxres1 \
-              libgbm1 ffmpeg python3-numpy zstd
+              libgbm1 libegl1 libgles2 libgl1 libegl-mesa0 libgl1-mesa-dri libglx-mesa0 ffmpeg \
+              python3-numpy zstd
           fi
           echo "packages: $(( $(date +%s) - start )) s"
           # The lab's sound sessions are unprivileged user namespaces, which Ubuntu's AppArmor
@@ -457,6 +459,9 @@ jobs:
             cat "$RUNNER_TEMP/$target/BUILD.txt"
           done
           rm -rf "$RUNNER_TEMP/apps"
+          # Every library the build links must be here.
+          missing=$(cd "$RUNNER_TEMP/baseline" && ldd fogata lib/*.so 2> /dev/null | grep 'not found' | sort -u)
+          [[ -z $missing ]] || { echo "::error::libraries missing: $missing"; exit 1; }
 
       - name: Run the scenario on both builds
         timeout-minutes: 300
