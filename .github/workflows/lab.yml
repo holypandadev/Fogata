@@ -123,9 +123,9 @@ jobs:
           rustup show active-toolchain || rustup toolchain install
           rustup toolchain install "$FOGATA_FUZZ_TOOLCHAIN" --profile minimal
 
-      - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
-          tool: cargo-deny@0.20.2,cargo-nextest@0.9.151,flutter_rust_bridge_codegen@2.13.0
+          tool: cargo-deny@0.20.2,cargo-nextest@0.9.152,flutter_rust_bridge_codegen@2.13.0
 
       # Built here: the published binary of cargo-fuzz is built for musl and builds the fuzz
       # targets for musl, where the sanitizers do not work. Built once per version and kept in
