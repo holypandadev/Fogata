@@ -155,6 +155,14 @@ for s in json.load(sys.stdin):
       unplug) pactl unload-module "$(pactl list short modules | awk '/sink_name=laba_quiet( |$)/ {print $1}')" ;;
       plug) pactl load-module module-null-sink sink_name=laba_quiet sink_properties=device.description=FogataQuietOut-laba. > /dev/null
         loop laba_quiet.monitor laba_test "${LOOP_Q:-60}" ;;
+      # A7: a's playback stopped (its sink suspended: the server stops pulling from the
+      # stream) and started again.
+      suspend) pactl suspend-sink "$arg" 1 ;;
+      resume) pactl suspend-sink "$arg" 0 ;;
+      # A7 v2: b's voice stopped at its source (the far player paused, so b sends silence
+      # and a plays it) and started again; by PID from pwcat-far.pid.
+      farpause) kill -STOP "$(cat "$RUN/pwcat-far.pid")" ;;
+      farresume) kill -CONT "$(cat "$RUN/pwcat-far.pid")" ;;
       E) ;;
     esac
     echo "$k $2 $t $(now)" >> "$RUN/events.log"
@@ -173,6 +181,7 @@ for s in json.load(sys.stdin):
   python3 -I -c "import time; time.sleep(max(0, ($t0 + ${CYCLES:-6} * $cycle) / 1000 - time.time()))"
   touch "$M/rig-end"
   lab_wait "a b" 120
+  [ -e "$RUN/pwcat-far.pid" ] && kill -CONT "$(cat "$RUN/pwcat-far.pid")" 2>/dev/null
   for f in far rec-played-b rec-mic-a; do
     [ -e "$RUN/$f.pid" ] && kill "$(cat "$RUN/$f.pid")" 2>/dev/null
   done

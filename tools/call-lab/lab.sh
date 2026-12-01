@@ -58,7 +58,15 @@ lab_devices() { # copies
     # may play into the default one; started again, it plays into this one.
     [ -e "$RUN/paplay-$r.pid" ] && kill "$(cat "$RUN/paplay-$r.pid")" 2>/dev/null
     lab_plug "$r"
-    pactl load-module module-null-sink sink_name=lab${r}_quiet sink_properties=device.description=FogataQuietOut-lab$r. > /dev/null
+    # LAB_QUIET_FORM=<role>:<form factor> (headphone, headset…): that copy's quiet output says
+    # it is one, as a headset's sink does; its line in lab.log shows what the server took.
+    if [ -n "${LAB_QUIET_FORM:-}" ] && [ "${LAB_QUIET_FORM%%:*}" = "$r" ]; then
+      pactl load-module module-null-sink sink_name=lab${r}_quiet \
+        "sink_properties='device.description=FogataQuietOut-lab$r. device.form_factor=${LAB_QUIET_FORM#*:}'" > /dev/null
+      echo "lab${r}_quiet: $(pactl list sinks | grep -A40 "Name: lab${r}_quiet\$" | grep -m1 -E 'device.form_factor' | tr -s ' ')" >> "$RUN/lab.log"
+    else
+      pactl load-module module-null-sink sink_name=lab${r}_quiet sink_properties=device.description=FogataQuietOut-lab$r. > /dev/null
+    fi
     pactl load-module module-remap-source source_name=lab${r}_quiet_mic master=lab${r}_quiet.monitor source_properties=device.description=FogataQuiet-lab$r. > /dev/null
   done
   # CALL_LAB_LOOPBACK=1: a loopback carrying what copy a plays into the default output,
@@ -200,19 +208,15 @@ lab_link() { # sink, input port
     pw-link -o; pw-link -i; } >> "$RUN/lab.log" 2>&1
 }
 
-# Every 0.2 s, what each process records from: "<time> <pid>:<source name> ..." whenever it
-# changes, to recordings.log.
+# What each process records from: "<time> <pid>:<source name> ..." whenever it changes, to
+# recordings.log, at the moment the sound server tells of a recording made, changed or removed
+# (recorder.py, on pactl subscribe; it also asks every second with no event).
 lab_recorder() {
   (
-    last=""
-    while true; do
-      now=$(python3 -I "$LAB_DIR/recording.py" 2> /dev/null)
-      if [ "$now" != "$last" ]; then
-        echo "$(date +%s.%N | cut -c1-14) $now" >> "$RUN/recordings.log"
-        last=$now
-      fi
-      sleep 0.2
-    done
+    trap 'kill "$child" 2> /dev/null; exit 0' TERM INT HUP
+    python3 -I "$LAB_DIR/recorder.py" "$RUN/recordings.log" &
+    child=$!
+    wait "$child"
   ) &
   echo $! > "$RUN/recorder.pid"
 }
@@ -611,7 +615,8 @@ lab_phase_recorder() { # marking role, "roles recorded"
 # time, unmute-sound.sh, into pacat through a pipe), a few words 0.5, 3.5 and 6.5 s after
 # each `mark-a-unmute-<n>` (paplay; the moments each started go to words.log), and what b
 # plays and what a's microphone hears recorded throughout (48 kHz, mono, 16 bits:
-# played-b.raw, mic-a.raw, each with the moment it started in .start), for unmute.py.
+# played-b.raw, mic-a.raw, each with the moment it started in .start), for unmute.py; and what a
+# plays (out-a.raw).
 # UNMUTE_MIC_VOLUME sets a's virtual microphone's volume (a percentage); UNMUTE_WORDS_AT the
 # moments of the words after each unmute, in ms; UNMUTE_WORDS_START after a saw b connected
 # (`mark-a-connected`). UNMUTE_ECHO=1: b talks (the same words every 3 s) and what a plays
@@ -638,17 +643,40 @@ lab_unmute_sound() {
   [ -n "${UNMUTE_FAR_FILE:-}" ] && far=file
   local name device names="played-b mic-a"
   [ -n "$far" ] && names="$names mic-b"
+  # What a plays (its first output, laba_quiet), always: when b's sound reaches a, for AEC3's
+  # render (out-a.raw, out-a.start).
+  names="$names out-a"
   for name in $names; do
     case $name in
       played-b) device=labb_quiet.monitor ;;
       mic-a) device=laba_test.monitor ;;
       mic-b) device=labb_test.monitor ;;
+      out-a) device=laba_quiet.monitor ;;
     esac
     date +%s.%N > "$RUN/$name.start"
     parec --device="$device" --format=s16le --rate=48000 --channels=1 --raw \
       --latency-msec=20 > "$RUN/$name.raw" 2> /dev/null &
     echo $! > "$RUN/rec-$name.pid"
   done
+  if [ -n "${UNMUTE_NEAR_FILE:-}" ]; then
+    # a talking from the call's start: UNMUTE_NEAR_SECS s (default 40) of UNMUTE_NEAR_FILE
+    # (looped if shorter) at UNMUTE_NEAR_DB dBFS of its mean (default the words' level) into
+    # a's microphone from the moment a saw b connected; near.log: that moment (ms) and length.
+    local nmean
+    nmean=$(ffmpeg -hide_banner -nostats -i "$UNMUTE_NEAR_FILE" -af volumedetect -f null - 2>&1 |
+      sed -n 's/.*mean_volume: \(-\{0,1\}[0-9.]*\) dB.*/\1/p')
+    ffmpeg -hide_banner -loglevel error -y -stream_loop -1 -i "$UNMUTE_NEAR_FILE" -t "${UNMUTE_NEAR_SECS:-40}" \
+      -af "volume=$(python3 -I -c "print(round(${UNMUTE_NEAR_DB:-${UNMUTE_WORDS_DB:--28}} - ($nmean), 2))")dB" \
+      -ar 48000 -ac 1 -sample_fmt s16 "$RUN/sound/near.wav"
+    (
+      until [ -s "$M/mark-a-connected" ]; do sleep 0.05; done
+      at=$(cat "$M/mark-a-connected")
+      python3 -I -c "import time; time.sleep(max(0, $at / 1000 - time.time()))"
+      echo "$(lab_ms) ${UNMUTE_NEAR_SECS:-40}" > "$RUN/near.log"
+      paplay --device=laba_test "$RUN/sound/near.wav" 2> /dev/null
+    ) &
+    echo $! > "$RUN/near.pid"
+  fi
   (
     if [ -n "${UNMUTE_WORDS_START:-}" ]; then
       until [ -s "$M/mark-a-connected" ]; do sleep 0.05; done
@@ -711,7 +739,7 @@ lab_unmute_sound() {
     mean=$(ffmpeg -hide_banner -nostats -i "$UNMUTE_FAR_FILE" -af volumedetect -f null - 2>&1 |
       sed -n 's/.*mean_volume: \(-\{0,1\}[0-9.]*\) dB.*/\1/p')
     ffmpeg -hide_banner -loglevel error -y -i "$UNMUTE_FAR_FILE" \
-      -af "volume=$(python3 -I -c "print(round(${UNMUTE_WORDS_DB:--28} - ($mean), 2))")dB" \
+      -af "volume=$(python3 -I -c "print(round(${UNMUTE_FAR_DB:-${UNMUTE_WORDS_DB:--28}} - ($mean), 2))")dB" \
       -ar 48000 -ac 1 -sample_fmt s16 "$RUN/sound/far.wav"
   fi
   if [ "$far" = speech ]; then
@@ -727,6 +755,8 @@ lab_unmute_sound() {
   if [ -n "$far" ]; then
     (
       while true; do
+        # The moment each of b's sounds starts (ms), for the lab's measures.
+        echo "$(lab_ms) $far" >> "$RUN/words-b.log"
         if [ "$far" = tone ] || [ "$far" = speech ] || [ "$far" = file ]; then
           paplay --device=labb_test "$RUN/sound/far.wav" 2> /dev/null
         else
@@ -748,6 +778,26 @@ lab_unmute_sound() {
 # drive, nearer a laptop's speakers. Its three processes go with the case (lab_unmute_stop).
 lab_unmute_room_loop() {
   local drive=6 decays=0.5\|0.35\|0.22
+  if [ "${UNMUTE_ROOM_PATH:-}" = bench ]; then
+    # The bench: a clean copy UNMUTE_ROOM_DB dB down (default -20), UNMUTE_ROOM_DELAY ms later
+    # (default 200, of which the pipe itself takes about 30: measure the real delay from
+    # out-a.wav and mic-a.wav).
+    local pad=$(( ${UNMUTE_ROOM_DELAY:-200} - 30 )); [ $pad -lt 0 ] && pad=0
+    mkfifo "$RUN/rough-in.fifo" "$RUN/rough-out.fifo"
+    pacat --device=laba_test --raw --format=s16le --rate=48000 --channels=1 \
+      --latency-msec=20 < "$RUN/rough-out.fifo" > /dev/null 2>&1 &
+    echo $! > "$RUN/rough-pacat.pid"
+    ffmpeg -hide_banner -loglevel error -fflags nobuffer -flags low_delay \
+      -f s16le -ar 48000 -ac 1 -i "$RUN/rough-in.fifo" \
+      -af "adelay=$pad,volume=${UNMUTE_ROOM_DB:--20}dB" \
+      -flush_packets 1 -f s16le -ar 48000 -ac 1 - > "$RUN/rough-out.fifo" 2>> "$RUN/lab.log" &
+    echo $! > "$RUN/rough-ffmpeg.pid"
+    parec --device=laba_quiet.monitor --raw --format=s16le --rate=48000 --channels=1 \
+      --latency-msec=10 > "$RUN/rough-in.fifo" 2>> "$RUN/lab.log" &
+    echo $! > "$RUN/rough-parec.pid"
+    echo "bench echo: ${UNMUTE_ROOM_DB:--20} dB, ${UNMUTE_ROOM_DELAY:-200} ms asked (adelay $pad)" >> "$RUN/lab.log"
+    return
+  fi
   [ "${UNMUTE_ROOM_PATH:-}" = mild ] && drive=3 decays=0.25\|0.18\|0.12
   if [ "${UNMUTE_ROOM_PATH:-}" = rough ] || [ "${UNMUTE_ROOM_PATH:-}" = mild ]; then
     mkfifo "$RUN/rough-in.fifo" "$RUN/rough-out.fifo"
@@ -770,10 +820,10 @@ lab_unmute_room_loop() {
 
 lab_unmute_stop() {
   local f
-  for f in words words-b room-after room-move; do
+  for f in words words-b room-after room-move near; do
     [ -e "$RUN/$f.pid" ] && lab_kill "$(cat "$RUN/$f.pid")" bash
   done
-  for f in room-ffmpeg:ffmpeg room-pacat:pacat rec-played-b:parec rec-mic-a:parec rec-mic-b:parec \
+  for f in room-ffmpeg:ffmpeg room-pacat:pacat rec-played-b:parec rec-mic-a:parec rec-mic-b:parec rec-out-a:parec \
     rough-parec:parec rough-ffmpeg:ffmpeg rough-pacat:pacat; do
     [ -e "$RUN/${f%%:*}.pid" ] && lab_kill "$(cat "$RUN/${f%%:*}.pid")" "${f#*:}"
   done

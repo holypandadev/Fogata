@@ -32,5 +32,13 @@ case $1 in
   d2) export LOOP_O=60
     export PROG_EVEN="0:in:FogataMicTwo-laba 6:mic:off 9:mic:on 9:E:unmute 16:words:ref"
     export PROG_ODD="0:in:FogataMic-laba 6:mic:off 9:mic:on 9:E:unmute 9.5:words:dt0.5 12.5:words:dt3.5 16:words:ref" ;;
+  # A7: the output changed while a's playback is stopped for a few seconds (both of its
+  # outputs suspended), then the playback started again on the other one.
+  stopout) export CYCLE=25 LOOP_O=180
+    export PROG_EVEN="0:suspend:laba_quiet 0:suspend:laba_other 0:E:stopped 3:out:FogataOther-laba 6:resume:laba_quiet 6:resume:laba_other 6:E:resumed"
+    export PROG_ODD="0:suspend:laba_quiet 0:suspend:laba_other 0:E:stopped 3:out:FogataQuietOut-laba 6:resume:laba_quiet 6:resume:laba_other 6:E:resumed" ;;
+  stopfar) export CYCLE=25 LOOP_O=180
+    export PROG_EVEN="0:farpause:x 0:E:stopped 3:out:FogataOther-laba 6:farresume:x 6:E:resumed"
+    export PROG_ODD="0:farpause:x 0:E:stopped 3:out:FogataQuietOut-laba 6:farresume:x 6:E:resumed" ;;
   *) echo "unknown case $1" >&2; return 1 ;;
 esac
