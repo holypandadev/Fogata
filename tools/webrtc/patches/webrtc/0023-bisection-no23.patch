@@ -1,0 +1,250 @@
+Bisection stack no23 (no unit tests), for aec3sim only
+
+diff --git a/modules/audio_processing/aec3/block_processor.cc b/modules/audio_processing/aec3/block_processor.cc
+index 6727176..d880e9b 100644
+--- a/modules/audio_processing/aec3/block_processor.cc
++++ b/modules/audio_processing/aec3/block_processor.cc
+@@ -84,6 +84,8 @@ class BlockProcessorImpl final : public BlockProcessor {
+   std::optional<DelayEstimate> estimated_delay_;
+   // The render buffer's delay after its last move to an echo sooner than the
+   // delay headroom, while the buffer stays there.
++  int underruns_at_short_lag_delay_ = 0;
++  bool render_since_last_capture_ = false;
+   std::optional<size_t> short_lag_buffer_delay_;
+ 
+   // Fogata: moves the filters `k` blocks with the render buffer. When the
+@@ -181,12 +183,45 @@ void BlockProcessorImpl::ProcessCapture(bool echo_path_gain_change,
+   // Update the render buffers with any newly arrived render blocks and prepare
+   // the render buffers for reading the render data corresponding to the current
+   // capture block.
++  // Fogata: render back after underruns at a short-lag delay (see below): the
++  // buffer is reset before it prepares, as at the start of a call, and then
++  // aligned at that delay.
++  constexpr int kMinUnderrunsForAGap = 4;
++  const bool realign_after_underruns =
++      underruns_at_short_lag_delay_ >= kMinUnderrunsForAGap &&
++      render_since_last_capture_ && short_lag_buffer_delay_.has_value();
++  render_since_last_capture_ = false;
++  if (realign_after_underruns) {
++    render_buffer_->Reset();
++  }
+   RenderDelayBuffer::BufferingEvent buffer_event =
+       render_buffer_->PrepareCaptureProcessing();
+   // Reset the delay controller at render buffer underrun.
++  // Fogata: while the buffer stands at a delay given for lags sooner than the
++  // headroom it cannot go lower when the render stops coming (an underrun
++  // lowers the delay by one, and it is already at or near 0), so when the
++  // render comes back in a burst the filters would read render that much too
++  // old, out of their reach, until the excess render is noticed some 2 s later;
++  // and resetting the delay controller at each underrun lost the delay to put
++  // the buffer back at. So at those underruns the delay controller is kept,
++  // and at the first block the render is there again the buffer is aligned
++  // anew at once at its short-lag delay (the echo path did not change: nothing
++  // moves, nothing starts again).
+   if (buffer_event == RenderDelayBuffer::BufferingEvent::kRenderUnderrun) {
+-    if (delay_controller_)
++    if (short_lag_buffer_delay_) {
++      ++underruns_at_short_lag_delay_;
++    } else if (delay_controller_) {
+       delay_controller_->Reset(false);
++    }
++  } else if (underruns_at_short_lag_delay_ > 0) {
++    underruns_at_short_lag_delay_ = 0;
++    if (realign_after_underruns) {
++      const size_t delay = *short_lag_buffer_delay_;
++      render_buffer_->AlignFromDelay(delay);
++      RTC_LOG(LS_INFO) << "AEC3: render back after underruns at block "
++                       << capture_call_counter_
++                       << ", the buffer aligned anew at delay " << delay;
++    }
+   }
+ 
+   data_dumper_->DumpWav("aec3_processblock_capture_input2",
+@@ -276,22 +311,29 @@ void BlockProcessorImpl::MoveFilters(
+   if (k == 0) {
+     return;
+   }
++  const bool reset = echo_path_variability.delay_change !=
++                     EchoPathVariability::DelayAdjustment::kNone;
++  if (reset && !from_short_lags) {
++    return;
++  }
+   if (echo_remover_->FiltersKeepTheEchoWhenShifted(k)) {
+     echo_remover_->ShiftFilters(k);
+     return;
+   }
+-  const bool reset = echo_path_variability.delay_change !=
+-                     EchoPathVariability::DelayAdjustment::kNone;
+   if (from_short_lags && !reset &&
+       !echo_remover_->FiltersLostTheEchoToAShift()) {
+     echo_path_variability.delay_change =
+         EchoPathVariability::DelayAdjustment::kNewDetectedDelay;
+     return;
+   }
+-  echo_remover_->ShiftFilters(k);
+-  if (!reset) {
+-    echo_path_variability.gain_change = true;
++  // A move that takes the echo's direct path out of the filters, in a block
++  // that starts them again anyway (a restart of the recording, a flush of the
++  // buffer): they start again as without the move, with nothing moved.
++  if (reset) {
++    return;
+   }
++  echo_remover_->ShiftFilters(k);
++  echo_path_variability.gain_change = true;
+ }
+ 
+ void BlockProcessorImpl::BufferRender(const Block& block) {
+@@ -302,6 +344,7 @@ void BlockProcessorImpl::BufferRender(const Block& block) {
+                         block.View(/*band=*/0, /*channel=*/0), 16000, 1);
+ 
+   render_event_ = render_buffer_->Insert(block);
++  render_since_last_capture_ = true;
+ 
+   metrics_.UpdateRender(render_event_ !=
+                         RenderDelayBuffer::BufferingEvent::kNone);
+diff --git a/modules/audio_processing/aec3/echo_remover.cc b/modules/audio_processing/aec3/echo_remover.cc
+index e49ef4e..8e3d080 100644
+--- a/modules/audio_processing/aec3/echo_remover.cc
++++ b/modules/audio_processing/aec3/echo_remover.cc
+@@ -10,6 +10,7 @@
+ #include "modules/audio_processing/aec3/echo_remover.h"
+ 
+ #include <algorithm>
++#include <numeric>
+ #include <array>
+ #include <atomic>
+ #include <cmath>
+@@ -541,6 +542,9 @@ void EchoRemoverImpl::ProcessCapture(
+     // output is the one the linear echo estimate comes from (in this block and
+     // the one before, as the output fades from one filter to the other).
+     for (size_t ch = 0; ch < num_capture_channels_; ++ch) {
++      const auto& erle = aec_state_.Erle(/*onset_compensated=*/true)[ch];
++      suppression_gain_.SetFilterErle(
++          ch, std::accumulate(erle.begin() + 1, erle.begin() + 33, 0.f) / 32.f);
+       suppression_gain_.SetLinearFilterState(
+           ch, subtractor_output[ch].e2_refined, subtractor_output[ch].e2_coarse,
+           subtractor_output[ch].y2, refined_output_used_twice);
+diff --git a/modules/audio_processing/aec3/suppression_gain.cc b/modules/audio_processing/aec3/suppression_gain.cc
+index 6f8c705..6c7fa65 100644
+--- a/modules/audio_processing/aec3/suppression_gain.cc
++++ b/modules/audio_processing/aec3/suppression_gain.cc
+@@ -372,6 +372,8 @@ SuppressionGain::SuppressionGain(const EchoCanceller3Config& config,
+       refined_filter_adds_energy_(num_capture_channels_, false),
+       unexplained_echo_share_(num_capture_channels_, 0.f),
+       gated_(num_capture_channels_, false),
++      echo_overestimate_(num_capture_channels_, 1.f),
++      filter_erle_(num_capture_channels_, 0.f),
+       detector_echo_(num_capture_channels_) {
+   last_gain_.fill(1.f);
+   if (config.suppressor.use_subband_nearend_detection) {
+@@ -407,6 +409,7 @@ void SuppressionGain::SetLinearFilterState(size_t ch,
+ void SuppressionGain::ResetUnexplainedEcho() {
+   std::fill(unexplained_echo_share_.begin(), unexplained_echo_share_.end(),
+             0.f);
++  std::fill(echo_overestimate_.begin(), echo_overestimate_.end(), 1.f);
+ }
+ 
+ void SuppressionGain::GetGain(
+@@ -456,7 +459,43 @@ void SuppressionGain::GetGain(
+   // early as before.
+   constexpr float kUnexplainedEchoShareRate = 1.f / 16.f;
+   constexpr float kUnexplainedEchoShareThreshold = 0.15f;
+-  bool any_unexplained_echo = false;
++  // Fogata: the residual echo estimate can stand well above the echo the
++  // linear filter leaves (its reverb model, after the echo path moved further
++  // than the filter reaches, said 6 to 10 dB more than the echo left), and the
++  // detector then never finds the nearend's talk over it. Outside the nearend
++  // state, in blocks with audible echo where the nearend holds no more than the
++  // estimate in the detector's bands, the ratio of the two is followed up at
++  // once and down slowly (the peaks of what the echo leaves); the detector is
++  // given the estimate scaled by it, so that talk standing clearly above what
++  // the echo really leaves is found, while the echo alone stays below it.
++  // Only while the linear filter holds the echo (a mean ERLE of 1.5 or more):
++  // when it has lost it (after a gap in the capture or render coming late),
++  // the estimate falls below the echo left and is neither scaled nor followed.
++  constexpr float kOverestimateRiseRate = 0.1f;
++  constexpr float kOverestimateFallRate = 0.003f;
++  constexpr float kMinOverestimateScale = 0.7f;
++  constexpr float kMinErleForTheScale = 1.5f;
++  constexpr float kAudibleEchoToNoise = 4.f;
++  for (size_t ch = 0; ch < num_capture_channels_; ++ch) {
++    const float echo_sum =
++        std::accumulate(echo[ch].begin() + 1, echo[ch].begin() + 16, 0.f);
++    const float nearend_sum = std::accumulate(
++        nearend_spectrum[ch].begin() + 1, nearend_spectrum[ch].begin() + 16,
++        0.f);
++    const float noise_sum =
++        std::accumulate(comfort_noise_spectrum[ch].begin() + 1,
++                        comfort_noise_spectrum[ch].begin() + 16, 0.f);
++    if (filter_erle_[ch] >= kMinErleForTheScale &&
++        !dominant_nearend_detector_->IsNearendState() &&
++        echo_sum > kAudibleEchoToNoise * noise_sum &&
++        nearend_sum <= echo_sum) {
++      const float r = nearend_sum / echo_sum;
++      float& c = echo_overestimate_[ch];
++      c += (r - c) * (r > c ? kOverestimateRiseRate : kOverestimateFallRate);
++      c = std::clamp(c, kMinOverestimateScale, 1.f);
++    }
++  }
++
+   for (size_t ch = 0; ch < num_capture_channels_; ++ch) {
+     bool unexplained_echo = false;
+     if (refined_filter_adds_energy_[ch]) {
+@@ -473,23 +512,22 @@ void SuppressionGain::GetGain(
+     gated_[ch] = unexplained_echo &&
+                  unexplained_echo_share_[ch] >= kUnexplainedEchoShareThreshold;
+     if (gated_[ch]) {
+-      any_unexplained_echo = true;
+       for (size_t k = 0; k < kFftLengthBy2Plus1; ++k) {
+         detector_echo_[ch][k] = std::max(echo[ch][k], nearend_spectrum[ch][k]);
+       }
+     } else {
+-      detector_echo_[ch] = echo[ch];
++      for (size_t k = 0; k < kFftLengthBy2Plus1; ++k) {
++        detector_echo_[ch][k] =
++            filter_erle_[ch] >= kMinErleForTheScale
++                ? echo[ch][k] * echo_overestimate_[ch]
++                : echo[ch][k];
++      }
+     }
+   }
+ 
+   // Update the nearend state selection.
+-  if (any_unexplained_echo) {
+-    dominant_nearend_detector_->Update(nearend_spectrum, detector_echo_,
+-                                       comfort_noise_spectrum, initial_state_);
+-  } else {
+-    dominant_nearend_detector_->Update(nearend_spectrum, echo,
+-                                       comfort_noise_spectrum, initial_state_);
+-  }
++  dominant_nearend_detector_->Update(nearend_spectrum, detector_echo_,
++                                     comfort_noise_spectrum, initial_state_);
+ 
+   // Compute gain for the lower band.
+   bool low_noise_render = low_render_detector_.Detect(render);
+diff --git a/modules/audio_processing/aec3/suppression_gain.h b/modules/audio_processing/aec3/suppression_gain.h
+index cb03c4b..6c399f8 100644
+--- a/modules/audio_processing/aec3/suppression_gain.h
++++ b/modules/audio_processing/aec3/suppression_gain.h
+@@ -77,6 +77,11 @@ class SuppressionGain {
+                             float y2,
+                             bool refined_output_in_use);
+ 
++  // Fogata: sets, for capture channel `ch`, the mean ERLE (bins 1 to 32) the
++  // echo canceller has in this block; the residual echo estimate is scaled
++  // for the dominant nearend detector only while it is high enough.
++  void SetFilterErle(size_t ch, float erle) { filter_erle_[ch] = erle; }
++
+   // Fogata: forgets the share of blocks with echo the linear filter does not
+   // explain; called when the delay changes.
+   void ResetUnexplainedEcho();
+@@ -169,6 +174,8 @@ class SuppressionGain {
+   std::vector<bool> refined_filter_adds_energy_;
+   std::vector<float> unexplained_echo_share_;
+   std::vector<bool> gated_;
++  std::vector<float> echo_overestimate_;
++  std::vector<float> filter_erle_;
+   std::vector<std::array<float, kFftLengthBy2Plus1>> detector_echo_;
+ };
+ 
