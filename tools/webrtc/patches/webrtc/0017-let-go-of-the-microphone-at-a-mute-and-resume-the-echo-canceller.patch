@@ -903,7 +903,7 @@ index 902ba34..cb92ec0 100644
    class NeuralResidualEchoEstimatorMock : public NeuralResidualEchoEstimator {
     public:
 diff --git a/modules/audio_processing/aec3/echo_remover.cc b/modules/audio_processing/aec3/echo_remover.cc
-index 9919b6f..9fb2a23 100644
+index 9919b6f..abb7b38 100644
 --- a/modules/audio_processing/aec3/echo_remover.cc
 +++ b/modules/audio_processing/aec3/echo_remover.cc
 @@ -177,6 +177,8 @@ class EchoRemoverImpl final : public EchoRemover {
@@ -915,13 +915,14 @@ index 9919b6f..9fb2a23 100644
    void SetCaptureOutputUsage(bool capture_output_used) override {
      capture_output_used_ = capture_output_used;
    }
-@@ -209,6 +211,14 @@ class EchoRemoverImpl final : public EchoRemover {
+@@ -209,6 +211,15 @@ class EchoRemoverImpl final : public EchoRemover {
    int gain_change_hangover_ = 0;
    bool refined_filter_output_last_selected_ = true;
    bool ml_ree_was_active_ = false;
 +  // Fogata, patch 0017: the check after a resume (StartResumeCheck).
 +  bool resume_check_ = false;
 +  bool resume_reset_due_ = false;
++  bool resume_state_due_ = false;
 +  int resume_check_blocks_ = 0;
 +  size_t resume_check_skip_ = 0;
 +  int resume_check_echo_blocks_ = 0;
@@ -930,7 +931,7 @@ index 9919b6f..9fb2a23 100644
  
    std::vector<std::array<float, kFftLengthBy2>> e_heap_;
    std::vector<std::array<float, kFftLengthBy2Plus1>> Y2_heap_;
-@@ -291,6 +301,16 @@ void EchoRemoverImpl::GetMetrics(EchoControl::Metrics* metrics) const {
+@@ -291,6 +302,17 @@ void EchoRemoverImpl::GetMetrics(EchoControl::Metrics* metrics) const {
        Log2TodB(aec_state_.FullBandErleLog2());
  }
  
@@ -938,6 +939,7 @@ index 9919b6f..9fb2a23 100644
 +  resume_check_ = true;
 +  resume_check_skip_ = skip_blocks;
 +  resume_reset_due_ = false;
++  resume_state_due_ = true;
 +  resume_check_blocks_ = 0;
 +  resume_check_echo_blocks_ = 0;
 +  resume_check_e2_ = 0.0;
@@ -947,7 +949,7 @@ index 9919b6f..9fb2a23 100644
  void EchoRemoverImpl::ProcessCapture(
      EchoPathVariability echo_path_variability,
      bool capture_signal_saturation,
-@@ -382,6 +402,16 @@ void EchoRemoverImpl::ProcessCapture(
+@@ -382,6 +404,32 @@ void EchoRemoverImpl::ProcessCapture(
  
    aec_state_.UpdateCaptureSaturation(capture_signal_saturation);
  
@@ -961,10 +963,26 @@ index 9919b6f..9fb2a23 100644
 +    echo_path_variability.recording_restarted = true;
 +  }
 +
++  // Fogata, patch 0017: at a resume the filters and the delay stay, but what is
++  // judged from them starts over as at a restart for recording (the ERLE and the
++  // ERL, the filter's analysis, the initial state, which suppresses carefully
++  // until the filters are seen to work again; the transparent mode stays). Kept,
++  // the ERLE let a steady far tone's echo through right after unmutes in the
++  // call lab (unmute:speakers: -31 to -44 dBFS before the first word, where
++  // main's restart held it at -57 to -69).
++  if (resume_state_due_) {
++    resume_state_due_ = false;
++    EchoPathVariability start_over(
++        false, EchoPathVariability::DelayAdjustment::kBufferFlush, false);
++    start_over.recording_restarted = true;
++    aec_state_.HandleEchoPathChange(start_over);
++    suppression_gain_.SetInitialState(true);
++  }
++
    if (echo_path_variability.AudioPathChanged()) {
      // Ensure that the gain change is only acted on once per frame.
      if (echo_path_variability.gain_change) {
-@@ -424,6 +454,53 @@ void EchoRemoverImpl::ProcessCapture(
+@@ -424,6 +472,53 @@ void EchoRemoverImpl::ProcessCapture(
    subtractor_.Process(*render_buffer, *y, render_signal_analyzer_, aec_state_,
                        subtractor_output);
  
