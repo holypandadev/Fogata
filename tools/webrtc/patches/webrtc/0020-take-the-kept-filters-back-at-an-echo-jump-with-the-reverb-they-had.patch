@@ -1,0 +1,679 @@
+From bac164a1b172d538b45f27de735bcf2045f88e18 Mon Sep 17 00:00:00 2001
+From: Holy Panda <239265931+holypandadev@users.noreply.github.com>
+Date: Tue, 1 Dec 2026 11:48:29 +0000
+Subject: [PATCH] Take the kept filters back at an echo jump, with the reverb
+ they had
+
+From an echo jump to the alignment the filters adapt towards an echo
+they cannot reach and lose what they had, so right after the alignment
+the linear output took only 9 to 12 dB of the echo away. The refined
+and coarse filters are now kept every 8 blocks while the refined
+filter's output is at least 10 dB below the capture on every channel,
+and an echo jump moves the filters kept within the last 5 s instead of
+the worn ones. Nothing is kept across an echo path reset, and the kept
+filters are moved once.
+
+The reverb's frequency response, estimated from the filters' tail,
+grows over the same time with the echo the tail holds, and kept the
+near end down after the alignment. It is kept and taken back with the
+filters, so the near end right after the jump is suppressed as it is
+without a jump.
+---
+ modules/audio_processing/aec3/aec_state.h     |   8 +
+ .../aec3/block_processor_unittest.cc          | 106 +++++++++---
+ modules/audio_processing/aec3/echo_remover.cc |   7 +-
+ .../aec3/reverb_frequency_response.cc         |  15 ++
+ .../aec3/reverb_frequency_response.h          |   9 ++
+ .../aec3/reverb_model_estimator.h             |  13 ++
+ modules/audio_processing/aec3/subtractor.cc   |  64 +++++++-
+ modules/audio_processing/aec3/subtractor.h    |  32 +++-
+ .../aec3/subtractor_unittest.cc               | 153 ++++++++++++++++++
+ 9 files changed, 379 insertions(+), 28 deletions(-)
+
+diff --git a/modules/audio_processing/aec3/aec_state.h b/modules/audio_processing/aec3/aec_state.h
+index 17649bf..78ce8b1 100644
+--- a/modules/audio_processing/aec3/aec_state.h
++++ b/modules/audio_processing/aec3/aec_state.h
+@@ -121,6 +121,14 @@ class AecState {
+   // Takes appropriate action at an echo path change.
+   void HandleEchoPathChange(const EchoPathVariability& echo_path_variability);
+ 
++  // Fogata: keeps the reverb's frequency response, estimated from the filters,
++  // as it is now, along with the filters, and takes it back with them (see
++  // Subtractor::ShiftFilters).
++  void KeepReverbEstimate() { reverb_model_estimator_.KeepEstimates(); }
++  void TakeBackKeptReverbEstimate() {
++    reverb_model_estimator_.TakeBackKeptEstimates();
++  }
++
+   // Returns the decay factor for the echo reverberation. The parameter `mild`
+   // indicates which exponential decay to return. The default one or a milder
+   // one that can be used during nearend regions.
+diff --git a/modules/audio_processing/aec3/block_processor_unittest.cc b/modules/audio_processing/aec3/block_processor_unittest.cc
+index f6e7679..0b5751a 100644
+--- a/modules/audio_processing/aec3/block_processor_unittest.cc
++++ b/modules/audio_processing/aec3/block_processor_unittest.cc
+@@ -367,11 +367,26 @@ TEST(BlockProcessor, ExternalDelayAppliedCorrectlyWithInitialCaptureCalls) {
+ // followed the jump by itself and the filters learned anew.
+ // Runs white noise through a block processor with its echo, half the render's
+ // amplitude, 960 samples later for 8 s and then 30.5 blocks later still,
+-// adding near-end white noise a quarter of the render's amplitude from 0.3 s
+-// after the jump when `near_end` is set. Returns the energy over 0.4-0.7 s after
+-// the jump of the echo, of the near end and of the output, and the energy of
++// adding near-end white noise (by default a quarter of the render's amplitude
++// from 0.3 s after the jump) when `near_end` is set. Returns the energy over the
++// measured span (by default 0.4-0.7 s after the jump) of the echo, of the near
++// end and of the output, and the energy of
+ // the echo and of the linear filters' output from 20 ms to 50 ms after the
+-// render was aligned anew. With `back` the echo jumps the other way, to the shorter delay.
++// render was aligned anew. The echo jumps to the longer delay, back to the
++// shorter one or, for comparison, not at all.
++enum class EchoJumpWay { kForward, kBack, kNone };
++struct EchoJumpSignals {
++  bool near_end = false;
++  EchoJumpWay way = EchoJumpWay::kForward;
++  // The render plays for the first 60% of every `render_bursts_every_blocks`
++  // blocks, and all the time when 0.
++  int render_bursts_every_blocks = 0;
++  float near_end_gain = 0.25f;
++  // In blocks after the jump: when the near end starts, and what is measured.
++  int near_end_from = kNumBlocksPerSecond * 3 / 10;
++  int measured_from = kNumBlocksPerSecond * 2 / 5;
++  int measured_to = kNumBlocksPerSecond * 7 / 10;
++};
+ struct EchoJumpEnergies {
+   float echo = 0.f;
+   float near_end = 0.f;
+@@ -381,19 +396,21 @@ struct EchoJumpEnergies {
+   float linear_output_soon_after = 0.f;
+ };
+ 
+-EchoJumpEnergies RunEchoJump(bool near_end, bool back = false) {
++EchoJumpEnergies RunEchoJump(const EchoJumpSignals& signals) {
++  const bool near_end = signals.near_end;
++  const EchoJumpWay way = signals.way;
+   constexpr int kRate = 16000;
+   constexpr int kDelayShort = 960;
+   constexpr int kDelayLong = kDelayShort + 30 * kBlockSize + kBlockSize / 2;
+-  const int kDelayBefore = back ? kDelayLong : kDelayShort;
+-  const int kDelayAfter = back ? kDelayShort : kDelayLong;
++  const int kDelayBefore = way == EchoJumpWay::kBack ? kDelayLong : kDelayShort;
++  const int kDelayAfter = way == EchoJumpWay::kForward ? kDelayLong : kDelayShort;
+   // 20 ms to 50 ms after aligning anew, in blocks of 4 ms.
+   constexpr int kSoonAfterFrom = 5;
+   constexpr int kSoonAfterTo = 13;
+   constexpr int kBlocksBeforeJump = 8 * kNumBlocksPerSecond;
+-  constexpr int kNearEndFrom = kBlocksBeforeJump + kNumBlocksPerSecond * 3 / 10;
+-  constexpr int kMeasuredFrom = kBlocksBeforeJump + kNumBlocksPerSecond * 2 / 5;
+-  constexpr int kMeasuredTo = kBlocksBeforeJump + kNumBlocksPerSecond * 7 / 10;
++  const int kNearEndFrom = kBlocksBeforeJump + signals.near_end_from;
++  const int kMeasuredFrom = kBlocksBeforeJump + signals.measured_from;
++  const int kMeasuredTo = kBlocksBeforeJump + signals.measured_to;
+   const Environment env = CreateTestEnvironment();
+   std::unique_ptr<BlockProcessor> block_processor = BlockProcessor::Create(
+       env, EchoCanceller3Config(), kRate, /*num_render_channels=*/1,
+@@ -410,6 +427,10 @@ EchoJumpEnergies RunEchoJump(bool near_end, bool back = false) {
+   int aligned_anew_at = -1;
+   for (int k = 0; k < kMeasuredTo; ++k) {
+     RandomizeSampleVector(&random_generator, render.View(0, 0));
++    const int bursts_every = signals.render_bursts_every_blocks;
++    if (bursts_every > 0 && k % bursts_every >= bursts_every * 6 / 10) {
++      std::fill(render.begin(0, 0), render.end(0, 0), 0.f);
++    }
+     played.insert(played.end(), render.begin(0, 0), render.end(0, 0));
+     const int delay = k < kBlocksBeforeJump ? kDelayBefore : kDelayAfter;
+     RandomizeSampleVector(&near_end_generator, near_end_block);
+@@ -419,7 +440,7 @@ EchoJumpEnergies RunEchoJump(bool near_end, bool back = false) {
+       if (!near_end || k < kNearEndFrom) {
+         near_end_block[n] = 0.f;
+       } else {
+-        near_end_block[n] *= 0.25f;
++        near_end_block[n] *= signals.near_end_gain;
+       }
+       capture.View(0, 0)[n] = echo + near_end_block[n];
+       if (k >= kMeasuredFrom) {
+@@ -459,6 +480,14 @@ EchoJumpEnergies RunEchoJump(bool near_end, bool back = false) {
+   return energies;
+ }
+ 
++EchoJumpEnergies RunEchoJump(bool near_end,
++                             EchoJumpWay way = EchoJumpWay::kForward) {
++  EchoJumpSignals signals;
++  signals.near_end = near_end;
++  signals.way = way;
++  return RunEchoJump(signals);
++}
++
+ TEST(BlockProcessor, EchoJumpKeepsTheEchoRemoved) {
+   const EchoJumpEnergies energies = RunEchoJump(/*near_end=*/false);
+   // At least 30 dB down.
+@@ -467,25 +496,56 @@ TEST(BlockProcessor, EchoJumpKeepsTheEchoRemoved) {
+ }
+ 
+ // The filters kept through the jump leave the suppressor out of its initial
+-// state, which would take the near end away with the echo.
++// state, which would take the near end away with the echo: the near end comes
++// out at most 3 dB further down than without a jump.
+ TEST(BlockProcessor, EchoJumpLeavesTheNearEnd) {
+   const EchoJumpEnergies energies = RunEchoJump(/*near_end=*/true);
+-  // Less than 30 dB down.
+-  EXPECT_GT(energies.output, 0.001f * energies.near_end)
+-      << energies.output / energies.near_end;
++  const EchoJumpEnergies without_a_jump =
++      RunEchoJump(/*near_end=*/true, EchoJumpWay::kNone);
++  const float near_end_kept = energies.output / energies.near_end;
++  const float near_end_kept_without_a_jump =
++      without_a_jump.output / without_a_jump.near_end;
++  EXPECT_GT(near_end_kept, 0.5f * near_end_kept_without_a_jump)
++      << near_end_kept << " " << near_end_kept_without_a_jump;
++}
++
++// The reverb's frequency response, estimated from the filters and taken back
++// with the ones kept before the jump, leaves the near end said right after the
++// alignment as without a jump: with the render in bursts, the estimate as the
++// jumped echo left it took the near end more than 30 dB further down.
++TEST(BlockProcessor, EchoJumpLeavesTheNearEndAsWithoutAJumpRightAfterAligning) {
++  EchoJumpSignals signals;
++  signals.near_end = true;
++  signals.render_bursts_every_blocks = kNumBlocksPerSecond / 5;
++  signals.near_end_gain = 0.1f;
++  signals.near_end_from = kNumBlocksPerSecond * 2 / 5;
++  signals.measured_from = signals.near_end_from;
++  signals.measured_to = kNumBlocksPerSecond * 3 / 5;
++  const EchoJumpEnergies energies = RunEchoJump(signals);
++  signals.way = EchoJumpWay::kNone;
++  const EchoJumpEnergies without_a_jump = RunEchoJump(signals);
++  ASSERT_GE(energies.aligned_anew_at, 0);
++  ASSERT_LT(energies.aligned_anew_at, signals.near_end_from);
++  const float near_end_kept = energies.output / energies.near_end;
++  const float near_end_kept_without_a_jump =
++      without_a_jump.output / without_a_jump.near_end;
++  // At most 10 dB further down.
++  EXPECT_GT(near_end_kept, 0.1f * near_end_kept_without_a_jump)
++      << near_end_kept << " " << near_end_kept_without_a_jump;
+ }
+ 
+-// The filters moved with the render take most of the echo away right after
+-// the alignment, where filters started again would leave all of it.
++// The filters moved with the render, as kept before the jump, take the echo
++// away right after the alignment, where filters started again would leave all
++// of it and the filters as the jumped echo left them most of it.
+ TEST(BlockProcessor, EchoJumpTakesTheEchoAwaySoonAfterAligningAnew) {
+-  for (bool back : {false, true}) {
+-    SCOPED_TRACE(back ? "back" : "forward");
+-    const EchoJumpEnergies energies = RunEchoJump(/*near_end=*/false, back);
++  for (EchoJumpWay way : {EchoJumpWay::kForward, EchoJumpWay::kBack}) {
++    SCOPED_TRACE(way == EchoJumpWay::kBack ? "back" : "forward");
++    const EchoJumpEnergies energies = RunEchoJump(/*near_end=*/false, way);
+     ASSERT_GE(energies.aligned_anew_at, 0);
+     ASSERT_LT(energies.aligned_anew_at, kNumBlocksPerSecond * 2 / 5);
+-    // At least 6 dB down from 20 ms after aligning anew.
++    // At least 30 dB down from 20 ms after aligning anew.
+     EXPECT_LT(energies.linear_output_soon_after,
+-              0.25f * energies.echo_soon_after)
++              0.001f * energies.echo_soon_after)
+         << energies.linear_output_soon_after / energies.echo_soon_after
+         << " at block "
+         << energies.aligned_anew_at;
+@@ -494,7 +554,7 @@ TEST(BlockProcessor, EchoJumpTakesTheEchoAwaySoonAfterAligningAnew) {
+ 
+ TEST(BlockProcessor, EchoJumpBackKeepsTheEchoRemoved) {
+   const EchoJumpEnergies energies =
+-      RunEchoJump(/*near_end=*/false, /*back=*/true);
++      RunEchoJump(/*near_end=*/false, EchoJumpWay::kBack);
+   // At least 30 dB down.
+   EXPECT_LT(energies.output, 0.001f * energies.echo)
+       << energies.output / energies.echo;
+diff --git a/modules/audio_processing/aec3/echo_remover.cc b/modules/audio_processing/aec3/echo_remover.cc
+index 5fe02d1..1a1edca 100644
+--- a/modules/audio_processing/aec3/echo_remover.cc
++++ b/modules/audio_processing/aec3/echo_remover.cc
+@@ -191,7 +191,9 @@ class EchoRemoverImpl final : public EchoRemover {
+   }
+ 
+   void ShiftFiltersForEchoJump(int samples) override {
+-    subtractor_.ShiftFilters(samples);
++    if (subtractor_.ShiftFilters(samples)) {
++      aec_state_.TakeBackKeptReverbEstimate();
++    }
+   }
+ 
+  private:
+@@ -493,6 +495,9 @@ void EchoRemoverImpl::ProcessCapture(
+   aec_state_.Update(external_delay, subtractor_.FilterFrequencyResponses(),
+                     subtractor_.FilterImpulseResponses(), *render_buffer, E2,
+                     Y2, subtractor_output);
++  if (subtractor_.FiltersJustKept()) {
++    aec_state_.KeepReverbEstimate();
++  }
+ 
+   // Choose the linear output.
+   const auto& Y_fft = aec_state_.UseLinearFilterOutput() ? E : Y;
+diff --git a/modules/audio_processing/aec3/reverb_frequency_response.cc b/modules/audio_processing/aec3/reverb_frequency_response.cc
+index 574eefc..b18ecb0 100644
+--- a/modules/audio_processing/aec3/reverb_frequency_response.cc
++++ b/modules/audio_processing/aec3/reverb_frequency_response.cc
+@@ -105,4 +105,19 @@ void ReverbFrequencyResponse::Update(
+   }
+ }
+ 
++void ReverbFrequencyResponse::KeepEstimate() {
++  kept_average_decay_ = average_decay_;
++  kept_tail_response_ = tail_response_;
++  estimate_kept_ = true;
++}
++
++void ReverbFrequencyResponse::TakeBackKeptEstimate() {
++  if (!estimate_kept_) {
++    return;
++  }
++  average_decay_ = kept_average_decay_;
++  tail_response_ = kept_tail_response_;
++  estimate_kept_ = false;
++}
++
+ }  // namespace webrtc
+diff --git a/modules/audio_processing/aec3/reverb_frequency_response.h b/modules/audio_processing/aec3/reverb_frequency_response.h
+index ee36bce..6ed973b 100644
+--- a/modules/audio_processing/aec3/reverb_frequency_response.h
++++ b/modules/audio_processing/aec3/reverb_frequency_response.h
+@@ -37,6 +37,12 @@ class ReverbFrequencyResponse {
+   // Returns the estimated frequency response for the reverb.
+   std::span<const float> FrequencyResponse() const { return tail_response_; }
+ 
++  // Fogata: keeps the estimate as it is now, and takes it back (see
++  // Subtractor::ShiftFilters): from an echo jump to the alignment the filter's
++  // tail holds the echo it misses, and the estimate grows with it.
++  void KeepEstimate();
++  void TakeBackKeptEstimate();
++
+  private:
+   void Update(const std::vector<std::array<float, kFftLengthBy2Plus1>>&
+                   frequency_response,
+@@ -46,6 +52,9 @@ class ReverbFrequencyResponse {
+   const bool use_conservative_tail_frequency_response_;
+   float average_decay_ = 0.f;
+   std::array<float, kFftLengthBy2Plus1> tail_response_;
++  bool estimate_kept_ = false;
++  float kept_average_decay_ = 0.f;
++  std::array<float, kFftLengthBy2Plus1> kept_tail_response_{};
+ };
+ 
+ }  // namespace webrtc
+diff --git a/modules/audio_processing/aec3/reverb_model_estimator.h b/modules/audio_processing/aec3/reverb_model_estimator.h
+index 50bd97e..8645f0a 100644
+--- a/modules/audio_processing/aec3/reverb_model_estimator.h
++++ b/modules/audio_processing/aec3/reverb_model_estimator.h
+@@ -52,6 +52,19 @@ class ReverbModelEstimator {
+     return reverb_decay_estimators_[0]->Decay(mild);
+   }
+ 
++  // Fogata: keeps the reverb's frequency response as it is now, and takes it
++  // back (see ReverbFrequencyResponse::KeepEstimate()).
++  void KeepEstimates() {
++    for (auto& response : reverb_frequency_responses_) {
++      response.KeepEstimate();
++    }
++  }
++  void TakeBackKeptEstimates() {
++    for (auto& response : reverb_frequency_responses_) {
++      response.TakeBackKeptEstimate();
++    }
++  }
++
+   // Return the frequency response of the reverberant echo.
+   // TODO(peah): Correct to properly support multiple channels.
+   std::span<const float> GetReverbFrequencyResponse() const {
+diff --git a/modules/audio_processing/aec3/subtractor.cc b/modules/audio_processing/aec3/subtractor.cc
+index c98db97..c465798 100644
+--- a/modules/audio_processing/aec3/subtractor.cc
++++ b/modules/audio_processing/aec3/subtractor.cc
+@@ -102,7 +102,8 @@ Subtractor::Subtractor(const Environment& env,
+                                  config_.filter.refined_initial.length_blocks,
+                                  config_.filter.refined.length_blocks)),
+                              0.f)),
+-      coarse_impulse_responses_(0) {
++      coarse_impulse_responses_(0),
++      kept_filters_(num_capture_channels_) {
+   // Set up the storing of coarse impulse responses if data dumping is
+   // available.
+   if (ApmDataDumper::IsAvailable()) {
+@@ -165,6 +166,7 @@ void Subtractor::HandleEchoPathChange(
+   if (echo_path_variability.delay_change !=
+       EchoPathVariability::DelayAdjustment::kNone) {
+     full_reset();
++    filters_kept_ = false;
+   }
+ 
+   if (echo_path_variability.gain_change) {
+@@ -174,7 +176,7 @@ void Subtractor::HandleEchoPathChange(
+   }
+ }
+ 
+-void Subtractor::ShiftFilters(int samples) {
++bool Subtractor::ShiftFilters(int samples) {
+   auto shift = [samples](std::vector<float>& impulse_response) {
+     const int length = static_cast<int>(impulse_response.size());
+     std::vector<float> old = impulse_response;
+@@ -183,6 +185,12 @@ void Subtractor::ShiftFilters(int samples) {
+       impulse_response[n] = m >= 0 && m < length ? old[m] : 0.f;
+     }
+   };
++  const bool take_back_kept_filters =
++      filters_kept_ && blocks_since_filters_kept_ <= kKeptFiltersMaxAgeBlocks;
++  if (take_back_kept_filters) {
++    TakeBackKeptFilters();
++  }
++  filters_kept_ = false;
+   for (size_t ch = 0; ch < num_capture_channels_; ++ch) {
+     refined_filters_[ch]->ShiftFilter(samples);
+     coarse_filter_[ch]->ShiftFilter(samples);
+@@ -190,6 +198,36 @@ void Subtractor::ShiftFilters(int samples) {
+     if (ch < coarse_impulse_responses_.size()) {
+       shift(coarse_impulse_responses_[ch]);
+     }
++    refined_filters_[ch]->ComputeFrequencyResponse(
++        &refined_frequency_responses_[ch]);
++  }
++  return take_back_kept_filters;
++}
++
++void Subtractor::KeepFilters() {
++  for (size_t ch = 0; ch < num_capture_channels_; ++ch) {
++    KeptFilters& kept = kept_filters_[ch];
++    kept.refined = refined_filters_[ch]->GetFilter();
++    kept.coarse = coarse_filter_[ch]->GetFilter();
++    kept.refined_impulse_response = refined_impulse_responses_[ch];
++    if (ch < coarse_impulse_responses_.size()) {
++      kept.coarse_impulse_response = coarse_impulse_responses_[ch];
++    }
++  }
++  filters_kept_ = true;
++  filters_just_kept_ = true;
++  blocks_since_filters_kept_ = 0;
++}
++
++void Subtractor::TakeBackKeptFilters() {
++  for (size_t ch = 0; ch < num_capture_channels_; ++ch) {
++    const KeptFilters& kept = kept_filters_[ch];
++    refined_filters_[ch]->SetFilter(kept.refined.size(), kept.refined);
++    coarse_filter_[ch]->SetFilter(kept.coarse.size(), kept.coarse);
++    refined_impulse_responses_[ch] = kept.refined_impulse_response;
++    if (ch < coarse_impulse_responses_.size()) {
++      coarse_impulse_responses_[ch] = kept.coarse_impulse_response;
++    }
+   }
+ }
+ 
+@@ -231,6 +269,15 @@ void Subtractor::Process(const RenderBuffer& render_buffer,
+                                &X2_coarse);
+   }
+ 
++  // Fogata: whether the refined filters take the echo away well on every
++  // channel, to keep them (see KeepFilters()).
++  filters_just_kept_ = false;
++  blocks_since_filters_kept_ =
++      std::min(blocks_since_filters_kept_ + 1, kKeptFiltersMaxAgeBlocks + 1);
++  const bool look_at_filters =
++      ++blocks_since_filters_looked_at_ >= kKeepFiltersEveryBlocks;
++  bool filters_take_the_echo_away = look_at_filters;
++
+   // Process all capture channels
+   for (size_t ch = 0; ch < num_capture_channels_; ++ch) {
+     SubtractorOutput& output = outputs[ch];
+@@ -252,6 +299,12 @@ void Subtractor::Process(const RenderBuffer& render_buffer,
+ 
+     // Compute the signal powers in the subtractor output.
+     output.ComputeMetrics(y);
++    if (filters_take_the_echo_away) {
++      constexpr float kMinCaptureEnergy = kBlockSize * 100.f * 100.f;
++      filters_take_the_echo_away = output.y2 > kMinCaptureEnergy &&
++                                   output.e2_refined < 0.1f * output.y2 &&
++                                   !aec_state.SaturatedCapture();
++    }
+ 
+     // Adjust the filter if needed.
+     bool refined_filters_adjusted = false;
+@@ -350,6 +403,13 @@ void Subtractor::Process(const RenderBuffer& render_buffer,
+                             &e_coarse[0], 16000, 1);
+     }
+   }
++
++  if (look_at_filters) {
++    blocks_since_filters_looked_at_ = 0;
++    if (filters_take_the_echo_away) {
++      KeepFilters();
++    }
++  }
+ }
+ 
+ void Subtractor::FilterMisadjustmentEstimator::Update(
+diff --git a/modules/audio_processing/aec3/subtractor.h b/modules/audio_processing/aec3/subtractor.h
+index 38c21f0..4a871f6 100644
+--- a/modules/audio_processing/aec3/subtractor.h
++++ b/modules/audio_processing/aec3/subtractor.h
+@@ -59,8 +59,15 @@ class Subtractor {
+   void HandleEchoPathChange(const EchoPathVariability& echo_path_variability);
+ 
+   // Fogata: delays the filters by `samples` (earlier when negative): the echo
+-  // moved by that much more than the render alignment did.
+-  void ShiftFilters(int samples);
++  // moved by that much more than the render alignment did. The filters moved
++  // are the ones kept when they last took the echo away well, if that was
++  // recent: from the jump to the alignment the filters adapt towards an echo
++  // they cannot reach and lose what they had. Returns whether the kept filters
++  // were taken back.
++  bool ShiftFilters(int samples);
++
++  // Fogata: whether the last Process() kept the filters.
++  bool FiltersJustKept() const { return filters_just_kept_; }
+ 
+   // Exits the initial state.
+   void ExitInitialState();
+@@ -148,6 +155,27 @@ class Subtractor {
+       refined_frequency_responses_;
+   std::vector<std::vector<float>> refined_impulse_responses_;
+   std::vector<std::vector<float>> coarse_impulse_responses_;
++
++  // Fogata: the filters as they were when they last took the echo away well
++  // (the refined filter's output at least 10 dB below the capture, on every
++  // channel), looked at every kKeepFiltersEveryBlocks blocks, and how many
++  // blocks ago that was. Nothing is kept after an echo path reset, nor after
++  // the kept filters were moved.
++  static constexpr int kKeepFiltersEveryBlocks = 8;
++  static constexpr int kKeptFiltersMaxAgeBlocks = 5 * kNumBlocksPerSecond;
++  struct KeptFilters {
++    std::vector<std::vector<FftData>> refined;
++    std::vector<std::vector<FftData>> coarse;
++    std::vector<float> refined_impulse_response;
++    std::vector<float> coarse_impulse_response;
++  };
++  std::vector<KeptFilters> kept_filters_;
++  bool filters_kept_ = false;
++  bool filters_just_kept_ = false;
++  int blocks_since_filters_kept_ = 0;
++  int blocks_since_filters_looked_at_ = 0;
++  void KeepFilters();
++  void TakeBackKeptFilters();
+ };
+ 
+ }  // namespace webrtc
+diff --git a/modules/audio_processing/aec3/subtractor_unittest.cc b/modules/audio_processing/aec3/subtractor_unittest.cc
+index 97ae236..4c6e8a3 100644
+--- a/modules/audio_processing/aec3/subtractor_unittest.cc
++++ b/modules/audio_processing/aec3/subtractor_unittest.cc
+@@ -12,6 +12,7 @@
+ 
+ #include <algorithm>
+ #include <array>
++#include <cmath>
+ #include <cstddef>
+ #include <memory>
+ #include <numeric>
+@@ -205,6 +206,99 @@ std::string ProduceDebugText(size_t num_render_channels,
+   return ss.Release();
+ }
+ 
++// Fogata: a mono subtractor at 16 kHz on white noise render whose echo comes
++// a given number of samples late, for the filters kept for echo jumps.
++class SubtractorWithEcho {
++ public:
++  SubtractorWithEcho()
++      : env_(CreateTestEnvironment()),
++        config_(Config()),
++        data_dumper_(42),
++        subtractor_(env_, config_, 1, 1, &data_dumper_, DetectOptimization()),
++        render_delay_buffer_(RenderDelayBuffer::Create(config_, 16000, 1)),
++        render_signal_analyzer_(config_),
++        aec_state_(env_, config_, 1),
++        random_generator_(42U),
++        near_end_generator_(7U) {}
++
++  // Processes `num_blocks` blocks with the echo `delay` samples late, plus
++  // white noise near end `near_end_gain` times the echo's amplitude.
++  void Process(int num_blocks, int delay, float near_end_gain = 0.f) {
++    Block x(/*num_bands=*/1, /*num_channels=*/1);
++    Block y(/*num_bands=*/1, /*num_channels=*/1);
++    std::array<float, kBlockSize> near_end;
++    std::vector<SubtractorOutput> output(1);
++    std::vector<std::array<float, kFftLengthBy2Plus1>> Y2(1);
++    std::vector<std::array<float, kFftLengthBy2Plus1>> E2(1);
++    Y2[0].fill(0.f);
++    E2[0].fill(0.f);
++    for (int k = 0; k < num_blocks; ++k) {
++      RandomizeSampleVector(&random_generator_, x.View(/*band=*/0, 0));
++      played_.insert(played_.end(), x.begin(0, 0), x.end(0, 0));
++      RandomizeSampleVector(&near_end_generator_, near_end);
++      for (size_t n = 0; n < kBlockSize; ++n) {
++        const int i = static_cast<int>(played_.size() - kBlockSize + n) - delay;
++        const float echo = i >= 0 ? 0.5f * played_[i] : 0.f;
++        y.View(/*band=*/0, 0)[n] = echo + 0.5f * near_end_gain * near_end[n];
++      }
++      render_delay_buffer_->Insert(x);
++      if (first_block_) {
++        render_delay_buffer_->Reset();
++        first_block_ = false;
++      }
++      render_delay_buffer_->PrepareCaptureProcessing();
++      render_signal_analyzer_.Update(*render_delay_buffer_->GetRenderBuffer(),
++                                     aec_state_.MinDirectPathFilterDelay());
++      subtractor_.Process(*render_delay_buffer_->GetRenderBuffer(), y,
++                          render_signal_analyzer_, aec_state_, output);
++      aec_state_.HandleEchoPathChange(EchoPathVariability(
++          false, EchoPathVariability::DelayAdjustment::kNone, false));
++      aec_state_.Update(std::nullopt, subtractor_.FilterFrequencyResponses(),
++                        subtractor_.FilterImpulseResponses(),
++                        *render_delay_buffer_->GetRenderBuffer(), E2, Y2,
++                        output);
++    }
++  }
++
++  Subtractor& subtractor() { return subtractor_; }
++
++  // The refined filter's impulse response.
++  const std::vector<float>& h() const {
++    return subtractor_.FilterImpulseResponses()[0];
++  }
++
++  // Where the refined filter's impulse response peaks.
++  int Peak() const {
++    return static_cast<int>(std::distance(
++        h().begin(), std::max_element(h().begin(), h().end(),
++                                      [](float a, float b) {
++                                        return std::fabs(a) < std::fabs(b);
++                                      })));
++  }
++
++ private:
++  static EchoCanceller3Config Config() {
++    EchoCanceller3Config config;
++    config.delay.default_delay = 1;
++    return config;
++  }
++
++  const Environment env_;
++  const EchoCanceller3Config config_;
++  ApmDataDumper data_dumper_;
++  Subtractor subtractor_;
++  std::unique_ptr<RenderDelayBuffer> render_delay_buffer_;
++  RenderSignalAnalyzer render_signal_analyzer_;
++  AecState aec_state_;
++  Random random_generator_;
++  Random near_end_generator_;
++  std::vector<float> played_;
++  bool first_block_ = true;
++};
++
++constexpr int kEchoDelay = 200;
++constexpr int kEchoJump = 160;
++
+ }  // namespace
+ 
+ #if RTC_DCHECK_IS_ON && GTEST_HAS_DEATH_TEST && !defined(WEBRTC_ANDROID)
+@@ -344,4 +438,63 @@ TEST_P(SubtractorMultiChannelUpToFourRender,
+     EXPECT_NEAR(1.f, echo_to_nearend_power, 0.25f);
+   }
+ }
++// Fogata: filters moved for an echo jump are the ones kept before it, not the
++// ones the jumped echo has pulled towards itself since.
++TEST(Subtractor, EchoJumpMovesTheFiltersKeptBeforeIt) {
++  SubtractorWithEcho subtractor;
++  subtractor.Process(1000, kEchoDelay);
++  const int peak = subtractor.Peak();
++  const float peak_value = std::fabs(subtractor.h()[peak]);
++  ASSERT_GT(peak_value, 0.3f);
++  subtractor.Process(30, kEchoDelay + kEchoJump);
++  subtractor.subtractor().ShiftFilters(kEchoJump);
++  EXPECT_EQ(peak + kEchoJump, subtractor.Peak());
++  EXPECT_GT(std::fabs(subtractor.h()[peak + kEchoJump]), 0.9f * peak_value);
++  EXPECT_LT(std::fabs(subtractor.h()[peak + 2 * kEchoJump]), 0.1f * peak_value);
++}
++
++// Filters kept more than 5 s before are not taken back: the filters as they
++// are now are moved.
++TEST(Subtractor, EchoJumpLeavesFiltersKeptLongBefore) {
++  SubtractorWithEcho subtractor;
++  subtractor.Process(1000, kEchoDelay);
++  const int peak = subtractor.Peak();
++  // With a near end as loud as the echo the filters never take the echo away
++  // well enough to be kept again.
++  subtractor.Process(6 * kNumBlocksPerSecond, kEchoDelay + kEchoJump,
++                     /*near_end_gain=*/1.f);
++  ASSERT_EQ(peak + kEchoJump, subtractor.Peak());
++  subtractor.subtractor().ShiftFilters(0);
++  EXPECT_EQ(peak + kEchoJump, subtractor.Peak());
++}
++
++// Filters kept before an echo path reset are not taken back.
++TEST(Subtractor, EchoJumpLeavesFiltersKeptBeforeAReset) {
++  SubtractorWithEcho subtractor;
++  subtractor.Process(1000, kEchoDelay);
++  const int peak = subtractor.Peak();
++  subtractor.subtractor().HandleEchoPathChange(EchoPathVariability(
++      false, EchoPathVariability::DelayAdjustment::kNewDetectedDelay, false));
++  subtractor.Process(6 * kNumBlocksPerSecond / 10, kEchoDelay + kEchoJump,
++                     /*near_end_gain=*/1.f);
++  const float jumped_peak_value =
++      std::fabs(subtractor.h()[peak + kEchoJump]);
++  ASSERT_GT(jumped_peak_value, std::fabs(subtractor.h()[peak]));
++  subtractor.subtractor().ShiftFilters(0);
++  EXPECT_EQ(peak + kEchoJump, subtractor.Peak());
++  EXPECT_EQ(jumped_peak_value, std::fabs(subtractor.h()[peak + kEchoJump]));
++}
++
++// The kept filters are taken back once: a second jump before any are kept
++// again moves the filters as they are.
++TEST(Subtractor, EchoJumpTakesTheKeptFiltersBackOnce) {
++  SubtractorWithEcho subtractor;
++  subtractor.Process(1000, kEchoDelay);
++  const int peak = subtractor.Peak();
++  subtractor.Process(30, kEchoDelay + kEchoJump);
++  subtractor.subtractor().ShiftFilters(kEchoJump);
++  subtractor.subtractor().ShiftFilters(-kEchoJump);
++  EXPECT_EQ(peak, subtractor.Peak());
++}
++
+ }  // namespace webrtc
+-- 
+2.43.0
+
