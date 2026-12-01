@@ -26,8 +26,14 @@
 #          x 8 seeds x 3 repeats = 240).
 # summary: ci/series_summary.py over every run: validity (a run with an xrun or an underrun is
 #          dropped), the paired differences, the noise, the headset hold, the checks of the
-#          validation, written to the run's summary; the runs' measures are the artifact
-#          series-metrics.
+#          validation, written to the run's summary; the runs' measures and that summary are
+#          the artifact series-metrics.
+# A candidate the measures reject is a verdict, not a failed run: the summary and the artifact
+# say it, and every job passes. A run fails only for real breakage: a build that did not
+# build, a series job where a build left no measures (it did not start, or the measuring
+# broke) or a process crashed (a segfault in the kernel's log), a summary that could not be
+# made. That leniency is a lab's: the workflow
+# runs only from a lab/ branch (refs), and no check of main or of a release takes it.
 # Nothing here signs or publishes anything, and the token can only read the repository. The
 # series' sounds are unpacked with the secret SERIES_SOUNDS_KEY (ci/sounds.sh): without it every
 # series job fails at that step; once it is set, `gh run rerun <run> --failed` runs the series
@@ -94,6 +100,12 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      - name: Only from a lab branch
+        env:
+          REF: ${{ github.ref }}
+        run: |
+          [[ $REF == refs/heads/lab/* ]] ||
+            { echo "::error::the series' verdicts are a lab's: run this workflow from a lab/ branch"; exit 1; }
       - name: Name the commits
         id: refs
         env:
@@ -475,6 +487,7 @@ jobs:
           SERIES_LIGHT: ${{ inputs.light }}
         run: |
           mkdir -p "$RESULTS"
+          started=$(date +%s)
           order="baseline candidate"
           (( (SEED + REPEAT) % 2 )) || order="candidate baseline"
           for target in $order; do
@@ -485,6 +498,28 @@ jobs:
           done
           python3 -I ci/series_summary.py collect "$RESULTS" "$RESULTS/metrics.jsonl"
           cat "$RESULTS/metrics.jsonl"
+          # What the runs measured is a verdict for the summary, never this job's result (a
+          # judged scenario's FAIL included). The job fails only for real breakage: a build
+          # that made no measures (the lab made no run folder, series-run.sh's failed-*, or
+          # the measuring broke) or a copy that crashed.
+          failed=0
+          python3 -I - "$RESULTS/metrics.jsonl" << 'PY' || failed=1
+          import json, os, sys
+          rows = [json.loads(line) for line in open(sys.argv[1]) if line.strip()]
+          made = [r for r in rows if r.get('metrics')
+                  and not os.path.basename(r.get('path', '')).startswith('failed-')]
+          missing = [t for t in ('baseline', 'candidate') if not any(r.get('label') == t for r in made)]
+          for t in missing:
+              print(f'::error::no measures from the {t} (see its run folder in the artifact)')
+          sys.exit(1 if missing else 0)
+          PY
+          crashes=$(sudo journalctl -k --no-pager --since "@$started" 2> /dev/null | grep -i segfault || true)
+          if [[ -n $crashes ]]; then
+            echo "$crashes" | head -n 20
+            echo "::error::a process crashed during the runs: $(head -n 1 <<< "$crashes" | cut -c1-200)"
+            failed=1
+          fi
+          exit $failed
 
       # As call-checks.yml keeps its runs: without the copies' data folders, the sound
       # sessions (their daemons' logs kept) or the clips.
@@ -551,6 +586,7 @@ jobs:
           all=$RUNNER_TEMP/series-metrics.jsonl
           find "$RUNNER_TEMP/metrics" -name metrics.jsonl -exec cat {} + > "$all"
           echo "$(wc -l < "$all") runs"
+          [[ -s $all ]] || { echo "::error::no run left any measures"; exit 1; }
           same=()
           [[ $CANDIDATE == "$BASELINE" ]] && same=(--same)
           {
@@ -558,10 +594,14 @@ jobs:
             echo
             python3 -I ci/series_summary.py summary "$all" "${same[@]}" \
               --title "Series: $CANDIDATE_REF against $BASELINE_REF"
-          } | tee -a "$GITHUB_STEP_SUMMARY"
+          } | tee "$RUNNER_TEMP/series-summary.md" >> "$GITHUB_STEP_SUMMARY"
+          cat "$RUNNER_TEMP/series-summary.md"
 
+      # The verdict and its figures, beside the runs' measures.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: series-metrics
-          path: ${{ runner.temp }}/series-metrics.jsonl
+          path: |
+            ${{ runner.temp }}/series-metrics.jsonl
+            ${{ runner.temp }}/series-summary.md
           retention-days: 90
