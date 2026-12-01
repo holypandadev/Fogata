@@ -3418,7 +3418,7 @@ SOFTWARE.
 
 -------------------------------------------------------------------------------
 
-anyhow 1.0.104
+anyhow 1.0.105
 https://github.com/dtolnay/anyhow
 Licence: MIT OR Apache-2.0 (here: MIT)
 Licence text: the same as adler2 2.0.1's, above.
@@ -3451,7 +3451,7 @@ SOFTWARE.
 
 -------------------------------------------------------------------------------
 
-apple-native-keyring-store 1.0.2
+apple-native-keyring-store 1.0.3
 https://github.com/open-source-cooperative/apple-native-keyring-store.git
 Licence: MIT OR Apache-2.0 (here: MIT)
 
@@ -3575,7 +3575,7 @@ DEALINGS IN THE SOFTWARE.
 
 -------------------------------------------------------------------------------
 
-arrayvec 0.7.8
+arrayvec 0.7.9
 https://github.com/bluss/arrayvec
 Licence: MIT OR Apache-2.0 (here: MIT)
 
@@ -3749,7 +3749,7 @@ Licence text: the same as adler2 2.0.1's, above.
 
 -------------------------------------------------------------------------------
 
-async-lock 3.4.2
+async-lock 3.5.0
 https://github.com/smol-rs/async-lock
 Licence: Apache-2.0 OR MIT (here: MIT)
 Licence text: the same as adler2 2.0.1's, above.
@@ -5011,7 +5011,7 @@ Licence text: the same as aho-corasick 1.1.5's, above.
 
 -------------------------------------------------------------------------------
 
-bytes 1.12.1
+bytes 1.12.2
 https://github.com/tokio-rs/bytes
 Licence: MIT
 
@@ -5076,7 +5076,7 @@ DEALINGS IN THE SOFTWARE.
 
 -------------------------------------------------------------------------------
 
-cbor4ii 1.2.3
+cbor4ii 1.2.5
 https://github.com/quininer/cbor4ii
 Licence: MIT
 
@@ -6251,7 +6251,7 @@ DEALINGS IN THE SOFTWARE.
 
 -------------------------------------------------------------------------------
 
-errno 0.3.14
+errno 0.3.15
 https://github.com/lambda-fairy/rust-errno
 Licence: MIT OR Apache-2.0 (here: MIT)
 
@@ -6511,7 +6511,7 @@ DEALINGS IN THE SOFTWARE.
 
 -------------------------------------------------------------------------------
 
-futures-bounded 0.3.0
+futures-bounded 0.3.1
 https://github.com/thomaseizinger/rust-futures-bounded
 Licence: MIT
 
@@ -6837,7 +6837,7 @@ DEALINGS IN THE SOFTWARE.
 
 -------------------------------------------------------------------------------
 
-hashbrown 0.17.1
+hashbrown 0.17.2
 https://github.com/rust-lang/hashbrown
 Licence: MIT OR Apache-2.0 (here: MIT)
 Licence text: the same as hashbrown 0.14.5's, above.
@@ -7096,7 +7096,7 @@ Licence text: the same as cmov 0.5.4's, above.
 
 -------------------------------------------------------------------------------
 
-hyper 1.12.0
+hyper 1.13.0
 https://github.com/hyperium/hyper
 Licence: MIT
 
@@ -7180,7 +7180,7 @@ THE SOFTWARE.
 
 -------------------------------------------------------------------------------
 
-icu_collections 2.3.0
+icu_collections 2.4.0
 https://github.com/unicode-org/icu4x
 Licence: Unicode-3.0
 
@@ -7233,45 +7233,45 @@ ICU 1.8.1 to ICU 57.1 © 1995-2016 International Business Machines Corporation a
 
 -------------------------------------------------------------------------------
 
-icu_locale_core 2.3.0
+icu_locale_core 2.4.0
 https://github.com/unicode-org/icu4x
 Licence: Unicode-3.0
-Licence text: the same as icu_collections 2.3.0's, above.
+Licence text: the same as icu_collections 2.4.0's, above.
 
 -------------------------------------------------------------------------------
 
-icu_normalizer 2.3.0
+icu_normalizer 2.4.0
 https://github.com/unicode-org/icu4x
 Licence: Unicode-3.0
-Licence text: the same as icu_collections 2.3.0's, above.
+Licence text: the same as icu_collections 2.4.0's, above.
 
 -------------------------------------------------------------------------------
 
-icu_normalizer_data 2.3.0
+icu_normalizer_data 2.4.0
 https://github.com/unicode-org/icu4x
 Licence: Unicode-3.0
-Licence text: the same as icu_collections 2.3.0's, above.
+Licence text: the same as icu_collections 2.4.0's, above.
 
 -------------------------------------------------------------------------------
 
-icu_properties 2.3.0
+icu_properties 2.4.0
 https://github.com/unicode-org/icu4x
 Licence: Unicode-3.0
-Licence text: the same as icu_collections 2.3.0's, above.
+Licence text: the same as icu_collections 2.4.0's, above.
 
 -------------------------------------------------------------------------------
 
-icu_properties_data 2.3.0
+icu_properties_data 2.4.0
 https://github.com/unicode-org/icu4x
 Licence: Unicode-3.0
-Licence text: the same as icu_collections 2.3.0's, above.
+Licence text: the same as icu_collections 2.4.0's, above.
 
 -------------------------------------------------------------------------------
 
-icu_provider 2.3.1
+icu_provider 2.4.0
 https://github.com/unicode-org/icu4x
 Licence: Unicode-3.0
-Licence text: the same as icu_collections 2.3.0's, above.
+Licence text: the same as icu_collections 2.4.0's, above.
 
 -------------------------------------------------------------------------------
 
@@ -7477,7 +7477,7 @@ DEALINGS IN THE SOFTWARE.
 
 -------------------------------------------------------------------------------
 
-ipnet 2.12.2
+ipnet 2.12.3
 https://github.com/krisprice/ipnet
 Licence: MIT OR Apache-2.0 (here: MIT)
 
@@ -7498,7 +7498,7 @@ Licence text: the same as coreaudio-rs 0.14.2's, above.
 
 -------------------------------------------------------------------------------
 
-itoa 1.0.18
+itoa 1.0.19
 https://github.com/dtolnay/itoa
 Licence: MIT OR Apache-2.0 (here: MIT)
 Licence text: the same as adler2 2.0.1's, above.
@@ -7508,14 +7508,14 @@ Licence text: the same as adler2 2.0.1's, above.
 keyring 4.2.0
 https://github.com/open-source-cooperative/keyring-rs
 Licence: MIT OR Apache-2.0 (here: MIT)
-Licence text: the same as apple-native-keyring-store 1.0.2's, above.
+Licence text: the same as apple-native-keyring-store 1.0.3's, above.
 
 -------------------------------------------------------------------------------
 
-keyring-core 1.0.1
+keyring-core 1.1.0
 https://github.com/open-source-cooperative/keyring-core.git
 Licence: MIT OR Apache-2.0 (here: MIT)
-Licence text: the same as apple-native-keyring-store 1.0.2's, above.
+Licence text: the same as apple-native-keyring-store 1.0.3's, above.
 
 -------------------------------------------------------------------------------
 
@@ -8131,7 +8131,7 @@ Licence text: the same as adler2 2.0.1's, above.
 litemap 0.8.3
 https://github.com/unicode-org/icu4x
 Licence: Unicode-3.0
-Licence text: the same as icu_collections 2.3.0's, above.
+Licence text: the same as icu_collections 2.4.0's, above.
 
 -------------------------------------------------------------------------------
 
@@ -8142,7 +8142,7 @@ Licence text: the same as atomic 0.5.3's, above.
 
 -------------------------------------------------------------------------------
 
-log 0.4.34
+log 0.4.35
 https://github.com/rust-lang/log
 Licence: MIT OR Apache-2.0 (here: MIT)
 Licence text: the same as bitflags 1.3.2's, above.
@@ -8352,7 +8352,7 @@ SOFTWARE.
 
 -------------------------------------------------------------------------------
 
-mio 1.2.4
+mio 1.2.5
 https://github.com/tokio-rs/mio
 Licence: MIT
 
@@ -9223,7 +9223,7 @@ THE SOFTWARE.
 
 -------------------------------------------------------------------------------
 
-opusic-sys 0.7.6
+opusic-sys 0.7.9
 https://github.com/DoumanAsh/opusic-sys
 Licence: BSD-3-Clause
 
@@ -9372,21 +9372,21 @@ Licence text: the same as idna 1.1.0's, above.
 
 -------------------------------------------------------------------------------
 
-pin-project 1.1.13
+pin-project 1.2.0
 https://github.com/taiki-e/pin-project
 Licence: Apache-2.0 OR MIT (here: MIT)
 Licence text: the same as adler2 2.0.1's, above.
 
 -------------------------------------------------------------------------------
 
-pin-project-internal 1.1.13
+pin-project-internal 1.2.0
 https://github.com/taiki-e/pin-project
 Licence: Apache-2.0 OR MIT (here: MIT)
 Licence text: the same as adler2 2.0.1's, above.
 
 -------------------------------------------------------------------------------
 
-pin-project-lite 0.2.17
+pin-project-lite 0.2.18
 https://github.com/taiki-e/pin-project-lite
 Licence: Apache-2.0 OR MIT (here: MIT)
 Licence text: the same as adler2 2.0.1's, above.
@@ -9481,7 +9481,7 @@ Licence text: the same as adler2 2.0.1's, above.
 potential_utf 0.1.6
 https://github.com/unicode-org/icu4x
 Licence: Unicode-3.0
-Licence text: the same as icu_collections 2.3.0's, above.
+Licence text: the same as icu_collections 2.4.0's, above.
 
 -------------------------------------------------------------------------------
 
@@ -9915,7 +9915,7 @@ Licence text: the same as adler2 2.0.1's, above.
 
 -------------------------------------------------------------------------------
 
-rand 0.10.3
+rand 0.10.4
 https://github.com/rust-random/rand
 Licence: MIT OR Apache-2.0 (here: MIT)
 
@@ -9951,14 +9951,14 @@ DEALINGS IN THE SOFTWARE.
 rand 0.9.5
 https://github.com/rust-random/rand
 Licence: MIT OR Apache-2.0 (here: MIT)
-Licence text: the same as rand 0.10.3's, above.
+Licence text: the same as rand 0.10.4's, above.
 
 -------------------------------------------------------------------------------
 
 rand_chacha 0.9.0
 https://github.com/rust-random/rand
 Licence: MIT OR Apache-2.0 (here: MIT)
-Licence text: the same as rand 0.10.3's, above.
+Licence text: the same as rand 0.10.4's, above.
 
 -------------------------------------------------------------------------------
 
@@ -9997,11 +9997,11 @@ DEALINGS IN THE SOFTWARE.
 rand_core 0.9.5
 https://github.com/rust-random/rand
 Licence: MIT OR Apache-2.0 (here: MIT)
-Licence text: the same as rand 0.10.3's, above.
+Licence text: the same as rand 0.10.4's, above.
 
 -------------------------------------------------------------------------------
 
-rand_pcg 0.10.2
+rand_pcg 0.10.3
 https://github.com/rust-random/rngs
 Licence: MIT OR Apache-2.0 (here: MIT)
 
@@ -10283,21 +10283,21 @@ SOFTWARE.
 
 -------------------------------------------------------------------------------
 
-regex 1.13.1
+regex 1.13.2
 https://github.com/rust-lang/regex
 Licence: MIT OR Apache-2.0 (here: MIT)
 Licence text: the same as bitflags 1.3.2's, above.
 
 -------------------------------------------------------------------------------
 
-regex-automata 0.4.18
+regex-automata 0.4.19
 https://github.com/rust-lang/regex
 Licence: MIT OR Apache-2.0 (here: MIT)
 Licence text: the same as bitflags 1.3.2's, above.
 
 -------------------------------------------------------------------------------
 
-regex-syntax 0.8.11
+regex-syntax 0.8.12
 https://github.com/rust-lang/regex
 Licence: MIT OR Apache-2.0 (here: MIT)
 Licence text: the same as bitflags 1.3.2's, above.
@@ -11093,8 +11093,8 @@ DEALINGS IN THE SOFTWARE.
 
 -------------------------------------------------------------------------------
 
-smallvec 1.16.3
-https://github.com/servo/rust-smallvec
+smallvec 1.16.6
+https://github.com/smallvec/smallvec
 Licence: MIT OR Apache-2.0 (here: MIT)
 
 Copyright (c) 2018 The Servo Project Developers
@@ -11326,7 +11326,7 @@ Licence text: the same as adler2 2.0.1's, above.
 
 -------------------------------------------------------------------------------
 
-syn 3.0.9
+syn 3.0.10
 https://github.com/dtolnay/syn
 Licence: MIT OR Apache-2.0 (here: MIT)
 Licence text: the same as adler2 2.0.1's, above.
@@ -11693,10 +11693,10 @@ Licence text: the same as time 0.3.55's, above.
 
 -------------------------------------------------------------------------------
 
-tinystr 0.8.4
+tinystr 0.8.5
 https://github.com/unicode-org/icu4x
 Licence: Unicode-3.0
-Licence text: the same as icu_collections 2.3.0's, above.
+Licence text: the same as icu_collections 2.4.0's, above.
 
 -------------------------------------------------------------------------------
 
@@ -11808,7 +11808,7 @@ Licence text: the same as tokio 1.54.1's, above.
 
 -------------------------------------------------------------------------------
 
-toml_datetime 1.1.2+spec-1.1.0
+toml_datetime 1.1.3+spec-1.1.0
 https://github.com/toml-rs/toml
 Licence: MIT OR Apache-2.0 (here: MIT)
 
@@ -11834,17 +11834,17 @@ SOFTWARE.
 
 -------------------------------------------------------------------------------
 
-toml_edit 0.25.17+spec-1.1.0
+toml_edit 0.25.21+spec-1.1.0
 https://github.com/toml-rs/toml
 Licence: MIT OR Apache-2.0 (here: MIT)
-Licence text: the same as toml_datetime 1.1.2+spec-1.1.0's, above.
+Licence text: the same as toml_datetime 1.1.3+spec-1.1.0's, above.
 
 -------------------------------------------------------------------------------
 
-toml_parser 1.1.5+spec-1.1.0
+toml_parser 1.1.7+spec-1.1.0
 https://github.com/toml-rs/toml
 Licence: MIT OR Apache-2.0 (here: MIT)
-Licence text: the same as toml_datetime 1.1.2+spec-1.1.0's, above.
+Licence text: the same as toml_datetime 1.1.3+spec-1.1.0's, above.
 
 -------------------------------------------------------------------------------
 
@@ -12223,7 +12223,7 @@ Licence text: the same as idna 1.1.0's, above.
 
 -------------------------------------------------------------------------------
 
-utf8_iter 1.0.4
+utf8_iter 1.1.0
 https://github.com/hsivonen/utf8_iter
 Licence: Apache-2.0 OR MIT (here: MIT)
 
@@ -12255,7 +12255,14 @@ DEALINGS IN THE SOFTWARE.
 
 -------------------------------------------------------------------------------
 
-uuid 1.26.1
+utf_types 1.0.0
+https://github.com/hsivonen/utf_types
+Licence: Apache-2.0 OR MIT (here: MIT)
+Licence text: the same as utf8_iter 1.1.0's, above.
+
+-------------------------------------------------------------------------------
+
+uuid 1.29.3
 https://github.com/uuid-rs/uuid
 Licence: Apache-2.0 OR MIT (here: MIT)
 
@@ -12556,7 +12563,7 @@ Licence text: the same as windows 0.62.2's, above.
 windows-native-keyring-store 1.1.0
 https://github.com/open-source-cooperative/windows-native-keyring-store.git
 Licence: MIT OR Apache-2.0 (here: MIT)
-Licence text: the same as apple-native-keyring-store 1.0.2's, above.
+Licence text: the same as apple-native-keyring-store 1.0.3's, above.
 
 -------------------------------------------------------------------------------
 
@@ -12588,7 +12595,21 @@ Licence text: the same as windows 0.62.2's, above.
 
 -------------------------------------------------------------------------------
 
+windows-sys 0.52.0
+https://github.com/microsoft/windows-rs
+Licence: MIT OR Apache-2.0 (here: MIT)
+Licence text: the same as windows 0.62.2's, above.
+
+-------------------------------------------------------------------------------
+
 windows-sys 0.61.2
+https://github.com/microsoft/windows-rs
+Licence: MIT OR Apache-2.0 (here: MIT)
+Licence text: the same as windows 0.62.2's, above.
+
+-------------------------------------------------------------------------------
+
+windows-targets 0.52.6
 https://github.com/microsoft/windows-rs
 Licence: MIT OR Apache-2.0 (here: MIT)
 Licence text: the same as windows 0.62.2's, above.
@@ -12602,7 +12623,14 @@ Licence text: the same as windows 0.62.2's, above.
 
 -------------------------------------------------------------------------------
 
-winnow 1.0.4
+windows_x86_64_msvc 0.52.6
+https://github.com/microsoft/windows-rs
+Licence: MIT OR Apache-2.0 (here: MIT)
+Licence text: the same as windows 0.62.2's, above.
+
+-------------------------------------------------------------------------------
+
+winnow 1.0.5
 https://github.com/winnow-rs/winnow
 Licence: MIT
 
@@ -12630,7 +12658,7 @@ WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 writeable 0.6.4
 https://github.com/unicode-org/icu4x
 Licence: Unicode-3.0
-Licence text: the same as icu_collections 2.3.0's, above.
+Licence text: the same as icu_collections 2.4.0's, above.
 
 -------------------------------------------------------------------------------
 
@@ -12724,17 +12752,17 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 -------------------------------------------------------------------------------
 
-yoke 0.8.3
+yoke 0.8.4
 https://github.com/unicode-org/icu4x
 Licence: Unicode-3.0
-Licence text: the same as icu_collections 2.3.0's, above.
+Licence text: the same as icu_collections 2.4.0's, above.
 
 -------------------------------------------------------------------------------
 
 yoke-derive 0.8.4
 https://github.com/unicode-org/icu4x
 Licence: Unicode-3.0
-Licence text: the same as icu_collections 2.3.0's, above.
+Licence text: the same as icu_collections 2.4.0's, above.
 
 -------------------------------------------------------------------------------
 
@@ -12773,7 +12801,7 @@ DEALINGS IN THE SOFTWARE.
 zbus-secret-service-keyring-store 1.0.1
 https://github.com/open-source-cooperative/zbus-secret-service-keyring-store.git
 Licence: MIT OR Apache-2.0 (here: MIT)
-Licence text: the same as apple-native-keyring-store 1.0.2's, above.
+Licence text: the same as apple-native-keyring-store 1.0.3's, above.
 
 -------------------------------------------------------------------------------
 
@@ -12791,7 +12819,7 @@ Licence text: the same as zbus 5.19.0's, above.
 
 -------------------------------------------------------------------------------
 
-zcheapstr 1.1.0
+zcheapstr 1.4.0
 https://github.com/z-galaxy/zcheapstr/
 Licence: MIT
 
@@ -12823,7 +12851,7 @@ DEALINGS IN THE SOFTWARE.
 
 -------------------------------------------------------------------------------
 
-zerocopy 0.8.63
+zerocopy 0.8.66
 https://github.com/google/zerocopy
 Licence: BSD-2-Clause OR Apache-2.0 OR MIT (here: MIT)
 
@@ -12858,14 +12886,14 @@ DEALINGS IN THE SOFTWARE.
 zerofrom 0.1.8
 https://github.com/unicode-org/icu4x
 Licence: Unicode-3.0
-Licence text: the same as icu_collections 2.3.0's, above.
+Licence text: the same as icu_collections 2.4.0's, above.
 
 -------------------------------------------------------------------------------
 
 zerofrom-derive 0.1.8
 https://github.com/unicode-org/icu4x
 Licence: Unicode-3.0
-Licence text: the same as icu_collections 2.3.0's, above.
+Licence text: the same as icu_collections 2.4.0's, above.
 
 -------------------------------------------------------------------------------
 
@@ -12911,21 +12939,21 @@ Licence text: the same as chacha20 0.10.2's, above.
 zerotrie 0.2.5
 https://github.com/unicode-org/icu4x
 Licence: Unicode-3.0
-Licence text: the same as icu_collections 2.3.0's, above.
+Licence text: the same as icu_collections 2.4.0's, above.
 
 -------------------------------------------------------------------------------
 
-zerovec 0.11.8
+zerovec 0.11.9
 https://github.com/unicode-org/icu4x
 Licence: Unicode-3.0
-Licence text: the same as icu_collections 2.3.0's, above.
+Licence text: the same as icu_collections 2.4.0's, above.
 
 -------------------------------------------------------------------------------
 
-zerovec-derive 0.11.6
+zerovec-derive 0.11.7
 https://github.com/unicode-org/icu4x
 Licence: Unicode-3.0
-Licence text: the same as icu_collections 2.3.0's, above.
+Licence text: the same as icu_collections 2.4.0's, above.
 
 -------------------------------------------------------------------------------
 
