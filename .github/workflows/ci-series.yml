@@ -57,8 +57,8 @@ on:
       repeats:
         description: JSON list of repeats
         default: "[1]"
-  # Only so that GitHub lists the workflow from this branch, which is not the default one: a
-  # push runs no job.
+  # So that GitHub lists the workflow from this branch, which is not the default one; a push
+  # only fetches the lab's packages into the cache (job lab-packages).
   push:
     branches: [lab/ci-series]
     paths: [.github/workflows/ci-series.yml]
@@ -85,6 +85,7 @@ jobs:
       candidate: ${{ steps.refs.outputs.candidate }}
       baseline: ${{ steps.refs.outputs.baseline }}
       harness: ${{ steps.refs.outputs.harness }}
+      targets: ${{ steps.refs.outputs.targets }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -106,6 +107,12 @@ jobs:
             echo "baseline=$(commit "$BASELINE")"
             echo "harness=$(commit "$HARNESS")"
           } | tee -a "$GITHUB_OUTPUT"
+          # The same commit on both sides (main against main) is built once.
+          if [[ $(commit "$CANDIDATE") == "$(commit "$BASELINE")" ]]; then
+            echo 'targets=["baseline"]'
+          else
+            echo 'targets=["candidate","baseline"]'
+          fi | tee -a "$GITHUB_OUTPUT"
 
   build:
     needs: refs
@@ -114,7 +121,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [candidate, baseline]
+        target: ${{ fromJSON(needs.refs.outputs.targets) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -122,8 +129,18 @@ jobs:
           submodules: recursive
           ref: ${{ needs.refs.outputs[matrix.target] }}
 
+      # A commit built before by this workflow (any run of it) is taken from the cache: main is
+      # built once for every candidate measured against it.
+      - name: Restore a kept build
+        id: kept
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/app.tar.zst
+          key: series-app-v1-${{ needs.refs.outputs[matrix.target] }}
+
       # WebRTC's tree (about 20 GB) goes on the computer's second disk when it has one.
       - name: Make room on the disk
+        if: steps.kept.outputs.cache-hit != 'true'
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
             /usr/share/swift /opt/hostedtoolcache/CodeQL /usr/local/share/powershell \
@@ -137,6 +154,7 @@ jobs:
           df -h / /mnt 2> /dev/null || df -h /
 
       - name: Restore the Ubuntu packages
+        if: steps.kept.outputs.cache-hit != 'true'
         id: apt-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -145,6 +163,7 @@ jobs:
           restore-keys: apt-series-build-ubuntu-24.04-
 
       - name: Install the system packages
+        if: steps.kept.outputs.cache-hit != 'true'
         timeout-minutes: 20
         env:
           CI_APT_ARCHIVES: /tmp/fogata-apt
@@ -156,7 +175,7 @@ jobs:
 
       - name: Name the Ubuntu packages kept
         id: apt-kept
-        if: always()
+        if: steps.kept.outputs.cache-hit != 'true' && (always())
         env:
           PREFIX: ${{ steps.apt-cache.outputs.cache-primary-key }}
         run: |
@@ -164,7 +183,7 @@ jobs:
           names=$(LC_ALL=C ls -- *.deb 2> /dev/null) || exit 0
           echo "key=$PREFIX-$(sha256sum <<< "$names" | cut -c 1-16)" >> "$GITHUB_OUTPUT"
       - name: Keep the Ubuntu packages
-        if: always() && matrix.target == 'baseline' && steps.apt-kept.outputs.key != '' && steps.apt-kept.outputs.key != steps.apt-cache.outputs.cache-matched-key
+        if: steps.kept.outputs.cache-hit != 'true' && (always() && matrix.target == 'baseline' && steps.apt-kept.outputs.key != '' && steps.apt-kept.outputs.key != steps.apt-cache.outputs.cache-matched-key)
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /tmp/fogata-apt/*.deb
@@ -172,6 +191,7 @@ jobs:
 
       # The wrapper's tests run beside a sound server of the job's own, as in ci.yml.
       - name: Start a sound server
+        if: steps.kept.outputs.cache-hit != 'true'
         run: |
           runtime=$RUNNER_TEMP/xdg-runtime
           mkdir -p "$runtime" && chmod 700 "$runtime"
@@ -189,29 +209,34 @@ jobs:
           echo "DBUS_SESSION_BUS_ADDRESS=$bus" >> "$GITHUB_ENV"
 
       - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
+        if: steps.kept.outputs.cache-hit != 'true'
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           channel: stable
           cache: true
 
       - name: Install the Rust of rust-toolchain.toml
+        if: steps.kept.outputs.cache-hit != 'true'
         run: rustup show active-toolchain || rustup toolchain install
 
       # The published libwebrtc archive the app's build unpacks (checked by its SHA-256);
       # its libwebrtc.so is replaced below by this commit's own build.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: steps.kept.outputs.cache-hit != 'true'
         with:
           path: app/third_party/flutter_webrtc/third_party/downloads
           key: linux-webrtc-${{ hashFiles('app/third_party/flutter_webrtc/third_party/libwebrtc_version.ini') }}
 
       # ccache's folder, one entry a target and run, each run starting from the newest.
       - name: Name ccache's folder
+        if: steps.kept.outputs.cache-hit != 'true'
         run: |
           {
             echo "CCACHE_DIR=$HOME/.cache/fogata-ccache"
             echo "CCACHE_MAXSIZE=4G"
           } >> "$GITHUB_ENV"
       - name: Restore ccache's folder
+        if: steps.kept.outputs.cache-hit != 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/fogata-ccache
@@ -221,6 +246,7 @@ jobs:
             ccache-series-
 
       - name: Debug build of the call test
+        if: steps.kept.outputs.cache-hit != 'true'
         timeout-minutes: 45
         env:
           CMAKE_C_COMPILER_LAUNCHER: ccache
@@ -234,10 +260,12 @@ jobs:
       # commit's patches, its arguments with ccache before the compiler (cc_wrapper changes
       # nothing in what is built).
       - name: Fetch WebRTC
+        if: steps.kept.outputs.cache-hit != 'true'
         timeout-minutes: 45
         run: tools/webrtc/fetch.sh "$WEBRTC_WORK" linux
 
       - name: Build the lab library
+        if: steps.kept.outputs.cache-hit != 'true'
         id: webrtc
         timeout-minutes: 60
         env:
@@ -252,13 +280,14 @@ jobs:
           ccache -s || true
 
       - name: Keep ccache's folder
-        if: always() && steps.webrtc.outcome != 'skipped'
+        if: steps.kept.outputs.cache-hit != 'true' && (always() && steps.webrtc.outcome != 'skipped')
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/fogata-ccache
           key: ccache-series-${{ matrix.target }}-${{ github.run_id }}
 
       - name: Put the library into the bundle
+        if: steps.kept.outputs.cache-hit != 'true'
         env:
           TARGET: ${{ matrix.target }}
           REF: ${{ matrix.target == 'candidate' && inputs.candidate_ref || inputs.baseline_ref }}
@@ -277,8 +306,22 @@ jobs:
           } | tee "$bundle/BUILD.txt"
           # A tar keeps the executable's mode, which artifacts do not; zstd makes it small.
           du -sh "$bundle"
-          tar -C "$bundle" -cf - . | zstd -q -T0 -12 -o "$RUNNER_TEMP/app-$TARGET.tar.zst"
-          ls -la "$RUNNER_TEMP/app-$TARGET.tar.zst"
+          tar -C "$bundle" -cf - . | zstd -q -T0 -12 -o "$RUNNER_TEMP/app.tar.zst"
+          ls -la "$RUNNER_TEMP/app.tar.zst"
+
+      - name: Keep the build
+        if: steps.kept.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/app.tar.zst
+          key: series-app-v1-${{ needs.refs.outputs[matrix.target] }}
+
+      - name: Name the build
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          mv "$RUNNER_TEMP/app.tar.zst" "$RUNNER_TEMP/app-$TARGET.tar.zst"
+          zstd -q -d -c "$RUNNER_TEMP/app-$TARGET.tar.zst" | tar -xOf - ./BUILD.txt
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -292,7 +335,6 @@ jobs:
   # cache under the image's version and the list's hash; the series jobs install them with
   # dpkg, without asking Ubuntu's mirrors anything.
   lab-packages:
-    needs: refs
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     outputs:
@@ -303,10 +345,10 @@ jobs:
         libasound2-plugins libgtk-3-0t64 libpulse0 libpipewire-0.3-0t64 libxres1 libgbm1
         ffmpeg python3-numpy zstd
     steps:
+      # tools/ci-apt.sh of this workflow's own commit.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: ${{ needs.refs.outputs.harness }}
           sparse-checkout: tools
       - name: Name the packages' cache
         id: key
@@ -325,8 +367,7 @@ jobs:
         run: |
           # shellcheck disable=SC2086
           tools/ci-apt.sh $PACKAGES
-          ls /tmp/lab-debs/*.deb | wc -l
-          du -sh /tmp/lab-debs
+          echo "$(ls /tmp/lab-debs/*.deb | wc -l) packages, $(du -ch /tmp/lab-debs/*.deb | tail -n 1 | cut -f 1)"
       - name: Keep the packages
         if: steps.cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -406,11 +447,14 @@ jobs:
       - name: Unpack the builds
         run: |
           for target in candidate baseline; do
+            # Main against main: one build, unpacked twice, so that each side has its own copy.
+            from=$target
+            [[ -f $RUNNER_TEMP/apps/app-$target/app-$target.tar.zst ]] || from=baseline
             mkdir -p "$RUNNER_TEMP/$target"
-            zstd -q -d -c "$RUNNER_TEMP/apps/app-$target/app-$target.tar.zst" | tar -C "$RUNNER_TEMP/$target" -xf -
-            rm -f "$RUNNER_TEMP/apps/app-$target/app-$target.tar.zst"
+            zstd -q -d -c "$RUNNER_TEMP/apps/app-$from/app-$from.tar.zst" | tar -C "$RUNNER_TEMP/$target" -xf -
             cat "$RUNNER_TEMP/$target/BUILD.txt"
           done
+          rm -rf "$RUNNER_TEMP/apps"
 
       - name: Run the scenario on both builds
         timeout-minutes: 300
