@@ -1,4 +1,4 @@
-# Runs one package's tests again and again with cargo-nextest as CI does (.config/nextest.toml),
+# Runs some packages' tests again and again with cargo-nextest as CI does (.config/nextest.toml),
 # to catch an intermittent failure and keep its output. Always ends green: what failed is in
 # the summary and the logs, not in the run's result.
 name: Flake hunt
@@ -6,9 +6,9 @@ name: Flake hunt
 on:
   workflow_dispatch:
     inputs:
-      package:
-        description: "the package whose tests run"
-        default: fogata-net
+      packages:
+        description: "the packages whose tests run, as nextest arguments"
+        default: "-p fogata-net"
       rounds:
         description: "rounds per runner"
         default: "6"
@@ -35,19 +35,19 @@ jobs:
           tool: cargo-nextest@0.9.152
       - name: Hunt
         env:
-          PACKAGE: ${{ inputs.package }}
+          PACKAGES: ${{ inputs.packages }}
           ROUNDS: ${{ inputs.rounds }}
           SLOT: ${{ matrix.slot }}
         run: |
           set +e
           mkdir -p "$RUNNER_TEMP/hunt"
-          cargo nextest run -p "$PACKAGE" --no-run > "$RUNNER_TEMP/hunt/build.log" 2>&1
+          cargo nextest run $PACKAGES --no-run > "$RUNNER_TEMP/hunt/build.log" 2>&1
           rc=$?
           echo "slot $SLOT: build rc $rc" | tee -a "$GITHUB_STEP_SUMMARY"
           if [ $rc != 0 ]; then tail -n 60 "$RUNNER_TEMP/hunt/build.log"; exit 0; fi
           for i in $(seq "$ROUNDS"); do
             log=$RUNNER_TEMP/hunt/round-$i.log
-            cargo nextest run -p "$PACKAGE" --no-fail-fast > "$log" 2>&1
+            cargo nextest run $PACKAGES --no-fail-fast > "$log" 2>&1
             rc=$?
             failed=$(grep -E '^ +FAIL \[' "$log" | awk '{print $NF}' | sort -u | tr '\n' ' ')
             echo "slot $SLOT round $i: rc $rc failed: ${failed:-none}" | tee -a "$GITHUB_STEP_SUMMARY"
