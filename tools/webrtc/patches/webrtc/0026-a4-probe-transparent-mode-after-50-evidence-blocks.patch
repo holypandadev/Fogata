@@ -1,0 +1,54 @@
+A4 probe (lab only, never for main): the transparent mode once 50 evidence blocks
+
+Measures whether anything besides the legacy transparent mode (the initial state's
+suppression, for one) still holds a headset's near-end words once the no-echo
+evidence of patch 0025 switches it on. Not the real switch: no reset, no unit tests.
+diff --git a/modules/audio_processing/aec3/aec_state.h b/modules/audio_processing/aec3/aec_state.h
+index 24ca2aa..10a7e5a 100644
+--- a/modules/audio_processing/aec3/aec_state.h
++++ b/modules/audio_processing/aec3/aec_state.h
+@@ -123,8 +123,11 @@ class AecState {
+ 
+   // Returns whether the transparent mode is active
+   bool TransparentModeActive() const {
+-    return transparent_state_ && transparent_state_->Active();
++    return probe_transparent_ ||
++           (transparent_state_ && transparent_state_->Active());
+   }
++  // Fogata (A4 probe, lab only): the transparent mode from now on.
++  void SetProbeTransparent() { probe_transparent_ = true; }
+ 
+   // Fogata (A4 logging): whether a filter was converged in the last update,
+   // and whether the initial state is active.
+@@ -324,6 +327,7 @@ class AecState {
+   size_t blocks_with_active_render_ = 0;
+   bool capture_signal_saturation_ = false;
+   bool any_filter_converged_ = false;
++  bool probe_transparent_ = false;
+   FilterAnalyzer filter_analyzer_;
+   EchoAudibility echo_audibility_;
+   ReverbModelEstimator reverb_model_estimator_;
+diff --git a/modules/audio_processing/aec3/echo_remover.cc b/modules/audio_processing/aec3/echo_remover.cc
+index 57c30e2..0de7257 100644
+--- a/modules/audio_processing/aec3/echo_remover.cc
++++ b/modules/audio_processing/aec3/echo_remover.cc
+@@ -332,6 +332,8 @@ class NoEchoEvidenceLog {
+     }
+   }
+ 
++  size_t Total() const { return evidence_total_; }
++
+  private:
+   // 16 bands of 4 bins (500 Hz) over 0.125-8 kHz.
+   static constexpr int kBands = 16;
+@@ -806,6 +808,10 @@ void EchoRemoverImpl::ProcessCapture(
+                     Y2, subtractor_output);
+   no_echo_evidence_log_.Update(render_buffer->GetSpectrumBuffer(), Y2,
+                               aec_state_);
++  // Fogata (A4 probe, lab only): the transparent mode once this much evidence.
++  if (no_echo_evidence_log_.Total() >= 50) {
++    aec_state_.SetProbeTransparent();
++  }
+   if (reference_subtractor_) {
+     reference_aec_state_->Update(
+         external_delay, reference_subtractor_->FilterFrequencyResponses(),
