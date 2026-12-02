@@ -1,0 +1,138 @@
+Count a stream's end as stopped in the call only if recording ran
+
+Patch 0010 marks the microphone turned off in a call that goes on playing (the last
+sending stream gone, streams still received) as stopped in the call, so that its next
+start restarts the echo controller for recording instead of making it anew. It marked
+it so whether or not a recording ran: after a start kept for a sound server's return
+(patch 0012: no recording yet) and a mute (patch 0018, which drops that start), the app
+removing the last stream still marked it, and the next start kept the echo controller's
+old state where nothing had been recorded since it was made. The mark is now set only
+when the device was recording, as patch 0018 does at a mute.
+
+Tests: AudioStateTest.StreamEndWithNoRecordingKeepsTheNextStartAFirstOne (fails without
+the change). The tests of patches 0010 and 0016 model a device that records from a
+start to a stop, as a real one does (their mock said it never recorded).
+
+diff --git a/audio/audio_state.cc b/audio/audio_state.cc
+index 523afef..0ee0055 100644
+--- a/audio/audio_state.cc
++++ b/audio/audio_state.cc
+@@ -178,10 +178,16 @@ void AudioState::RemoveSendingStream(webrtc::AudioSendStream* stream) {
+     // processed as before, and not in the format the transport takes with no
+     // stream (UpdateAudioTransportWithSendingStreams), which would make the audio
+     // processing initialize itself again, and another echo controller with it.
++    const bool recording = config_.audio_device_module->Recording();
+     config_.audio_device_module->StopRecording();
+     // Fogata: the microphone turned off in a call that goes on playing (the voice
+     // channel only receiving): its next start is in the same call (patch 0010).
+-    stopped_in_call_ = !receiving_streams_.empty() && playout_enabled_;
++    // Only a recording that ran: with none (a start kept for later, patch 0012,
++    // or one that failed), the next start is a first one, as after a mute
++    // (patch 0018).
++    if (recording) {
++      stopped_in_call_ = !receiving_streams_.empty() && playout_enabled_;
++    }
+   }
+   UpdateAudioTransportWithSendingStreams();
+ }
+diff --git a/audio/audio_state_unittest.cc b/audio/audio_state_unittest.cc
+index e88889a..8c78694 100644
+--- a/audio/audio_state_unittest.cc
++++ b/audio/audio_state_unittest.cc
+@@ -533,6 +533,17 @@ TEST_P(AudioStateTest, MicrophoneOnAgainInTheCallRestartsTheEchoControllerForRec
+   auto* adm = reinterpret_cast<MockAudioDeviceModule*>(
+       helper.config().audio_device_module.get());
+   auto* ap = static_cast<MockAudioProcessing*>(audio_state->audio_processing());
++  // As a device: recording runs from a start to a stop.
++  bool recording = false;
++  ON_CALL(*adm, Recording()).WillByDefault([&] { return recording; });
++  ON_CALL(*adm, StartRecording()).WillByDefault([&] {
++    recording = true;
++    return 0;
++  });
++  ON_CALL(*adm, StopRecording()).WillByDefault([&] {
++    recording = false;
++    return 0;
++  });
+ 
+   MockAudioReceiveStream heard;
+   audio_state->AddReceivingStream(&heard);
+@@ -567,6 +578,19 @@ TEST_P(AudioStateTest, MicrophoneOnAgainAfterADeviceChangeRestartsForOtherDevice
+   scoped_refptr<internal::AudioState> audio_state(
+       make_ref_counted<internal::AudioState>(helper.config()));
+   auto* ap = static_cast<MockAudioProcessing*>(audio_state->audio_processing());
++  auto* adm = reinterpret_cast<MockAudioDeviceModule*>(
++      helper.config().audio_device_module.get());
++  // As a device: recording runs from a start to a stop.
++  bool recording = false;
++  ON_CALL(*adm, Recording()).WillByDefault([&] { return recording; });
++  ON_CALL(*adm, StartRecording()).WillByDefault([&] {
++    recording = true;
++    return 0;
++  });
++  ON_CALL(*adm, StopRecording()).WillByDefault([&] {
++    recording = false;
++    return 0;
++  });
+ 
+   MockAudioReceiveStream heard;
+   audio_state->AddReceivingStream(&heard);
+@@ -790,6 +814,58 @@ TEST_P(AudioStateTest, PauseWithNoRecordingKeepsTheNextStartAFirstOne) {
+   audio_state->RemoveReceivingStream(&heard);
+ }
+ 
++// Fogata: the last stream's end with no recording that ran (a start kept for a
++// sound server's return, patch 0012, then a mute) is no recording stopped in the
++// call either: the next start makes the echo controller anew, as a first start.
++TEST_P(AudioStateTest, StreamEndWithNoRecordingKeepsTheNextStartAFirstOne) {
++  ConfigHelper helper(GetParam());
++  scoped_refptr<internal::AudioState> audio_state(
++      make_ref_counted<internal::AudioState>(helper.config()));
++  auto* ap = static_cast<MockAudioProcessing*>(audio_state->audio_processing());
++  if (!ap) {
++    GTEST_SKIP() << "no audio processing";
++  }
++  auto* adm = reinterpret_cast<MockAudioDeviceModule*>(
++      helper.config().audio_device_module.get());
++  // As PulseAudio's module with no server: a start is kept and done when the
++  // server comes back; a stop drops it.
++  bool recording = false;
++  bool wanted = false;
++  bool server = false;
++  ON_CALL(*adm, Recording()).WillByDefault([&] { return recording; });
++  ON_CALL(*adm, StartRecording()).WillByDefault([&] {
++    wanted = true;
++    recording = server;
++    return 0;
++  });
++  ON_CALL(*adm, StopRecording()).WillByDefault([&] {
++    wanted = false;
++    recording = false;
++    return 0;
++  });
++
++  MockAudioReceiveStream heard;
++  audio_state->AddReceivingStream(&heard);
++  MockAudioSendStream sent;
++  audio_state->AddSendingStream(&sent, kSampleRate, kNumberOfChannels);
++  EXPECT_TRUE(wanted);
++  EXPECT_FALSE(recording);
++  audio_state->SetRecordingPaused(true);
++  audio_state->RemoveSendingStream(&sent);
++  audio_state->SetRecordingPaused(false);
++
++  server = true;
++  EXPECT_CALL(*ap, RestartEchoController());
++  EXPECT_CALL(*ap, RestartEchoControllerForRecording()).Times(0);
++  EXPECT_CALL(*ap, RestartEchoControllerForOtherDevices()).Times(0);
++  audio_state->AddSendingStream(&sent, kSampleRate, kNumberOfChannels);
++  EXPECT_TRUE(recording);
++  testing::Mock::VerifyAndClearExpectations(ap);
++
++  audio_state->RemoveSendingStream(&sent);
++  audio_state->RemoveReceivingStream(&heard);
++}
++
+ TEST_P(AudioStateTest, CallStopPlayoutIfPlayoutIsInitialized) {
+   ConfigHelper helper(GetParam());
+   scoped_refptr<internal::AudioState> audio_state(
