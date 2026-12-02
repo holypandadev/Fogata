@@ -1431,12 +1431,14 @@ class Call extends ChangeNotifier {
       // nothing is agreed for the change; its encoding follows the microphone as
       // outside it, on only while the screen's sound could go out (with the microphone
       // on, or through the silent input on Linux). While the recording is started again
-      // it is off too, as the voice: WebRTC stops recording only with no sound sent.
+      // it is off too, as the voice: WebRTC stops recording only with no sound sent. Not
+      // on macOS, whose screen's sound has its own connections ([_soundConnections]) and
+      // its own recording, which the voice's restart does not touch.
       if (shareSound && (mic || _silent || _silenceComing) && !_recovering) {
         if (await _encode(connection, _screenSound, true) == false && !gone()) {
           _startLater(peer, connection, _screenSound);
         }
-      } else if ((peer._upOnce || _recovering) &&
+      } else if ((peer._upOnce || _recovering && !_soundConnections) &&
           await _agreedSends(connection, _screenSound)) {
         await _encode(connection, _screenSound, false);
       }
@@ -1448,12 +1450,12 @@ class Call extends ChangeNotifier {
       // Sending, the screen's sound goes with its encoding on. Not sending, a send
       // stream of it that is still agreed (until its new direction is) records nothing.
       // While the recording is started again it is off ([_recoverVoice]), its track and
-      // direction as they are, and on again after it.
+      // direction as they are, and on again after it; not on macOS, as above.
       if (_soundInChannel && !_recovering) {
         if (await _encode(connection, _screenSound, true) == false && !gone()) {
           _startLater(peer, connection, _screenSound);
         }
-      } else if ((peer._upOnce || _recovering) &&
+      } else if ((peer._upOnce || _recovering && !_soundConnections) &&
           await _agreedSends(connection, _screenSound)) {
         await _encode(connection, _screenSound, false);
       }
@@ -2336,16 +2338,17 @@ class Call extends ChangeNotifier {
   bool _checkingOutput = false;
 
   /// The voice engine lost the recording the call wants ([RecordingWatch]): every voice
-  /// encoding, and the screen's sound's where it is sent, on every connection up or not,
-  /// is to be off, then on again, so that WebRTC stops recording (its last sending
-  /// stream gone) and starts it afresh its own way: AudioState asks the audio module to
-  /// record and restarts its echo canceller, as at any unmute. Each participant's own step
-  /// ([_voiceTo]) is the only one that sets their encoding: while [_recovering] it wants
-  /// it off (a step of any origin meanwhile, a participant who arrives, does the same), and
-  /// once no voice encoding is on anywhere (3 s at most) it is cleared and every step runs
-  /// again, turning them on with their own retries. Not through [setMic]: the others are
-  /// told nothing and the microphone's check is not started over. Given up as soon as the
-  /// person turns the microphone off or the call ends. Once for each loss.
+  /// encoding, and the screen's sound's where it is sent in its channel (not on macOS),
+  /// on every connection up or not, is to be off, then on again, so that WebRTC stops
+  /// recording (its last sending stream gone) and starts it afresh its own way:
+  /// AudioState asks the audio module to record and restarts its echo canceller, as at
+  /// any unmute. Each participant's own step ([_voiceTo]) is the only one that sets their
+  /// encoding: while [_recovering] it wants it off (a step of any origin meanwhile, a
+  /// participant who arrives, does the same), and once no voice encoding is on anywhere
+  /// (3 s at most) it is cleared and every step runs again, turning them on with their
+  /// own retries. Not through [setMic]: the others are told nothing and the microphone's
+  /// check is not started over. Given up as soon as the person turns the microphone off
+  /// or the call ends. Once for each loss.
   Future<void> _recoverVoice() async {
     final asked = _micAsked;
     bool on() => !_closed && mic && _micAsked == asked;
@@ -2393,7 +2396,8 @@ class Call extends ChangeNotifier {
   int voiceRecoveries = 0;
 
   /// The participants with an encoding of sound on, as their sender reads back: the
-  /// voice's, or the screen's sound's where it is agreed to send. Every connection, up or
+  /// voice's, or the screen's sound's where it is agreed to send (not on macOS, where it
+  /// goes on its own connections with its own recording). Every connection, up or
   /// not: one WebRTC finds up before the call does runs its streams already.
   Future<List<CallPeer>> _voiceOn() async {
     final on = <CallPeer>[];
@@ -2408,7 +2412,8 @@ class Call extends ChangeNotifier {
         final channels = await _channels(connection);
         if (channels.length <= _audio) continue;
         if (active(channels[_audio].sender) ||
-            (channels.length > _screenSound &&
+            (!_soundConnections &&
+                channels.length > _screenSound &&
                 active(channels[_screenSound].sender) &&
                 await _agreedSends(connection, _screenSound))) {
           on.add(peer);
