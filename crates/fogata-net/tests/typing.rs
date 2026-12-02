@@ -377,6 +377,13 @@ async fn a_removed_member_gets_no_signal_and_sends_none() {
     })
     .await;
     assert!(node_a.is_member_of(&node_b.local_peer(), &g2));
+    // And Bea has Ana in the other group: without it, nothing she sends could
+    // reach Ana there, and the checks below would pass for nothing.
+    let a = node_a.local_peer();
+    eventually("Ana in Bea's other group", 30, || async {
+        node_b.is_member_of(&a, &g2)
+    })
+    .await;
 
     node_a.typing(g1, true).await.unwrap();
     raw(
@@ -473,6 +480,10 @@ async fn typing_in_a_direct_chat_and_none_while_appearing_offline() {
     let connected =
         |e: &NodeEvent| matches!(e, NodeEvent::MemberConnected { group: g, .. } if *g == group);
     assert!(seen(&mut events_a, 30, connected).await);
+    // Each side takes the other as a member when it checks the other's proof,
+    // on its own: Ana having Bea says nothing of Bea having Ana, and a signal
+    // goes only to the members a device has connected.
+    assert!(seen(&mut events_b, 30, connected).await);
     eventually("Ana takes typing signals", 10, || async {
         node_b.advertises(&node_a.local_peer(), &TYPING_PROTOCOL)
     })
