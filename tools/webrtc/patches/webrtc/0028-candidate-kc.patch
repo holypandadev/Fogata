@@ -1,0 +1,196 @@
+Candidate kc on v4l (aec3sim only)
+
+diff --git a/modules/audio_processing/aec3/block_processor.cc b/modules/audio_processing/aec3/block_processor.cc
+index 0d1baa0..b27c0cc 100644
+--- a/modules/audio_processing/aec3/block_processor.cc
++++ b/modules/audio_processing/aec3/block_processor.cc
+@@ -85,6 +85,7 @@ class BlockProcessorImpl final : public BlockProcessor {
+   // The render buffer's delay after its last move to an echo sooner than the
+   // delay headroom, while the buffer stays there.
+   int underruns_at_short_lag_delay_ = 0;
++  int consistency_check_blocks_ = 0;
+   bool render_since_last_capture_ = false;
+   int renders_since_last_capture_ = 0;
+   std::optional<size_t> short_lag_buffer_delay_;
+@@ -206,6 +207,7 @@ void BlockProcessorImpl::ProcessCapture(bool echo_path_gain_change,
+       renders_since_last_capture_ > kRenderBurstBlocks &&
+       short_lag_buffer_delay_.has_value();
+   const bool realign = realign_after_underruns || realign_after_burst;
++  const int renders_in_the_burst = renders_since_last_capture_;
+   render_since_last_capture_ = false;
+   renders_since_last_capture_ = 0;
+   if (realign) {
+@@ -237,6 +239,23 @@ void BlockProcessorImpl::ProcessCapture(bool echo_path_gain_change,
+     if (realign) {
+       const size_t delay = *short_lag_buffer_delay_;
+       render_buffer_->AlignFromDelay(delay);
++      // Fogata: the delay controller was kept through the underruns; for the
++      // next second, a delay it finds anew that does not agree with the
++      // buffer's (render that came back somewhere else) resets it as at an
++      // underrun, so it estimates afresh.
++      if (realign_after_underruns) {
++        constexpr int kConsistencyCheckBlocks = 250;
++        consistency_check_blocks_ = kConsistencyCheckBlocks;
++      }
++      // Fogata: after a long gap (over 200 ms) the filters are kept only if
++      // they prove to take the echo out over the next half second; if not,
++      // they start again as a new delay, as without the realign.
++      constexpr int kLongRenderBurstBlocks = 50;
++      constexpr int kProofBlocks = 125;
++      if (realign_after_burst &&
++          renders_in_the_burst > kLongRenderBurstBlocks) {
++        echo_remover_->ProveTheFilters(kProofBlocks);
++      }
+       RTC_LOG(LS_INFO) << "AEC3: render back after "
+                        << (realign_after_underruns ? "underruns" : "a burst")
+                        << " at block " << capture_call_counter_
+@@ -271,6 +290,15 @@ void BlockProcessorImpl::ProcessCapture(bool echo_path_gain_change,
+     estimated_delay_ = delay_controller_->GetDelay(
+         render_buffer_->GetDownsampledRenderBuffer(), render_buffer_->Delay(),
+         *capture_block);
++    if (consistency_check_blocks_ > 0) {
++      --consistency_check_blocks_;
++      const std::optional<size_t> fresh = delay_controller_->FreshDelayBlocks();
++      if (fresh && (*fresh + 1 < render_buffer_->Delay() ||
++                    *fresh > render_buffer_->Delay() + 1)) {
++        delay_controller_->Reset(false);
++        consistency_check_blocks_ = 0;
++      }
++    }
+ 
+     const size_t buffer_delay_before = render_buffer_->Delay();
+     if (estimated_delay_) {
+@@ -327,6 +355,14 @@ void BlockProcessorImpl::ProcessCapture(bool echo_path_gain_change,
+     MoveFilters(*move_back, /*from_short_lags=*/false, echo_path_variability);
+   }
+ 
++  // Fogata: filters kept through a long gap that did not prove to take the
++  // echo out start again as a new delay.
++  if (echo_remover_->TakeProofFailed()) {
++    echo_path_variability.delay_change =
++        EchoPathVariability::DelayAdjustment::kNewDetectedDelay;
++    short_lag_buffer_delay_ = std::nullopt;
++  }
++
+   // Remove the echo from the capture signal.
+   if (has_delay_estimator || render_buffer_->HasReceivedBufferDelay()) {
+     echo_remover_->ProcessCapture(
+diff --git a/modules/audio_processing/aec3/echo_remover.cc b/modules/audio_processing/aec3/echo_remover.cc
+index 8e3d080..7ae5286 100644
+--- a/modules/audio_processing/aec3/echo_remover.cc
++++ b/modules/audio_processing/aec3/echo_remover.cc
+@@ -195,6 +195,16 @@ class EchoRemoverImpl final : public EchoRemover {
+   bool FiltersLostTheEchoToAShift() const override {
+     return aec_state_.FiltersLostTheEchoToAShift();
+   }
++  void ProveTheFilters(int blocks) override {
++    proof_blocks_left_ = blocks;
++    proof_error_ = 0.f;
++    proof_capture_ = 0.f;
++  }
++  bool TakeProofFailed() override {
++    const bool failed = proof_failed_;
++    proof_failed_ = false;
++    return failed;
++  }
+ 
+  private:
+   static std::atomic<int> instance_count_;
+@@ -220,6 +230,10 @@ class EchoRemoverImpl final : public EchoRemover {
+   EchoRemoverMetrics metrics_;
+   std::vector<std::array<float, kFftLengthBy2>> e_old_;
+   std::vector<std::array<float, kFftLengthBy2>> y_old_;
++  int proof_blocks_left_ = 0;
++  float proof_error_ = 0.f;
++  float proof_capture_ = 0.f;
++  bool proof_failed_ = false;
+   size_t block_counter_ = 0;
+   int gain_change_hangover_ = 0;
+   bool refined_filter_output_last_selected_ = true;
+@@ -484,6 +498,19 @@ void EchoRemoverImpl::ProcessCapture(
+     }
+   }
+ 
++  // Fogata: see ProveTheFilters.
++  if (proof_blocks_left_ > 0) {
++    for (size_t ch = 0; ch < num_capture_channels_; ++ch) {
++      proof_error_ += std::min(subtractor_output[ch].e2_refined,
++                               subtractor_output[ch].e2_coarse);
++      proof_capture_ += subtractor_output[ch].y2;
++    }
++    if (--proof_blocks_left_ == 0) {
++      constexpr float kProvenEchoRemoval = 0.5f;  // 3 dB.
++      proof_failed_ = proof_error_ > kProvenEchoRemoval * proof_capture_;
++    }
++  }
++
+   // Update the AEC state information.
+   aec_state_.Update(external_delay, subtractor_.FilterFrequencyResponses(),
+                     subtractor_.FilterImpulseResponses(), *render_buffer, E2,
+diff --git a/modules/audio_processing/aec3/echo_remover.h b/modules/audio_processing/aec3/echo_remover.h
+index 2528964..802ee48 100644
+--- a/modules/audio_processing/aec3/echo_remover.h
++++ b/modules/audio_processing/aec3/echo_remover.h
+@@ -74,6 +74,12 @@ class EchoRemover {
+   // Fogata: whether a move of the filters took the echo's direct path out of
+   // them, and the filter analysis has not found it again since.
+   virtual bool FiltersLostTheEchoToAShift() const = 0;
++
++  // Fogata: over the next `blocks` blocks, measures whether the linear filters
++  // take the echo out of the capture (by 3 dB or more); TakeProofFailed()
++  // tells, once, when they did not.
++  virtual void ProveTheFilters(int /* blocks */) {}
++  virtual bool TakeProofFailed() { return false; }
+ };
+ 
+ }  // namespace webrtc
+diff --git a/modules/audio_processing/aec3/render_delay_controller.cc b/modules/audio_processing/aec3/render_delay_controller.cc
+index 045def0..4168f0f 100644
+--- a/modules/audio_processing/aec3/render_delay_controller.cc
++++ b/modules/audio_processing/aec3/render_delay_controller.cc
+@@ -50,6 +50,9 @@ class RenderDelayControllerImpl final : public RenderDelayController {
+       const Block& capture) override;
+   bool HasClockdrift() const override;
+   bool DelayFromShortLags() const override { return delay_from_short_lags_; }
++  std::optional<size_t> FreshDelayBlocks() const override {
++    return fresh_delay_blocks_;
++  }
+ 
+  private:
+   static std::atomic<int> instance_count_;
+@@ -60,6 +63,7 @@ class RenderDelayControllerImpl final : public RenderDelayController {
+   RenderDelayControllerMetrics metrics_;
+   std::optional<DelayEstimate> delay_samples_;
+   bool delay_from_short_lags_ = false;
++  std::optional<size_t> fresh_delay_blocks_;
+   size_t capture_call_counter_ = 0;
+   DelayEstimate::Quality last_delay_estimate_quality_;
+ };
+@@ -142,8 +146,10 @@ std::optional<DelayEstimate> RenderDelayControllerImpl::GetDelay(
+     }
+   }
+ 
++  fresh_delay_blocks_ = std::nullopt;
+   if (delay_samples) {
+     delay_samples_ = delay_samples;
++    fresh_delay_blocks_ = delay_samples->delay >> kBlockSizeLog2;
+   }
+ 
+   if (delay_samples_) {
+diff --git a/modules/audio_processing/aec3/render_delay_controller.h b/modules/audio_processing/aec3/render_delay_controller.h
+index 80e43e9..fd03273 100644
+--- a/modules/audio_processing/aec3/render_delay_controller.h
++++ b/modules/audio_processing/aec3/render_delay_controller.h
+@@ -49,6 +49,12 @@ class RenderDelayController {
+   // render buffer to an echo sooner than the delay headroom: the echo path
+   // stays as it was.
+   virtual bool DelayFromShortLags() const = 0;
++
++  // Fogata: the delay, in blocks, that the last GetDelay call found anew (not
++  // the one it holds from before), if any.
++  virtual std::optional<size_t> FreshDelayBlocks() const {
++    return std::nullopt;
++  }
+ };
+ }  // namespace webrtc
+ 
