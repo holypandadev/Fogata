@@ -1,0 +1,40 @@
+Do not scale the near end detector's echo down while the filters leave echo unexplained
+
+Patch 0031 gives the dominant near end detector the residual echo estimate
+scaled down by up to 0.7 (to the peaks of what the echo leaves), while the
+linear filter holds the echo (a mean ERLE of 1.5 or more). When the echo path
+changes in a call with no event (aec3sim's MID calls), the ERLE learnt before
+the change stays above 1.5 for a while and the scaled estimate makes the
+detector take the new echo for talk, until patch 0027's gate closes: the echo
+leaked for 0.2 to 0.3 s more than main's after a move of the echo from 5 to
+120 ms.
+
+The estimate is no longer scaled while the share of recent blocks with echo the
+filters do not explain (patch 0027's) is at the gate's threshold (0.15) or
+above, also in the blocks where the gate is not on.
+
+diff --git a/modules/audio_processing/aec3/suppression_gain.cc b/modules/audio_processing/aec3/suppression_gain.cc
+index 6c7fa65..3ae59ca 100644
+--- a/modules/audio_processing/aec3/suppression_gain.cc
++++ b/modules/audio_processing/aec3/suppression_gain.cc
+@@ -516,11 +516,16 @@ void SuppressionGain::GetGain(
+         detector_echo_[ch][k] = std::max(echo[ch][k], nearend_spectrum[ch][k]);
+       }
+     } else {
++      // Fogata: nor while the echo the filters do not explain is as frequent
++      // as the gate's threshold, even in a block where the gate is not on:
++      // the echo path has changed, and the estimate scaled for the old one
++      // would take its echo for talk.
++      const bool scale =
++          filter_erle_[ch] >= kMinErleForTheScale &&
++          unexplained_echo_share_[ch] < kUnexplainedEchoShareThreshold;
+       for (size_t k = 0; k < kFftLengthBy2Plus1; ++k) {
+-        detector_echo_[ch][k] =
+-            filter_erle_[ch] >= kMinErleForTheScale
+-                ? echo[ch][k] * echo_overestimate_[ch]
+-                : echo[ch][k];
++        detector_echo_[ch][k] = scale ? echo[ch][k] * echo_overestimate_[ch]
++                                      : echo[ch][k];
+       }
+     }
+   }

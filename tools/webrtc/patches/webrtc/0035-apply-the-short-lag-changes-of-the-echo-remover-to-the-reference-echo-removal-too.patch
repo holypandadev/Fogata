@@ -2,22 +2,21 @@ Apply the short-lag changes of the echo remover to the reference echo removal to
 
 Patch 0019 runs a reference echo removal next to AEC3's filters, and its output
 is the output everywhere but in music at a call's start (patch 0021). Patches
-0026, 0027, 0028 and 0035 changed only the other one: the filters' moves with
-the render buffer, the unexplained echo's reset, the filters' ERLE and state
-given to the suppressor, and the fit of the filters after the surplus render
-dropped. They now act on the reference echo removal too, and whether the
-filters keep the echo when moved, and how well they fit, is judged on the
-reference's (the one whose output is used).
+0026, 0027 and 0028 changed only the other one: the filters' moves with the
+render buffer, the unexplained echo's reset, and the filters' ERLE and state
+given to the suppressor. They now act on the reference echo removal too, and
+whether the filters keep the echo when moved is judged on the reference's
+(the one whose output is used).
 
 Without it, on main's stack, the A10c line's gains in aec3sim's G, MID and
 NORMAL calls were lost (words -0.3 dB in G and MID against +0.0 and +0.5
 with it, NORMAL +0.0 against +0.4).
 
 diff --git a/modules/audio_processing/aec3/echo_remover.cc b/modules/audio_processing/aec3/echo_remover.cc
-index ad057c8..8bcaf07 100644
+index 47bf51d..411643e 100644
 --- a/modules/audio_processing/aec3/echo_remover.cc
 +++ b/modules/audio_processing/aec3/echo_remover.cc
-@@ -224,10 +224,21 @@ class EchoRemoverImpl final : public EchoRemover {
+@@ -224,14 +224,27 @@ class EchoRemoverImpl final : public EchoRemover {
      subtractor_.ShiftFilters(k);
      aec_state_.ShiftFilters(k);
      residual_echo_estimator_.ShiftReverb(k);
@@ -39,10 +38,6 @@ index ad057c8..8bcaf07 100644
 +               : aec_state_.FiltersKeepTheEchoWhenShifted(k);
    }
  
-   void GetLinearFilterEnergies(float* capture_energy,
-@@ -238,7 +249,9 @@ class EchoRemoverImpl final : public EchoRemover {
-     *echo_estimate_energy = last_echo_estimate_energy_;
-   }
    bool FiltersLostTheEchoToAShift() const override {
 -    return aec_state_.FiltersLostTheEchoToAShift();
 +    return reference_aec_state_
@@ -51,7 +46,7 @@ index ad057c8..8bcaf07 100644
    }
  
   private:
-@@ -513,6 +526,7 @@ void EchoRemoverImpl::ProcessCapture(
+@@ -502,6 +515,7 @@ void EchoRemoverImpl::ProcessCapture(
        suppression_gain_.ResetUnexplainedEcho();
        if (reference_subtractor_) {
          reference_suppression_gain_->SetInitialState(true);
@@ -59,7 +54,7 @@ index ad057c8..8bcaf07 100644
        }
      }
    }
-@@ -613,6 +627,8 @@ void EchoRemoverImpl::ProcessCapture(
+@@ -602,6 +616,8 @@ void EchoRemoverImpl::ProcessCapture(
    std::array<std::array<float, kFftLengthBy2Plus1>, 1> reference_E2;
    std::array<std::array<float, kFftLengthBy2Plus1>, 1> reference_S2_linear;
    bool reference_usable_linear_estimate = false;
@@ -68,7 +63,7 @@ index ad057c8..8bcaf07 100644
    if (reference_subtractor_) {
      reference_subtractor_->Process(*render_buffer, *y,
                                     *reference_render_signal_analyzer_,
-@@ -623,10 +639,11 @@ void EchoRemoverImpl::ProcessCapture(
+@@ -612,10 +628,11 @@ void EchoRemoverImpl::ProcessCapture(
        reference_use_refined_output =
            UseRefinedOutput(reference_subtractor_output_[0]);
      }
@@ -81,21 +76,7 @@ index ad057c8..8bcaf07 100644
      reference_refined_output_last_selected_ = reference_use_refined_output;
      WindowedPaddedFft(fft_, reference_e, reference_e_old_, &reference_E);
      LinearEchoPower(reference_E, Y[0], &reference_S2_linear[0]);
-@@ -641,8 +658,11 @@ void EchoRemoverImpl::ProcessCapture(
-     last_echo_estimate_energy_ = 0.f;
-     for (size_t k = 0; k < kBlockSize; ++k) {
-       last_capture_energy_ += y0[k] * y0[k];
--      last_error_energy_ += e[0][k] * e[0][k];
--      const float s = y0[k] - e[0][k];
-+      // The linear output of the echo removal whose output is used outside
-+      // music at a call's start: the reference's when there is one.
-+      const float ek = reference_subtractor_ ? reference_e[k] : e[0][k];
-+      last_error_energy_ += ek * ek;
-+      const float s = y0[k] - ek;
-       last_echo_estimate_energy_ += s * s;
-     }
-   }
-@@ -748,6 +768,16 @@ void EchoRemoverImpl::ProcessCapture(
+@@ -725,6 +742,16 @@ void EchoRemoverImpl::ProcessCapture(
            ch, subtractor_output[ch].e2_refined, subtractor_output[ch].e2_coarse,
            subtractor_output[ch].y2, refined_output_used_twice);
      }
