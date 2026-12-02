@@ -1,0 +1,249 @@
+Trust the ERLE the echo filters measure while they explain the echo
+
+AEC3 estimates the residual echo as the linear filter's echo estimate divided by the ERLE
+it measures, but never trusts an ERLE above 4 (6 dB) in the low bands and 1.5 in the high
+ones (EchoCanceller3Config::Erle). Where the filter removes far more (a clean echo path:
+49 dB measured in a synthetic call with the echo 60 ms after the played sound), the
+residual echo estimate stands up to 40 dB above the echo really left, and words spoken
+under the echo's level are suppressed with it: their first 0.2 s lost by 31 to 48 dB in
+that synthetic call with the words 6 to 10 dB under the echo, by 7.5 to 11.8 dB in a real
+call over a clean loopback. Raising the bound for every case let echo through wherever the
+filter's ERLE goes stale (after a change of path, a gap, a jump of the delay).
+
+Each echo removal (AEC3's and, since patch 0019, the reference one whose output is used
+outside music) now follows, per block where its echo estimate s = y - e stands above the
+noise, the fit (|y|^2 - |e|^2) / |s|^2 of that estimate to the capture: near 1 while s is
+the echo in the capture, whatever the near end says over it, near 0 or below after a
+change of the echo path. While the smoothed fit is 0.8 or more, after the filter has taken
+the capture down by 13 dB since the last change of the echo path, the residual echo follows
+the ERLE measured without its bound (the estimate AEC3 already keeps), down to 12 dB under
+the bounded estimate. Otherwise, and right after any change of the echo path, it is as
+before.
+
+Synthetic call (AEC3 alone, clean 60 ms echo, words 6 and 10 dB under it, 3 seeds each):
+first 0.2 s of the words lost by 7 to 14 dB, against 31 to 48 dB. aec3sim (80 calls, the
+A10c judge with main's 6 noise draws): no worse than main in any group, MID's words 0.8 dB
+better, no word worse, every echo check passed.
+
+Test: EchoCanceller3.NearEndUnderACleanlyCancelledEchoIsKept (a near end 6 dB under a
+cleanly cancelled echo kept above -15 dB, -47 dB without this change; the echo alone under
+-30 dB).
+
+diff --git a/modules/audio_processing/aec3/echo_canceller3_unittest.cc b/modules/audio_processing/aec3/echo_canceller3_unittest.cc
+index 902ba34..2947e10 100644
+--- a/modules/audio_processing/aec3/echo_canceller3_unittest.cc
++++ b/modules/audio_processing/aec3/echo_canceller3_unittest.cc
+@@ -12,7 +12,9 @@
+ 
+ #include <algorithm>
+ #include <array>
++#include <cmath>
+ #include <cstddef>
++#include <cstdint>
+ #include <deque>
+ #include <memory>
+ #include <optional>
+@@ -1228,6 +1230,73 @@ TEST(EchoCanceller3, InjectedNeuralResidualEchoEstimatorIsUsed) {
+       neural_residual_echo_estimator.residual_echo_estimate_requested());
+ }
+ 
++// Fogata: a call where the echo comes 40 ms after the played sound by a clean
++// path, which the linear filter removes almost whole. After 6 s, the near end
++// talks for 250 ms at `near_gain` of the echo's level (0 for none). Gives the
++// sound left in those 250 ms in dB against the near end's own sound (talking)
++// or against the echo at the microphone (echo only).
++float CleanEchoPathRun(float near_gain) {
++  constexpr int kRateHz = 16000;
++  constexpr size_t kFrameLength = 160;
++  constexpr size_t kEchoDelaySamples = 640;
++  EchoCanceller3 aec3(CreateTestEnvironment(), EchoCanceller3Config(),
++                      /*multichannel_config=*/std::nullopt,
++                      /*neural_residual_echo_estimator=*/nullptr, kRateHz, 1,
++                      1);
++  AudioBuffer render(kRateHz, 1, kRateHz, 1, kRateHz, 1);
++  AudioBuffer capture(kRateHz, 1, kRateHz, 1, kRateHz, 1);
++  std::vector<float> played;
++  auto make_noise = [](uint32_t seed) {
++    return [seed]() mutable {
++      seed = seed * 1664525u + 1013904223u;
++      return (static_cast<float>(seed >> 8) / (1 << 24) - 0.5f) * 8000.f;
++    };
++  };
++  auto noise = make_noise(12345);
++  auto near_noise = make_noise(777);
++  float near_energy = 0.f;
++  float echo_energy = 0.f;
++  float out_energy = 0.f;
++  for (int n = 0; n < 625; ++n) {
++    const bool measured = n >= 600;
++    const float near = measured ? near_gain : 0.f;
++    const size_t start = played.size();
++    for (size_t k = 0; k < kFrameLength; ++k) {
++      played.push_back(noise());
++      render.channels()[0][k] = played.back();
++    }
++    aec3.AnalyzeRender(&render);
++    for (size_t k = 0; k < kFrameLength; ++k) {
++      const size_t t = start + k;
++      const float y =
++          t >= kEchoDelaySamples ? 0.5f * played[t - kEchoDelaySamples] : 0.f;
++      const float s = near * 0.5f * near_noise();
++      capture.channels()[0][k] = y + s;
++      if (measured) {
++        echo_energy += y * y;
++        near_energy += s * s;
++      }
++    }
++    aec3.AnalyzeCapture(&capture);
++    aec3.ProcessCapture(&capture, false);
++    if (measured) {
++      for (size_t k = 0; k < kFrameLength; ++k) {
++        out_energy += capture.channels()[0][k] * capture.channels()[0][k];
++      }
++    }
++  }
++  const float reference = near_gain > 0.f ? near_energy : echo_energy;
++  return 10.f * std::log10((out_energy + 1e-3f) / (reference + 1e-3f));
++}
++
++// Fogata: where the linear filter removes the echo almost whole, a near end
++// 6 dB under the echo's level is let through, not suppressed with an echo the
++// bounded ERLE overestimates; the echo alone stays removed.
++TEST(EchoCanceller3, NearEndUnderACleanlyCancelledEchoIsKept) {
++  EXPECT_LT(CleanEchoPathRun(0.f), -30.f);
++  EXPECT_GT(CleanEchoPathRun(0.5f), -15.f);
++}
++
+ #if RTC_DCHECK_IS_ON && GTEST_HAS_DEATH_TEST && !defined(WEBRTC_ANDROID)
+ 
+ TEST(EchoCanceller3InputCheckDeathTest, WrongCaptureNumBandsCheckVerification) {
+diff --git a/modules/audio_processing/aec3/echo_remover.cc b/modules/audio_processing/aec3/echo_remover.cc
+index 05f0293..41e68f5 100644
+--- a/modules/audio_processing/aec3/echo_remover.cc
++++ b/modules/audio_processing/aec3/echo_remover.cc
+@@ -185,6 +185,70 @@ void FormLinearFilterOutput(bool refined_filter_output_last_selected,
+ }
+ 
+ // Class for removing the echo from the capture signal.
++// Fogata: whether a linear filter's echo estimate s = y - e is the echo in
++// the capture y: the smoothed fit (|y|^2 - |e|^2) / |s|^2 over the blocks
++// where s stands above the noise (near 1 while s is the echo, whatever the
++// near end says over it; near 0 or below after a change of the echo path),
++// and whether the filter has taken the capture down by 13 dB since the last
++// change of the echo path.
++struct LinearFit {
++  float fit = 0.f;
++  bool strong_cancellation_seen = false;
++
++  void Reset() {
++    fit = 0.f;
++    strong_cancellation_seen = false;
++  }
++
++  void Update(std::span<const float, kBlockSize> y,
++              std::span<const float, kBlockSize> e) {
++    float y2 = 0.f;
++    float e2 = 0.f;
++    float s2 = 0.f;
++    for (size_t k = 0; k < kBlockSize; ++k) {
++      y2 += y[k] * y[k];
++      e2 += e[k] * e[k];
++      const float s = y[k] - e[k];
++      s2 += s * s;
++    }
++    constexpr float kLevel = kBlockSize * 100.f * 100.f;
++    constexpr float kFitSmoothing = 0.2f;
++    if (s2 > kLevel) {
++      fit += kFitSmoothing * (std::clamp((y2 - e2) / s2, -1.f, 1.5f) - fit);
++    }
++    if (y2 > kLevel && e2 < 0.05f * y2) {
++      strong_cancellation_seen = true;
++    }
++  }
++
++  // The ERLE AEC3 trusts is bounded (EchoCanceller3Config::Erle, 4 and 1.5),
++  // so where the filter removes far more the residual echo estimate stands far
++  // above the echo left, and a near end under the echo's level is suppressed
++  // with it. While the filter's echo estimate is the echo in the capture,
++  // after it has shown strong cancellation, the residual echo follows the ERLE
++  // measured (unbounded), down to 12 dB under the bounded estimate.
++  void TrustMeasuredErle(
++      bool usable_linear_estimate,
++      std::span<const std::array<float, kFftLengthBy2Plus1>> R2_unbounded,
++      std::span<std::array<float, kFftLengthBy2Plus1>> R2) const {
++    constexpr float kTrustedFit = 0.8f;
++    constexpr float kMaxTrustedRatio = 16.f;
++    // The ERLE measured, averaged over blocks, is optimistic: kept with a margin.
++    constexpr float kMeasuredErleMargin = 2.f;
++    if (!usable_linear_estimate || !strong_cancellation_seen ||
++        fit < kTrustedFit) {
++      return;
++    }
++    for (size_t ch = 0; ch < R2.size(); ++ch) {
++      for (size_t k = 0; k < kFftLengthBy2Plus1; ++k) {
++        R2[ch][k] = std::min(
++            R2[ch][k], std::max(kMeasuredErleMargin * R2_unbounded[ch][k],
++                                R2[ch][k] / kMaxTrustedRatio));
++      }
++    }
++  }
++};
++
+ class EchoRemoverImpl final : public EchoRemover {
+  public:
+   EchoRemoverImpl(const Environment& env,
+@@ -265,6 +325,9 @@ class EchoRemoverImpl final : public EchoRemover {
+   size_t block_counter_ = 0;
+   int gain_change_hangover_ = 0;
+   bool refined_filter_output_last_selected_ = true;
++  // Fogata: see LinearFit, for this echo removal's filter and the reference's.
++  LinearFit linear_fit_;
++  LinearFit reference_linear_fit_;
+   bool ml_ree_was_active_ = false;
+ 
+   std::vector<std::array<float, kFftLengthBy2>> e_heap_;
+@@ -476,6 +539,8 @@ void EchoRemoverImpl::ProcessCapture(
+ 
+     subtractor_.HandleEchoPathChange(echo_path_variability);
+     aec_state_.HandleEchoPathChange(echo_path_variability);
++    linear_fit_.Reset();
++    reference_linear_fit_.Reset();
+     if (reference_subtractor_) {
+       reference_subtractor_->HandleEchoPathChange(echo_path_variability);
+       reference_aec_state_->HandleEchoPathChange(echo_path_variability);
+@@ -578,6 +643,7 @@ void EchoRemoverImpl::ProcessCapture(
+     E[ch].Spectrum(optimization_, E2[ch]);
+   }
+   refined_filter_output_last_selected_ = use_refined_output;
++  linear_fit_.Update(y->View(/*band=*/0, /*channel=*/0), e[0]);
+ 
+   // The reference echo removal's linear filter output.
+   FftData reference_E;
+@@ -599,6 +665,8 @@ void EchoRemoverImpl::ProcessCapture(
+                            reference_use_refined_output,
+                            reference_subtractor_output_[0], reference_e);
+     reference_refined_output_last_selected_ = reference_use_refined_output;
++    reference_linear_fit_.Update(y->View(/*band=*/0, /*channel=*/0),
++                                 reference_e);
+     WindowedPaddedFft(fft_, reference_e, reference_e_old_, &reference_E);
+     LinearEchoPower(reference_E, Y[0], &reference_S2_linear[0]);
+     reference_E.Spectrum(optimization_, reference_E2[0]);
+@@ -663,6 +731,8 @@ void EchoRemoverImpl::ProcessCapture(
+     residual_echo_estimator_.Estimate(
+         aec_state_, *render_buffer, y_current, e_current, S2_linear, Y2, E2,
+         suppression_gain_.IsDominantNearend(), R2, R2_unbounded);
++    linear_fit_.TrustMeasuredErle(aec_state_.UsableLinearEstimate(),
++                                  R2_unbounded, R2);
+ 
+     // The improved filter's error, before it is bound by the capture.
+     std::array<float, kFftLengthBy2Plus1> E2_unbounded = E2[0];
+@@ -717,6 +787,9 @@ void EchoRemoverImpl::ProcessCapture(
+           reference_S2_linear, Y2, reference_E2,
+           reference_suppression_gain_->IsDominantNearend(), reference_R2,
+           reference_R2_unbounded);
++      reference_linear_fit_.TrustMeasuredErle(reference_usable,
++                                              reference_R2_unbounded,
++                                              reference_R2);
+       std::array<std::array<float, kFftLengthBy2Plus1>, 1> reference_N2 =
+           reference_E2;
+       // As main: E2 or Y2 chosen with the linear estimate's usability from
