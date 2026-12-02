@@ -114,6 +114,7 @@ def a4ev_report(res, variants, scen, seeds, croot):
             continue
         out.append(f'\n==== A4 no-echo evidence, {n} (blocks of 4 ms; times in s of the call)')
         out.append('  ev_no/ev_echo: evidence blocks while the call has no echo path / has one (must be 0);'
+                   ' ev_at_change: in a 100 ms window across an echo path change (see the per-second counts);'
                    ' t1..t250: when the evidence without echo reached 1, 25, 50, 100, 250 blocks;'
                    ' tm: legacy transparent mode on (off); conv: first converged filter; init: initial state over')
         echo_total = 0
@@ -135,8 +136,12 @@ def a4ev_report(res, variants, scen, seeds, croot):
                     continue
                 ev_no = ev_echo = 0
                 cum, reach = 0, {}
+                ev_edge = 0
                 for t, k in a['ev']:
-                    if echo_at(t) or echo_at(t - 0.12):
+                    # a window's blocks are the 100 ms before t (25 blocks of 4 ms)
+                    if echo_at(t) != echo_at(t - 0.1):
+                        ev_edge += k
+                    elif echo_at(t):
                         ev_echo += k
                     else:
                         ev_no += k
@@ -159,7 +164,7 @@ def a4ev_report(res, variants, scen, seeds, croot):
                     ps = (f'\n       per second ev: ' + ' '.join(str(x[1]) for x in sec[:30]) +
                           f'\n       per second testable: ' + ' '.join(str(x[4]) for x in sec[:30]) +
                           f'\n       record only: ev with 6 dB margin {e6}, with 3 dB {e3}')
-                out.append(f'  s{sd}: ev_no {ev_no:5d} ev_echo {ev_echo:4d}  {rc}  tm {tms}  conv {cv}  init {ini}'
+                out.append(f'  s{sd}: ev_no {ev_no:5d} ev_echo {ev_echo:4d} ev_at_change {ev_edge:3d}  {rc}  tm {tms}  conv {cv}  init {ini}'
                            f'  instances {len(a["inst"])}' + (f'\n       words(dB) {ws}' if ws else '') + ps)
         out.append(f'\n  A4 evidence with an echo path, all scenarios and seeds: {echo_total} blocks'
                    + ('  (PASS)' if echo_total == 0 else '  (FAIL)'))
