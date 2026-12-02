@@ -1,0 +1,15 @@
+Candidate kE on v4l (aec3sim only)
+
+diff --git a/modules/audio_processing/aec3/suppression_gain.cc b/modules/audio_processing/aec3/suppression_gain.cc
+index 6c7fa65..b930a54 100644
+--- a/modules/audio_processing/aec3/suppression_gain.cc
++++ b/modules/audio_processing/aec3/suppression_gain.cc
+@@ -474,7 +474,7 @@ void SuppressionGain::GetGain(
+   constexpr float kOverestimateRiseRate = 0.1f;
+   constexpr float kOverestimateFallRate = 0.003f;
+   constexpr float kMinOverestimateScale = 0.7f;
+-  constexpr float kMinErleForTheScale = 1.5f;
++  constexpr float kMinErleForTheScale = 1.8f;
+   constexpr float kAudibleEchoToNoise = 4.f;
+   for (size_t ch = 0; ch < num_capture_channels_; ++ch) {
+     const float echo_sum =
