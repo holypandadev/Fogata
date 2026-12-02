@@ -1,0 +1,61 @@
+# Runs one package's tests again and again with cargo-nextest as CI does (.config/nextest.toml),
+# to catch an intermittent failure and keep its output. Always ends green: what failed is in
+# the summary and the logs, not in the run's result.
+name: Flake hunt
+
+on:
+  workflow_dispatch:
+    inputs:
+      package:
+        description: "the package whose tests run"
+        default: fogata-net
+      rounds:
+        description: "rounds per runner"
+        default: "6"
+
+permissions:
+  contents: read
+
+jobs:
+  hunt:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        slot: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the Rust tools
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: cargo-nextest@0.9.152
+      - name: Hunt
+        env:
+          PACKAGE: ${{ inputs.package }}
+          ROUNDS: ${{ inputs.rounds }}
+          SLOT: ${{ matrix.slot }}
+        run: |
+          set +e
+          mkdir -p "$RUNNER_TEMP/hunt"
+          cargo nextest run -p "$PACKAGE" --no-run > "$RUNNER_TEMP/hunt/build.log" 2>&1
+          rc=$?
+          echo "slot $SLOT: build rc $rc" | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ $rc != 0 ]; then tail -n 60 "$RUNNER_TEMP/hunt/build.log"; exit 0; fi
+          for i in $(seq "$ROUNDS"); do
+            log=$RUNNER_TEMP/hunt/round-$i.log
+            cargo nextest run -p "$PACKAGE" --no-fail-fast > "$log" 2>&1
+            rc=$?
+            failed=$(grep -E '^ +FAIL \[' "$log" | awk '{print $NF}' | sort -u | tr '\n' ' ')
+            echo "slot $SLOT round $i: rc $rc failed: ${failed:-none}" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+          exit 0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: hunt-${{ matrix.slot }}
+          path: ${{ runner.temp }}/hunt
+          retention-days: 7
