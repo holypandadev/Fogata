@@ -28,6 +28,12 @@
 #           artifact lib-<commit>.
 # summary:  ci/sims/summary.py: RESULT.txt (what the PC's tools print) and VERDICT.txt (the
 #           verdict lines), the artifact sims-result, and the verdicts in the run's summary.
+#           Coverage gate: the candidate's mechanism is named by its log lines
+#           (ci/sims/markers.py, or the input markers) and looked for in the bench's calls;
+#           bit-identical to main or never fired is NOT MEASURED. The last line, OVERALL, is
+#           PASS only for the full gate (aec3sim,patchsim,bench,aec3-tests, groups b1-b4, no
+#           bench_ref) with nothing worse and the mechanism measured in both chains: the PC's
+#           queue (queue/gate.sh) starts a series only on such a run of the exact commit.
 # Nothing here signs, publishes or writes to the repository; the token only reads it. Nothing
 # recorded is used: every signal is synthetic (the jump simulator's two sounds in
 # ci/sims/sounds were made with tools/call-lab's tone.py speech and unmute-sound.sh).
@@ -62,6 +68,9 @@ on:
         default: ""
       bench_scenarios:
         description: "With bench_ref: its scenarios to run, space-separated, as one group bx in place of bench_groups"
+        default: ""
+      markers:
+        description: "The candidate's mechanism: log texts it emits, separated by |, in place of those ci/sims/markers.py finds in its patches"
         default: ""
   # So that GitHub lists the workflow from this branch, which is not the default one; a push
   # only checks the scripts (job check).
@@ -108,6 +117,7 @@ jobs:
       tools: ${{ steps.refs.outputs.tools }}
       bench: ${{ steps.refs.outputs.bench }}
       benchtree: ${{ steps.refs.outputs.benchtree }}
+      markers: ${{ steps.markers.outputs.markers }}
       parts: ${{ steps.parts.outputs.parts }}
       lib: ${{ steps.parts.outputs.lib }}
       tests: ${{ steps.parts.outputs.tests }}
@@ -147,6 +157,20 @@ jobs:
               echo "bench=" && echo "benchtree=$(git rev-parse HEAD:tools/offline-bench | cut -c 1-12)"
             fi
           } | tee -a "$GITHUB_OUTPUT"
+
+      - name: Name the mechanism (the coverage gate's markers)
+        id: markers
+        env:
+          MARKERS: ${{ inputs.markers }}
+          CAND: ${{ steps.refs.outputs.candidate }}
+          MAIN: ${{ steps.refs.outputs.main }}
+        run: |
+          if [[ -n $MARKERS ]]; then
+            m=$(python3 -c 'import json, os; print(json.dumps([x.strip() for x in os.environ["MARKERS"].split("|") if x.strip()]))')
+          else
+            m=$(python3 ci/sims/markers.py . "$MAIN" "$CAND")
+          fi
+          echo "markers=$m" | tee -a "$GITHUB_OUTPUT"
 
       - name: main's aec3sim draws 0-2 kept
         id: k1
@@ -398,6 +422,7 @@ jobs:
           SHARD: ${{ matrix.shard }}
           PARTS: ${{ matrix.parts }}
           BENCH_SCENARIOS: ${{ inputs.bench_scenarios }}
+          BENCH_MARKERS_JSON: ${{ needs.plan.outputs.markers }}
         run: |
           export MAIN=$RUNNER_TEMP/drivers/main CAND=$RUNNER_TEMP/drivers/cand OUT=$RUNNER_TEMP/out/$MEASURE JOBS=$(nproc)
           start=$SECONDS
@@ -680,6 +705,8 @@ jobs:
           MEASURE_RESULT: ${{ needs.measure.result }}
           LIB_RESULT: ${{ needs.lib.result }}
           TESTS_RESULT: ${{ needs.aec3-tests.result }}
+          BENCH_GROUPS: ${{ inputs.bench_groups }}
+          BENCH_MARKERS_JSON: ${{ needs.plan.outputs.markers }}
         run: |
           if [[ -d $RUNNER_TEMP/maincache ]]; then cp -r "$RUNNER_TEMP/maincache/." "$RUNNER_TEMP/kept/"; fi
           res=$RUNNER_TEMP/res
@@ -695,6 +722,7 @@ jobs:
             echo "bench ${BENCH_REF:-of lab/ci-sims} ${BENCH_COMMIT}"
             echo "measures $MEASURES; tools $TOOLS; run $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
             echo "jobs: measure $MEASURE_RESULT, lib $LIB_RESULT, aec3-tests $TESTS_RESULT"
+            echo "bench groups $BENCH_GROUPS; markers $BENCH_MARKERS_JSON"
             cat "$res"/time-*.txt 2> /dev/null || true
             echo
           } > "$RUNNER_TEMP/header.txt"

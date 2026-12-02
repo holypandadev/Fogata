@@ -20,6 +20,13 @@ scenario is worse than the reference beyond its band (better words with more ech
 worse); else BETTER if something is better beyond its band; else SAME. Per item (A1...)
 the same over its scenarios, with its goal measures named (corpus.py, `goal`).
 
+Coverage (--marker TEXT, repeated, or BENCH_MARKERS_JSON, a JSON list): a log line the
+candidate's patch emits when its mechanism acts (ci/sims/markers.py names them). Per variant
+and scenario: bit-identical to the reference (every measure of every seed equal), the calls
+where a marker was logged, and NOT MEASURED where the variant is bit-identical or (markers
+given) the mechanism never fired. A variant that is worse nowhere and measured nowhere gets
+the verdict NOT MEASURED, not SAME: the bench says nothing about it.
+
 Writes <out>/report.txt and report.json; results are cached per driver binary (sha256)
 and call in <out>/results, so the reference's runs are reused by later comparisons.
 """
@@ -41,10 +48,13 @@ def floor_of(name):
     return 0.1
 
 
-def run_call(exe, call, res_file, chain):
-    """Runs the driver on one call and measures it; the result (JSON) is cached."""
+def run_call(exe, call, res_file, chain, markers=()):
+    """Runs the driver on one call and measures it; the result (JSON) is cached (again when
+    it does not count one of the markers asked for)."""
     if res_file.exists():
-        return json.loads(res_file.read_text())
+        r = json.loads(res_file.read_text())
+        if all(m in r.get('markers', {}) for m in markers):
+            return r
     res_file.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=res_file.parent) as td:
         out, log = pathlib.Path(td) / 'out.wav', pathlib.Path(td) / 'log.txt'
@@ -56,10 +66,20 @@ def run_call(exe, call, res_file, chain):
         r = M.measure(call, out, log)
         r['cpu_s'] = round(time.time() - t0, 2)
         lines = log.read_text(errors='replace').split('\n')
-        keep = [l for l in lines if 'Delay changed' in l or 'bench:' in l or 'jumped' in l][:200]
+        r['markers'] = {m: sum(m in l for l in lines) for m in markers}
+        keep = [l for l in lines if 'Delay changed' in l or 'bench:' in l or 'jumped' in l or any(m in l for m in markers)][:200]
         (res_file.with_suffix('.log')).write_text('\n'.join(keep) + '\n')
     res_file.write_text(json.dumps(r))
     return r
+
+
+NOT_MEASURES = ('cpu_s', 'markers')
+
+
+def same_calls(a, b, seeds):
+    """Every measure of every seed equal: the variant's output is the reference's."""
+    strip = lambda r: {k: v for k, v in r.items() if k not in NOT_MEASURES}
+    return all(strip(a[s]) == strip(b[s]) for s in seeds if s in a and s in b)
 
 
 def sha_file(p):
@@ -116,10 +136,13 @@ def main():
     ap.add_argument('--replicas', type=int, default=2)
     ap.add_argument('--corpus', default=os.environ.get('BENCH_CORPUS', '~/fogata-agents/bench-out/corpus'))
     ap.add_argument('--chain', default='aec3', choices=['aec3', 'app', 'ec3'])
+    ap.add_argument('--marker', action='append',
+                    help="a log line of the candidate's mechanism (coverage); default BENCH_MARKERS_JSON")
     ap.add_argument('--no-check', action='store_true', help='do not check the corpus against corpus.sha256')
     ap.add_argument('--measuring-file', default=os.environ.get('BENCH_MEASURING_FILE', '~/fogata-agents/queue/MEASURING'),
                     help='while this file exists (a live series measuring on this computer), at most 2 jobs')
     args = ap.parse_args()
+    markers = args.marker if args.marker else json.loads(os.environ.get('BENCH_MARKERS_JSON') or '[]')
     if pathlib.Path(args.measuring_file).expanduser().exists() and args.jobs > 2:
         print(f'{args.measuring_file} exists: 2 jobs instead of {args.jobs}', flush=True)
         args.jobs = 2
@@ -176,7 +199,7 @@ def main():
                     jobs.append(((n, s, seed, r), exe, call, rdir / s / (call.name + '.json')))
     t0 = time.time()
     with cf.ProcessPoolExecutor(args.jobs) as ex:
-        futs = {ex.submit(run_call, exe, call, rf, args.chain): key for key, exe, call, rf in jobs}
+        futs = {ex.submit(run_call, exe, call, rf, args.chain, tuple(markers)): key for key, exe, call, rf in jobs}
         for f in cf.as_completed(futs):
             n, s, seed, r = futs[f]
             res.setdefault(n, {}).setdefault(s, {}).setdefault(r, {})[seed] = f.result()
@@ -191,7 +214,7 @@ def main():
                      f'exe {info["exe_sha256"][:12]}')
     lines.append(f'  time: corpus {t_corpus:.0f} s, builds ' + ', '.join(f'{k} {v:.0f} s' for k, v in t_build.items()) +
                  f', runs {t_runs:.0f} s ({len(jobs)} calls, {args.jobs} jobs)')
-    report = dict(variants={n: info for n, _, info in variants}, scenarios={}, verdicts={})
+    report = dict(variants={n: info for n, _, info in variants}, scenarios={}, verdicts={}, markers=markers, coverage={})
     item_of = {s: it for it, ss in C.ITEMS.items() for s in ss}
     for n, exe, info in variants:
         if n == ref_name:
@@ -216,8 +239,23 @@ def main():
                     worse_all.append(f'{s}:{m}')
                 elif x['verdict'] == 'better':
                     better_all.append(f'{s}:{m}')
+        cov = {}
+        for s in scen:
+            same = info['exe_sha256'] == variants[0][2]['exe_sha256'] or same_calls(res[n][s][0], res[ref_name][s][0], seeds)
+            fired = sum(1 for seed in seeds if any(res[n][s][0][seed].get('markers', {}).get(m) for m in markers))
+            fired_ref = sum(1 for seed in seeds if any(res[ref_name][s][0][seed].get('markers', {}).get(m) for m in markers))
+            why = 'bit-identical to ' + ref_name if same else ('the mechanism never fired' if markers and not fired else '')
+            cov[s] = dict(identical=same, fired=fired, fired_ref=fired_ref, seeds=len(seeds), measured=not why, why=why)
+        report['coverage'][n] = cov
+        measured = [s for s in scen if cov[s]['measured']]
+        lines.append(f'\nCOVERAGE {n}: markers ' + ('; '.join(repr(m) for m in markers) if markers else 'none named') +
+                     '; measured in ' + (', '.join(f'{s} (fired {cov[s]["fired"]}/{len(seeds)})' if markers else s for s in measured) or 'no scenario'))
+        nm = [f'{s} ({cov[s]["why"]})' for s in scen if not cov[s]['measured']]
+        if nm:
+            lines.append(f'NOT MEASURED {n} in: ' + ', '.join(nm))
         lines.append(f'\nVERDICT {n} vs {ref_name}: ' + ('WORSE in ' + ', '.join(worse_all) if worse_all else
-                     ('BETTER in ' + ', '.join(better_all) if better_all else 'SAME (nothing outside the band)')))
+                     ('NOT MEASURED in every scenario: ' + ', '.join(nm) if not measured else
+                      ('BETTER in ' + ', '.join(better_all) if better_all else 'SAME (nothing outside the band)'))))
         items, detail = {}, {}
         for it, ss in C.ITEMS.items():
             ss = [s for s in ss if s in scen]
@@ -232,12 +270,14 @@ def main():
                     if x and x['verdict'] == 'better':
                         g.append(f'{s}:{gm}')
             items[it] = 'PASS' if g and not worse_all else ('FAIL (worse: ' + ', '.join(w) + ')' if w else
-                                                          ('NO GAIN' if not g else 'FAIL (worse elsewhere)'))
+                                                          ('NOT MEASURED' if not any(cov[s]['measured'] for s in ss) else
+                                                           ('NO GAIN' if not g else 'FAIL (worse elsewhere)')))
             lines.append(f'  {it:5} {items[it]}' + (f'; goal better: {", ".join(g)}' if g else ''))
-            detail[it] = dict(scenarios=ss, worse=w, goal_better=g)
+            detail[it] = dict(scenarios=ss, worse=w, goal_better=g, measured=[s for s in ss if cov[s]['measured']])
         # items_detail: what each item's line is made of, so that reports of parts of the
         # scenarios (ci/sims, one job per group) can be put together into the same lines.
-        report['verdicts'][n] = dict(worse=worse_all, better=better_all, items=items, items_detail=detail)
+        report['verdicts'][n] = dict(worse=worse_all, better=better_all, items=items, items_detail=detail,
+                                     measured=measured, not_measured=nm)
     # A8's jump cost: the words and echo after the drop against the same call with no drop
     if 'a8_drop' in scen and 'a8_drop_ref' in scen:
         lines.append('\n==== A8 jump cost (a8_drop minus a8_drop_ref, same seeds; mean over seeds, dB)')
