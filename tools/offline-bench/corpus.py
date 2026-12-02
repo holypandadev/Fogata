@@ -413,7 +413,8 @@ def a7_srcmove_same(seed, rep):
 def a7_srcmove_ctl(seed, rep):
     """Lab control of a7_srcmove_same: the same call with no pause and no move (the
     no-move level at the same moments)."""
-    c = Call('a7_srcmove_ctl', seed, 20, rep)
+    c = Call('a7_srcmove_same', seed, 20, rep)
+    c.name = 'a7_srcmove_ctl'
     c.far_speech(0.0)
     spk = ir(c, 'spk', 0)
     c.path(0, np.concatenate([np.zeros(int(40 * RATE / 1000)), spk]))
