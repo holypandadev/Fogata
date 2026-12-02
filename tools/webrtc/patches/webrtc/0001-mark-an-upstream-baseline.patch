@@ -1,0 +1,11 @@
+Mark an upstream baseline
+
+No change to WebRTC: every Fogata patch is left out, for an upstream baseline in the
+simulators. This only adds a marker file so the patch folder is not empty.
+diff --git a/fogata-upstream-baseline.txt b/fogata-upstream-baseline.txt
+new file mode 100644
+index 0000000..6ebc6e5
+--- /dev/null
++++ b/fogata-upstream-baseline.txt
+@@ -0,0 +1 @@
++Upstream WebRTC with no Fogata patch.
