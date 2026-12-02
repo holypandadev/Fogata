@@ -1,0 +1,24 @@
+Negative control: 0034 without its two conditions
+
+diff --git a/modules/audio_processing/aec3/block_processor.cc b/modules/audio_processing/aec3/block_processor.cc
+index d8af75b..6d25b79 100644
+--- a/modules/audio_processing/aec3/block_processor.cc
++++ b/modules/audio_processing/aec3/block_processor.cc
+@@ -226,7 +226,7 @@ void BlockProcessorImpl::ProcessCapture(bool echo_path_gain_change,
+   // capture went on, and the buffer keeps it to read.
+   constexpr int kCapturesWithoutRenderForLateRender = 4;
+   const bool render_came_late =
+-      captures_without_render_ >= kCapturesWithoutRenderForLateRender;
++      captures_without_render_ >= kCapturesWithoutRenderForLateRender && false;
+   const bool realign_after_burst =
+       renders_since_last_capture_ > kRenderBurstBlocks &&
+       blocks_without_underrun_ > kBlocksWithoutUnderrunsForAGap &&
+@@ -283,7 +283,7 @@ void BlockProcessorImpl::ProcessCapture(bool echo_path_gain_change,
+     if (realign) {
+       const size_t delay = short_lag_buffer_delay_.has_value()
+                                ? *short_lag_buffer_delay_
+-                               : delay_in_use_.value_or(delay_before_prepare);
++                               : delay_before_prepare;
+       render_buffer_->AlignFromDelay(delay);
+       realigned_delay_ = delay;
+       blocks_since_realign_ = 0;
