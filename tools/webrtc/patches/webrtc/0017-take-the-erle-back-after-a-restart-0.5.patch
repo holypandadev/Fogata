@@ -1,0 +1,199 @@
+Take the ERLE from before a restart of recording back, scaled by 0.5, once the new filters converge (experiment for A6).
+---
+diff --git a/modules/audio_processing/aec3/aec_state.cc b/modules/audio_processing/aec3/aec_state.cc
+index cf50821..83e5322 100644
+--- a/modules/audio_processing/aec3/aec_state.cc
++++ b/modules/audio_processing/aec3/aec_state.cc
+@@ -38,6 +38,10 @@
+ namespace webrtc {
+ namespace {
+ 
++// Fogata: the factor the ERLE from before a restart of recording is taken
++// back with (see AecState::Update).
++constexpr float kErleTakenBackAfterRestart = 0.5f;
++
+ bool SubtractorAnalyzerResetAtEchoPathChange(
+     const FieldTrialsView& field_trials) {
+   return !field_trials.IsEnabled(
+@@ -153,6 +157,14 @@ void AecState::HandleEchoPathChange(
+     if (transparent_state_ && !echo_path_variability.recording_restarted) {
+       transparent_state_->Reset();
+     }
++    // Fogata: at a restart of recording (the render realigned, patch 0014),
++    // the ERLE is set back as before, and the one from before the restart is
++    // kept aside: once the new filters converge it comes back, scaled by
++    // kErleTakenBackAfterRestart (see Update).
++    erle_before_restart_.reset();
++    if (echo_path_variability.recording_restarted) {
++      erle_before_restart_ = erle_estimator_.GetState();
++    }
+     erle_estimator_.Reset(true);
+     erl_estimator_.Reset();
+     filter_quality_state_.Reset();
+@@ -196,6 +208,16 @@ void AecState::Update(
+                                      &any_coarse_filter_converged,
+                                      &all_filters_diverged);
+ 
++  // Fogata: the ERLE from before a restart of recording comes back, scaled
++  // down, once the new filters converge: until then the suppressor takes the
++  // echo as not cancelled, as before; from then on it does not wait for the
++  // ERLE's startup phase and slow rise, which cut a word said in the first
++  // second after an output change (patch 0014's realign).
++  if (erle_before_restart_ && any_filter_converged) {
++    erle_estimator_.TakeBack(*erle_before_restart_, kErleTakenBackAfterRestart);
++    erle_before_restart_.reset();
++  }
++
+   bool any_filter_consistent;
+   float max_echo_path_gain;
+   filter_analyzer_.Update(adaptive_filter_impulse_responses, render_buffer,
+diff --git a/modules/audio_processing/aec3/aec_state.h b/modules/audio_processing/aec3/aec_state.h
+index 17649bf..ef4f3a0 100644
+--- a/modules/audio_processing/aec3/aec_state.h
++++ b/modules/audio_processing/aec3/aec_state.h
+@@ -294,6 +294,9 @@ class AecState {
+ 
+   ErlEstimator erl_estimator_;
+   ErleEstimator erle_estimator_;
++  // Fogata: the ERLE before a restart of recording, until the new filters
++  // converge (see Update).
++  std::optional<ErleEstimator::State> erle_before_restart_;
+   size_t strong_not_saturated_render_blocks_ = 0;
+   size_t blocks_with_active_render_ = 0;
+   bool capture_signal_saturation_ = false;
+diff --git a/modules/audio_processing/aec3/erle_estimator.h b/modules/audio_processing/aec3/erle_estimator.h
+index fb27510..bb19782 100644
+--- a/modules/audio_processing/aec3/erle_estimator.h
++++ b/modules/audio_processing/aec3/erle_estimator.h
+@@ -11,6 +11,8 @@
+ #ifndef MODULES_AUDIO_PROCESSING_AEC3_ERLE_ESTIMATOR_H_
+ #define MODULES_AUDIO_PROCESSING_AEC3_ERLE_ESTIMATOR_H_
+ 
++#include <algorithm>
++#include <cmath>
+ #include <stddef.h>
+ 
+ #include <array>
+@@ -94,6 +96,26 @@ class ErleEstimator {
+     return fullband_erle_estimator_.GetInstLinearQualityEstimates();
+   }
+ 
++  // Fogata: the estimates, to take an earlier one back (the signal dependent
++  // estimator, when configured, is not kept), scaled by `factor`, past the
++  // startup phase (see AecState::HandleEchoPathChange).
++  struct State {
++    FullBandErleEstimator::State fullband;
++    SubbandErleEstimator::State subband;
++  };
++  State GetState() const {
++    return {fullband_erle_estimator_.GetState(),
++            subband_erle_estimator_.GetState()};
++  }
++  void TakeBack(const State& state, float factor) {
++    fullband_erle_estimator_.SetState(state.fullband);
++    subband_erle_estimator_.SetState(state.subband);
++    fullband_erle_estimator_.Scale(factor);
++    subband_erle_estimator_.Scale(factor);
++    blocks_since_reset_ = std::max(blocks_since_reset_,
++                                   startup_phase_length_blocks_);
++  }
++
+   void Dump(const std::unique_ptr<ApmDataDumper>& data_dumper) const;
+ 
+  private:
+diff --git a/modules/audio_processing/aec3/fullband_erle_estimator.h b/modules/audio_processing/aec3/fullband_erle_estimator.h
+index 17af958..3e0fb12 100644
+--- a/modules/audio_processing/aec3/fullband_erle_estimator.h
++++ b/modules/audio_processing/aec3/fullband_erle_estimator.h
+@@ -12,6 +12,7 @@
+ #define MODULES_AUDIO_PROCESSING_AEC3_FULLBAND_ERLE_ESTIMATOR_H_
+ 
+ #include <algorithm>
++#include <cmath>
+ #include <array>
+ #include <cstddef>
+ #include <memory>
+@@ -56,6 +57,26 @@ class FullBandErleEstimator {
+     return linear_filters_qualities_;
+   }
+ 
++  // Fogata: the estimates, without the instantaneous ones being accumulated:
++  // to take an earlier estimate back (see AecState::HandleEchoPathChange).
++  struct State {
++    std::vector<int> hold_counters_instantaneous_erle;
++    std::vector<float> erle_time_domain_log2;
++  };
++  State GetState() const {
++    return {hold_counters_instantaneous_erle_, erle_time_domain_log2_};
++  }
++  void SetState(const State& state) {
++    hold_counters_instantaneous_erle_ = state.hold_counters_instantaneous_erle;
++    erle_time_domain_log2_ = state.erle_time_domain_log2;
++  }
++  // Fogata: scales the estimates by `factor`, not below the minimum.
++  void Scale(float factor) {
++    for (float& erle_log2 : erle_time_domain_log2_) {
++      erle_log2 = std::max(min_erle_log2_, erle_log2 + std::log2(factor));
++    }
++  }
++
+   void Dump(const std::unique_ptr<ApmDataDumper>& data_dumper) const;
+ 
+  private:
+diff --git a/modules/audio_processing/aec3/subband_erle_estimator.h b/modules/audio_processing/aec3/subband_erle_estimator.h
+index 5e639fe..9369f36 100644
+--- a/modules/audio_processing/aec3/subband_erle_estimator.h
++++ b/modules/audio_processing/aec3/subband_erle_estimator.h
+@@ -11,6 +11,8 @@
+ #ifndef MODULES_AUDIO_PROCESSING_AEC3_SUBBAND_ERLE_ESTIMATOR_H_
+ #define MODULES_AUDIO_PROCESSING_AEC3_SUBBAND_ERLE_ESTIMATOR_H_
+ 
++#include <algorithm>
++#include <cmath>
+ #include <stddef.h>
+ 
+ #include <array>
+@@ -60,6 +62,43 @@ class SubbandErleEstimator {
+     return erle_during_onsets_;
+   }
+ 
++  // Fogata: the estimates, without what is being accumulated for the next
++  // update: to take an earlier estimate back (see
++  // AecState::HandleEchoPathChange).
++  struct State {
++    std::vector<std::array<float, kFftLengthBy2Plus1>> erle;
++    std::vector<std::array<float, kFftLengthBy2Plus1>> erle_onset_compensated;
++    std::vector<std::array<float, kFftLengthBy2Plus1>> erle_unbounded;
++    std::vector<std::array<float, kFftLengthBy2Plus1>> erle_during_onsets;
++    std::vector<std::array<bool, kFftLengthBy2Plus1>> coming_onset;
++    std::vector<std::array<int, kFftLengthBy2Plus1>> hold_counters;
++  };
++  State GetState() const {
++    return {erle_,           erle_onset_compensated_,
++            erle_unbounded_, erle_during_onsets_,
++            coming_onset_,   hold_counters_};
++  }
++  void SetState(const State& state) {
++    erle_ = state.erle;
++    erle_onset_compensated_ = state.erle_onset_compensated;
++    erle_unbounded_ = state.erle_unbounded;
++    erle_during_onsets_ = state.erle_during_onsets;
++    coming_onset_ = state.coming_onset;
++    hold_counters_ = state.hold_counters;
++  }
++  // Fogata: scales the estimates by `factor`, not below the minimum.
++  void Scale(float factor) {
++    for (auto* estimates :
++         {&erle_, &erle_onset_compensated_, &erle_unbounded_,
++          &erle_during_onsets_}) {
++      for (auto& estimate : *estimates) {
++        for (float& erle : estimate) {
++          erle = std::max(min_erle_, erle * factor);
++        }
++      }
++    }
++  }
++
+   void Dump(const std::unique_ptr<ApmDataDumper>& data_dumper) const;
+ 
+  private:
