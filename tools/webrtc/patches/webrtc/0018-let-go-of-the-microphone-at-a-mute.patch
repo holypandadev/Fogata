@@ -49,7 +49,7 @@ Tests: AudioStateTest.PausedRecordingStopsAtOnceAndStartsAgain,
 .PauseDropsAStartKeptForLater (audio_engine_tests).
 
 diff --git a/audio/audio_state.cc b/audio/audio_state.cc
-index 297d965..45c6aa2 100644
+index 297d965..6ffca17 100644
 --- a/audio/audio_state.cc
 +++ b/audio/audio_state.cc
 @@ -186,6 +186,46 @@ void AudioState::RemoveSendingStream(webrtc::AudioSendStream* stream) {
@@ -78,7 +78,7 @@ index 297d965..45c6aa2 100644
 +    // sound server answered, patch 0012) is dropped as at a stream's end
 +    // (RemoveSendingStream), or recording would start, muted, as the server
 +    // comes back.
-+    if (!sending_streams_.empty()) {
++    if (!sending_streams_.empty() && adm->Recording()) {
 +      RTC_LOG(LS_INFO) << "AudioState: every stream that sends is muted: "
 +                       << (adm->Recording() ? "recording stops"
 +                                            : "no recording to start later");
