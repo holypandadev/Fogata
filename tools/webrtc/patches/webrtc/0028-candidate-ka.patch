@@ -1,0 +1,95 @@
+Candidate ka on v4l (aec3sim only)
+
+diff --git a/modules/audio_processing/aec3/block_processor.cc b/modules/audio_processing/aec3/block_processor.cc
+index 0d1baa0..fa44185 100644
+--- a/modules/audio_processing/aec3/block_processor.cc
++++ b/modules/audio_processing/aec3/block_processor.cc
+@@ -85,6 +85,7 @@ class BlockProcessorImpl final : public BlockProcessor {
+   // The render buffer's delay after its last move to an echo sooner than the
+   // delay headroom, while the buffer stays there.
+   int underruns_at_short_lag_delay_ = 0;
++  int consistency_check_blocks_ = 0;
+   bool render_since_last_capture_ = false;
+   int renders_since_last_capture_ = 0;
+   std::optional<size_t> short_lag_buffer_delay_;
+@@ -237,6 +238,14 @@ void BlockProcessorImpl::ProcessCapture(bool echo_path_gain_change,
+     if (realign) {
+       const size_t delay = *short_lag_buffer_delay_;
+       render_buffer_->AlignFromDelay(delay);
++      // Fogata: the delay controller was kept through the underruns; for the
++      // next second, a delay it finds anew that does not agree with the
++      // buffer's (render that came back somewhere else) resets it as at an
++      // underrun, so it estimates afresh.
++      if (realign_after_underruns) {
++        constexpr int kConsistencyCheckBlocks = 250;
++        consistency_check_blocks_ = kConsistencyCheckBlocks;
++      }
+       RTC_LOG(LS_INFO) << "AEC3: render back after "
+                        << (realign_after_underruns ? "underruns" : "a burst")
+                        << " at block " << capture_call_counter_
+@@ -271,6 +280,15 @@ void BlockProcessorImpl::ProcessCapture(bool echo_path_gain_change,
+     estimated_delay_ = delay_controller_->GetDelay(
+         render_buffer_->GetDownsampledRenderBuffer(), render_buffer_->Delay(),
+         *capture_block);
++    if (consistency_check_blocks_ > 0) {
++      --consistency_check_blocks_;
++      const std::optional<size_t> fresh = delay_controller_->FreshDelayBlocks();
++      if (fresh && (*fresh + 1 < render_buffer_->Delay() ||
++                    *fresh > render_buffer_->Delay() + 1)) {
++        delay_controller_->Reset(false);
++        consistency_check_blocks_ = 0;
++      }
++    }
+ 
+     const size_t buffer_delay_before = render_buffer_->Delay();
+     if (estimated_delay_) {
+diff --git a/modules/audio_processing/aec3/render_delay_controller.cc b/modules/audio_processing/aec3/render_delay_controller.cc
+index 045def0..4168f0f 100644
+--- a/modules/audio_processing/aec3/render_delay_controller.cc
++++ b/modules/audio_processing/aec3/render_delay_controller.cc
+@@ -50,6 +50,9 @@ class RenderDelayControllerImpl final : public RenderDelayController {
+       const Block& capture) override;
+   bool HasClockdrift() const override;
+   bool DelayFromShortLags() const override { return delay_from_short_lags_; }
++  std::optional<size_t> FreshDelayBlocks() const override {
++    return fresh_delay_blocks_;
++  }
+ 
+  private:
+   static std::atomic<int> instance_count_;
+@@ -60,6 +63,7 @@ class RenderDelayControllerImpl final : public RenderDelayController {
+   RenderDelayControllerMetrics metrics_;
+   std::optional<DelayEstimate> delay_samples_;
+   bool delay_from_short_lags_ = false;
++  std::optional<size_t> fresh_delay_blocks_;
+   size_t capture_call_counter_ = 0;
+   DelayEstimate::Quality last_delay_estimate_quality_;
+ };
+@@ -142,8 +146,10 @@ std::optional<DelayEstimate> RenderDelayControllerImpl::GetDelay(
+     }
+   }
+ 
++  fresh_delay_blocks_ = std::nullopt;
+   if (delay_samples) {
+     delay_samples_ = delay_samples;
++    fresh_delay_blocks_ = delay_samples->delay >> kBlockSizeLog2;
+   }
+ 
+   if (delay_samples_) {
+diff --git a/modules/audio_processing/aec3/render_delay_controller.h b/modules/audio_processing/aec3/render_delay_controller.h
+index 80e43e9..fd03273 100644
+--- a/modules/audio_processing/aec3/render_delay_controller.h
++++ b/modules/audio_processing/aec3/render_delay_controller.h
+@@ -49,6 +49,12 @@ class RenderDelayController {
+   // render buffer to an echo sooner than the delay headroom: the echo path
+   // stays as it was.
+   virtual bool DelayFromShortLags() const = 0;
++
++  // Fogata: the delay, in blocks, that the last GetDelay call found anew (not
++  // the one it holds from before), if any.
++  virtual std::optional<size_t> FreshDelayBlocks() const {
++    return std::nullopt;
++  }
+ };
+ }  // namespace webrtc
+ 
