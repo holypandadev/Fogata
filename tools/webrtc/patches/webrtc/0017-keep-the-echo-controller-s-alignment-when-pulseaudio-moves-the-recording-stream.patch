@@ -114,7 +114,7 @@ index 0d42ab2..1775bbc 100644
  namespace {
  
 +// Fogata: at a recording stream moved, the delay is looked for anew.
-+constexpr bool kLookForTheDelayAnewAtMovedRecording = true;
++constexpr bool kLookForTheDelayAnewAtMovedRecording = false;
 +
  enum class BlockProcessorApiCall { kCapture, kRender };
  
