@@ -2,7 +2,7 @@ Keep the filters when excess render leaves the render buffer at its delay for sh
 
 When the render comes in a burst compared with the capture (a gap in the recording), the
 render buffer detects excess render blocks and resets itself to its default delay. While it
-stood at a delay given for lags sooner than the delay headroom (patch 0017), the delay
+stood at a delay given for lags sooner than the delay headroom (patch 0025), the delay
 controller, which keeps that delay, puts it back there in the same block; but that delay is
 then no longer flagged as just found from short lags, so the move was taken as a new delay:
 the echo remover started its filters, ERLE and initial state over although the echo path had

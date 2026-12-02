@@ -1,7 +1,7 @@
 Find the near end's talk over a residual echo estimate above what the echo leaves
 
 After the echo moves further than the linear filter reaches (a change of output from an echo
-of 2 ms to one of 30 ms, or 5 to 120 ms, the render buffer staying where patch 0017 put it),
+of 2 ms to one of 30 ms, or 5 to 120 ms, the render buffer staying where patch 0025 put it),
 the residual echo estimate, almost all of it the reverb model's, stands 5 to 10 dB above the
 echo the filter really leaves, for many seconds (aec3sim, MID, words 9 to 13 s after the
 change: estimate about 103 dB, echo left alone 91 to 98 dB). The dominant near end detector
@@ -21,7 +21,7 @@ a gap in the capture or render coming late, the estimate falls below the echo le
 scaling it gave the echo to the near end state (aec3sim, JIT: 84 windows of echo let through,
 all with the ERLE below 1.5 in 83). Then the ratio is neither applied nor followed. A delay
 change (or a change of the suppressor's configuration) sets it back to 1. While the refined
-filter adds energy (patch 0020), the detector's echo is as before.
+filter adds energy (patch 0027), the detector's echo is as before.
 
 The lowest scale is 0.7 (1.5 dB): with 0.3 the words came out better than main's but the
 echo in double talk rose by 0.9 dB in the offline bench's product chain (AEC3 at 32 kHz

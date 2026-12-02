@@ -3,7 +3,7 @@ Align the render buffer at once when the render comes back after underruns at a 
 When the render stops coming for a while (render delivered late, all at once), each capture
 block is a render underrun: the delay controller was reset at each one, losing its delay, and
 the buffer lowers its delay by one, which it cannot do while it stands at or near 0, the delay
-patch 0017 gives for an echo sooner than the headroom. When the render then came back in a
+patch 0025 gives for an echo sooner than the headroom. When the render then came back in a
 burst, the buffer read render as old as the burst was long (60 ms for a 60 ms gap), out of the
 linear filter's reach, with no event: the ERLE fell from 3.7 to 1.0 within half a second, the
 dominant near end detector took the echo for talk, and the echo went through, until the

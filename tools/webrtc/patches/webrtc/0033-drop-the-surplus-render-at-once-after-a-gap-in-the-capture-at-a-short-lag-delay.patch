@@ -5,7 +5,7 @@ buffer holds as many surplus blocks as the gap was long when the capture comes b
 the linear filters see render that much older than the capture's echo until the excess is
 noticed some 2 s later and the buffer is reset, and the delay estimator meanwhile finds a far
 lag of the gap's length (70 blocks after 300 ms; main finds it too). While the buffer stands at
-a delay given for lags sooner than the delay headroom (patch 0017), patch 0022 takes that
+a delay given for lags sooner than the delay headroom (patch 0025), a far echo shortcut (since left out) took that
 spurious far lag at once: the filters then held no echo, the residual echo estimate fell below
 the echo left, the dominant near end detector took the echo for talk, and the echo in the
 next words' windows came out 4 to 8 dB above main's (aec3sim SHORT, echo-only runs: -13.6
@@ -13,7 +13,7 @@ against -19.7 dB to the word, -6.5 against -12.4, -8.6 against -16.0).
 
 The block processor counts the render blocks that come between two capture blocks. More than
 8 (a burst) while the buffer stands at a short-lag delay: the buffer is reset before it
-prepares, as at the start of a call, and aligned at once at that delay, as patch 0024 does when
+prepares, as at the start of a call, and aligned at once at that delay, as patch 0030 does when
 the render comes back after underruns. The surplus is dropped, the filters read the render the
 echo comes from, no far lag appears, and nothing else changes: no delay change, no shift of
 the filters, the delay controller keeps its estimate.
@@ -43,7 +43,7 @@ index fccce6d..46a3996 100644
 +  // as many surplus blocks as the gap was long). Read on, the filters would
 +  // see render that much older than the capture's echo until the excess is
 +  // noticed some 2 s later, and the delay estimator finds a far lag of the
-+  // gap's length (taken at once by patch 0022's shortcut); the buffer drops
++  // gap's length (taken at once by an earlier shortcut); the buffer drops
 +  // the surplus at once instead, at the same delay: nothing else changes.
 +  constexpr int kRenderBurstBlocks = 8;
 +  const bool realign_after_burst =

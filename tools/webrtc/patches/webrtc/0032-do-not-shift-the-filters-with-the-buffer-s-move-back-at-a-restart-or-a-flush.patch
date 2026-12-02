@@ -1,6 +1,6 @@
 Do not shift the filters with the render buffer's move back at a restart or a flush
 
-Patch 0019 moves the linear filters back with the render buffer when it leaves the delay it
+Patch 0026 moves the linear filters back with the render buffer when it leaves the delay it
 stood at for lags sooner than the delay headroom without a new delay found. At a restart of
 the recording (the microphone reopened) or a flush of the render buffer, that block starts the
 filters' state over anyway, and shifting them first left a residual echo estimate 1 to 1.5 dB

@@ -5,7 +5,7 @@ farther), the filters no longer fit it and the refined filter adds energy instea
 of removing it, while the residual echo estimate, scaled by an ERLE learnt before
 the change, falls far below the echo left in the near end signal. The dominant
 near end detector then takes that echo for the near end's talk, the suppressor
-goes transparent for some 300 ms, and the echo goes through. With patch 0019 the
+goes transparent for some 300 ms, and the echo goes through. With patch 0026 the
 echo of 2 ms is cancelled well (ERLE some 17 dB, where main does not reach it),
 so after a change to 30 ms this happened more often than with main.
 

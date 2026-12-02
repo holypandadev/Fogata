@@ -48,7 +48,7 @@ index 46a3996..d8af75b 100644
    int renders_since_last_capture_ = 0;
    std::optional<size_t> short_lag_buffer_delay_;
 @@ -205,10 +216,30 @@ void BlockProcessorImpl::ProcessCapture(bool echo_path_gain_change,
-   // gap's length (taken at once by patch 0022's shortcut); the buffer drops
+   // gap's length (taken at once by an earlier shortcut); the buffer drops
    // the surplus at once instead, at the same delay: nothing else changes.
    constexpr int kRenderBurstBlocks = 8;
 +  // (At any delay: also when no delay for short lags is in use, the surplus

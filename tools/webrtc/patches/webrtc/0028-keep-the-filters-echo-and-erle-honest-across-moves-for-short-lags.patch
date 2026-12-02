@@ -1,6 +1,6 @@
 Keep the filters' echo and the ERLE honest across moves of the render buffer for short lags
 
-Patch 0019 moves the linear filters with the render buffer when it moves for lags sooner than
+Patch 0026 moves the linear filters with the render buffer when it moves for lags sooner than
 the delay headroom, and moves them back when the buffer leaves that delay without a new delay
 found. Several cases left the filters without the echo while the rest of the echo canceller
 went on as if they held it:

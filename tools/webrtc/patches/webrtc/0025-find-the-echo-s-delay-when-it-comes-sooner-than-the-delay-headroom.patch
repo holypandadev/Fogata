@@ -1,6 +1,6 @@
 Find the echo's delay when it comes sooner than the delay headroom, and move to it only when the filter cannot reach the echo
 
-With the headroom of 512 samples that patch 0019 of the wrapper sets (8 blocks), an echo
+With the headroom of 512 samples that patch 0026 of the wrapper sets (8 blocks), an echo
 whose delay in the audio processing is shorter than about 34 ms gives lags that the delay
 histogram takes as 0 (the lag less the headroom, clamped at 0), and the aggregator of the
 highest peak never chooses 0: its 250 slots start filled with lag 0 while its histogram

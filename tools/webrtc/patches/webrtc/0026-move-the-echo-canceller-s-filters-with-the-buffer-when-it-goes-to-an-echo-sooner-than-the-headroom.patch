@@ -1,6 +1,6 @@
 Move the echo canceller's filters with the buffer when it goes to an echo sooner than the headroom
 
-Patch 0017 moves the render buffer to delay 0 once 125 lags in a row put the echo sooner
+Patch 0025 moves the render buffer to delay 0 once 125 lags in a row put the echo sooner
 than the delay headroom and before where the buffer stands. Each such move was taken as a
 new delay: the echo remover started its filters, ERLE and initial state over
 (kNewDetectedDelay), although the echo path had not changed, only where the buffer
