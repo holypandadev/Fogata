@@ -1,0 +1,65 @@
+Candidate kHE2 on v4l (aec3sim only)
+
+diff --git a/modules/audio_processing/aec3/block_processor.cc b/modules/audio_processing/aec3/block_processor.cc
+index 0d1baa0..53db292 100644
+--- a/modules/audio_processing/aec3/block_processor.cc
++++ b/modules/audio_processing/aec3/block_processor.cc
+@@ -85,6 +85,7 @@ class BlockProcessorImpl final : public BlockProcessor {
+   // The render buffer's delay after its last move to an echo sooner than the
+   // delay headroom, while the buffer stays there.
+   int underruns_at_short_lag_delay_ = 0;
++  int blocks_without_underrun_ = 0;
+   bool render_since_last_capture_ = false;
+   int renders_since_last_capture_ = 0;
+   std::optional<size_t> short_lag_buffer_delay_;
+@@ -202,9 +203,15 @@ void BlockProcessorImpl::ProcessCapture(bool echo_path_gain_change,
+   // gap's length (taken at once by patch 0022's shortcut); the buffer drops
+   // the surplus at once instead, at the same delay: nothing else changes.
+   constexpr int kRenderBurstBlocks = 8;
++  // (At any delay: also when no delay for short lags is in use, the surplus
++  // is dropped at the delay the buffer stood at.)
++  // Only after a gap in the capture: render that comes late, after
++  // underruns, is not surplus.
++  constexpr int kBlocksWithoutUnderrunsForAGap = 50;
+   const bool realign_after_burst =
+       renders_since_last_capture_ > kRenderBurstBlocks &&
+-      short_lag_buffer_delay_.has_value();
++      blocks_without_underrun_ > kBlocksWithoutUnderrunsForAGap &&
++      (short_lag_buffer_delay_.has_value() || delay_before_prepare <= 1);
+   const bool realign = realign_after_underruns || realign_after_burst;
+   render_since_last_capture_ = false;
+   renders_since_last_capture_ = 0;
+@@ -227,15 +234,19 @@ void BlockProcessorImpl::ProcessCapture(bool echo_path_gain_change,
+   // anew at once at its short-lag delay (the echo path did not change: nothing
+   // moves, nothing starts again).
+   if (buffer_event == RenderDelayBuffer::BufferingEvent::kRenderUnderrun) {
++    blocks_without_underrun_ = 0;
+     if (short_lag_buffer_delay_) {
+       ++underruns_at_short_lag_delay_;
+     } else if (delay_controller_) {
+       delay_controller_->Reset(false);
+     }
+   } else {
++    ++blocks_without_underrun_;
+     underruns_at_short_lag_delay_ = 0;
+     if (realign) {
+-      const size_t delay = *short_lag_buffer_delay_;
++      const size_t delay = short_lag_buffer_delay_.has_value()
++                               ? *short_lag_buffer_delay_
++                               : delay_before_prepare;
+       render_buffer_->AlignFromDelay(delay);
+       RTC_LOG(LS_INFO) << "AEC3: render back after "
+                        << (realign_after_underruns ? "underruns" : "a burst")
+diff --git a/modules/audio_processing/aec3/suppression_gain.cc b/modules/audio_processing/aec3/suppression_gain.cc
+index 6c7fa65..265f858 100644
+--- a/modules/audio_processing/aec3/suppression_gain.cc
++++ b/modules/audio_processing/aec3/suppression_gain.cc
+@@ -474,7 +474,7 @@ void SuppressionGain::GetGain(
+   constexpr float kOverestimateRiseRate = 0.1f;
+   constexpr float kOverestimateFallRate = 0.003f;
+   constexpr float kMinOverestimateScale = 0.7f;
+-  constexpr float kMinErleForTheScale = 1.5f;
++  constexpr float kMinErleForTheScale = 2.0f;
+   constexpr float kAudibleEchoToNoise = 4.f;
+   for (size_t ch = 0; ch < num_capture_channels_; ++ch) {
+     const float echo_sum =
