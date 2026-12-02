@@ -358,6 +358,11 @@ On a Mac, with the Objective-C SDK of webrtc-sdk moved to M158 (`patches/apple`)
 21. `0021-use-the-improved-echo-filters-only-for-music-at-a-call-s-start`: 0019's improved
    filters are used only for music at a call's start, where they measured better; elsewhere
    AEC3 runs as without them.
+22. `0022-keep-the-echo-controller-s-alignment-when-pulseaudio-moves-the-recording-stream`
+   (A7): when PulseAudio moves the recording stream by itself, AEC3 reads past the capture
+   lost (to the sample) and keeps its alignment, filters and suppressor state, instead of
+   aligning anew; the filters kept are tried on the first blocks of echo, and a move to
+   another path is aligned anew as before.
 
 `patches/apple` (macOS only, after `patches/webrtc`): see `MACOS.md`.
 
