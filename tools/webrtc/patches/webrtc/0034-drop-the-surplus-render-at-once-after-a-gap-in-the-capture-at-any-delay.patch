@@ -154,7 +154,7 @@ index 46a3996..d8af75b 100644
            MoveFilters(move_back.value_or(0) + shift, /*from_short_lags=*/true,
                        echo_path_variability);
 diff --git a/modules/audio_processing/aec3/block_processor_unittest.cc b/modules/audio_processing/aec3/block_processor_unittest.cc
-index 8a54c4f..4827252 100644
+index 8a54c4f..e00166a 100644
 --- a/modules/audio_processing/aec3/block_processor_unittest.cc
 +++ b/modules/audio_processing/aec3/block_processor_unittest.cc
 @@ -1044,4 +1044,120 @@ TEST(BlockProcessor, RenderBurstAtAShortLagDelayIsReadAsBefore) {
@@ -192,11 +192,11 @@ index 8a54c4f..4827252 100644
 +          read_tag_ = render_buffer->GetBlock(0).View(/*band=*/0,
 +                                                      /*channel=*/0)[0];
 +        });
-+    block_processor_.reset(BlockProcessor::Create(
++    block_processor_ = BlockProcessor::Create(
 +        config, kSampleRateHz, 1, 1,
 +        std::unique_ptr<RenderDelayBuffer>(
 +            RenderDelayBuffer::Create(config, kSampleRateHz, 1)),
-+        std::move(render_delay_controller_mock), std::move(echo_remover_mock)));
++        std::move(render_delay_controller_mock), std::move(echo_remover_mock));
 +    render_block_ = Block(NumBandsForRate(kSampleRateHz), 1);
 +    capture_block_ = Block(NumBandsForRate(kSampleRateHz), 1);
 +  }
