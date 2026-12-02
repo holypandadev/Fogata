@@ -13,6 +13,9 @@ The estimate is no longer scaled while the share of recent blocks with echo the
 filters do not explain (patch 0027's) is at the gate's threshold (0.15) or
 above, also in the blocks where the gate is not on.
 
+Test: SuppressionGainTest.NoScaledEchoForTheDetectorWhileEchoGoesUnexplained;
+it fails without the change (talk found as nearend in 19 of the 30 blocks).
+
 diff --git a/modules/audio_processing/aec3/suppression_gain.cc b/modules/audio_processing/aec3/suppression_gain.cc
 index 6c7fa65..3ae59ca 100644
 --- a/modules/audio_processing/aec3/suppression_gain.cc
@@ -38,3 +41,59 @@ index 6c7fa65..3ae59ca 100644
        }
      }
    }
+diff --git a/modules/audio_processing/aec3/suppression_gain_unittest.cc b/modules/audio_processing/aec3/suppression_gain_unittest.cc
+index 5f5a8af..1924564 100644
+--- a/modules/audio_processing/aec3/suppression_gain_unittest.cc
++++ b/modules/audio_processing/aec3/suppression_gain_unittest.cc
+@@ -449,4 +449,51 @@ TEST(SuppressionGainTest, TalkOverAnOverestimatedEchoIsFoundAsNearend) {
+   }
+ }
+ 
++// Verifies that the residual echo estimate is not scaled down for the nearend
++// detector while the echo the filters do not explain is frequent: after a run
++// of blocks where the refined filter adds energy and the estimate says more
++// echo than the nearend holds (an echo path change), talk 5.4 dB above the
++// estimate is no nearend for the next 30 blocks (the estimate scaled down for
++// the old echo path would take it, and the new echo with it, for talk), and is
++// once that echo has become rare.
++TEST(SuppressionGainTest, NoScaledEchoForTheDetectorWhileEchoGoesUnexplained) {
++  constexpr int kSampleRateHz = 16000;
++  EchoCanceller3Config config;
++  RenderSignalAnalyzer analyzer(config);
++  AecState aec_state(CreateTestEnvironment(), config, 1);
++  Block x(NumBandsForRate(kSampleRateHz), 1);
++  std::vector<std::array<float, kFftLengthBy2Plus1>> E2(1);
++  std::vector<std::array<float, kFftLengthBy2Plus1>> S2(1);
++  std::vector<std::array<float, kFftLengthBy2Plus1>> R2(1);
++  std::vector<std::array<float, kFftLengthBy2Plus1>> N2(1);
++  S2[0].fill(1000.f);
++  R2[0].fill(1000.f);
++  N2[0].fill(0.f);
++  float high_bands_gain;
++  std::array<float, kFftLengthBy2Plus1> g;
++  SuppressionGain suppression_gain(config, DetectOptimization(), kSampleRateHz,
++                                   1);
++  auto run = [&](float e2, float e2_refined, int num_blocks) {
++    int nearend_blocks = 0;
++    for (int k = 0; k < num_blocks; ++k) {
++      E2[0].fill(e2);
++      suppression_gain.SetFilterErle(0, 2.f);
++      suppression_gain.SetLinearFilterState(0, e2_refined, 1000.f, 1000.f,
++                                            true);
++      suppression_gain.GetGain(config.suppressor, false, E2, S2, R2, R2, N2,
++                               analyzer, aec_state, x, false, &high_bands_gain,
++                               &g);
++      nearend_blocks += suppression_gain.IsDominantNearend() ? 1 : 0;
++    }
++    return nearend_blocks;
++  };
++  // Echo alone, 7 dB below the estimate, the filters explaining it.
++  EXPECT_EQ(run(200.f, 500.f, 1000), 0);
++  // The echo path changed: the refined filter adds energy.
++  EXPECT_EQ(run(200.f, 2000.f, 20), 0);
++  // Talk 5.4 dB above the estimate.
++  EXPECT_EQ(run(3500.f, 2000.f, 30), 0);
++  EXPECT_GT(run(3500.f, 2000.f, 100), 80);
++}
++
+ }  // namespace webrtc

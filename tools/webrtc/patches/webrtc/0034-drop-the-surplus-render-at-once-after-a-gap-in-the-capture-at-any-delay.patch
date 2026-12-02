@@ -21,9 +21,15 @@ and puts the buffer back at that delay when render is there again; a
 delay found back at the realigned delay right after it changes nothing.
 
 Before the two last conditions (any burst taken for a gap, realigned at
-the buffer's delay of 0) the offline bench's render jitter scenarios
-(a8_drop, a8_drop_ref, a8_jitter) let 1.5 to 4 dB more echo through than
-main in both chains; with them they are as main.
+the buffer's own delay, 0 after the underruns) the offline bench's render
+jitter scenarios (a8_drop, a8_drop_ref, a8_jitter) let 1.5 to 4 dB more echo
+through than main in both chains, and a probe of the filters' fit after each
+realign (then reset the delay controller) made it worse in aec3sim's JIT
+calls; with them they are as main, and no probe is needed.
+
+Tests: BlockProcessor.RenderThatComesLateIsNotDroppedAsSurplus and
+BlockProcessor.RenderBurstAfterACaptureGapIsReadAtTheDelayInUse; both fail
+without the two conditions.
 
 diff --git a/modules/audio_processing/aec3/block_processor.cc b/modules/audio_processing/aec3/block_processor.cc
 index 46a3996..d8af75b 100644
@@ -147,3 +153,128 @@ index 46a3996..d8af75b 100644
          } else if (delay_controller_->DelayFromShortLags()) {
            MoveFilters(move_back.value_or(0) + shift, /*from_short_lags=*/true,
                        echo_path_variability);
+diff --git a/modules/audio_processing/aec3/block_processor_unittest.cc b/modules/audio_processing/aec3/block_processor_unittest.cc
+index 8a54c4f..4827252 100644
+--- a/modules/audio_processing/aec3/block_processor_unittest.cc
++++ b/modules/audio_processing/aec3/block_processor_unittest.cc
+@@ -1044,4 +1044,120 @@ TEST(BlockProcessor, RenderBurstAtAShortLagDelayIsReadAsBefore) {
+   EXPECT_EQ(shifts, shifts_before);
+ }
+ 
++// Fogata: the render buffer's read position after a render burst, as the
++// number of render blocks between the newest and the one the echo remover
++// reads, for a block processor at a delay of 6 blocks (not for short lags)
++// that the delay controller gives, or stops giving when `estimate_lost`.
++class RenderBurstFixture {
++ public:
++  RenderBurstFixture() {
++    constexpr int kSampleRateHz = 16000;
++    EchoCanceller3Config config;
++    config.delay.delay_headroom_samples = 512;
++    auto render_delay_controller_mock =
++        std::make_unique<NiceMock<test::MockRenderDelayController>>();
++    auto echo_remover_mock =
++        std::make_unique<NiceMock<test::MockEchoRemover>>();
++    ON_CALL(*render_delay_controller_mock, GetDelay(_, _, _))
++        .WillByDefault([this](const DownsampledRenderBuffer&, size_t,
++                              const Block&) -> std::optional<DelayEstimate> {
++          if (estimate_lost) {
++            return std::nullopt;
++          }
++          return DelayEstimate(DelayEstimate::Quality::kRefined, 6);
++        });
++    ON_CALL(*render_delay_controller_mock, DelayFromShortLags())
++        .WillByDefault(Return(false));
++    ON_CALL(*echo_remover_mock, ProcessCapture(_, _, _, _, _, _))
++        .WillByDefault([this](EchoPathVariability, bool,
++                              const std::optional<DelayEstimate>&,
++                              RenderBuffer* render_buffer, Block*, Block*) {
++          read_tag_ = render_buffer->GetBlock(0).View(/*band=*/0,
++                                                      /*channel=*/0)[0];
++        });
++    block_processor_.reset(BlockProcessor::Create(
++        config, kSampleRateHz, 1, 1,
++        std::unique_ptr<RenderDelayBuffer>(
++            RenderDelayBuffer::Create(config, kSampleRateHz, 1)),
++        std::move(render_delay_controller_mock), std::move(echo_remover_mock)));
++    render_block_ = Block(NumBandsForRate(kSampleRateHz), 1);
++    capture_block_ = Block(NumBandsForRate(kSampleRateHz), 1);
++  }
++  void Render() {
++    render_block_.View(/*band=*/0, /*channel=*/0)[0] =
++        static_cast<float>(++render_calls_);
++    block_processor_->BufferRender(render_block_);
++  }
++  void Capture() {
++    block_processor_->ProcessCapture(false, false, nullptr, &capture_block_);
++  }
++  int Lag() const { return render_calls_ - static_cast<int>(read_tag_); }
++  // Render that comes late: `n` capture blocks with none, then `n` render
++  // blocks at once.
++  void LateRender(int n) {
++    for (int k = 0; k < n; ++k) {
++      Capture();
++    }
++    for (int k = 0; k < n; ++k) {
++      Render();
++    }
++  }
++  void Steady(int n) {
++    for (int k = 0; k < n; ++k) {
++      Render();
++      Capture();
++    }
++  }
++
++  bool estimate_lost = false;
++
++ private:
++  std::unique_ptr<BlockProcessor> block_processor_;
++  Block render_block_{1, 1};
++  Block capture_block_{1, 1};
++  int render_calls_ = 0;
++  float read_tag_ = 0.f;
++};
++
++// Fogata: render that comes late in a burst, after capture blocks with none
++// (jitter in its delivery) and with no underrun, is not surplus: the buffer
++// keeps it, as without patch 0033 and 0034.
++TEST(BlockProcessor, RenderThatComesLateIsNotDroppedAsSurplus) {
++  RenderBurstFixture f;
++  f.Steady(500);
++  const int steady_lag = f.Lag();
++  // Late render once (with underruns), then render flowing again, leaving the
++  // buffer render to spare.
++  f.LateRender(10);
++  f.Steady(100);
++  const int lag_with_render_to_spare = f.Lag();
++  ASSERT_GT(lag_with_render_to_spare, steady_lag);
++  // Late render again: the render to spare covers it, no underrun.
++  f.LateRender(9);
++  for (int k = 0; k < 20; ++k) {
++    f.Steady(1);
++    EXPECT_EQ(lag_with_render_to_spare, f.Lag()) << "at block " << k;
++  }
++}
++
++// Fogata: after a gap in the capture the surplus render is dropped and the
++// buffer read at the delay in use: the delay controller's, also when underruns
++// took the buffer's own delay down and the controller has no estimate since.
++TEST(BlockProcessor, RenderBurstAfterACaptureGapIsReadAtTheDelayInUse) {
++  RenderBurstFixture f;
++  f.Steady(500);
++  const int steady_lag = f.Lag();
++  f.estimate_lost = true;
++  f.LateRender(10);
++  f.Steady(100);
++  // A gap of 30 blocks in the capture while the render goes on.
++  for (int k = 0; k < 30; ++k) {
++    f.Render();
++  }
++  for (int k = 0; k < 20; ++k) {
++    f.Steady(1);
++    EXPECT_EQ(steady_lag, f.Lag()) << "at block " << k << " after the gap";
++  }
++}
++
+ }  // namespace webrtc
