@@ -1,0 +1,273 @@
+Log the capture's evidence that any echo is no louder than its noise (A4 v2, logging only)
+
+The first design (an echo at the transparent mode's gain, 0.01, visible over a
+floor learned only in long render silences) never found evidence: such an echo
+is under a room's noise, and a render that talks from the first frame leaves no
+silence to learn from. This one changes no output either: per block, a capture
+floor per band (16 bands of 500 Hz) learned from every block by minimum
+statistics; a block is evidence when the render is loud at every delay the
+render buffer holds, so loud that an echo at gain 0.03 would stand 9 dB over the
+floor in a band, yet the capture is at its floor (within 6 dB) in at least 4 of
+5 such bands: any echo is then below about 0.021, no louder than the noise.
+Logged ("AEC3 A4ev:"): the evidence per 100 ms, per second (also with 6 and 3
+dB of margin, for the record), its totals, the first converged filter, and each
+change of the transparent mode and of the initial state.
+diff --git a/modules/audio_processing/aec3/aec_state.cc b/modules/audio_processing/aec3/aec_state.cc
+index 12af813..c62cb8c 100644
+--- a/modules/audio_processing/aec3/aec_state.cc
++++ b/modules/audio_processing/aec3/aec_state.cc
+@@ -207,6 +207,7 @@ void AecState::Update(
+   subtractor_output_analyzer_.Update(subtractor_output, &any_filter_converged,
+                                      &any_coarse_filter_converged,
+                                      &all_filters_diverged);
++  any_filter_converged_ = any_filter_converged;
+ 
+   bool any_filter_consistent;
+   float max_echo_path_gain;
+diff --git a/modules/audio_processing/aec3/aec_state.h b/modules/audio_processing/aec3/aec_state.h
+index 0c9407a..24ca2aa 100644
+--- a/modules/audio_processing/aec3/aec_state.h
++++ b/modules/audio_processing/aec3/aec_state.h
+@@ -126,6 +126,13 @@ class AecState {
+     return transparent_state_ && transparent_state_->Active();
+   }
+ 
++  // Fogata (A4 logging): whether a filter was converged in the last update,
++  // and whether the initial state is active.
++  bool AnyFilterConvergedForLog() const { return any_filter_converged_; }
++  bool InitialStateActive() const {
++    return initial_state_.InitialStateActive();
++  }
++
+   // Takes appropriate action at an echo path change.
+   void HandleEchoPathChange(const EchoPathVariability& echo_path_variability);
+ 
+@@ -316,6 +323,7 @@ class AecState {
+   size_t strong_not_saturated_render_blocks_ = 0;
+   size_t blocks_with_active_render_ = 0;
+   bool capture_signal_saturation_ = false;
++  bool any_filter_converged_ = false;
+   FilterAnalyzer filter_analyzer_;
+   EchoAudibility echo_audibility_;
+   ReverbModelEstimator reverb_model_estimator_;
+diff --git a/modules/audio_processing/aec3/echo_remover.cc b/modules/audio_processing/aec3/echo_remover.cc
+index 05f0293..b984e50 100644
+--- a/modules/audio_processing/aec3/echo_remover.cc
++++ b/modules/audio_processing/aec3/echo_remover.cc
+@@ -14,6 +14,7 @@
+ #include <atomic>
+ #include <cmath>
+ #include <cstddef>
++#include <limits>
+ #include <memory>
+ #include <numeric>
+ #include <optional>
+@@ -36,6 +37,7 @@
+ #include "modules/audio_processing/aec3/render_buffer.h"
+ #include "modules/audio_processing/aec3/render_signal_analyzer.h"
+ #include "modules/audio_processing/aec3/residual_echo_estimator.h"
++#include "modules/audio_processing/aec3/spectrum_buffer.h"
+ #include "modules/audio_processing/aec3/subtractor.h"
+ #include "modules/audio_processing/aec3/subtractor_output.h"
+ #include "modules/audio_processing/aec3/suppression_filter.h"
+@@ -184,6 +186,183 @@ void FormLinearFilterOutput(bool refined_filter_output_last_selected,
+                    output);
+ }
+ 
++// Fogata (A4 v2, logging only): counts the capture blocks that show that
++// any echo is no louder than the capture's noise, so that a headset's call
++// need not wait for AEC3's legacy transparent mode (about 6 s of loud render
++// without convergence). The capture's floor per band (16 bands of 500 Hz) is
++// learned from every block by minimum statistics. A block is evidence when the
++// render is loud at every delay the render buffer holds (the delay
++// estimator's whole range and the filter's length), so loud that an echo at
++// gain 0.03 would stand 9 dB over the floor in a band, yet the capture is at
++// its floor in most such bands. Nothing here changes the processing.
++class NoEchoEvidenceLog {
++ public:
++  void Update(const SpectrumBuffer& spectra,
++              std::span<const std::array<float, kFftLengthBy2Plus1>> Y2,
++              const AecState& aec_state) {
++    ++blocks_;
++    // The render's band powers, their maximum and minimum over the ring.
++    std::array<float, kBands> min_band;
++    min_band.fill(std::numeric_limits<float>::max());
++    for (int i = 0; i < spectra.size; ++i) {
++      std::array<float, kBands> band{};
++      for (const auto& X2 : spectra.buffer[i]) {
++        for (int b = 0; b < kBands; ++b) {
++          for (int k = 1 + b * kBinsPerBand; k < 1 + (b + 1) * kBinsPerBand;
++               ++k) {
++            band[b] += X2[k];
++          }
++        }
++      }
++      for (int b = 0; b < kBands; ++b) {
++        min_band[b] = std::min(min_band[b], band[b]);
++      }
++    }
++    // The capture's band powers (the loudest channel per band).
++    std::array<float, kBands> y_band{};
++    for (const auto& y2 : Y2) {
++      for (int b = 0; b < kBands; ++b) {
++        float v = 0.f;
++        for (int k = 1 + b * kBinsPerBand; k < 1 + (b + 1) * kBinsPerBand;
++             ++k) {
++          v += y2[k];
++        }
++        y_band[b] = std::max(y_band[b], v);
++      }
++    }
++
++    // The capture's floor per band, from every block (minimum statistics):
++    // the minimum of the smoothed band powers, rising 1 dB a second at most; a
++    // block far under the smoothed power (near-end speech just ended) starts
++    // the smoothing again from it.
++    for (int b = 0; b < kBands; ++b) {
++      const float y = std::max(y_band[b], kMinFloor);
++      float& sm = smoothed_[b];
++      if (!floor_learned_ || y < 0.02f * sm) {
++        sm = y;
++      } else {
++        sm += 0.2f * (y - sm);
++      }
++      floor_[b] = floor_learned_ ? std::min(floor_[b] * 1.001f, sm) : sm;
++    }
++    floor_learned_ = true;
++
++    // Evidence: an echo at gain G (0.03) at the quietest delay of the render
++    // buffer would stand 9 dB (8x) over the floor in a band, yet the capture is
++    // at the floor (within 6 dB) in at least 4 of 5 such bands, 3 or more:
++    // any echo there is then below G/sqrt(2), no louder than the noise. Also
++    // counted, for the record only, with 6 dB (4x, capture within 3 dB) and
++    // 3 dB (2x, capture within 1.8 dB) of margin.
++    bool evidence = false;
++    bool evidence6 = false;
++    bool evidence3 = false;
++    {
++      int t9 = 0, a9 = 0, t6 = 0, a6 = 0, t3 = 0, a3 = 0;
++      for (int b = 0; b < kBands; ++b) {
++        // The capture's spectrum (square-root Hanning) has half the power of
++        // the render's rectangular one.
++        const float echo_at_g = 0.5f * kG * kG * min_band[b];
++        if (echo_at_g > 8.f * floor_[b]) {
++          ++t9;
++          a9 += y_band[b] <= 4.f * floor_[b] ? 1 : 0;
++        }
++        if (echo_at_g > 4.f * floor_[b]) {
++          ++t6;
++          a6 += y_band[b] <= 2.f * floor_[b] ? 1 : 0;
++        }
++        if (echo_at_g > 2.f * floor_[b]) {
++          ++t3;
++          a3 += y_band[b] <= 1.5f * floor_[b] ? 1 : 0;
++        }
++      }
++      window_testable_ += t9 > 0 ? 1 : 0;
++      evidence = t9 >= kMinTestableBands && a9 * 5 >= t9 * 4;
++      evidence6 = t6 >= kMinTestableBands && a6 * 5 >= t6 * 4;
++      evidence3 = t3 >= kMinTestableBands && a3 * 5 >= t3 * 4;
++      second_evidence6_ += evidence6 ? 1 : 0;
++      second_evidence3_ += evidence3 ? 1 : 0;
++    }
++    if (evidence) {
++      ++evidence_total_;
++      ++window_evidence_;
++      ++second_evidence_;
++      if (evidence_total_ == 1 || evidence_total_ == 25 ||
++          evidence_total_ == 50 || evidence_total_ == 100 ||
++          evidence_total_ == 250 || evidence_total_ == 500) {
++        RTC_LOG(LS_INFO) << "AEC3 A4ev: total " << evidence_total_
++                         << " block " << blocks_
++                         << " tm " << aec_state.TransparentModeActive()
++                         << " init " << aec_state.InitialStateActive()
++                         << " conv " << aec_state.AnyFilterConvergedForLog();
++      }
++    }
++    if (blocks_ % 25 == 0 && window_evidence_ > 0) {
++      RTC_LOG(LS_INFO) << "AEC3 A4ev: ev " << window_evidence_ << " tot "
++                       << evidence_total_;
++    }
++    if (blocks_ % 25 == 0) {
++      window_evidence_ = 0;
++    }
++
++    const bool converged = aec_state.AnyFilterConvergedForLog();
++    second_converged_ += converged ? 1 : 0;
++    if (converged && !convergence_seen_) {
++      convergence_seen_ = true;
++      RTC_LOG(LS_INFO) << "AEC3 A4ev: first convergence block " << blocks_
++                       << " evidence " << evidence_total_;
++    }
++    const bool tm = aec_state.TransparentModeActive();
++    if (tm != transparent_) {
++      transparent_ = tm;
++      RTC_LOG(LS_INFO) << "AEC3 A4ev: transparent " << tm << " block "
++                       << blocks_ << " evidence " << evidence_total_
++                       << " init " << aec_state.InitialStateActive();
++    }
++    const bool init = aec_state.InitialStateActive();
++    if (init != initial_state_) {
++      initial_state_ = init;
++      RTC_LOG(LS_INFO) << "AEC3 A4ev: initial " << init << " block "
++                       << blocks_ << " evidence " << evidence_total_;
++    }
++    if (blocks_ % kNumBlocksPerSecond == 0) {
++      RTC_LOG(LS_INFO) << "AEC3 A4ev: sec ev " << second_evidence_ << " tot "
++                       << evidence_total_ << " ev6 " << second_evidence6_ << " ev3 "
++                       << second_evidence3_ << " testable " << window_testable_
++                       << " conv " << second_converged_
++                       << " tm " << tm << " init " << init;
++      second_evidence_ = 0;
++      second_evidence6_ = 0;
++      second_evidence3_ = 0;
++      window_testable_ = 0;
++      second_converged_ = 0;
++    }
++  }
++
++ private:
++  // 16 bands of 4 bins (500 Hz) over 0.125-8 kHz.
++  static constexpr int kBands = 16;
++  static constexpr int kBinsPerBand = 4;
++  // The echo gain whose echo would have to show.
++  static constexpr float kG = 0.03f;
++  static constexpr float kMinFloor = 1.f;
++  static constexpr int kMinTestableBands = 3;
++
++  std::array<float, kBands> smoothed_{};
++  std::array<float, kBands> floor_{};
++  bool floor_learned_ = false;
++  size_t blocks_ = 0;
++  size_t evidence_total_ = 0;
++  int window_evidence_ = 0;
++  int second_evidence_ = 0;
++  int second_evidence6_ = 0;
++  int second_evidence3_ = 0;
++  int window_testable_ = 0;
++  int second_converged_ = 0;
++  bool convergence_seen_ = false;
++  bool transparent_ = false;
++  bool initial_state_ = true;
++};
++
+ // Class for removing the echo from the capture signal.
+ class EchoRemoverImpl final : public EchoRemover {
+  public:
+@@ -259,6 +438,7 @@ class EchoRemoverImpl final : public EchoRemover {
+   bool echo_leakage_detected_ = false;
+   bool capture_output_used_ = true;
+   AecState aec_state_;
++  NoEchoEvidenceLog no_echo_evidence_log_;
+   EchoRemoverMetrics metrics_;
+   std::vector<std::array<float, kFftLengthBy2>> e_old_;
+   std::vector<std::array<float, kFftLengthBy2>> y_old_;
+@@ -626,6 +806,8 @@ void EchoRemoverImpl::ProcessCapture(
+   aec_state_.Update(external_delay, subtractor_.FilterFrequencyResponses(),
+                     subtractor_.FilterImpulseResponses(), *render_buffer, E2,
+                     Y2, subtractor_output);
++  no_echo_evidence_log_.Update(render_buffer->GetSpectrumBuffer(), Y2,
++                              aec_state_);
+   if (reference_subtractor_) {
+     reference_aec_state_->Update(
+         external_delay, reference_subtractor_->FilterFrequencyResponses(),
