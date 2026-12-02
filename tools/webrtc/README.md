@@ -366,8 +366,9 @@ On a Mac, with the Objective-C SDK of webrtc-sdk moved to M158 (`patches/apple`)
    soon as the refined filter takes the capture down by 10 dB, instead of after 0.2 s, so
    the first words after the change are not suppressed with the echo.
 23. `0023-trust-the-erle-the-echo-filters-measure-while-they-explain-the-echo` (A10b):
-   while a filter's echo estimate fits the echo in the capture, after strong cancellation,
-   the residual echo follows the ERLE it measures (with a margin, never above the bounded
+   while a filter's echo estimate fits the echo in the capture (the fit within 0.8 and 1.2,
+   so not for an echo louder or quieter than the estimate), after strong cancellation, the
+   residual echo follows the ERLE it measures (with a margin, never above the bounded
    estimate), so a near end under the echo's level is not suppressed with an overestimated echo.
 24. `0024-count-a-stream-s-end-as-stopped-in-the-call-only-if-recording-ran`: the last
    sending stream's end marks the microphone as stopped in the call (patch 0010) only if the

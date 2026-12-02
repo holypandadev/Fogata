@@ -13,27 +13,49 @@ filter's ERLE goes stale (after a change of path, a gap, a jump of the delay).
 Each echo removal (AEC3's and, since patch 0019, the reference one whose output is used
 outside music) now follows, per block where its echo estimate s = y - e stands above the
 noise, the fit (|y|^2 - |e|^2) / |s|^2 of that estimate to the capture: near 1 while s is
-the echo in the capture, whatever the near end says over it, near 0 or below after a
-change of the echo path. While the smoothed fit is 0.8 or more, after the filter has taken
-the capture down by 13 dB since the last change of the echo path, a residual echo is formed
-from the ERLE measured without its bound (the estimate AEC3 already keeps), times a margin
-of 8, never above the bounded estimate and at most 12 dB under it; it is used only while
-the filter's output stands above it (the near end talks: with the echo alone the output is
-the echo left, under that estimate). Otherwise, with the echo alone, and right after any
-change of the echo path, the residual echo is as before.
+the echo in the capture, whatever the near end says over it; 2a - 1 where the echo is a *
+s, its level changed with no change of path signalled (above 1 for a louder echo, 3 for 6
+dB louder); near 0 or below after a change of the echo path. While the smoothed fit is
+within 0.8 and 1.2, after the filter has taken the capture down by 13 dB since the last
+change of the echo path, a residual echo is formed from the ERLE measured without its
+bound (the estimate AEC3 already keeps), times a margin of 8, never above the bounded
+estimate and at most 12 dB under it; it is used only while the filter's output stands
+above it (the near end talks: with the echo alone the output is the echo left, under that
+estimate). A block whose own fit is under 0.6 or over 1.4 (an echo 1.9 dB quieter or 1.6
+dB louder than the estimate) sets the smoothed fit at once, so the trust ends in the block
+where a change of the echo's level or path shows. Otherwise, with the echo alone, with an
+echo louder or quieter than the estimate (whose remainder looks like a near end), and
+right after any change of the echo path, the residual echo is as before.
 
-Synthetic call (AEC3 alone, clean 60 ms echo, words 6 and 10 dB under it, 3 seeds each):
-first 0.2 s of the words lost by 7 to 14 dB, against 31 to 48 dB (before the margin and
-the near end condition, which hold the echo alone as before). aec3sim (80 calls, the
-A10c judge with main's 6 noise draws): no worse than main in any group, MID's words 0.8 dB
-better, no word worse, every echo check passed.
+The window's bounds, from a synthetic call (clean 40 ms echo): the smoothed fit stays
+within 1 +- 0.06 with the echo alone (1.000 once converged) and within 1 +- 0.14 with a
+near end 6 dB under the echo; an echo 1 dB louder takes it to 1.17 alone and 1.23 with
+that near end, 2 dB louder to 1.37. With a near end 6 dB under the echo no block's own fit
+leaves 0.6 to 1.4 (a tenth of the blocks with a near end as loud as the echo). Without the
+window (trust from a fit of 0.8 up, the fit clamped at 1.5), an echo turned 6 dB louder
+mid-call was let through 21 dB louder than without this change for the first 250 ms (40 dB
+in its worst 50 ms); with the window alone, 14.5 dB louder in the first 50 ms; with the
+window and the block's own fit, as without this change for steps of 1, 2 and 6 dB up and 3
+and 6 dB down.
 
-Test: EchoCanceller3.NearEndUnderACleanlyCancelledEchoIsKept (a near end 6 dB under a
-cleanly cancelled echo kept above -15 dB, -47 dB without this change; the echo alone under
--30 dB).
+Synthetic call (AEC3 alone, clean 60 ms echo, words 6 and 10 dB under it, 3 seeds each,
+before the window): first 0.2 s of the words lost by 7 to 14 dB, against 31 to 48 dB.
+aec3sim (80 calls, the A10c judge with main's 6 noise draws, before the window): no worse
+than main in any group, MID's words 0.8 dB better, no word worse, every echo check passed.
+
+Tests: EchoCanceller3.NearEndUnderACleanlyCancelledEchoIsKept (a near end 6 dB under a
+cleanly cancelled echo kept above -15 dB, -47 dB without this change, and no louder than
+the near end, the echo in it, by its correlation with the echo, 30 dB under the near end
+(-43 dB); the echo alone under -30 dB).
+EchoCanceller3.LouderEchoIsNotLetThroughByTheMeasuredErle (the echo 6 dB louder with no
+change of path signalled: over the 2 s after it, by 250 ms, the output no louder than
+without this change within 1 dB, and with a near end 6 dB under the echo, the echo in the
+output no louder either; without the window 21 dB louder in the first 250 ms, and the echo
+with the near end 21 dB louder). SetEchoRemoverTrustsMeasuredErleForTesting turns this
+change off for the echo removers made after it, for these comparisons.
 
 diff --git a/modules/audio_processing/aec3/echo_canceller3_unittest.cc b/modules/audio_processing/aec3/echo_canceller3_unittest.cc
-index 902ba34..32531e6 100644
+index 902ba34..c695111 100644
 --- a/modules/audio_processing/aec3/echo_canceller3_unittest.cc
 +++ b/modules/audio_processing/aec3/echo_canceller3_unittest.cc
 @@ -12,7 +12,9 @@
@@ -46,23 +68,45 @@ index 902ba34..32531e6 100644
  #include <deque>
  #include <memory>
  #include <optional>
-@@ -1228,6 +1230,73 @@ TEST(EchoCanceller3, InjectedNeuralResidualEchoEstimatorIsUsed) {
+@@ -29,6 +31,7 @@
+ #include "modules/audio_processing/aec3/aec3_common.h"
+ #include "modules/audio_processing/aec3/block.h"
+ #include "modules/audio_processing/aec3/block_processor.h"
++#include "modules/audio_processing/aec3/echo_remover.h"
+ #include "modules/audio_processing/aec3/mock/mock_block_processor.h"
+ #include "modules/audio_processing/audio_buffer.h"
+ #include "modules/audio_processing/high_pass_filter.h"
+@@ -1228,6 +1231,164 @@ TEST(EchoCanceller3, InjectedNeuralResidualEchoEstimatorIsUsed) {
        neural_residual_echo_estimator.residual_echo_estimate_requested());
  }
  
 +// Fogata: a call where the echo comes 40 ms after the played sound by a clean
-+// path, which the linear filter removes almost whole. After 6 s, the near end
-+// talks for 250 ms at `near_gain` of the echo's level (0 for none). Gives the
-+// sound left in those 250 ms in dB against the near end's own sound (talking)
-+// or against the echo at the microphone (echo only).
-+float CleanEchoPathRun(float near_gain) {
++// path, which the linear filter removes almost whole. From 6 s on, the near
++// end talks at `near_gain` of the echo's level (0 for none) and the echo comes
++// at `later_echo_gain` times its level until then, with no change of the echo
++// path signalled to AEC3. Gives the microphone's echo, the near end and the
++// output from 6 s on, `measured_frames` 10 ms frames, with the echo removers
++// trusting the ERLE they measure or not (as without that change).
++struct CleanEchoPathSignals {
++  std::vector<float> echo;
++  std::vector<float> near;
++  std::vector<float> out;
++};
++
++CleanEchoPathSignals CleanEchoPathRun(float near_gain,
++                                      float later_echo_gain,
++                                      int measured_frames,
++                                      bool trust_measured_erle) {
 +  constexpr int kRateHz = 16000;
 +  constexpr size_t kFrameLength = 160;
 +  constexpr size_t kEchoDelaySamples = 640;
++  constexpr int kFramesBefore = 600;
++  SetEchoRemoverTrustsMeasuredErleForTesting(trust_measured_erle);
 +  EchoCanceller3 aec3(CreateTestEnvironment(), EchoCanceller3Config(),
 +                      /*multichannel_config=*/std::nullopt,
 +                      /*neural_residual_echo_estimator=*/nullptr, kRateHz, 1,
 +                      1);
++  SetEchoRemoverTrustsMeasuredErleForTesting(true);
 +  AudioBuffer render(kRateHz, 1, kRateHz, 1, kRateHz, 1);
 +  AudioBuffer capture(kRateHz, 1, kRateHz, 1, kRateHz, 1);
 +  std::vector<float> played;
@@ -74,12 +118,11 @@ index 902ba34..32531e6 100644
 +  };
 +  auto noise = make_noise(12345);
 +  auto near_noise = make_noise(777);
-+  float near_energy = 0.f;
-+  float echo_energy = 0.f;
-+  float out_energy = 0.f;
-+  for (int n = 0; n < 625; ++n) {
-+    const bool measured = n >= 600;
++  CleanEchoPathSignals signals;
++  for (int n = 0; n < kFramesBefore + measured_frames; ++n) {
++    const bool measured = n >= kFramesBefore;
 +    const float near = measured ? near_gain : 0.f;
++    const float echo_gain = measured ? 0.5f * later_echo_gain : 0.5f;
 +    const size_t start = played.size();
 +    for (size_t k = 0; k < kFrameLength; ++k) {
 +      played.push_back(noise());
@@ -88,53 +131,140 @@ index 902ba34..32531e6 100644
 +    aec3.AnalyzeRender(&render);
 +    for (size_t k = 0; k < kFrameLength; ++k) {
 +      const size_t t = start + k;
-+      const float y =
-+          t >= kEchoDelaySamples ? 0.5f * played[t - kEchoDelaySamples] : 0.f;
++      const float y = t >= kEchoDelaySamples
++                          ? echo_gain * played[t - kEchoDelaySamples]
++                          : 0.f;
 +      const float s = near * 0.5f * near_noise();
 +      capture.channels()[0][k] = y + s;
 +      if (measured) {
-+        echo_energy += y * y;
-+        near_energy += s * s;
++        signals.echo.push_back(y);
++        signals.near.push_back(s);
 +      }
 +    }
 +    aec3.AnalyzeCapture(&capture);
 +    aec3.ProcessCapture(&capture, false);
 +    if (measured) {
 +      for (size_t k = 0; k < kFrameLength; ++k) {
-+        out_energy += capture.channels()[0][k] * capture.channels()[0][k];
++        signals.out.push_back(capture.channels()[0][k]);
 +      }
 +    }
 +  }
-+  const float reference = near_gain > 0.f ? near_energy : echo_energy;
-+  return 10.f * std::log10((out_energy + 1e-3f) / (reference + 1e-3f));
++  return signals;
++}
++
++float EnergyDb(const std::vector<float>& x, size_t begin, size_t end) {
++  float energy = 0.f;
++  for (size_t t = begin; t < end; ++t) {
++    energy += x[t] * x[t];
++  }
++  return 10.f * std::log10(energy + 1e-3f);
++}
++
++// The largest normalized correlation of `out` with `x` delayed by up to 20 ms.
++float MaxCorrelation(const std::vector<float>& out,
++                     const std::vector<float>& x) {
++  float best = 0.f;
++  for (size_t lag = 0; lag <= 320; ++lag) {
++    double xy = 0.0, xx = 0.0, yy = 0.0;
++    for (size_t t = lag; t < out.size(); ++t) {
++      xy += static_cast<double>(out[t]) * x[t - lag];
++      xx += static_cast<double>(x[t - lag]) * x[t - lag];
++      yy += static_cast<double>(out[t]) * out[t];
++    }
++    best = std::max(best, static_cast<float>(std::abs(xy) /
++                                             std::sqrt(xx * yy + 1e-9)));
++  }
++  return best;
++}
++
++// Fogata: the echo in `out`, in dB against `reference`: the output's
++// correlation with the microphone's echo (see MaxCorrelation) applied to its
++// level.
++float EchoInOutputDb(const CleanEchoPathSignals& signals,
++                     const std::vector<float>& reference) {
++  return 20.f * std::log10(MaxCorrelation(signals.out, signals.echo) + 1e-6f) +
++         EnergyDb(signals.out, 0, signals.out.size()) -
++         EnergyDb(reference, 0, reference.size());
 +}
 +
 +// Fogata: where the linear filter removes the echo almost whole, a near end
 +// 6 dB under the echo's level is let through, not suppressed with an echo the
-+// bounded ERLE overestimates; the echo alone stays removed.
++// bounded ERLE overestimates, and what is let through is the near end, not
++// echo; the echo alone stays removed.
 +TEST(EchoCanceller3, NearEndUnderACleanlyCancelledEchoIsKept) {
-+  EXPECT_LT(CleanEchoPathRun(0.f), -30.f);
-+  EXPECT_GT(CleanEchoPathRun(0.5f), -15.f);
++  const CleanEchoPathSignals echo_alone =
++      CleanEchoPathRun(0.f, 1.f, 25, /*trust_measured_erle=*/true);
++  EXPECT_LT(EnergyDb(echo_alone.out, 0, echo_alone.out.size()) -
++                EnergyDb(echo_alone.echo, 0, echo_alone.echo.size()),
++            -30.f);
++  const CleanEchoPathSignals talk =
++      CleanEchoPathRun(0.5f, 1.f, 25, /*trust_measured_erle=*/true);
++  const float out_over_near_db = EnergyDb(talk.out, 0, talk.out.size()) -
++                                 EnergyDb(talk.near, 0, talk.near.size());
++  EXPECT_GT(out_over_near_db, -15.f);
++  // Nothing louder than the near end is let through, and the echo in what is
++  // (-43 dB) stays 30 dB under the near end.
++  EXPECT_LT(out_over_near_db, 1.f);
++  EXPECT_LT(EchoInOutputDb(talk, talk.near), -30.f);
++}
++
++// Fogata: the echo comes 6 dB louder from 6 s on (the speaker's volume turned
++// up) with no change of the echo path signalled to AEC3: the linear filter's
++// estimate then explains half the echo, and the remainder, which looks like a
++// near end, must not be let through by the trust in the ERLE measured. Over
++// the 2 s after the change, by 250 ms, the output is no louder than without
++// that trust; with a near end 6 dB under the echo, the echo in the output is
++// no louder either.
++TEST(EchoCanceller3, LouderEchoIsNotLetThroughByTheMeasuredErle) {
++  constexpr int kMeasuredFrames = 200;
++  constexpr size_t kWindow = 25 * 160;
++  constexpr float kMarginDb = 1.f;
++  const CleanEchoPathSignals trusted = CleanEchoPathRun(
++      0.f, 2.f, kMeasuredFrames, /*trust_measured_erle=*/true);
++  const CleanEchoPathSignals reverted = CleanEchoPathRun(
++      0.f, 2.f, kMeasuredFrames, /*trust_measured_erle=*/false);
++  ASSERT_EQ(trusted.out.size(), reverted.out.size());
++  for (size_t begin = 0; begin < trusted.out.size(); begin += kWindow) {
++    const size_t end = std::min(begin + kWindow, trusted.out.size());
++    EXPECT_LT(EnergyDb(trusted.out, begin, end),
++              EnergyDb(reverted.out, begin, end) + kMarginDb)
++        << "from " << begin / 16 << " ms after the change";
++  }
++  const CleanEchoPathSignals trusted_talk =
++      CleanEchoPathRun(0.5f, 2.f, 25, /*trust_measured_erle=*/true);
++  const CleanEchoPathSignals reverted_talk =
++      CleanEchoPathRun(0.5f, 2.f, 25, /*trust_measured_erle=*/false);
++  EXPECT_LT(EchoInOutputDb(trusted_talk, trusted_talk.near),
++            EchoInOutputDb(reverted_talk, reverted_talk.near) + kMarginDb);
 +}
 +
  #if RTC_DCHECK_IS_ON && GTEST_HAS_DEATH_TEST && !defined(WEBRTC_ANDROID)
  
  TEST(EchoCanceller3InputCheckDeathTest, WrongCaptureNumBandsCheckVerification) {
 diff --git a/modules/audio_processing/aec3/echo_remover.cc b/modules/audio_processing/aec3/echo_remover.cc
-index 05f0293..e33e107 100644
+index 05f0293..494c561 100644
 --- a/modules/audio_processing/aec3/echo_remover.cc
 +++ b/modules/audio_processing/aec3/echo_remover.cc
-@@ -185,6 +185,84 @@ void FormLinearFilterOutput(bool refined_filter_output_last_selected,
+@@ -184,6 +184,116 @@ void FormLinearFilterOutput(bool refined_filter_output_last_selected,
+                    output);
  }
  
- // Class for removing the echo from the capture signal.
++// Fogata: see SetEchoRemoverTrustsMeasuredErleForTesting.
++std::atomic<bool>& TrustsMeasuredErle() {
++  static std::atomic<bool> trusts(true);
++  return trusts;
++}
++
 +// Fogata: whether a linear filter's echo estimate s = y - e is the echo in
 +// the capture y: the smoothed fit (|y|^2 - |e|^2) / |s|^2 over the blocks
-+// where s stands above the noise (near 1 while s is the echo, whatever the
-+// near end says over it; near 0 or below after a change of the echo path),
-+// and whether the filter has taken the capture down by 13 dB since the last
-+// change of the echo path.
++// where s stands above the noise, and whether the filter has taken the
++// capture down by 13 dB since the last change of the echo path. While s is the
++// echo, the fit is near 1 whatever the near end says over it; where the echo
++// is a * s (its level changed, no change of path signalled), it is 2a - 1:
++// above 1 for a louder echo (1.24 for 1 dB louder, 3 for 6 dB), under 1 for a
++// quieter one, near 0 or below after a change of the echo path.
 +struct LinearFit {
++  bool enabled = true;
 +  float fit = 0.f;
 +  bool strong_cancellation_seen = false;
 +
@@ -156,8 +286,22 @@ index 05f0293..e33e107 100644
 +    }
 +    constexpr float kLevel = kBlockSize * 100.f * 100.f;
 +    constexpr float kFitSmoothing = 0.2f;
++    // A block's fit beyond these (an echo 1.6 dB louder or 1.9 dB quieter
++    // than the estimate) is taken at once, so that a change of the echo's
++    // level or path ends the trust in the block where it shows, not after the
++    // smoothing (two or three blocks, enough to let the echo through for
++    // 50 ms). With a near end 6 dB under the echo, no block's fit goes beyond
++    // them in a synthetic call (a tenth of the blocks with a near end as loud
++    // as the echo).
++    constexpr float kMinBlockFit = 0.6f;
++    constexpr float kMaxBlockFit = 1.4f;
 +    if (s2 > kLevel) {
-+      fit += kFitSmoothing * (std::clamp((y2 - e2) / s2, -1.f, 1.5f) - fit);
++      const float block_fit = std::clamp((y2 - e2) / s2, -1.f, 1.5f);
++      if (block_fit < kMinBlockFit || block_fit > kMaxBlockFit) {
++        fit = block_fit;
++      } else {
++        fit += kFitSmoothing * (block_fit - fit);
++      }
 +    }
 +    if (y2 > kLevel && e2 < 0.05f * y2) {
 +      strong_cancellation_seen = true;
@@ -167,22 +311,31 @@ index 05f0293..e33e107 100644
 +  // The ERLE AEC3 trusts is bounded (EchoCanceller3Config::Erle, 4 and 1.5),
 +  // so where the filter removes far more the residual echo estimate stands far
 +  // above the echo left, and a near end under the echo's level is suppressed
-+  // with it. While the filter's echo estimate is the echo in the capture,
-+  // after it has shown strong cancellation, and while the filter's output E2
-+  // stands clearly above the echo it then leaves (the near end talks), the
-+  // residual echo follows the ERLE measured (unbounded, with a margin), down
-+  // to 12 dB under the bounded estimate. With the echo alone, it is as before.
++  // with it. While the filter's echo estimate is the echo in the capture (the
++  // smoothed fit within 0.8 and 1.2), after it has shown strong cancellation,
++  // and while the filter's output E2 stands clearly above the echo it then
++  // leaves (the near end talks), the residual echo follows the ERLE measured
++  // (unbounded, with a margin), down to 12 dB under the bounded estimate.
++  // With the echo alone, or an echo louder or quieter than the estimate (whose
++  // remainder would look like a near end), it is as before.
 +  void TrustMeasuredErle(
 +      bool usable_linear_estimate,
 +      std::span<const std::array<float, kFftLengthBy2Plus1>> E2,
 +      std::span<const std::array<float, kFftLengthBy2Plus1>> R2_unbounded,
 +      std::span<std::array<float, kFftLengthBy2Plus1>> R2) const {
-+    constexpr float kTrustedFit = 0.8f;
++    // The smoothed fit stays within 1 +- 0.06 with the echo alone and within
++    // 1 +- 0.14 with a near end 6 dB under the echo (synthetic call); an echo
++    // 1 dB louder takes it to 1.17 alone and 1.23 with that near end, 2 dB
++    // louder to 1.37. Outside 0.8 to 1.2 (an echo more than 0.8 dB louder or
++    // 0.9 dB quieter than the estimate, a remainder within 21 dB of the echo)
++    // the measured ERLE is not trusted.
++    constexpr float kMinTrustedFit = 0.8f;
++    constexpr float kMaxTrustedFit = 1.2f;
 +    constexpr float kMaxTrustedRatio = 16.f;
 +    // The ERLE measured, averaged over blocks, is optimistic: kept with a margin.
 +    constexpr float kMeasuredErleMargin = 8.f;
-+    if (!usable_linear_estimate || !strong_cancellation_seen ||
-+        fit < kTrustedFit) {
++    if (!enabled || !usable_linear_estimate || !strong_cancellation_seen ||
++        fit < kMinTrustedFit || fit > kMaxTrustedFit) {
 +      return;
 +    }
 +    constexpr float kNearEndOverTrustedEcho = 1.f;
@@ -206,10 +359,10 @@ index 05f0293..e33e107 100644
 +  }
 +};
 +
+ // Class for removing the echo from the capture signal.
  class EchoRemoverImpl final : public EchoRemover {
   public:
-   EchoRemoverImpl(const Environment& env,
-@@ -265,6 +343,9 @@ class EchoRemoverImpl final : public EchoRemover {
+@@ -265,6 +375,9 @@ class EchoRemoverImpl final : public EchoRemover {
    size_t block_counter_ = 0;
    int gain_change_hangover_ = 0;
    bool refined_filter_output_last_selected_ = true;
@@ -219,7 +372,16 @@ index 05f0293..e33e107 100644
    bool ml_ree_was_active_ = false;
  
    std::vector<std::array<float, kFftLengthBy2>> e_heap_;
-@@ -476,6 +557,8 @@ void EchoRemoverImpl::ProcessCapture(
+@@ -353,6 +466,8 @@ EchoRemoverImpl::EchoRemoverImpl(
+     reference_cng_ = std::make_unique<ComfortNoiseGenerator>(
+         config_, optimization_, num_capture_channels_);
+   }
++  linear_fit_.enabled = TrustsMeasuredErle();
++  reference_linear_fit_.enabled = linear_fit_.enabled;
+ }
+ 
+ EchoRemoverImpl::~EchoRemoverImpl() = default;
+@@ -476,6 +591,8 @@ void EchoRemoverImpl::ProcessCapture(
  
      subtractor_.HandleEchoPathChange(echo_path_variability);
      aec_state_.HandleEchoPathChange(echo_path_variability);
@@ -228,7 +390,7 @@ index 05f0293..e33e107 100644
      if (reference_subtractor_) {
        reference_subtractor_->HandleEchoPathChange(echo_path_variability);
        reference_aec_state_->HandleEchoPathChange(echo_path_variability);
-@@ -578,6 +661,7 @@ void EchoRemoverImpl::ProcessCapture(
+@@ -578,6 +695,7 @@ void EchoRemoverImpl::ProcessCapture(
      E[ch].Spectrum(optimization_, E2[ch]);
    }
    refined_filter_output_last_selected_ = use_refined_output;
@@ -236,7 +398,7 @@ index 05f0293..e33e107 100644
  
    // The reference echo removal's linear filter output.
    FftData reference_E;
-@@ -599,6 +683,8 @@ void EchoRemoverImpl::ProcessCapture(
+@@ -599,6 +717,8 @@ void EchoRemoverImpl::ProcessCapture(
                             reference_use_refined_output,
                             reference_subtractor_output_[0], reference_e);
      reference_refined_output_last_selected_ = reference_use_refined_output;
@@ -245,7 +407,7 @@ index 05f0293..e33e107 100644
      WindowedPaddedFft(fft_, reference_e, reference_e_old_, &reference_E);
      LinearEchoPower(reference_E, Y[0], &reference_S2_linear[0]);
      reference_E.Spectrum(optimization_, reference_E2[0]);
-@@ -663,6 +749,8 @@ void EchoRemoverImpl::ProcessCapture(
+@@ -663,6 +783,8 @@ void EchoRemoverImpl::ProcessCapture(
      residual_echo_estimator_.Estimate(
          aec_state_, *render_buffer, y_current, e_current, S2_linear, Y2, E2,
          suppression_gain_.IsDominantNearend(), R2, R2_unbounded);
@@ -254,7 +416,7 @@ index 05f0293..e33e107 100644
  
      // The improved filter's error, before it is bound by the capture.
      std::array<float, kFftLengthBy2Plus1> E2_unbounded = E2[0];
-@@ -717,6 +805,9 @@ void EchoRemoverImpl::ProcessCapture(
+@@ -717,6 +839,9 @@ void EchoRemoverImpl::ProcessCapture(
            reference_S2_linear, Y2, reference_E2,
            reference_suppression_gain_->IsDominantNearend(), reference_R2,
            reference_R2_unbounded);
@@ -264,3 +426,30 @@ index 05f0293..e33e107 100644
        std::array<std::array<float, kFftLengthBy2Plus1>, 1> reference_N2 =
            reference_E2;
        // As main: E2 or Y2 chosen with the linear estimate's usability from
+@@ -836,6 +961,10 @@ void EchoRemoverImpl::ProcessCapture(
+ 
+ }  // namespace
+ 
++void SetEchoRemoverTrustsMeasuredErleForTesting(bool trusts) {
++  TrustsMeasuredErle() = trusts;
++}
++
+ std::unique_ptr<EchoRemover> EchoRemover::Create(
+     const Environment& env,
+     const EchoCanceller3Config& config,
+diff --git a/modules/audio_processing/aec3/echo_remover.h b/modules/audio_processing/aec3/echo_remover.h
+index afacbdb..db140a0 100644
+--- a/modules/audio_processing/aec3/echo_remover.h
++++ b/modules/audio_processing/aec3/echo_remover.h
+@@ -63,6 +63,11 @@ class EchoRemover {
+   virtual void SetCaptureOutputUsage(bool capture_output_used) = 0;
+ };
+ 
++// Fogata, for tests only: whether the echo removers made from now on trust the
++// ERLE their filters measure while their echo estimates fit the echo (see
++// LinearFit in echo_remover.cc). On by default; off is AEC3 as without it.
++void SetEchoRemoverTrustsMeasuredErleForTesting(bool trusts);
++
+ }  // namespace webrtc
+ 
+ #endif  // MODULES_AUDIO_PROCESSING_AEC3_ECHO_REMOVER_H_
