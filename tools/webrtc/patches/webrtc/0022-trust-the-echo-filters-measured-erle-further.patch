@@ -1,0 +1,27 @@
+Trust the echo filters' measured ERLE further
+
+AEC3 estimates the residual echo as the linear filter's echo estimate divided by the ERLE
+it measures, but never trusts an ERLE above 4 (6 dB) in the low bands and 1.5 in the high
+ones. Where the filter removes far more (a clean echo path: 49 dB measured in a synthetic
+call with the echo 60 ms after the played sound), the residual echo estimate stands up to
+40 dB above the echo really left, and words spoken under the echo's level are suppressed
+with it: their first 0.2 s lost by 31 to 48 dB with words 6 to 10 dB under the echo, and
+by 7.5 to 11.8 dB in a real call over a clean loopback. The ERLE trusted is now up to
+16 and 4.
+
+diff --git a/api/audio/echo_canceller3_config.h b/api/audio/echo_canceller3_config.h
+--- a/api/audio/echo_canceller3_config.h
++++ b/api/audio/echo_canceller3_config.h
+@@ -121,8 +121,10 @@
+ 
+   struct Erle {
+     float min = 1.f;
+-    float max_l = 4.f;
+-    float max_h = 1.5f;
++    // Fogata: the echo filters' measured ERLE is trusted up to 16 (low
++    // bands) and 4 (high bands), not 4 and 1.5.
++    float max_l = 16.f;
++    float max_h = 4.f;
+     bool onset_detection = true;
+     size_t num_sections = 1;
+     bool clamp_quality_estimate_to_zero = true;
