@@ -25,7 +25,11 @@
 #           jpsim.
 # lib:      the candidate's fogata-libwebrtc as the series build it (tools/webrtc fetch.sh
 #           and build-linux.sh with ccache, the wrapper's tests included): the zip is the
-#           artifact lib-<commit>.
+#           artifact lib-<commit>. ccache's folder is kept one cache entry per patch stack
+#           (ci/sims/ccache-keys.sh): a stack built before is taken whole; a new one starts
+#           from the stack it grew from (a patch or two fewer), so only what its patches
+#           change is compiled. The entry keeps only what the build used; prune-ccache keeps
+#           the newest entries of these within the repository's 10 GB.
 # summary:  ci/sims/summary.py: RESULT.txt (what the PC's tools print) and VERDICT.txt (the
 #           verdict lines), the artifact sims-result, and the verdicts in the run's summary.
 #           Coverage gate: the candidate's mechanism is named by its log lines
@@ -121,6 +125,8 @@ jobs:
       parts: ${{ steps.parts.outputs.parts }}
       lib: ${{ steps.parts.outputs.lib }}
       tests: ${{ steps.parts.outputs.tests }}
+      ccache_key: ${{ steps.ccache.outputs.ccache_key }}
+      ccache_restore: ${{ steps.ccache.outputs.ccache_restore }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -157,6 +163,11 @@ jobs:
               echo "bench=" && echo "benchtree=$(git rev-parse HEAD:tools/offline-bench | cut -c 1-12)"
             fi
           } | tee -a "$GITHUB_OUTPUT"
+      - name: ccache's keys for the candidate's patch stack
+        id: ccache
+        env:
+          CANDIDATE: ${{ steps.refs.outputs.candidate }}
+        run: bash ci/sims/ccache-keys.sh "$CANDIDATE" | tee -a "$GITHUB_OUTPUT"
 
       - name: Name the mechanism (the coverage gate's markers)
         id: markers
@@ -498,21 +509,21 @@ jobs:
           pactl info
           echo "XDG_RUNTIME_DIR=$runtime" >> "$GITHUB_ENV"
           echo "DBUS_SESSION_BUS_ADDRESS=$bus" >> "$GITHUB_ENV"
-      # The series' ccache lineage (ccache-series-*), so both workflows share one cache entry.
+      # ccache's folder of this patch stack, or of the stack it grew from (ccache-keys.sh).
       - name: Name ccache's folder
         run: |
           {
             echo "CCACHE_DIR=$HOME/.cache/fogata-ccache"
             echo "CCACHE_MAXSIZE=3G"
+            echo "CCACHE_START=$(date +%s)"
           } >> "$GITHUB_ENV"
       - name: Restore ccache's folder
+        id: ccache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/fogata-ccache
-          key: ccache-series-candidate-sims-${{ github.run_id }}
-          restore-keys: |
-            ccache-series-candidate-
-            ccache-series-
+          key: ${{ needs.plan.outputs.ccache_key }}-lib
+          restore-keys: ${{ needs.plan.outputs.ccache_restore }}
       - name: Fetch WebRTC
         timeout-minutes: 45
         run: tools/webrtc/fetch.sh "$WEBRTC_WORK" linux
@@ -523,13 +534,15 @@ jobs:
           CCACHE_BASEDIR: ${{ env.WEBRTC_WORK }}
           CCACHE_SLOPPINESS: time_macros,include_file_mtime,include_file_ctime
           CCACHE_NOHASHDIR: "true"
+          MATCHED: ${{ steps.ccache.outputs.cache-matched-key }}
         run: |
           start=$SECONDS
+          ccache -z > /dev/null
           echo 'cc_wrapper = "ccache"' >> tools/webrtc/args/linux-x64.gn
           JOBS=$(( $(nproc) + 2 )) FOGATA_LIBWEBRTC_DIR=$RUNNER_TEMP/store \
             tools/webrtc/build-linux.sh "$WEBRTC_WORK" 2>&1 | tee "$RUNNER_TEMP/lib-build.log"
           git checkout -- tools/webrtc/args/linux-x64.gn
-          ccache -s || true
+          ccache -s | tee "$RUNNER_TEMP/ccache-stats.txt" || true
           # shellcheck source=/dev/null
           . tools/webrtc/pins.sh
           zip=$RUNNER_TEMP/store/$LIBWEBRTC_VERSION/libwebrtc-linux-x64-release.zip
@@ -540,13 +553,21 @@ jobs:
             echo "libwebrtc-linux-x64-release.zip sha256 $(sha256sum "$zip" | cut -d' ' -f1)"
             grep -E '^\[  (PASSED|FAILED)' "$RUNNER_TEMP/lib-build.log" || true
             echo "built in $((SECONDS - start)) s (fetch apart) on $(nproc) processors"
+            echo "ccache started from ${MATCHED:-nothing}: $(grep -E '^ *(Hits|Misses):' "$RUNNER_TEMP/ccache-stats.txt" | head -n 2 | tr -s ' ' | tr '\n' ' ')"
           } | tee "$RUNNER_TEMP/lib/lib.txt"
+      # A stack's entry is written once (the key has no run in it), with only what this build
+      # used: the objects of patches it no longer has do not pile up from stack to stack.
+      - name: Keep only what the build used
+        if: steps.webrtc.outcome == 'success' && steps.ccache.outputs.cache-hit != 'true'
+        run: |
+          ccache --evict-older-than "$(( $(date +%s) - CCACHE_START + 60 ))s"
+          ccache -s | grep -iE 'cache size|files' || true
       - name: Keep ccache's folder
-        if: always() && steps.webrtc.outcome != 'skipped'
+        if: steps.webrtc.outcome == 'success' && steps.ccache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/fogata-ccache
-          key: ccache-series-candidate-sims-${{ github.run_id }}
+          key: ${{ needs.plan.outputs.ccache_key }}-lib
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: lib-${{ needs.plan.outputs.candidate }}
@@ -595,16 +616,15 @@ jobs:
           {
             echo "CCACHE_DIR=$HOME/.cache/fogata-ccache"
             echo "CCACHE_MAXSIZE=3G"
+            echo "CCACHE_START=$(date +%s)"
           } >> "$GITHUB_ENV"
       - name: Restore ccache's folder
+        id: ccache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/fogata-ccache
-          key: ccache-series-candidate-tests-${{ github.run_id }}
-          restore-keys: |
-            ccache-series-candidate-tests-
-            ccache-series-candidate-
-            ccache-series-
+          key: ${{ needs.plan.outputs.ccache_key }}-tests
+          restore-keys: ${{ needs.plan.outputs.ccache_restore }}
       - name: Fetch WebRTC
         timeout-minutes: 45
         run: tools/webrtc/fetch.sh "$WEBRTC_WORK" linux
@@ -617,19 +637,56 @@ jobs:
           CCACHE_NOHASHDIR: "true"
           FILTER: ${{ inputs.gtest_filter }}
           REVERT: ${{ inputs.revert_newest }}
-        run: bash sims/ci/sims/aec3-tests.sh "$WEBRTC_WORK" "$RUNNER_TEMP/aec3-tests"
+          MATCHED: ${{ steps.ccache.outputs.cache-matched-key }}
+        run: |
+          ccache -z > /dev/null
+          bash sims/ci/sims/aec3-tests.sh "$WEBRTC_WORK" "$RUNNER_TEMP/aec3-tests"
+          echo "ccache started from ${MATCHED:-nothing}"
+          ccache -s || true
+      - name: Keep only what the build used
+        if: steps.tests.outcome == 'success' && steps.ccache.outputs.cache-hit != 'true'
+        run: |
+          ccache --evict-older-than "$(( $(date +%s) - CCACHE_START + 60 ))s"
+          ccache -s | grep -iE 'cache size|files' || true
       - name: Keep ccache's folder
-        if: always() && steps.tests.outcome != 'skipped'
+        if: steps.tests.outcome == 'success' && steps.ccache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/fogata-ccache
-          key: ccache-series-candidate-tests-${{ github.run_id }}
+          key: ${{ needs.plan.outputs.ccache_key }}-tests
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: part-aec3-tests
           path: ${{ runner.temp }}/aec3-tests
           if-no-files-found: error
           retention-days: 7
+
+  # The repository's caches share 10 GB, the least recently used going first past it: of the
+  # WebRTC objects (ccache-wl-*, about 1 GB each) only the newest KEEP stay, so that they do
+  # not push out the other workflows' caches. Deleting a cache entry is all this token can do.
+  prune-ccache:
+    needs: [lib, aec3-tests]
+    if: always() && (needs.lib.result == 'success' || needs.aec3-tests.result == 'success')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    continue-on-error: true
+    permissions:
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      KEEP: 6
+    steps:
+      - name: Delete all but the newest ccache-wl entries
+        run: |
+          gh cache list --key ccache-wl- --sort last_accessed_at --order desc --limit 100 \
+            --json id,key,sizeInBytes,lastAccessedAt \
+            --jq '.[] | "\(.id) \(.key) \(.sizeInBytes / 1048576 | floor) MB \(.lastAccessedAt)"' > entries.txt
+          cat entries.txt
+          tail -n +"$((KEEP + 1))" entries.txt | while read -r id key _; do
+            echo "deleting $key"
+            gh cache delete "$id"
+          done
 
   summary:
     needs: [plan, measure, lib, aec3-tests]
