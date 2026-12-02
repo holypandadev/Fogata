@@ -571,7 +571,11 @@ Future<void> _shareScreen(WidgetTester tester, AppState state) async {
       if (_appPicker.evaluate().isNotEmpty) {
         seen = true;
         quiet = null;
-        await tester.tap(find.text('Cancel').last);
+        // Only once its button takes a tap: a list still opening (or a second one over
+        // the first) covers it, and a tap then falls on what is on top.
+        final cancel = find.text('Cancel').last.hitTestable();
+        if (cancel.evaluate().isEmpty) continue;
+        await tester.tap(cancel);
         cancelled++;
         await _wait(tester, const Duration(milliseconds: 600));
         continue;
