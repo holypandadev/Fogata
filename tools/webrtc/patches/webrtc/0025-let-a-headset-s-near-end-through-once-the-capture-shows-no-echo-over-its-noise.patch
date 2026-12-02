@@ -27,8 +27,10 @@ at -54 dBFS (a4_headset_start), where an echo at 0.03 cannot show.
 
 Tests: AecState.EarlyNoEchoRouteSwitchesWithAHeadsetInDoubleTalk,
 EarlyNoEchoRouteNeverWithEchoAtGain0p02, EarlyNoEchoRouteNeverWithAClippedEcho
-and EarlyNoEchoRouteNeverInDoubleTalkWithEchoAfterAReset; the first fails
-without the change.
+and EarlyNoEchoRouteNeverInDoubleTalkWithEchoAfterAReset. The neural residual
+echo estimator's metric tests now give their capture an echo's level: their
+default capture (10 per bin under a full-scale render) shows there is no echo
+path, and the early route then kept the linear filter unusable.
 diff --git a/modules/audio_processing/aec3/aec_state.cc b/modules/audio_processing/aec3/aec_state.cc
 index 12af813..7c0a9b8 100644
 --- a/modules/audio_processing/aec3/aec_state.cc
@@ -267,6 +269,59 @@ index 8902075..f8d240a 100644
  // Verifies the delay for a converged filter is correctly identified.
  TEST(AecState, ConvergedFilterDelay) {
    constexpr int kFilterLengthBlocks = 10;
+diff --git a/modules/audio_processing/aec3/residual_echo_estimator_unittest.cc b/modules/audio_processing/aec3/residual_echo_estimator_unittest.cc
+index 69702c0..ad06893 100644
+--- a/modules/audio_processing/aec3/residual_echo_estimator_unittest.cc
++++ b/modules/audio_processing/aec3/residual_echo_estimator_unittest.cc
+@@ -102,6 +102,16 @@ class ResidualEchoEstimatorTest {
+     }
+   }
+ 
++  // Fogata (A4): a capture as loud as an echo of the render. The default one
++  // (10 per bin under a full-scale render) shows that there is no echo path,
++  // and the transparent mode's early route then keeps the linear filter
++  // unusable.
++  void SetCaptureLevel(float level) {
++    for (auto& Y2_ch : Y2_) {
++      Y2_ch.fill(level);
++    }
++  }
++
+   void RunOneFrame(bool dominant_nearend) {
+     RandomizeSampleVector(&random_generator_,
+                           x_.View(/*band=*/0, /*channel=*/0));
+@@ -267,6 +277,7 @@ TEST(ResidualEchoEstimatorMetricsTest, LogsZeroWhenReadyImmediately) {
+                                  /*num_capture_channels=*/1, config,
+                                  &fake_ml_ree);
+   test.SetDelayEstimate(DelayEstimate(DelayEstimate::Quality::kRefined, 10));
++  test.SetCaptureLevel(1e9f);
+ 
+   // Run frames until linear filter becomes usable (exiting nonlinear mode).
+   for (int k = 0; k < 300; ++k) {
+@@ -298,6 +309,7 @@ TEST(ResidualEchoEstimatorMetricsTest,
+                                  /*num_capture_channels=*/1, config,
+                                  &fake_ml_ree);
+   test.SetDelayEstimate(DelayEstimate(DelayEstimate::Quality::kRefined, 10));
++  test.SetCaptureLevel(1e9f);
+ 
+   // Run frames until linear filter becomes usable.
+   while (!test.aec_state().UsableLinearEstimate()) {
+@@ -334,6 +346,7 @@ TEST(ResidualEchoEstimatorMetricsTest,
+                                  /*num_capture_channels=*/1, config,
+                                  &fake_ml_ree);
+   test.SetDelayEstimate(DelayEstimate(DelayEstimate::Quality::kRefined, 10));
++  test.SetCaptureLevel(1e9f);
+ 
+   // Run frames until linear filter becomes usable.
+   while (!test.aec_state().UsableLinearEstimate()) {
+@@ -368,6 +381,7 @@ TEST(ResidualEchoEstimatorMetricsTest, DoesNotLogWhenNeverInitialized) {
+                                  /*num_capture_channels=*/1, config,
+                                  &fake_ml_ree);
+   test.SetDelayEstimate(DelayEstimate(DelayEstimate::Quality::kRefined, 10));
++  test.SetCaptureLevel(1e9f);
+ 
+   // Run frames until linear filter becomes usable, then run >1000 frames.
+   while (!test.aec_state().UsableLinearEstimate()) {
 diff --git a/modules/audio_processing/aec3/transparent_mode.cc b/modules/audio_processing/aec3/transparent_mode.cc
 index 84316ac..c980600 100644
 --- a/modules/audio_processing/aec3/transparent_mode.cc
