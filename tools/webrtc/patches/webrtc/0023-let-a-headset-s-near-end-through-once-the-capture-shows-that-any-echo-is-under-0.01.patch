@@ -79,10 +79,10 @@ index 0c9407a..b08f698 100644
  
  }  // namespace webrtc
 diff --git a/modules/audio_processing/aec3/transparent_mode.cc b/modules/audio_processing/aec3/transparent_mode.cc
-index 84316ac..42e877c 100644
+index 84316ac..f34a47c 100644
 --- a/modules/audio_processing/aec3/transparent_mode.cc
 +++ b/modules/audio_processing/aec3/transparent_mode.cc
-@@ -10,13 +10,21 @@
+@@ -10,13 +10,22 @@
  
  #include "modules/audio_processing/aec3/transparent_mode.h"
  
@@ -91,6 +91,7 @@ index 84316ac..42e877c 100644
 +#include <cmath>
  #include <cstddef>
  #include <memory>
++#include <numeric>
 +#include <span>
 +#include <vector>
  
@@ -104,7 +105,7 @@ index 84316ac..42e877c 100644
  #include "rtc_base/checks.h"
  #include "rtc_base/logging.h"
  
-@@ -27,6 +35,15 @@ constexpr size_t kBlocksSinceConvergencedFilterInit = 10000;
+@@ -27,6 +36,15 @@ constexpr size_t kBlocksSinceConvergencedFilterInit = 10000;
  constexpr size_t kBlocksSinceConsistentEstimateInit = 10000;
  constexpr float kInitialTransparentStateProbability = 0.2f;
  
@@ -120,7 +121,7 @@ index 84316ac..42e877c 100644
  bool ActivateTransparentModeHmm(const FieldTrialsView& field_trials) {
    return field_trials.IsEnabled("WebRTC-Aec3TransparentModeHmm");
  }
-@@ -139,6 +156,7 @@ class LegacyTransparentModeImpl : public TransparentMode {
+@@ -139,6 +157,7 @@ class LegacyTransparentModeImpl : public TransparentMode {
      non_converged_sequence_size_ = kBlocksSinceConvergencedFilterInit;
      diverged_sequence_size_ = 0;
      strong_not_saturated_render_blocks_ = 0;
@@ -128,7 +129,7 @@ index 84316ac..42e877c 100644
      if (linear_and_stable_echo_path_) {
        recent_convergence_during_activity_ = false;
      }
-@@ -212,6 +230,22 @@ class LegacyTransparentModeImpl : public TransparentMode {
+@@ -212,6 +231,22 @@ class LegacyTransparentModeImpl : public TransparentMode {
            strong_not_saturated_render_blocks_ > 6 * kNumBlocksPerSecond;
        transparency_activated_ = filter_should_have_converged;
      }
@@ -151,7 +152,7 @@ index 84316ac..42e877c 100644
    }
  
   private:
-@@ -227,8 +261,199 @@ class LegacyTransparentModeImpl : public TransparentMode {
+@@ -227,8 +262,222 @@ class LegacyTransparentModeImpl : public TransparentMode {
    size_t num_converged_blocks_ = 0;
    bool recent_convergence_during_activity_ = false;
    size_t strong_not_saturated_render_blocks_ = 0;
@@ -169,6 +170,7 @@ index 84316ac..42e877c 100644
 +    }
 +  }
 +  blocks_ = 0;
++  lead_ = -1;
 +  evidence_ = false;
 +  bands_under_bar_ = 0;
 +}
@@ -220,10 +222,17 @@ index 84316ac..42e877c 100644
 +  }
 +  last_write_ = write;
 +
-+  // The capture's Hann-windowed spectrum.
++  // The capture's Hann-windowed spectrum. A capture of digital silence (a
++  // microphone that gives zeros) tells nothing and is left out.
 +  FftData Y;
 +  fft_.PaddedFft(y, y_old_, Aec3Fft::Window::kRectangular, &Y);
++  const float y_energy = std::inner_product(y.begin(), y.end(), y.begin(), 0.f) +
++                         std::inner_product(y_old_.begin(), y_old_.end(),
++                                            y_old_.begin(), 0.f);
 +  std::copy(y.begin(), y.end(), y_old_.begin());
++  if (y_energy < kFftLength) {
++    return;
++  }
 +  std::array<float, kBins> y_re;
 +  std::array<float, kBins> y_im;
 +  hann(Y, y_re, y_im);
@@ -263,9 +272,24 @@ index 84316ac..42e877c 100644
 +    }
 +  }
 +
-+  // The sums, at every delay.
++  // The sums, at every delay of the render blocks the buffer holds, counted
++  // from the echo remover's read position, which moves one block per capture
++  // block (the write position jumps with the render's 10 ms frames): delay d
++  // is the block `d - lead_` after the read position, lead_ being the
++  // headroom at the first block after a reset. A delay whose block is not in
++  // the buffer at this block (the headroom varies with the render's jitter)
++  // is left out of this block.
++  const int read = spectra.read;
++  const int headroom = render_buffer.Headroom();
++  if (lead_ < 0) {
++    lead_ = headroom;
++  }
 +  for (int d = 0; d < size; ++d) {
-+    const int i = spectra.OffsetIndex(write, d);
++    const int offset = d - lead_;
++    if (offset < -headroom || offset > size - 1 - headroom) {
++      continue;
++    }
++    const int i = spectra.OffsetIndex(read, offset);
 +    const std::array<float, kBins>& xr = xh_re_[i];
 +    const std::array<float, kBins>& xi = xh_im_[i];
 +    std::array<float, kBins>& s = s_[d];
@@ -352,7 +376,7 @@ index 84316ac..42e877c 100644
      const Environment& env,
      const EchoCanceller3Config& config) {
 diff --git a/modules/audio_processing/aec3/transparent_mode.h b/modules/audio_processing/aec3/transparent_mode.h
-index 1caa16a..f001141 100644
+index 1caa16a..44bf515 100644
 --- a/modules/audio_processing/aec3/transparent_mode.h
 +++ b/modules/audio_processing/aec3/transparent_mode.h
 @@ -11,10 +11,16 @@
@@ -372,7 +396,7 @@ index 1caa16a..f001141 100644
  
  namespace webrtc {
  
-@@ -42,6 +48,78 @@ class TransparentMode {
+@@ -42,6 +48,79 @@ class TransparentMode {
                        bool all_filters_diverged,
                        bool active_render,
                        bool saturated_capture) = 0;
@@ -433,10 +457,11 @@ index 1caa16a..f001141 100644
 +  std::array<float, kBlockSize> y_old_{};
 +  int size_ = 0;
 +  int last_write_ = -1;
++  int lead_ = -1;
 +  // The render's Hann-windowed spectra (bins 1..64) by buffer index.
 +  std::vector<std::array<float, kBins>> xh_re_;
 +  std::vector<std::array<float, kBins>> xh_im_;
-+  // The sums by delay (0 = the newest render block).
++  // The sums by delay (0 = the newest render block after a reset).
 +  std::vector<std::array<float, kBins>> s_;
 +  std::vector<std::array<float, kBins>> c_re_;
 +  std::vector<std::array<float, kBins>> c_im_;
