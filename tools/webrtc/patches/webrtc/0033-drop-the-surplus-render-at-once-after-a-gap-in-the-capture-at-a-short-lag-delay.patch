@@ -1,0 +1,165 @@
+Drop the surplus render at once after a gap in the capture at a short-lag delay
+
+When the capture stops for a while (a gap of 60 to 300 ms) and the render goes on, the render
+buffer holds as many surplus blocks as the gap was long when the capture comes back. Read on,
+the linear filters see render that much older than the capture's echo until the excess is
+noticed some 2 s later and the buffer is reset, and the delay estimator meanwhile finds a far
+lag of the gap's length (70 blocks after 300 ms; main finds it too). While the buffer stands at
+a delay given for lags sooner than the delay headroom (patch 0017), patch 0022 takes that
+spurious far lag at once: the filters then held no echo, the residual echo estimate fell below
+the echo left, the dominant near end detector took the echo for talk, and the echo in the
+next words' windows came out 4 to 8 dB above main's (aec3sim SHORT, echo-only runs: -13.6
+against -19.7 dB to the word, -6.5 against -12.4, -8.6 against -16.0).
+
+The block processor counts the render blocks that come between two capture blocks. More than
+8 (a burst) while the buffer stands at a short-lag delay: the buffer is reset before it
+prepares, as at the start of a call, and aligned at once at that delay, as patch 0024 does when
+the render comes back after underruns. The surplus is dropped, the filters read the render the
+echo comes from, no far lag appears, and nothing else changes: no delay change, no shift of
+the filters, the delay controller keeps its estimate.
+
+Unit test: BlockProcessor.RenderBurstAtAShortLagDelayIsReadAsBefore (a short-lag delay of 0,
+then 30 render blocks with no capture: from the first capture block after the gap on, the echo
+remover reads the render as far behind the newest as before, with no delay change and no
+shift); fails without the change.
+diff --git a/modules/audio_processing/aec3/block_processor.cc b/modules/audio_processing/aec3/block_processor.cc
+index fccce6d..46a3996 100644
+--- a/modules/audio_processing/aec3/block_processor.cc
++++ b/modules/audio_processing/aec3/block_processor.cc
+@@ -88,6 +88,7 @@ class BlockProcessorImpl final : public BlockProcessor {
+   // delay headroom, while the buffer stays there.
+   int underruns_at_short_lag_delay_ = 0;
+   bool render_since_last_capture_ = false;
++  int renders_since_last_capture_ = 0;
+   std::optional<size_t> short_lag_buffer_delay_;
+ 
+   // Fogata: moves the filters `k` blocks with the render buffer. When the
+@@ -196,8 +197,21 @@ void BlockProcessorImpl::ProcessCapture(bool echo_path_gain_change,
+   const bool realign_after_underruns =
+       underruns_at_short_lag_delay_ >= kMinUnderrunsForAGap &&
+       render_since_last_capture_ && short_lag_buffer_delay_.has_value();
++  // Fogata: likewise when the render came in a burst since the last capture
++  // block (a gap in the capture: the render went on and the buffer now holds
++  // as many surplus blocks as the gap was long). Read on, the filters would
++  // see render that much older than the capture's echo until the excess is
++  // noticed some 2 s later, and the delay estimator finds a far lag of the
++  // gap's length (taken at once by patch 0022's shortcut); the buffer drops
++  // the surplus at once instead, at the same delay: nothing else changes.
++  constexpr int kRenderBurstBlocks = 8;
++  const bool realign_after_burst =
++      renders_since_last_capture_ > kRenderBurstBlocks &&
++      short_lag_buffer_delay_.has_value();
++  const bool realign = realign_after_underruns || realign_after_burst;
+   render_since_last_capture_ = false;
+-  if (realign_after_underruns) {
++  renders_since_last_capture_ = 0;
++  if (realign) {
+     render_buffer_->Reset();
+   }
+   RenderDelayBuffer::BufferingEvent buffer_event =
+@@ -221,13 +235,14 @@ void BlockProcessorImpl::ProcessCapture(bool echo_path_gain_change,
+     } else if (delay_controller_) {
+       delay_controller_->Reset(false);
+     }
+-  } else if (underruns_at_short_lag_delay_ > 0) {
++  } else {
+     underruns_at_short_lag_delay_ = 0;
+-    if (realign_after_underruns) {
++    if (realign) {
+       const size_t delay = *short_lag_buffer_delay_;
+       render_buffer_->AlignFromDelay(delay);
+-      RTC_LOG(LS_INFO) << "AEC3: render back after underruns at block "
+-                       << capture_call_counter_
++      RTC_LOG(LS_INFO) << "AEC3: render back after "
++                       << (realign_after_underruns ? "underruns" : "a burst")
++                       << " at block " << capture_call_counter_
+                        << ", the buffer aligned anew at delay " << delay;
+     }
+   }
+@@ -375,6 +390,7 @@ void BlockProcessorImpl::BufferRender(const Block& block) {
+ 
+   render_event_ = render_buffer_->Insert(block);
+   render_since_last_capture_ = true;
++  ++renders_since_last_capture_;
+ 
+   metrics_.UpdateRender(render_event_ !=
+                         RenderDelayBuffer::BufferingEvent::kNone);
+diff --git a/modules/audio_processing/aec3/block_processor_unittest.cc b/modules/audio_processing/aec3/block_processor_unittest.cc
+index fb326d0..8a54c4f 100644
+--- a/modules/audio_processing/aec3/block_processor_unittest.cc
++++ b/modules/audio_processing/aec3/block_processor_unittest.cc
+@@ -974,4 +974,74 @@ TEST(BlockProcessor, RecordingRestartAtAShortLagDelayDoesNotShiftTheFilters) {
+   }
+ }
+ 
++// Fogata: at a delay given from lags sooner than the headroom, a gap in the
++// capture leaves the render buffer with surplus blocks; at the first capture
++// block after it the surplus is dropped: the echo remover reads the render as
++// far behind the newest as before the gap, with no delay change and no shift
++// of the filters.
++TEST(BlockProcessor, RenderBurstAtAShortLagDelayIsReadAsBefore) {
++  constexpr int kSampleRateHz = 16000;
++  EchoCanceller3Config config;
++  config.delay.delay_headroom_samples = 512;
++  auto render_delay_controller_mock =
++      std::make_unique<NiceMock<test::MockRenderDelayController>>();
++  auto echo_remover_mock = std::make_unique<NiceMock<test::MockEchoRemover>>();
++  ON_CALL(*render_delay_controller_mock, GetDelay(_, _, _))
++      .WillByDefault(Return(DelayEstimate(DelayEstimate::Quality::kCoarse, 0)));
++  int short_lag_calls = 0;
++  ON_CALL(*render_delay_controller_mock, DelayFromShortLags())
++      .WillByDefault([&] { return short_lag_calls++ == 0; });
++  int shifts = 0;
++  ON_CALL(*echo_remover_mock, ShiftFilters(_)).WillByDefault([&](int) {
++    ++shifts;
++  });
++  float read_tag = 0.f;
++  std::vector<EchoPathVariability::DelayAdjustment> delay_changes;
++  ON_CALL(*echo_remover_mock, ProcessCapture(_, _, _, _, _, _))
++      .WillByDefault([&](EchoPathVariability echo_path_variability, bool,
++                         const std::optional<DelayEstimate>&,
++                         RenderBuffer* render_buffer, Block*, Block*) {
++        delay_changes.push_back(echo_path_variability.delay_change);
++        read_tag = render_buffer->GetBlock(0).View(/*band=*/0,
++                                                   /*channel=*/0)[0];
++      });
++  std::unique_ptr<BlockProcessor> block_processor(BlockProcessor::Create(
++      config, kSampleRateHz, 1, 1,
++      std::unique_ptr<RenderDelayBuffer>(
++          RenderDelayBuffer::Create(config, kSampleRateHz, 1)),
++      std::move(render_delay_controller_mock), std::move(echo_remover_mock)));
++  Block render_block(NumBandsForRate(kSampleRateHz), 1);
++  Block capture_block(NumBandsForRate(kSampleRateHz), 1);
++  int render_calls = 0;
++  const auto render = [&] {
++    render_block.View(/*band=*/0, /*channel=*/0)[0] =
++        static_cast<float>(++render_calls);
++    block_processor->BufferRender(render_block);
++  };
++  const auto capture = [&] {
++    block_processor->ProcessCapture(false, false, nullptr, &capture_block);
++  };
++  for (int k = 0; k < 500; ++k) {
++    render();
++    capture();
++  }
++  const int lag_before = render_calls - static_cast<int>(read_tag);
++  const size_t calls_before = delay_changes.size();
++  const int shifts_before = shifts;
++  // A gap of 30 blocks in the capture while the render goes on.
++  for (int k = 0; k < 30; ++k) {
++    render();
++  }
++  for (int k = 0; k < 100; ++k) {
++    render();
++    capture();
++    EXPECT_EQ(lag_before, render_calls - static_cast<int>(read_tag))
++        << "at block " << k << " after the gap";
++  }
++  for (size_t k = calls_before; k < delay_changes.size(); ++k) {
++    EXPECT_EQ(EchoPathVariability::DelayAdjustment::kNone, delay_changes[k]);
++  }
++  EXPECT_EQ(shifts, shifts_before);
++}
++
+ }  // namespace webrtc

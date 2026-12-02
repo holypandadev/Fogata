@@ -1,0 +1,140 @@
+Keep the filters when excess render leaves the render buffer at its delay for short lags
+
+When the render comes in a burst compared with the capture (a gap in the recording), the
+render buffer detects excess render blocks and resets itself to its default delay. While it
+stood at a delay given for lags sooner than the delay headroom (patch 0017), the delay
+controller, which keeps that delay, puts it back there in the same block; but that delay is
+then no longer flagged as just found from short lags, so the move was taken as a new delay:
+the echo remover started its filters, ERLE and initial state over although the echo path had
+not changed. With an echo of 2 ms, which 0017 now cancels, the suppressor stayed in its
+initial state some 2.5 s and words said then were cut by 10 to 20 dB (aec3sim, SHORT: mic
+gaps of 60 and 100 ms every 8 s).
+
+When the preparation of the render buffer reported excess render, the buffer had left its
+short-lag delay in that block, and the delay found puts it back exactly there, nothing moves,
+nothing starts again, and the buffer is still taken to stand at its short-lag delay (so a
+later move back is still followed). An info line is logged instead of the delay change.
+
+Unit test: BlockProcessor.ExcessRenderBackAtAShortLagDelayKeepsTheFilters (a short-lag delay,
+then two gaps of 30 capture blocks: no call of the echo remover after the first alignment
+carries a delay change, and the filters are not shifted); fails without the change.
+diff --git a/modules/audio_processing/aec3/block_processor.cc b/modules/audio_processing/aec3/block_processor.cc
+index 942d9df..36af6ee 100644
+--- a/modules/audio_processing/aec3/block_processor.cc
++++ b/modules/audio_processing/aec3/block_processor.cc
+@@ -184,8 +184,13 @@ void BlockProcessorImpl::ProcessCapture(bool echo_path_gain_change,
+   // Update the render buffers with any newly arrived render blocks and prepare
+   // the render buffers for reading the render data corresponding to the current
+   // capture block.
++  // Fogata: the render buffer's delay before it prepares, to tell whether a
++  // reset for excess render blocks leaves it where it was once aligned again.
++  const size_t delay_before_prepare = render_buffer_->Delay();
+   RenderDelayBuffer::BufferingEvent buffer_event =
+       render_buffer_->PrepareCaptureProcessing();
++  const bool excess_render =
++      buffer_event == RenderDelayBuffer::BufferingEvent::kRenderOverrun;
+   // Reset the delay controller at render buffer underrun.
+   if (buffer_event == RenderDelayBuffer::BufferingEvent::kRenderUnderrun) {
+     if (delay_controller_)
+@@ -236,7 +241,21 @@ void BlockProcessorImpl::ProcessCapture(bool echo_path_gain_change,
+         // the output changes in a call) starts them again, as any new delay.
+         const int shift = static_cast<int>(buffer_delay_before) -
+                           static_cast<int>(render_buffer_->Delay());
+-        if (delay_controller_->DelayFromShortLags()) {
++        // Fogata: a reset for excess render blocks (the render came in a
++        // burst, as after a gap in the capture) took the buffer off the delay
++        // it stood at for lags sooner than the headroom, and the delay found
++        // in the same block puts it back there: the echo path did not change,
++        // so nothing moves, nothing starts again, and the buffer is still at
++        // that delay.
++        if (excess_render && move_back &&
++            render_buffer_->Delay() == delay_before_prepare) {
++          RTC_LOG(LS_INFO) << "AEC3: excess render at block "
++                           << capture_call_counter_
++                           << ", the buffer aligned back at delay "
++                           << delay_before_prepare << ", filters kept";
++          move_back = std::nullopt;
++          short_lag_buffer_delay_ = render_buffer_->Delay();
++        } else if (delay_controller_->DelayFromShortLags()) {
+           MoveFilters(move_back.value_or(0) + shift, /*from_short_lags=*/true,
+                       echo_path_variability);
+           move_back = std::nullopt;
+diff --git a/modules/audio_processing/aec3/block_processor_unittest.cc b/modules/audio_processing/aec3/block_processor_unittest.cc
+index 5c01b5e..f7875e7 100644
+--- a/modules/audio_processing/aec3/block_processor_unittest.cc
++++ b/modules/audio_processing/aec3/block_processor_unittest.cc
+@@ -765,4 +765,74 @@ TEST(BlockProcessor, ShortLagMoveThatLosesTheEchoStartsTheErleAgain) {
+             variabilities.back().delay_change);
+ }
+ 
++// Fogata: at a delay given from lags sooner than the headroom, render coming
++// in a burst (as after a gap in the capture) makes the render buffer reset for
++// excess render blocks; the delay found in the same block, no longer flagged
++// as coming from short lags, puts it back where it stood. The echo path did
++// not change: no call of the echo remover after the first alignment carries a
++// delay change, and the filters are not shifted, gap after gap.
++TEST(BlockProcessor, ExcessRenderBackAtAShortLagDelayKeepsTheFilters) {
++  constexpr int kSampleRateHz = 16000;
++  EchoCanceller3Config config;
++  config.delay.delay_headroom_samples = 512;
++  auto render_delay_controller_mock =
++      std::make_unique<NiceMock<test::MockRenderDelayController>>();
++  auto echo_remover_mock = std::make_unique<NiceMock<test::MockEchoRemover>>();
++  ON_CALL(*render_delay_controller_mock, GetDelay(_, _, _))
++      .WillByDefault(Return(DelayEstimate(DelayEstimate::Quality::kCoarse, 0)));
++  // Only the first move is the one for short lags.
++  int short_lag_calls = 0;
++  ON_CALL(*render_delay_controller_mock, DelayFromShortLags())
++      .WillByDefault([&] { return short_lag_calls++ == 0; });
++  int shifts = 0;
++  ON_CALL(*echo_remover_mock, ShiftFilters(_)).WillByDefault([&](int) {
++    ++shifts;
++  });
++  std::vector<EchoPathVariability::DelayAdjustment> delay_changes;
++  ON_CALL(*echo_remover_mock, ProcessCapture(_, _, _, _, _, _))
++      .WillByDefault([&](EchoPathVariability echo_path_variability, bool,
++                         const std::optional<DelayEstimate>&, RenderBuffer*,
++                         Block*, Block*) {
++        delay_changes.push_back(echo_path_variability.delay_change);
++      });
++  std::unique_ptr<BlockProcessor> block_processor(BlockProcessor::Create(
++      config, kSampleRateHz, 1, 1,
++      std::unique_ptr<RenderDelayBuffer>(
++          RenderDelayBuffer::Create(config, kSampleRateHz, 1)),
++      std::move(render_delay_controller_mock), std::move(echo_remover_mock)));
++  Block render_block(NumBandsForRate(kSampleRateHz), 1);
++  Block capture_block(NumBandsForRate(kSampleRateHz), 1);
++  int render_calls = 0;
++  const auto render = [&] {
++    FillSampleVector(++render_calls, 0,
++                     render_block.View(/*band=*/0, /*channel=*/0));
++    block_processor->BufferRender(render_block);
++  };
++  const auto capture = [&] {
++    block_processor->ProcessCapture(false, false, nullptr, &capture_block);
++  };
++  for (int k = 0; k < 500; ++k) {
++    render();
++    capture();
++  }
++  ASSERT_EQ(short_lag_calls, 1);
++  const size_t after_alignment = delay_changes.size();
++  const int shifts_after_alignment = shifts;
++  for (int gap = 0; gap < 2; ++gap) {
++    // A gap of 30 blocks in the capture, then the call goes on.
++    for (int k = 0; k < 30; ++k) {
++      render();
++    }
++    for (int k = 0; k < 1000; ++k) {
++      render();
++      capture();
++    }
++  }
++  for (size_t k = after_alignment; k < delay_changes.size(); ++k) {
++    EXPECT_EQ(EchoPathVariability::DelayAdjustment::kNone, delay_changes[k])
++        << "at capture call " << k;
++  }
++  EXPECT_EQ(shifts, shifts_after_alignment);
++}
++
+ }  // namespace webrtc

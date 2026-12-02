@@ -1,0 +1,168 @@
+Align the render buffer at once when the render comes back after underruns at a short-lag delay
+
+When the render stops coming for a while (render delivered late, all at once), each capture
+block is a render underrun: the delay controller was reset at each one, losing its delay, and
+the buffer lowers its delay by one, which it cannot do while it stands at or near 0, the delay
+patch 0017 gives for an echo sooner than the headroom. When the render then came back in a
+burst, the buffer read render as old as the burst was long (60 ms for a 60 ms gap), out of the
+linear filter's reach, with no event: the ERLE fell from 3.7 to 1.0 within half a second, the
+dominant near end detector took the echo for talk, and the echo went through, until the
+excess render was noticed some 2 s later and the short lags found the delay again, about 4 s
+in all (aec3sim, SHORT: render coming 60 and 100 ms late every 8 s, with an echo of 2 ms).
+An echo canceller without 0017 does the same with its buffer, but its filter never had that
+echo.
+
+While the buffer stands at a delay given for short lags, underruns no longer reset the delay
+controller; after 4 underruns in a row or more (a gap in the render, not the jitter of render
+and capture taking turns), at the first capture block after render came back the buffer is
+reset before it prepares, as at the start of a call, and aligned at once at that delay: the
+echo path did not change, so nothing moves and nothing starts again. An info line is logged.
+Realigning after single underruns too cut words (aec3sim SHORT: -1.0 dB against -0.04).
+
+Unit test: BlockProcessor.RenderBackAfterUnderrunsAtAShortLagDelayIsReadAsBefore (a short-lag
+delay of 0, 15 capture blocks with no render, then the 15 render blocks at once: the delay
+controller is not reset, and from the first block after the burst on, the echo remover reads
+the render as far behind the newest as before the gap); fails without the change.
+diff --git a/modules/audio_processing/aec3/block_processor.cc b/modules/audio_processing/aec3/block_processor.cc
+index 36af6ee..3879c44 100644
+--- a/modules/audio_processing/aec3/block_processor.cc
++++ b/modules/audio_processing/aec3/block_processor.cc
+@@ -86,6 +86,8 @@ class BlockProcessorImpl final : public BlockProcessor {
+   std::optional<DelayEstimate> estimated_delay_;
+   // The render buffer's delay after its last move to an echo sooner than the
+   // delay headroom, while the buffer stays there.
++  int underruns_at_short_lag_delay_ = 0;
++  bool render_since_last_capture_ = false;
+   std::optional<size_t> short_lag_buffer_delay_;
+ 
+   // Fogata: moves the filters `k` blocks with the render buffer. When the
+@@ -187,14 +189,47 @@ void BlockProcessorImpl::ProcessCapture(bool echo_path_gain_change,
+   // Fogata: the render buffer's delay before it prepares, to tell whether a
+   // reset for excess render blocks leaves it where it was once aligned again.
+   const size_t delay_before_prepare = render_buffer_->Delay();
++  // Fogata: render back after underruns at a short-lag delay (see below): the
++  // buffer is reset before it prepares, as at the start of a call, and then
++  // aligned at that delay.
++  constexpr int kMinUnderrunsForAGap = 4;
++  const bool realign_after_underruns =
++      underruns_at_short_lag_delay_ >= kMinUnderrunsForAGap &&
++      render_since_last_capture_ && short_lag_buffer_delay_.has_value();
++  render_since_last_capture_ = false;
++  if (realign_after_underruns) {
++    render_buffer_->Reset();
++  }
+   RenderDelayBuffer::BufferingEvent buffer_event =
+       render_buffer_->PrepareCaptureProcessing();
+   const bool excess_render =
+       buffer_event == RenderDelayBuffer::BufferingEvent::kRenderOverrun;
+   // Reset the delay controller at render buffer underrun.
++  // Fogata: while the buffer stands at a delay given for lags sooner than the
++  // headroom it cannot go lower when the render stops coming (an underrun
++  // lowers the delay by one, and it is already at or near 0), so when the
++  // render comes back in a burst the filters would read render that much too
++  // old, out of their reach, until the excess render is noticed some 2 s later;
++  // and resetting the delay controller at each underrun lost the delay to put
++  // the buffer back at. So at those underruns the delay controller is kept,
++  // and at the first block the render is there again the buffer is aligned
++  // anew at once at its short-lag delay (the echo path did not change: nothing
++  // moves, nothing starts again).
+   if (buffer_event == RenderDelayBuffer::BufferingEvent::kRenderUnderrun) {
+-    if (delay_controller_)
++    if (short_lag_buffer_delay_) {
++      ++underruns_at_short_lag_delay_;
++    } else if (delay_controller_) {
+       delay_controller_->Reset(false);
++    }
++  } else if (underruns_at_short_lag_delay_ > 0) {
++    underruns_at_short_lag_delay_ = 0;
++    if (realign_after_underruns) {
++      const size_t delay = *short_lag_buffer_delay_;
++      render_buffer_->AlignFromDelay(delay);
++      RTC_LOG(LS_INFO) << "AEC3: render back after underruns at block "
++                       << capture_call_counter_
++                       << ", the buffer aligned anew at delay " << delay;
++    }
+   }
+ 
+   data_dumper_->DumpWav("aec3_processblock_capture_input2",
+@@ -332,6 +367,7 @@ void BlockProcessorImpl::BufferRender(const Block& block) {
+                         block.View(/*band=*/0, /*channel=*/0), 16000, 1);
+ 
+   render_event_ = render_buffer_->Insert(block);
++  render_since_last_capture_ = true;
+ 
+   metrics_.UpdateRender(render_event_ !=
+                         RenderDelayBuffer::BufferingEvent::kNone);
+diff --git a/modules/audio_processing/aec3/block_processor_unittest.cc b/modules/audio_processing/aec3/block_processor_unittest.cc
+index f7875e7..65fe260 100644
+--- a/modules/audio_processing/aec3/block_processor_unittest.cc
++++ b/modules/audio_processing/aec3/block_processor_unittest.cc
+@@ -835,4 +835,68 @@ TEST(BlockProcessor, ExcessRenderBackAtAShortLagDelayKeepsTheFilters) {
+   EXPECT_EQ(shifts, shifts_after_alignment);
+ }
+ 
++// Fogata: at a delay given from lags sooner than the headroom, when the render
++// stops coming for a while and then comes back in a burst, the delay
++// controller is kept through the underruns and the buffer is aligned anew at
++// once: the echo remover reads the render as far behind the newest as before
++// the gap from the first block after the burst on.
++TEST(BlockProcessor, RenderBackAfterUnderrunsAtAShortLagDelayIsReadAsBefore) {
++  constexpr int kSampleRateHz = 16000;
++  EchoCanceller3Config config;
++  config.delay.delay_headroom_samples = 512;
++  auto render_delay_controller_mock =
++      std::make_unique<NiceMock<test::MockRenderDelayController>>();
++  auto echo_remover_mock = std::make_unique<NiceMock<test::MockEchoRemover>>();
++  test::MockRenderDelayController* controller =
++      render_delay_controller_mock.get();
++  ON_CALL(*render_delay_controller_mock, GetDelay(_, _, _))
++      .WillByDefault(Return(DelayEstimate(DelayEstimate::Quality::kCoarse, 0)));
++  int short_lag_calls = 0;
++  ON_CALL(*render_delay_controller_mock, DelayFromShortLags())
++      .WillByDefault([&] { return short_lag_calls++ == 0; });
++  float read_tag = 0.f;
++  ON_CALL(*echo_remover_mock, ProcessCapture(_, _, _, _, _, _))
++      .WillByDefault([&](EchoPathVariability, bool,
++                         const std::optional<DelayEstimate>&,
++                         RenderBuffer* render_buffer, Block*, Block*) {
++        read_tag = render_buffer->GetBlock(0).View(/*band=*/0,
++                                                   /*channel=*/0)[0];
++      });
++  std::unique_ptr<BlockProcessor> block_processor(BlockProcessor::Create(
++      config, kSampleRateHz, 1, 1,
++      std::unique_ptr<RenderDelayBuffer>(
++          RenderDelayBuffer::Create(config, kSampleRateHz, 1)),
++      std::move(render_delay_controller_mock), std::move(echo_remover_mock)));
++  Block render_block(NumBandsForRate(kSampleRateHz), 1);
++  Block capture_block(NumBandsForRate(kSampleRateHz), 1);
++  int render_calls = 0;
++  const auto render = [&] {
++    render_block.View(/*band=*/0, /*channel=*/0)[0] =
++        static_cast<float>(++render_calls);
++    block_processor->BufferRender(render_block);
++  };
++  const auto capture = [&] {
++    block_processor->ProcessCapture(false, false, nullptr, &capture_block);
++  };
++  for (int k = 0; k < 500; ++k) {
++    render();
++    capture();
++  }
++  const int lag_before = render_calls - static_cast<int>(read_tag);
++  EXPECT_CALL(*controller, Reset(false)).Times(0);
++  // 15 blocks of capture with no render, then the 15 render blocks at once.
++  for (int k = 0; k < 15; ++k) {
++    capture();
++  }
++  for (int k = 0; k < 15; ++k) {
++    render();
++  }
++  for (int k = 0; k < 100; ++k) {
++    render();
++    capture();
++    EXPECT_EQ(lag_before, render_calls - static_cast<int>(read_tag))
++        << "at block " << k << " after the burst";
++  }
++}
++
+ }  // namespace webrtc

@@ -1,0 +1,450 @@
+Do not take an echo the filters no longer explain for the near end's talk
+
+When the echo path changes in a call (another output, an echo 30 ms nearer or
+farther), the filters no longer fit it and the refined filter adds energy instead
+of removing it, while the residual echo estimate, scaled by an ERLE learnt before
+the change, falls far below the echo left in the near end signal. The dominant
+near end detector then takes that echo for the near end's talk, the suppressor
+goes transparent for some 300 ms, and the echo goes through. With patch 0019 the
+echo of 2 ms is cancelled well (ERLE some 17 dB, where main does not reach it),
+so after a change to 30 ms this happened more often than with main.
+
+The suppressor now gets, per capture channel, the energies of the refined and
+coarse filters' outputs and of the capture, and whether the refined filter's
+output is the one in use (in this block and the one before, as the output fades
+from one filter to the other). The refined filter adding energy tells of echo
+the filters miss when its output is in use, or when the coarse filter's output
+is in use but takes less than half of the capture's energy away (3 dB); a coarse
+filter that takes more has found the path again, and what it leaves is talk. On
+a channel where that holds and the linear echo estimate says more echo than the
+near end holds in the detector's bands (1 to 15), in a share of the latest
+blocks of 0.15 or more (a mean with a rate of 1/16 per channel, forgotten when
+the delay changes; three such blocks in a row), the detector is fed for that
+channel, bin by bin, the larger of the residual echo and the near end: an echo
+as strong as the near end does not start its near end state, and a residual echo
+more than ten times the near end still ends it at once, as in main. The other
+channels are left as they are. In double talk this comes in single blocks and
+changes nothing.
+
+Tried and dropped: feeding the near end itself as the echo (it took away the
+early end at a strong echo); taking no coarse filter output at all as telling of
+echo missed (the coarse output is the one in use after most of these changes,
+and the echo went through again: after a change from 30 to 2 ms, echo at -7.7 dB
+instead of -29.7 dB in one run, as without this patch); the same with a bar of 1
+dB for the coarse filter (two runs of 72 and 54 let 2 to 5 dB more echo
+through); holding the detector for 50 blocks once both filters diverge (words
+-0.85 dB); a correlation gate between the error and the echo estimate (words
+-0.26 to -0.57 dB); ending the near end state at once on such blocks (words
+-0.13 to -0.41 dB); the same gate without the share (words -0.06 dB).
+
+Simulator (AEC3 alone, 16 kHz, headroom 512, speech-like ends, room responses,
+the same seeds), against this branch with 0019 and against main:
+- a change of output in a call, 30 to 2 ms and back (72 runs): runs with 1 dB or
+  more of echo than main 14 before, 6 now (main against itself with dither: 9);
+  echo 3.9 dB below main on average (before 0.3); 22 runs with less echo than
+  before, none with more; words unchanged;
+- a change in a call, 2 to 180 ms (54 runs): 11 runs with less echo, none more;
+- a change between a short and a long echo (60/10, 50/5, 40/8, 100/10 ms both
+  ways, 96 runs): 3 runs with less echo, none more;
+- unmute after a change of output, short echo (192 and 96 runs), normal delays
+  (84 runs), unmute grids: echo unchanged; of over 9,000 words, 2 lose 3 dB or
+  more (both at an echo of -6 dB, in double talk right after the restart), no
+  other word moves by 1 dB.
+With this version's rule for the coarse filter, the gate per channel, the larger
+of echo and near end, and the share forgotten at a change of delay, every run of
+the seven grids lets the same echo through as the first version; 6 of over 9,000
+words move by 0.1 to 0.3 dB.
+Unit tests: the near end is found while the refined filter adds no energy, from
+the twelfth block; an echo the filters no longer explain, block after block, is
+not taken for it; single such blocks, as in double talk, leave the detection as
+it is; it ends and comes back afterwards; a residual echo ten times the near end
+still ends it at once; a coarse filter in use that takes echo away leaves the
+near end, one that takes less does not; such echo on one channel
+leaves the near end on another; a change of delay forgets what was seen before.
+diff --git a/modules/audio_processing/aec3/echo_remover.cc b/modules/audio_processing/aec3/echo_remover.cc
+index a1619d8..01f2a1d 100644
+--- a/modules/audio_processing/aec3/echo_remover.cc
++++ b/modules/audio_processing/aec3/echo_remover.cc
+@@ -493,6 +493,7 @@ void EchoRemoverImpl::ProcessCapture(
+     if (echo_path_variability.delay_change !=
+         EchoPathVariability::DelayAdjustment::kNone) {
+       suppression_gain_.SetInitialState(true);
++      suppression_gain_.ResetUnexplainedEcho();
+       if (reference_subtractor_) {
+         reference_suppression_gain_->SetInitialState(true);
+       }
+@@ -586,6 +587,8 @@ void EchoRemoverImpl::ProcessCapture(
+     Y[ch].Spectrum(optimization_, Y2[ch]);
+     E[ch].Spectrum(optimization_, E2[ch]);
+   }
++  const bool refined_output_used_twice =
++      use_refined_output && refined_filter_output_last_selected_;
+   refined_filter_output_last_selected_ = use_refined_output;
+ 
+   // The reference echo removal's linear filter output.
+@@ -704,6 +707,16 @@ void EchoRemoverImpl::ProcessCapture(
+     const bool config_changed = (ml_ree_is_active != ml_ree_was_active_);
+     ml_ree_was_active_ = ml_ree_is_active;
+ 
++    // Fogata: tell the suppressor, per capture channel, the energies of the
++    // filters' outputs and of the capture, and whether the refined filter's
++    // output is the one the linear echo estimate comes from (in this block and
++    // the one before, as the output fades from one filter to the other).
++    for (size_t ch = 0; ch < num_capture_channels_; ++ch) {
++      suppression_gain_.SetLinearFilterState(
++          ch, subtractor_output[ch].e2_refined, subtractor_output[ch].e2_coarse,
++          subtractor_output[ch].y2, refined_output_used_twice);
++    }
++
+     // Compute preferred gains.
+     float high_bands_gain;
+     suppression_gain_.GetGain(active_suppressor_config, config_changed,
+diff --git a/modules/audio_processing/aec3/suppression_gain.cc b/modules/audio_processing/aec3/suppression_gain.cc
+index fe9c46e..f91c03d 100644
+--- a/modules/audio_processing/aec3/suppression_gain.cc
++++ b/modules/audio_processing/aec3/suppression_gain.cc
+@@ -368,7 +368,11 @@ SuppressionGain::SuppressionGain(const EchoCanceller3Config& config,
+                       config.suppressor.nearend_tuning),
+       normal_params_(config.suppressor.last_lf_band,
+                      config.suppressor.first_hf_band,
+-                     config.suppressor.normal_tuning) {
++                     config.suppressor.normal_tuning),
++      refined_filter_adds_energy_(num_capture_channels_, false),
++      unexplained_echo_share_(num_capture_channels_, 0.f),
++      gated_(num_capture_channels_, false),
++      detector_echo_(num_capture_channels_) {
+   last_gain_.fill(1.f);
+   if (config.suppressor.use_subband_nearend_detection) {
+     dominant_nearend_detector_ = std::make_unique<SubbandNearendDetector>(
+@@ -382,6 +386,29 @@ SuppressionGain::SuppressionGain(const EchoCanceller3Config& config,
+ 
+ SuppressionGain::~SuppressionGain() = default;
+ 
++void SuppressionGain::SetLinearFilterState(size_t ch,
++                                           float e2_refined,
++                                           float e2_coarse,
++                                           float y2,
++                                           bool refined_output_in_use) {
++  RTC_DCHECK_LT(ch, num_capture_channels_);
++  // When the coarse filter's output is in use and the coarse filter takes away
++  // half of the capture's energy or more (3 dB), it has found the echo path
++  // again: the linear echo estimate is good and the near end it leaves is
++  // talk. Only when the refined filter's output is in use, or the coarse
++  // filter takes away less, does the refined filter adding energy tell of echo
++  // the filters miss.
++  constexpr float kCoarseFindsTheEcho = 0.5f;
++  refined_filter_adds_energy_[ch] =
++      e2_refined > y2 &&
++      (refined_output_in_use || e2_coarse > kCoarseFindsTheEcho * y2);
++}
++
++void SuppressionGain::ResetUnexplainedEcho() {
++  std::fill(unexplained_echo_share_.begin(), unexplained_echo_share_.end(),
++            0.f);
++}
++
+ void SuppressionGain::GetGain(
+     const EchoCanceller3Config::Suppressor& suppressor_config,
+     bool config_changed,
+@@ -412,9 +439,54 @@ void SuppressionGain::GetGain(
+           ? residual_echo_spectrum_unbounded
+           : residual_echo_spectrum;
+ 
++  // Fogata: when the echo path changes in a call, the filters no longer fit
++  // it and the refined filter adds energy, while the residual echo estimate,
++  // scaled by an ERLE learnt before the change, falls far below the echo left
++  // in the nearend signal. The dominant nearend detector then takes that echo
++  // for the nearend's talk and lets it through. On a capture channel where the
++  // refined filter adds energy, its output is the one in use, and the linear
++  // echo estimate says more echo than the nearend holds in the detector's
++  // bands, in a good share of the latest blocks (in double talk this comes in
++  // single blocks), the detector is given for that channel, bin by bin, the
++  // larger of the residual echo and the nearend: an echo as strong as the
++  // nearend does not start the nearend state, and a strong echo still ends it
++  // early as before.
++  constexpr float kUnexplainedEchoShareRate = 1.f / 16.f;
++  constexpr float kUnexplainedEchoShareThreshold = 0.15f;
++  bool any_unexplained_echo = false;
++  for (size_t ch = 0; ch < num_capture_channels_; ++ch) {
++    bool unexplained_echo = false;
++    if (refined_filter_adds_energy_[ch]) {
++      const float echo_sum = std::accumulate(echo_spectrum[ch].begin() + 1,
++                                             echo_spectrum[ch].begin() + 16, 0.f);
++      const float nearend_sum =
++          std::accumulate(nearend_spectrum[ch].begin() + 1,
++                          nearend_spectrum[ch].begin() + 16, 0.f);
++      unexplained_echo = echo_sum > nearend_sum;
++    }
++    unexplained_echo_share_[ch] +=
++        ((unexplained_echo ? 1.f : 0.f) - unexplained_echo_share_[ch]) *
++        kUnexplainedEchoShareRate;
++    gated_[ch] = unexplained_echo &&
++                 unexplained_echo_share_[ch] >= kUnexplainedEchoShareThreshold;
++    if (gated_[ch]) {
++      any_unexplained_echo = true;
++      for (size_t k = 0; k < kFftLengthBy2Plus1; ++k) {
++        detector_echo_[ch][k] = std::max(echo[ch][k], nearend_spectrum[ch][k]);
++      }
++    } else {
++      detector_echo_[ch] = echo[ch];
++    }
++  }
++
+   // Update the nearend state selection.
+-  dominant_nearend_detector_->Update(nearend_spectrum, echo,
+-                                     comfort_noise_spectrum, initial_state_);
++  if (any_unexplained_echo) {
++    dominant_nearend_detector_->Update(nearend_spectrum, detector_echo_,
++                                       comfort_noise_spectrum, initial_state_);
++  } else {
++    dominant_nearend_detector_->Update(nearend_spectrum, echo,
++                                       comfort_noise_spectrum, initial_state_);
++  }
+ 
+   // Compute gain for the lower band.
+   bool low_noise_render = low_render_detector_.Detect(render);
+diff --git a/modules/audio_processing/aec3/suppression_gain.h b/modules/audio_processing/aec3/suppression_gain.h
+index 6d09207..cb03c4b 100644
+--- a/modules/audio_processing/aec3/suppression_gain.h
++++ b/modules/audio_processing/aec3/suppression_gain.h
+@@ -67,6 +67,20 @@ class SuppressionGain {
+   // Toggles the usage of the initial state.
+   void SetInitialState(bool state);
+ 
++  // Fogata: sets, for capture channel `ch`, the energies of the refined and
++  // coarse filters' outputs and of the capture signal in this block, and
++  // whether the refined filter's output is the one the linear echo estimate
++  // and the nearend spectrum come from (and not the coarse filter's).
++  void SetLinearFilterState(size_t ch,
++                            float e2_refined,
++                            float e2_coarse,
++                            float y2,
++                            bool refined_output_in_use);
++
++  // Fogata: forgets the share of blocks with echo the linear filter does not
++  // explain; called when the delay changes.
++  void ResetUnexplainedEcho();
++
+  private:
+   FRIEND_TEST_ALL_PREFIXES(SuppressionGainTest, UpdateStateDependingOnConfig);
+ 
+@@ -148,6 +162,14 @@ class SuppressionGain {
+   GainParameters nearend_params_;
+   GainParameters normal_params_;
+   std::unique_ptr<NearendDetector> dominant_nearend_detector_;
++  // Fogata: per capture channel, whether the refined filter adds energy, the
++  // share of the latest blocks where the linear echo estimate said more echo
++  // than the nearend held while it did, whether the detector is given the
++  // larger of echo and nearend, and the spectrum it is then given.
++  std::vector<bool> refined_filter_adds_energy_;
++  std::vector<float> unexplained_echo_share_;
++  std::vector<bool> gated_;
++  std::vector<std::array<float, kFftLengthBy2Plus1>> detector_echo_;
+ };
+ 
+ }  // namespace webrtc
+diff --git a/modules/audio_processing/aec3/suppression_gain_unittest.cc b/modules/audio_processing/aec3/suppression_gain_unittest.cc
+index 0b00ded..7e2e72c 100644
+--- a/modules/audio_processing/aec3/suppression_gain_unittest.cc
++++ b/modules/audio_processing/aec3/suppression_gain_unittest.cc
+@@ -13,6 +13,7 @@
+ #include <algorithm>
+ #include <array>
+ #include <cstddef>
++#include <functional>
+ #include <memory>
+ #include <optional>
+ #include <vector>
+@@ -191,4 +192,192 @@ TEST(SuppressionGainTest, UpdateStateDependingOnConfig) {
+   EXPECT_EQ(suppression_gain.normal_params_.max_dec_factor_lf, 0.3f);
+ }
+ 
++namespace {
++
++// What one block feeds the suppressor on one capture channel. The nearend
++// spectrum (E2) is 100 in every bin and the comfort noise is 0.
++struct ChannelBlock {
++  float linear_echo = 1000.f;    // S2, above the nearend.
++  float residual_echo = 0.1f;    // R2, far below the nearend.
++  bool refined_filter_adds_energy = false;
++  bool refined_output_in_use = true;
++  // Share of the capture's energy left in the coarse filter's output.
++  float coarse_output_share = 1.f;
++};
++
++// Runs `num_blocks` blocks, block `k` fed per channel as `block(ch, k)`, calls
++// ResetUnexplainedEcho() before block `reset_at` and returns, per block,
++// whether the suppressor is in the dominant nearend state after it.
++std::vector<bool> NearendStates(size_t num_capture_channels,
++                                int num_blocks,
++                                std::function<ChannelBlock(size_t, int)> block,
++                                int reset_at = -1) {
++  constexpr size_t kNumRenderChannels = 1;
++  constexpr int kSampleRateHz = 16000;
++  constexpr size_t kNumBands = NumBandsForRate(kSampleRateHz);
++  EchoCanceller3Config config;
++  SuppressionGain suppression_gain(config, DetectOptimization(), kSampleRateHz,
++                                   num_capture_channels);
++  RenderSignalAnalyzer analyzer(config);
++  AecState aec_state(CreateTestEnvironment(), config, num_capture_channels);
++  Block x(kNumBands, kNumRenderChannels);
++  std::vector<std::array<float, kFftLengthBy2Plus1>> E2(num_capture_channels);
++  std::vector<std::array<float, kFftLengthBy2Plus1>> S2(num_capture_channels);
++  std::vector<std::array<float, kFftLengthBy2Plus1>> R2(num_capture_channels);
++  std::vector<std::array<float, kFftLengthBy2Plus1>> N2(num_capture_channels);
++  float high_bands_gain;
++  std::array<float, kFftLengthBy2Plus1> g;
++  std::vector<bool> states;
++  for (int k = 0; k < num_blocks; ++k) {
++    if (k == reset_at) {
++      suppression_gain.ResetUnexplainedEcho();
++    }
++    for (size_t ch = 0; ch < num_capture_channels; ++ch) {
++      const ChannelBlock b = block(ch, k);
++      E2[ch].fill(100.f);
++      S2[ch].fill(b.linear_echo);
++      R2[ch].fill(b.residual_echo);
++      N2[ch].fill(0.f);
++      constexpr float kY2 = 1000.f;
++      suppression_gain.SetLinearFilterState(
++          ch, b.refined_filter_adds_energy ? 2.f * kY2 : 0.5f * kY2,
++          b.coarse_output_share * kY2, kY2, b.refined_output_in_use);
++    }
++    suppression_gain.GetGain(config.suppressor, /*config_changed=*/false, E2,
++                             S2, R2, R2, N2, analyzer, aec_state, x,
++                             /*clock_drift=*/false, &high_bands_gain, &g);
++    states.push_back(suppression_gain.IsDominantNearend());
++  }
++  return states;
++}
++
++ChannelBlock Clean() {
++  return ChannelBlock();
++}
++
++ChannelBlock Unexplained() {
++  ChannelBlock b;
++  b.refined_filter_adds_energy = true;
++  return b;
++}
++
++}  // namespace
++
++// Verifies that a strong signal over a weak residual echo estimate is taken for
++// the nearend's talk while the refined filter does not add energy, from the
++// twelfth block on.
++TEST(SuppressionGainTest, NearendDetectedWhileTheRefinedFilterAddsNoEnergy) {
++  const std::vector<bool> states =
++      NearendStates(1, 100, [](size_t, int) { return Clean(); });
++  EXPECT_FALSE(states[10]);
++  EXPECT_TRUE(states[11]);
++  EXPECT_TRUE(states[99]);
++}
++
++// Verifies that the echo left when the refined filter adds energy and the
++// linear echo estimate says more echo than the nearend holds, block after
++// block as after a change of the echo path, is not taken for the nearend.
++TEST(SuppressionGainTest, UnexplainedEchoAfterAnEchoPathChangeIsNoNearend) {
++  const std::vector<bool> states =
++      NearendStates(1, 100, [](size_t, int) { return Unexplained(); });
++  EXPECT_EQ(std::count(states.begin(), states.end(), true), 0);
++}
++
++// Verifies that single blocks where the refined filter adds energy, as in
++// double talk, are each still taken for the nearend: the nearend state starts
++// on the twelfth block as without them.
++TEST(SuppressionGainTest, SingleBlocksOfUnexplainedEchoKeepTheNearend) {
++  const std::vector<bool> states = NearendStates(1, 100, [](size_t, int k) {
++    return k % 10 == 0 ? Unexplained() : Clean();
++  });
++  EXPECT_FALSE(states[10]);
++  EXPECT_TRUE(states[11]);
++  EXPECT_TRUE(states[99]);
++}
++
++// Verifies that the nearend state ends once the echo is unexplained for long
++// and comes back once the refined filter no longer adds energy.
++TEST(SuppressionGainTest, NearendDetectionComesBackAfterUnexplainedEcho) {
++  const std::vector<bool> states = NearendStates(1, 300, [](size_t, int k) {
++    return k >= 100 && k < 200 ? Unexplained() : Clean();
++  });
++  EXPECT_TRUE(states[99]);
++  EXPECT_FALSE(states[199]);
++  EXPECT_TRUE(states[299]);
++}
++
++// Verifies that a residual echo more than ten times the nearend still ends the
++// nearend state at once while the echo is unexplained, as it does otherwise.
++TEST(SuppressionGainTest, StrongEchoEndsTheNearendWhileEchoIsUnexplained) {
++  const std::vector<bool> states = NearendStates(1, 60, [](size_t, int k) {
++    if (k < 40) {
++      return Clean();
++    }
++    ChannelBlock b = Unexplained();
++    if (k == 50) {
++      b.residual_echo = 2000.f;
++    }
++    return b;
++  });
++  // In the nearend state from block 11, held through the first unexplained
++  // blocks, and ended by the strong echo.
++  EXPECT_TRUE(states[49]);
++  EXPECT_FALSE(states[50]);
++}
++
++// Verifies that when the linear echo estimate comes from the output of a coarse
++// filter that takes echo away, as after a change of the echo path in double
++// talk once the coarse filter has found the new path, the refined filter adding
++// energy says nothing of echo left, and the nearend is still detected.
++TEST(SuppressionGainTest, CoarseFilterThatFoundTheEchoLeavesTheNearend) {
++  const std::vector<bool> states = NearendStates(1, 100, [](size_t, int) {
++    ChannelBlock b = Unexplained();
++    b.refined_output_in_use = false;
++    b.coarse_output_share = 0.4f;
++    return b;
++  });
++  EXPECT_TRUE(states[11]);
++  EXPECT_TRUE(states[99]);
++}
++
++// Verifies that when the coarse filter's output is in use but takes less than
++// half of the capture's energy away, the echo is still not taken for the
++// nearend.
++TEST(SuppressionGainTest, CoarseFilterThatMissesTheEchoIsNoNearend) {
++  const std::vector<bool> states = NearendStates(1, 100, [](size_t, int) {
++    ChannelBlock b = Unexplained();
++    b.refined_output_in_use = false;
++    b.coarse_output_share = 0.6f;
++    return b;
++  });
++  EXPECT_EQ(std::count(states.begin(), states.end(), true), 0);
++}
++
++// Verifies that unexplained echo on one capture channel does not stop the
++// nearend from being detected on another.
++TEST(SuppressionGainTest, UnexplainedEchoOnOneChannelLeavesTheOthers) {
++  const std::vector<bool> states = NearendStates(2, 100, [](size_t ch, int) {
++    ChannelBlock b = Unexplained();
++    if (ch == 1) {
++      b.linear_echo = 10.f;  // The linear estimate explains the echo here.
++    }
++    return b;
++  });
++  EXPECT_TRUE(states[11]);
++  EXPECT_TRUE(states[99]);
++}
++
++// Verifies that a change of delay forgets the unexplained echo seen before it:
++// right after it, single blocks of unexplained echo are taken for the nearend
++// as from the start.
++TEST(SuppressionGainTest, DelayChangeForgetsTheUnexplainedEcho) {
++  const std::vector<bool> states = NearendStates(
++      1, 200,
++      [](size_t, int k) {
++        return k < 100 || k % 10 == 0 ? Unexplained() : Clean();
++      },
++      /*reset_at=*/100);
++  EXPECT_TRUE(states[111]);
++}
++
+ }  // namespace webrtc
