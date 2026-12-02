@@ -108,6 +108,8 @@ jobs:
         run: |
           python3 -m py_compile ci/sims/*.py ci/sims/jpsim/*.py ci/sims/simfeed/*.py tools/offline-bench/*.py
           bash -n ci/sims/shard.sh
+      - name: The bench's object cache compiles a changed source again
+        run: python3 tools/offline-bench/test_build.py
 
   plan:
     if: github.event_name == 'workflow_dispatch'

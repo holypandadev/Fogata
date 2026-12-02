@@ -241,6 +241,9 @@ class Builder:
                      f'-ffile-prefix-map={tp}=third_party', f'-ffile-prefix-map={self.gen}=gen']
         self.prefixes = [(str(src) + '/', 'S:'), (str(inc / 'third_party') + '/', 'T:'), (str(tp) + '/', 'T:'),
                          (str(self.gen) + '/', 'G:')]
+        # the same folders as the file system names them (a symlink in a folder above, /tmp on macOS)
+        self.prefixes += [(os.path.realpath(a[:-1]) + '/', b) for a, b in self.prefixes
+                          if os.path.realpath(a[:-1]) + '/' != a]
         self.hash = Hasher()
         self.deps = {}  # object path -> {dep key: sha}
 
@@ -250,6 +253,28 @@ class Builder:
             if p.startswith(a):
                 return b + p[len(a):]
         return None  # a system header: the compiler's version stands for it
+
+    def dep_key(self, d, cwd):
+        """The key of a path a dependency file names. A compiler behind ccache with
+        CCACHE_BASEDIR writes the paths under that folder relative to the compiler's working
+        folder: they are resolved from there (as given and as the file system names it)."""
+        if os.path.isabs(d):
+            return self.norm(d)
+        for base in (cwd, os.path.realpath(cwd)):
+            k = self.norm(os.path.join(base, d))
+            if k:
+                return k
+        return None
+
+    def deps_of(self, dfile, cwd):
+        """{key: sha256} of the files a dependency file names (system headers left out)."""
+        txt = pathlib.Path(dfile).read_text().replace('\\\n', ' ')
+        deps = {}
+        for d in txt.split(':', 1)[1].split():
+            k = self.dep_key(d, cwd)
+            if k:
+                deps[k] = self.hash(self.real(k))
+        return deps
 
     def real(self, key):
         r, rel = key.split(':', 1)
@@ -276,6 +301,10 @@ class Builder:
         except (OSError, ValueError):
             entries = []
         for e in entries:
+            # an entry that does not name its own source recorded no dependencies (a cache
+            # written before dep_key, under CCACHE_BASEDIR): it would match any tree
+            if ':' in key[:2] and key not in e['deps']:
+                continue
             if all(self.hash(self.real(k)) == s for k, s in e['deps'].items()):
                 if e.get('error'):
                     return None, e['error']
@@ -283,10 +312,12 @@ class Builder:
                 return slot / e['obj'], None
         dfile = tempfile.NamedTemporaryFile(dir=slot, suffix='.d', delete=False).name
         ofile = dfile[:-2] + '.o'
-        p = subprocess.run(base + ['-MD', '-MF', dfile, '-c', path, '-o', ofile], capture_output=True, text=True)
+        # a fixed working folder, the one relative paths in the dependency file are read from
+        cwd = str(self.bdir)
+        p = subprocess.run(base + ['-MD', '-MF', dfile, '-c', path, '-o', ofile], capture_output=True, text=True, cwd=cwd)
         if p.returncode and 'isfinite' in p.stderr:
             p = subprocess.run(base + ['-include', str(self.gen / 'isfinite.h'), '-MD', '-MF', dfile, '-c', path, '-o', ofile],
-                               capture_output=True, text=True)
+                               capture_output=True, text=True, cwd=cwd)
         deps = {}
         if p.returncode:
             err = [l for l in p.stderr.split('\n') if 'error' in l][:2]
@@ -296,11 +327,10 @@ class Builder:
             rec = dict(deps=deps, error=err)
             os.unlink(ofile) if os.path.exists(ofile) else None
         else:
-            txt = pathlib.Path(dfile).read_text().replace('\\\n', ' ')
-            for d in txt.split(':', 1)[1].split():
-                k = self.norm(d)
-                if k:
-                    deps[k] = self.hash(self.real(k))
+            deps = self.deps_of(dfile, cwd)
+            if ':' in key[:2] and key not in deps:
+                die(f'{key}: the dependency file does not name the source ({pathlib.Path(dfile).read_text()[:300]!r}); '
+                    'an object cached without its dependencies would be taken for any tree')
             okey = sha256(json.dumps(deps, sort_keys=True).encode())[:20] + '.o'
             os.replace(ofile, slot / okey)
             rec = dict(deps=deps, obj=okey)
@@ -349,14 +379,10 @@ class Builder:
         probes += ['-DBENCH_EC3_HAS_RESTARTFORMOVEDSTREAM=1'] if ' RestartForMovedStream() override' in ec3h else []
         self.restart_api = [x.split('_HAS_')[1].split('=')[0] for x in probes if 'BENCH_HAS' in x]
         p = subprocess.run(self.cmd(str(drv), False) + probes + ['-MD', '-MF', str(self.bdir / 'driver.d'), '-c', str(drv), '-o', str(do)],
-                           capture_output=True, text=True)
+                           capture_output=True, text=True, cwd=str(self.bdir))
         if p.returncode:
             die('the driver does not compile against this tree:\n' + p.stderr[-3000:])
-        ddeps = {}
-        for d in (self.bdir / 'driver.d').read_text().replace('\\\n', ' ').split(':', 1)[1].split():
-            k = self.norm(d)
-            if k:
-                ddeps[k] = self.hash(self.real(k))
+        ddeps = self.deps_of(self.bdir / 'driver.d', str(self.bdir))
         lmap = self.bdir / 'link.map'
         p = subprocess.run([self.cxx, '-o', str(exe), str(do), f'-Wl,-Map={lmap}', '-Wl,--start-group', str(lib), '-Wl,--end-group',
                             '-pthread', '-ldl', '-lm'], capture_output=True, text=True)

@@ -18,7 +18,11 @@ Fogata patch), `NAME=REF:N` (REF's first N patches, to bisect the stack), `NAME=
   content-addressed object cache (a branch recompiles only what its patches touch) and links
   `bench.cc`. Writes the frozen-source manifest (sha256 of every file the driver was built
   from, per WebRTC commit + patch set); `manifests/` holds the frozen ones, a build that
-  differs from its frozen manifest stops.
+  differs from its frozen manifest stops. An object is taken from the cache only when its
+  source and every header it included (its dependency file, read from the compiler's working
+  folder when ccache with CCACHE_BASEDIR writes relative paths) are the same; an entry that
+  does not name its own source is never taken. `test_build.py` checks that a changed source
+  or header compiles again, plainly, with relative dependency paths and behind ccache.
 - `bench.cc`: the driver. Fogata's AEC3 configuration (512 samples of delay headroom), 48 kHz
   files, 10 ms frames, as fast as it goes; events for render jitter, capture stops and the
   restarts Fogata's patches add (a tree without them, upstream or a prefix of the stack, does
