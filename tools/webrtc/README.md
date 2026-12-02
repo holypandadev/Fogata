@@ -365,6 +365,10 @@ On a Mac, with the Objective-C SDK of webrtc-sdk moved to M158 (`patches/apple`)
    0.8 s after an output or microphone change), the fresh filters' estimate is usable as
    soon as the refined filter takes the capture down by 10 dB, instead of after 0.2 s, so
    the first words after the change are not suppressed with the echo.
+24. `0024-count-a-stream-s-end-as-stopped-in-the-call-only-if-recording-ran`: the last
+   sending stream's end marks the microphone as stopped in the call (patch 0010) only if the
+   device was recording, so after a start kept for later and a mute the next start makes the
+   echo controller anew, as after a mute (patch 0018).
 
 `patches/apple` (macOS only, after `patches/webrtc`): see `MACOS.md`.
 
