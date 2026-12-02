@@ -26,12 +26,16 @@ mkdir -p "$o"
 } > "$o/args.gn"
 (cd "$src" && gn gen "$o" > /dev/null)
 
+# A filter naming the audio state's suites runs audio_engine_tests instead.
+target=modules/audio_processing:audio_processing_unittests binary=audio_processing_unittests
+[[ $filter == AudioState* ]] && target=audio:audio_engine_tests binary=audio_engine_tests
+
 build_and_run() { # label
   local label=$1 start=$SECONDS log=$out/$1
-  (cd "$src" && ninja -C "$o" -j "$(($(nproc) + 2))" modules/audio_processing:audio_processing_unittests) > "$log-build.log" 2>&1 ||
+  (cd "$src" && ninja -C "$o" -j "$(($(nproc) + 2))" "$target") > "$log-build.log" 2>&1 ||
     { grep -m 10 -A 3 'error:' "$log-build.log"; echo "$label: the tests do not build" >&2; return 1; }
   local built=$((SECONDS - start)) rc=0
-  "$o/audio_processing_unittests" --gtest_filter="$filter" > "$log-run.log" 2>&1 || rc=$?
+  "$o/$binary" --gtest_filter="$filter" > "$log-run.log" 2>&1 || rc=$?
   if ! grep -qE '^\[  PASSED  \]|^\[  FAILED  \]' "$log-run.log"; then
     tail -n 30 "$log-run.log"
     echo "$label: the test binary ended ($rc) without gtest's summary" >&2
