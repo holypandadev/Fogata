@@ -365,6 +365,11 @@ On a Mac, with the Objective-C SDK of webrtc-sdk moved to M158 (`patches/apple`)
    0.8 s after an output or microphone change), the fresh filters' estimate is usable as
    soon as the refined filter takes the capture down by 10 dB, instead of after 0.2 s, so
    the first words after the change are not suppressed with the echo.
+23. `0023-keep-the-echo-controller-s-alignment-when-pulseaudio-moves-the-recording-stream`
+   (A7): when PulseAudio moves the recording stream by itself, AEC3 reads past the capture
+   lost (to the sample) and keeps its alignment, filters and suppressor state, instead of
+   aligning anew; the filters kept are tried on the first blocks of echo, and a move to
+   another path is aligned anew as before.
 
 `patches/apple` (macOS only, after `patches/webrtc`): see `MACOS.md`.
 
