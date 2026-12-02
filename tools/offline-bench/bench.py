@@ -56,7 +56,7 @@ def run_call(exe, call, res_file, chain):
         r = M.measure(call, out, log)
         r['cpu_s'] = round(time.time() - t0, 2)
         lines = log.read_text(errors='replace').split('\n')
-        keep = [l for l in lines if 'Delay changed' in l or 'bench:' in l or 'jumped' in l][:200]
+        keep = [l for l in lines if any(k in l for k in ('Delay changed', 'bench:', 'jumped', 'AEC3', 'overrun', 'underrun', 'AudioProcessing', 'Reset', 'xcess'))][:200]
         (res_file.with_suffix('.log')).write_text('\n'.join(keep) + '\n')
     res_file.write_text(json.dumps(r))
     return r
@@ -260,6 +260,11 @@ def main():
     report['noise_band'] = band
     report['time_s'] = round(time.time() - t_start, 1)
     lines.append(f'\ntotal {report["time_s"]:.0f} s')
+    # Lab (A7 debug): the kept log lines of the A7 calls, first seeds.
+    for lf in sorted(out.rglob('*.log')):
+        if 'a7_srcmove_same' in str(lf):
+            lines.append(f'\n==== log {lf.relative_to(out)}')
+            lines += [l for l in lf.read_text(errors='replace').split('\n') if l][:25]
     (out / 'report.txt').write_text('\n'.join(lines) + '\n')
     (out / 'report.json').write_text(json.dumps(report, indent=1))
     print('\n'.join(lines))
