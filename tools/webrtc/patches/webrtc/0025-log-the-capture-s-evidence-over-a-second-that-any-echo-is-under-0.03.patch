@@ -11,7 +11,7 @@ g = 0.03 by 3 standard errors of the noise (its variance from the quiet blocks,
 times 3 for correlation and truncation) bounds the echo under 0.03. c is half
 the minimum-statistics floor (under the noise's mean); blocks louder than any
 echo up to 0.06 could make them (near-end words) are left out of both sums, so
-near-end words never count. Evidence is either way. Changes no output.
+near-end words never count. The noise statistics wait 0.2 s for the floor and start again when far over it. Evidence is either way. Changes no output.
 Logged ("AEC3 A4ev:"): per 100 ms and per second (evb block by block, eva over
 the second, evk over the second in blocks with no near-end words), the totals,
 the first converged filter, and the transparent mode's and initial state's
@@ -55,7 +55,7 @@ index 0c9407a..24ca2aa 100644
    EchoAudibility echo_audibility_;
    ReverbModelEstimator reverb_model_estimator_;
 diff --git a/modules/audio_processing/aec3/echo_remover.cc b/modules/audio_processing/aec3/echo_remover.cc
-index 05f0293..c2d10ad 100644
+index 05f0293..34b2b1b 100644
 --- a/modules/audio_processing/aec3/echo_remover.cc
 +++ b/modules/audio_processing/aec3/echo_remover.cc
 @@ -14,6 +14,7 @@
@@ -74,7 +74,7 @@ index 05f0293..c2d10ad 100644
  #include "modules/audio_processing/aec3/subtractor.h"
  #include "modules/audio_processing/aec3/subtractor_output.h"
  #include "modules/audio_processing/aec3/suppression_filter.h"
-@@ -184,6 +186,280 @@ void FormLinearFilterOutput(bool refined_filter_output_last_selected,
+@@ -184,6 +186,287 @@ void FormLinearFilterOutput(bool refined_filter_output_last_selected,
                     output);
  }
  
@@ -159,15 +159,21 @@ index 05f0293..c2d10ad 100644
 +      for (int b = 0; b < kBands; ++b) {
 +        quiet += y_band[b] <= 4.f * floor_[b] ? 1 : 0;
 +      }
-+      if (quiet * 5 >= kBands * 4) {
++      // Not in the first 0.2 s, while the floor settles; a mean far over the
++      // floor (learned on near-end words before the floor had fallen) starts
++      // again from the block.
++      if (blocks_ > kFloorSettlingBlocks && quiet * 5 >= kBands * 4) {
 +        ++quiet_blocks_;
 +        const float a =
 +            std::max(1.f / quiet_blocks_, 1.f / kNumBlocksPerSecond);
 +        for (int b = 0; b < kBands; ++b) {
-+          if (!floor_learned_) {
++          if (y_band[b] > 4.f * floor_[b]) {
++            continue;
++          }
++          if (quiet_blocks_ == 1 || quiet_mean_[b] > 8.f * floor_[b]) {
 +            quiet_mean_[b] = y_band[b];
 +            quiet_var_[b] = 0.36f * y_band[b] * y_band[b];
-+          } else if (y_band[b] <= 4.f * floor_[b]) {
++          } else {
 +            quiet_mean_[b] += a * (y_band[b] - quiet_mean_[b]);
 +            const float e = y_band[b] - quiet_mean_[b];
 +            quiet_var_[b] += a * (e * e - quiet_var_[b]);
@@ -326,6 +332,7 @@ index 05f0293..c2d10ad 100644
 +  static constexpr double kNoiseCorrelation = 2.0;
 +  static constexpr double kVarianceMargin = 1.5;
 +  static constexpr size_t kMinQuietBlocks = 50;
++  static constexpr size_t kFloorSettlingBlocks = 50;
 +
 +  std::vector<std::array<float, kBands>> band_ring_;
 +  std::vector<std::array<double, kBands>> sum_wx_;
@@ -355,7 +362,7 @@ index 05f0293..c2d10ad 100644
  // Class for removing the echo from the capture signal.
  class EchoRemoverImpl final : public EchoRemover {
   public:
-@@ -259,6 +535,7 @@ class EchoRemoverImpl final : public EchoRemover {
+@@ -259,6 +542,7 @@ class EchoRemoverImpl final : public EchoRemover {
    bool echo_leakage_detected_ = false;
    bool capture_output_used_ = true;
    AecState aec_state_;
@@ -363,7 +370,7 @@ index 05f0293..c2d10ad 100644
    EchoRemoverMetrics metrics_;
    std::vector<std::array<float, kFftLengthBy2>> e_old_;
    std::vector<std::array<float, kFftLengthBy2>> y_old_;
-@@ -626,6 +903,8 @@ void EchoRemoverImpl::ProcessCapture(
+@@ -626,6 +910,8 @@ void EchoRemoverImpl::ProcessCapture(
    aec_state_.Update(external_delay, subtractor_.FilterFrequencyResponses(),
                      subtractor_.FilterImpulseResponses(), *render_buffer, E2,
                      Y2, subtractor_output);
