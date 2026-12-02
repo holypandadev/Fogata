@@ -1,0 +1,332 @@
+Use the fresh echo filters once converged at the first delay found after recording starts again
+
+When recording starts again (patch 0014: the output or the microphone changed in a
+call), AEC3 is aligned anew and its delay estimator looks for the delay from
+nothing. It finds it 0.2 to 0.8 s later, and that delay change resets the echo
+remover a second time, often right on the near end's first words after the
+change. Besides resetting the filters, the ERLE and the initial state, that reset
+tells the linear filters' estimate unusable for the next 0.2 s of updates, so the
+suppressor works from the render's power alone (its residual echo estimate far
+above the echo), and the words are suppressed with the echo.
+
+Only at that first delay found after a restart of recording, the fresh filters'
+estimate is now usable once a filter has shown convergence (its error well under
+the capture) in 5 blocks (20 ms), instead of after 0.2 s; without
+convergence it waits the usual 0.2 s. Everything else resets as before, and any other delay
+change, and a call without restarts, run exactly as before.
+
+Replay of a real call with an output change (9 runs, AEC3 stage, the word at
+0.5 s after the change): word lost +8.0 to +10.6 dB before, +4.0 to +6.6 dB with
+this, at least 1.5 dB better in every run; the echo in the first 100 ms
+identical, the worst window of the first two seconds within +2 dB (main's spread).
+
+Tests: AecState.FirstDelayAfterRestartUsesTheFiltersOnceConverged and
+BlockProcessor.TellsTheFirstDelayFoundAfterRecordingStartedAgain; both fail
+without the change.
+diff --git a/modules/audio_processing/aec3/aec_state.cc b/modules/audio_processing/aec3/aec_state.cc
+index 7136aae..9cc7d0c 100644
+--- a/modules/audio_processing/aec3/aec_state.cc
++++ b/modules/audio_processing/aec3/aec_state.cc
+@@ -155,7 +155,15 @@ void AecState::HandleEchoPathChange(
+     }
+     erle_estimator_.Reset(true);
+     erl_estimator_.Reset();
+-    filter_quality_state_.Reset();
++    // Fogata: the first delay found after recording started again resets the
++    // filters a second time, 0.2 to 0.8 s after the restart, often right on
++    // the near end's first words. The fresh filters' estimate is then usable as
++    // soon as they show convergence, instead of after 0.2 s of updates.
++    if (echo_path_variability.first_delay_after_restart) {
++      filter_quality_state_.ResetUntilConvergence();
++    } else {
++      filter_quality_state_.Reset();
++    }
+   };
+ 
+   // TODO(peah): Refine the reset scheme according to the type of gain and
+@@ -407,6 +415,14 @@ void AecState::FilteringQualityAnalyzer::Reset() {
+             usable_linear_filter_estimates_.end(), false);
+   overall_usable_linear_estimates_ = false;
+   filter_update_blocks_since_reset_ = 0;
++  usable_on_convergence_ = false;
++  converged_since_reset_ = false;
++  converged_blocks_since_reset_ = 0;
++}
++
++void AecState::FilteringQualityAnalyzer::ResetUntilConvergence() {
++  Reset();
++  usable_on_convergence_ = true;
+ }
+ 
+ void AecState::FilteringQualityAnalyzer::Update(
+@@ -432,9 +448,24 @@ void AecState::FilteringQualityAnalyzer::Update(
+       sufficient_data_to_converge_at_startup &&
+       filter_update_blocks_since_reset_ > kNumBlocksPerSecond * 0.2f;
+ 
++  // Fogata: after ResetUntilConvergence, the filters' convergence stands for
++  // the time to converge until the usual 0.2 s have passed.
++  if (sufficient_data_to_converge_at_reset) {
++    usable_on_convergence_ = false;
++  }
++  // Fogata: the blocks where a filter showed convergence that make it usable.
++  constexpr int kConvergedBlocksToUse = 5;
++  if (usable_on_convergence_ && any_filter_converged) {
++    ++converged_blocks_since_reset_;
++  }
++  converged_since_reset_ =
++      usable_on_convergence_ &&
++      converged_blocks_since_reset_ >= kConvergedBlocksToUse;
++
+   // The linear filter can only be used if it has had time to converge.
+-  overall_usable_linear_estimates_ = sufficient_data_to_converge_at_startup &&
+-                                     sufficient_data_to_converge_at_reset;
++  overall_usable_linear_estimates_ =
++      sufficient_data_to_converge_at_startup &&
++      (sufficient_data_to_converge_at_reset || converged_since_reset_);
+ 
+   // The linear filter can only be used if an external delay or convergence have
+   // been identified
+diff --git a/modules/audio_processing/aec3/aec_state.h b/modules/audio_processing/aec3/aec_state.h
+index 36d39d5..d6481c9 100644
+--- a/modules/audio_processing/aec3/aec_state.h
++++ b/modules/audio_processing/aec3/aec_state.h
+@@ -266,6 +266,10 @@ class AecState {
+ 
+     // Resets the state of the analyzer.
+     void Reset();
++    // Fogata: resets the state of the analyzer; the linear filter is usable
++    // again once a filter has shown convergence in a few blocks, or after the
++    // usual time.
++    void ResetUntilConvergence();
+ 
+     // Updates the analysis based on new data.
+     void Update(bool active_render,
+@@ -280,6 +284,10 @@ class AecState {
+     size_t filter_update_blocks_since_reset_ = 0;
+     size_t filter_update_blocks_since_start_ = 0;
+     bool convergence_seen_ = false;
++    // Fogata: see ResetUntilConvergence.
++    bool usable_on_convergence_ = false;
++    bool converged_since_reset_ = false;
++    int converged_blocks_since_reset_ = 0;
+     std::vector<bool> usable_linear_filter_estimates_;
+   } filter_quality_state_;
+   bool convergence_needed_since_flush_ = false;
+diff --git a/modules/audio_processing/aec3/aec_state_unittest.cc b/modules/audio_processing/aec3/aec_state_unittest.cc
+index 807c45c..649eccc 100644
+--- a/modules/audio_processing/aec3/aec_state_unittest.cc
++++ b/modules/audio_processing/aec3/aec_state_unittest.cc
+@@ -254,6 +254,87 @@ TEST_P(AecStateMultiChannel, NormalUsage) {
+ }
+ 
+ // Verifies the delay for a converged filter is correctly identified.
++// Fogata: after the first delay found after recording started again, the
++// linear estimate is usable from the first block where the filters show
++// convergence instead of after 0.2 s; without convergence it waits the usual
++// 0.2 s, and so does an ordinary delay change.
++TEST(AecState, FirstDelayAfterRestartUsesTheFiltersOnceConverged) {
++  constexpr int kSampleRateHz = 16000;
++  EchoCanceller3Config config;
++  AecState state(CreateTestEnvironment(), config, 1);
++  std::optional<DelayEstimate> delay_estimate =
++      DelayEstimate(DelayEstimate::Quality::kRefined, 10);
++  std::unique_ptr<RenderDelayBuffer> render_delay_buffer(
++      RenderDelayBuffer::Create(config, kSampleRateHz, 1));
++  std::vector<std::array<float, kFftLengthBy2Plus1>> E2_refined(1);
++  std::vector<std::array<float, kFftLengthBy2Plus1>> Y2(1);
++  E2_refined[0].fill(0.f);
++  Y2[0].fill(0.f);
++  std::array<float, kBlockSize> y;
++  y.fill(1000.f);
++  std::vector<SubtractorOutput> subtractor_output(1);
++  subtractor_output[0].Reset();
++  subtractor_output[0].s_refined.fill(100.f);
++  Block x(NumBandsForRate(kSampleRateHz), 1);
++  std::fill(x.begin(0, 0), x.end(0, 0), 101.f);
++  std::vector<std::vector<std::array<float, kFftLengthBy2Plus1>>>
++      frequency_response(1,
++                         std::vector<std::array<float, kFftLengthBy2Plus1>>(10));
++  for (auto& v : frequency_response[0]) {
++    v.fill(0.01f);
++  }
++  frequency_response[0][2].fill(100.f);
++  frequency_response[0][2][0] = 1.f;
++  std::vector<std::vector<float>> impulse_response(
++      1, std::vector<float>(
++             GetTimeDomainLength(config.filter.refined.length_blocks), 0.f));
++  // `blocks` blocks of played sound, the filters converged (the error 20 dB
++  // under the capture) or not (the error as loud as the capture).
++  auto run = [&](int blocks, bool converged) {
++    subtractor_output[0].e_refined.fill(converged ? 100.f : 1000.f);
++    subtractor_output[0].e_coarse.fill(converged ? 100.f : 1000.f);
++    for (int k = 0; k < blocks; ++k) {
++      render_delay_buffer->Insert(x);
++      subtractor_output[0].ComputeMetrics(y);
++      state.Update(delay_estimate, frequency_response, impulse_response,
++                   *render_delay_buffer->GetRenderBuffer(), E2_refined, Y2,
++                   subtractor_output);
++    }
++  };
++  run(1000, true);
++  ASSERT_TRUE(state.UsableLinearEstimate());
++
++  EchoPathVariability first_delay(
++      false, EchoPathVariability::DelayAdjustment::kNewDetectedDelay, false);
++  first_delay.first_delay_after_restart = true;
++  // The filters' convergence in kConvergedBlocks blocks makes them usable.
++  constexpr int kConvergedBlocks = 5;
++  state.HandleEchoPathChange(first_delay);
++  run(kConvergedBlocks - 1, true);
++  EXPECT_FALSE(state.UsableLinearEstimate());
++  run(1, true);
++  EXPECT_TRUE(state.UsableLinearEstimate());
++
++  state.HandleEchoPathChange(first_delay);
++  run(10, false);
++  EXPECT_FALSE(state.UsableLinearEstimate());
++  run(kConvergedBlocks, true);
++  EXPECT_TRUE(state.UsableLinearEstimate());
++
++  state.HandleEchoPathChange(first_delay);
++  run(45, false);
++  EXPECT_FALSE(state.UsableLinearEstimate());
++  run(10, false);
++  EXPECT_TRUE(state.UsableLinearEstimate());
++
++  state.HandleEchoPathChange(EchoPathVariability(
++      false, EchoPathVariability::DelayAdjustment::kNewDetectedDelay, false));
++  run(45, true);
++  EXPECT_FALSE(state.UsableLinearEstimate());
++  run(10, true);
++  EXPECT_TRUE(state.UsableLinearEstimate());
++}
++
+ TEST(AecState, ConvergedFilterDelay) {
+   constexpr int kFilterLengthBlocks = 10;
+   constexpr size_t kNumCaptureChannels = 1;
+diff --git a/modules/audio_processing/aec3/block_processor.cc b/modules/audio_processing/aec3/block_processor.cc
+index 0d42ab2..0a4883d 100644
+--- a/modules/audio_processing/aec3/block_processor.cc
++++ b/modules/audio_processing/aec3/block_processor.cc
+@@ -72,6 +72,8 @@ class BlockProcessorImpl final : public BlockProcessor {
+   const EchoCanceller3Config config_;
+   bool capture_properly_started_ = false;
+   bool recording_restarted_ = false;
++  // Fogata: recording started again and no delay has been found since.
++  bool awaiting_first_delay_after_restart_ = false;
+   bool other_devices_ = false;
+   bool render_properly_started_ = false;
+   const size_t sample_rate_hz_;
+@@ -153,6 +155,7 @@ void BlockProcessorImpl::ProcessCapture(bool echo_path_gain_change,
+   // echo remover as a delay change does, keeping its transparent mode.
+   if (recording_restarted_) {
+     recording_restarted_ = false;
++    awaiting_first_delay_after_restart_ = true;
+     echo_path_variability.delay_change =
+         EchoPathVariability::DelayAdjustment::kBufferFlush;
+     // After a change of devices (patch 0016) the transparent mode goes too: a
+@@ -199,6 +202,9 @@ void BlockProcessorImpl::ProcessCapture(bool echo_path_gain_change,
+                              << " at block " << capture_call_counter_;
+         echo_path_variability.delay_change =
+             EchoPathVariability::DelayAdjustment::kNewDetectedDelay;
++        echo_path_variability.first_delay_after_restart =
++            awaiting_first_delay_after_restart_;
++        awaiting_first_delay_after_restart_ = false;
+       }
+     }
+ 
+diff --git a/modules/audio_processing/aec3/block_processor_unittest.cc b/modules/audio_processing/aec3/block_processor_unittest.cc
+index fa5d144..f7bab5b 100644
+--- a/modules/audio_processing/aec3/block_processor_unittest.cc
++++ b/modules/audio_processing/aec3/block_processor_unittest.cc
+@@ -291,6 +291,76 @@ TEST(BlockProcessor, DISABLED_WrongSampleRate) {
+ 
+ // Verifies that external delay estimator delays are applied correctly when a
+ // call begins with a sequence of capture blocks.
++// Fogata: the echo remover is told which delay change is the first delay
++// found after recording started again, and only that one.
++TEST(BlockProcessor, TellsTheFirstDelayFoundAfterRecordingStartedAgain) {
++  constexpr int kSampleRateHz = 16000;
++  EchoCanceller3Config config;
++  auto delay_controller =
++      std::make_unique<NiceMock<test::MockRenderDelayController>>();
++  size_t delay_blocks = 5;
++  ON_CALL(*delay_controller, GetDelay(_, _, _))
++      .WillByDefault([&delay_blocks](const DownsampledRenderBuffer&, size_t,
++                                     const Block&) {
++        return std::optional<DelayEstimate>(
++            DelayEstimate(DelayEstimate::Quality::kRefined, delay_blocks));
++      });
++  auto echo_remover = std::make_unique<NiceMock<test::MockEchoRemover>>();
++  std::vector<EchoPathVariability> seen;
++  ON_CALL(*echo_remover, ProcessCapture)
++      .WillByDefault([&seen](EchoPathVariability echo_path_variability, bool,
++                             const std::optional<DelayEstimate>&,
++                             RenderBuffer*, Block*, Block*) {
++        seen.push_back(echo_path_variability);
++      });
++  std::unique_ptr<BlockProcessor> block_processor(BlockProcessor::Create(
++      config, kSampleRateHz, 1, 1,
++      std::unique_ptr<RenderDelayBuffer>(
++          RenderDelayBuffer::Create(config, kSampleRateHz, 1)),
++      std::move(delay_controller), std::move(echo_remover)));
++  Block render_block(NumBandsForRate(kSampleRateHz), 1);
++  Block capture_block(NumBandsForRate(kSampleRateHz), 1);
++  Random random_generator(42U);
++  auto run = [&](int blocks) {
++    for (int k = 0; k < blocks; ++k) {
++      RandomizeSampleVector(&random_generator,
++                            render_block.View(/*band=*/0, /*channel=*/0));
++      block_processor->BufferRender(render_block);
++      block_processor->ProcessCapture(false, false, nullptr, &capture_block);
++    }
++  };
++  // Counts the delay changes in `seen` from `from` on, and those of them told
++  // as the first delay after recording started again.
++  auto count = [&seen](size_t from) {
++    std::pair<int, int> n = {0, 0};
++    for (size_t k = from; k < seen.size(); ++k) {
++      if (seen[k].delay_change ==
++          EchoPathVariability::DelayAdjustment::kNewDetectedDelay) {
++        ++n.first;
++        n.second += seen[k].first_delay_after_restart ? 1 : 0;
++      }
++    }
++    return n;
++  };
++  run(100);
++  EXPECT_EQ(count(0), std::make_pair(1, 0));
++
++  size_t from = seen.size();
++  block_processor->RestartForRecording();
++  run(100);
++  EXPECT_EQ(count(from), std::make_pair(1, 1));
++
++  from = seen.size();
++  delay_blocks = 7;
++  run(100);
++  EXPECT_EQ(count(from), std::make_pair(1, 0));
++
++  from = seen.size();
++  block_processor->RestartForOtherDevices();
++  run(100);
++  EXPECT_EQ(count(from), std::make_pair(1, 1));
++}
++
+ TEST(BlockProcessor, ExternalDelayAppliedCorrectlyWithInitialCaptureCalls) {
+   constexpr int kNumRenderChannels = 1;
+   constexpr int kNumCaptureChannels = 1;
+diff --git a/modules/audio_processing/aec3/echo_path_variability.h b/modules/audio_processing/aec3/echo_path_variability.h
+index a9d46c6..d203558 100644
+--- a/modules/audio_processing/aec3/echo_path_variability.h
++++ b/modules/audio_processing/aec3/echo_path_variability.h
+@@ -29,6 +29,9 @@ struct EchoPathVariability {
+   // Fogata: the change is recording starting again
+   // (BlockProcessor::RestartForRecording).
+   bool recording_restarted = false;
++  // Fogata: the change is the first delay found after recording started again
++  // (the delay estimator finds it 0.2 to 0.8 s after the restart's own reset).
++  bool first_delay_after_restart = false;
+ };
+ 
+ }  // namespace webrtc
