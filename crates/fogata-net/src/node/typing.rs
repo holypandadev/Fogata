@@ -235,6 +235,52 @@ impl Drop for Reading {
     }
 }
 
+/// Who a typing signal about the chat of `group` goes to, given the chat's `audience`
+/// (`Node::typing_audience`) and which of them take typing signals (`takes`), and the
+/// chats this device said it was typing in (`said`), which it keeps: "typing" again in
+/// a chat goes at most every `SEND_GAP`, "stopped" only within `STOP_WITHIN` of the last
+/// "typing". A chat counts as told only when the signal goes to someone: one that had
+/// no one to go to (no one connected yet, or no one who takes it) neither holds back
+/// the next nor arms a "stopped".
+fn plan_typing(
+    said: &mut HashMap<GroupId, Instant>,
+    group: GroupId,
+    typing: bool,
+    now: Instant,
+    audience: Option<(VoiceRoomId, Vec<PeerId>)>,
+    takes: impl Fn(&PeerId) -> bool,
+) -> Option<(VoiceRoomId, Vec<PeerId>)> {
+    if typing {
+        if said
+            .get(&group)
+            .is_some_and(|t| now.duration_since(*t) < SEND_GAP)
+        {
+            return None;
+        }
+    } else if !said
+        .remove(&group)
+        .is_some_and(|t| now.duration_since(t) < STOP_WITHIN)
+    {
+        return None;
+    }
+    let (voice, peers) = audience?;
+    let (takers, others): (Vec<PeerId>, Vec<PeerId>) = peers.into_iter().partition(takes);
+    if !others.is_empty() {
+        tracing::debug!(
+            count = others.len(),
+            "typing not sent to devices that do not take it"
+        );
+    }
+    if takers.is_empty() {
+        return None;
+    }
+    if typing {
+        said.retain(|_, t| now.duration_since(*t) < STOP_WITHIN);
+        said.insert(group, now);
+    }
+    Some((voice, takers))
+}
+
 impl Node {
     /// This device is typing in the chat of `group`, or stopped (`typing` false): tells the
     /// people of that chat who are connected now and take the signal.
@@ -243,47 +289,19 @@ impl Node {
             return;
         }
         let now = Instant::now();
-        if typing {
-            if self
-                .typing
-                .said
-                .get(&group)
-                .is_some_and(|t| now.duration_since(*t) < SEND_GAP)
-            {
-                return;
-            }
-        } else if !self
-            .typing
-            .said
-            .remove(&group)
-            .is_some_and(|t| now.duration_since(t) < STOP_WITHIN)
-        {
-            return;
-        }
-        let Some((voice, peers)) = self.typing_audience(group) else {
-            return;
-        };
-        if typing {
-            self.typing
-                .said
-                .retain(|_, t| now.duration_since(*t) < STOP_WITHIN);
-            self.typing.said.insert(group, now);
-        }
-        let (takers, others): (Vec<PeerId>, Vec<PeerId>) = peers.into_iter().partition(|p| {
-            self.advertised
+        let audience = self.typing_audience(group);
+        let advertised = &self.advertised;
+        let takes = |p: &PeerId| {
+            advertised
                 .lock()
                 .map(|map| map.get(p).is_some_and(|set| set.contains(&TYPING_PROTOCOL)))
                 .unwrap_or(false)
-        });
-        if !others.is_empty() {
-            tracing::debug!(
-                count = others.len(),
-                "typing not sent to devices that do not take it"
-            );
-        }
-        if takers.is_empty() {
+        };
+        let Some((voice, takers)) =
+            plan_typing(&mut self.typing.said, group, typing, now, audience, takes)
+        else {
             return;
-        }
+        };
         self.typing.seq = self.typing.seq.wrapping_add(1);
         let frame = TypingSignal {
             group,
@@ -472,6 +490,47 @@ mod tests {
         let later = start + Duration::from_secs(60);
         let taken = (0..10).filter(|_| allowance.take(later)).count();
         assert_eq!(taken, BURST as usize);
+    }
+
+    #[test]
+    fn typing_that_reached_no_one_neither_holds_back_the_next_nor_arms_a_stop() {
+        let group = GroupId::from_bytes(&[7; 16]).unwrap();
+        let ana = PeerId::random();
+        let audience = || Some(([3; 8], vec![ana]));
+        let start = Instant::now();
+        let mut said = HashMap::new();
+        // No one connected yet, then connected but not taking it: nothing goes, nothing told.
+        assert!(plan_typing(&mut said, group, true, start, None, |_| true).is_none());
+        assert!(plan_typing(&mut said, group, true, start, audience(), |_| false).is_none());
+        assert!(said.is_empty());
+        assert!(plan_typing(&mut said, group, false, start, audience(), |_| true).is_none());
+        // Ana takes it a moment later: "typing" goes at once, and "stopped" after it.
+        let soon = start + Duration::from_millis(100);
+        let sent = plan_typing(&mut said, group, true, soon, audience(), |_| true);
+        assert_eq!(sent, Some(([3; 8], vec![ana])));
+        let after = soon + Duration::from_millis(100);
+        assert!(plan_typing(&mut said, group, false, after, audience(), |_| true).is_some());
+    }
+
+    #[test]
+    fn typing_that_reached_someone_goes_again_only_after_the_gap() {
+        let group = GroupId::from_bytes(&[7; 16]).unwrap();
+        let ana = PeerId::random();
+        let audience = || Some(([3; 8], vec![ana]));
+        let start = Instant::now();
+        let mut said = HashMap::new();
+        assert!(plan_typing(&mut said, group, true, start, audience(), |_| true).is_some());
+        let soon = start + SEND_GAP - Duration::from_millis(1);
+        assert!(plan_typing(&mut said, group, true, soon, audience(), |_| true).is_none());
+        assert!(
+            plan_typing(&mut said, group, true, start + SEND_GAP, audience(), |_| {
+                true
+            })
+            .is_some()
+        );
+        // "Stopped" long after the last "typing" is not sent.
+        let late = start + SEND_GAP + STOP_WITHIN;
+        assert!(plan_typing(&mut said, group, false, late, audience(), |_| true).is_none());
     }
 
     #[test]
