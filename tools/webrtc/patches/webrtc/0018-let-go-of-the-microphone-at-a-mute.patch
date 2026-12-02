@@ -19,6 +19,14 @@ sound going out in the call's own channels sends sound, so recording goes on as 
 muted: recording stops" and "AudioState: a stream sends sound again: recording starts
 again".
 
+A pause with streams that send also drops a start the device keeps for later: with no
+sound server answering, PulseAudio's module tells a start done and keeps it for the
+server's return (patch 0012), Recording() answering false meanwhile; a mute then has
+nothing to stop, and the server's return started recording while muted, the system's
+microphone indicator on. The pause now calls StopRecording whenever streams send, as a
+stream's end does (RemoveSendingStream), which drops that start; the unmute asks for it
+again. The log says "...: no recording to start later" then.
+
 The unmute that follows takes the path it took before: in the same call with the same
 devices, the echo controller is restarted for recording (patch 0010); after a change of
 devices, aligned again forgetting the transparent mode (patch 0016). Keeping AEC3's
@@ -37,13 +45,14 @@ stream at once already), 30 to 63 ms on Windows (the device's StopRecording).
 Tests: AudioStateTest.PausedRecordingStopsAtOnceAndStartsAgain,
 .PausedRecordingThenStreamsGoneStartsAtTheNextStream,
 .MicrophoneOnAgainInTheCallRestartsTheEchoControllerForRecording,
-.MicrophoneOnAgainAfterADeviceChangeRestartsForOtherDevices (audio_engine_tests).
+.MicrophoneOnAgainAfterADeviceChangeRestartsForOtherDevices,
+.PauseDropsAStartKeptForLater (audio_engine_tests).
 
 diff --git a/audio/audio_state.cc b/audio/audio_state.cc
-index 297d965..642a997 100644
+index 297d965..45c6aa2 100644
 --- a/audio/audio_state.cc
 +++ b/audio/audio_state.cc
-@@ -186,6 +186,41 @@ void AudioState::RemoveSendingStream(webrtc::AudioSendStream* stream) {
+@@ -186,6 +186,46 @@ void AudioState::RemoveSendingStream(webrtc::AudioSendStream* stream) {
    UpdateAudioTransportWithSendingStreams();
  }
  
@@ -65,9 +74,14 @@ index 297d965..642a997 100644
 +  recording_paused_ = paused;
 +  auto* adm = config_.audio_device_module.get();
 +  if (paused) {
-+    if (!sending_streams_.empty() && adm->Recording()) {
++    // Also when the device does not record yet: a start it keeps for later (no
++    // sound server answered, patch 0012) is dropped as at a stream's end
++    // (RemoveSendingStream), or recording would start, muted, as the server
++    // comes back.
++    if (!sending_streams_.empty()) {
 +      RTC_LOG(LS_INFO) << "AudioState: every stream that sends is muted: "
-+                          "recording stops";
++                       << (adm->Recording() ? "recording stops"
++                                            : "no recording to start later");
 +      adm->StopRecording();
 +      stopped_in_call_ = !receiving_streams_.empty() && playout_enabled_;
 +    }
@@ -85,7 +99,7 @@ index 297d965..642a997 100644
  void AudioState::SetStereoChannelSwapping(bool enable) {
    RTC_DCHECK_RUN_ON(&worker_thread_checker_);
    audio_transport_->SetStereoChannelSwapping(enable);
-@@ -240,6 +275,11 @@ void AudioState::UpdateAudioTransportWithSendingStreams() {
+@@ -240,6 +280,11 @@ void AudioState::UpdateAudioTransportWithSendingStreams() {
  // headset, that there is no echo). A call's start makes it anew as above: between
  // calls the room and the devices may have changed.
  void AudioState::StartRecordingForCall() {
@@ -98,7 +112,7 @@ index 297d965..642a997 100644
    // recording last started (MarkAudioDevicesChanged) may have changed the room (a
    // headset taken off for speakers), and makes it anew.
 diff --git a/audio/audio_state.h b/audio/audio_state.h
-index 9dfa35a..a90a71d 100644
+index 9dfa35a..915feba 100644
 --- a/audio/audio_state.h
 +++ b/audio/audio_state.h
 @@ -47,6 +47,7 @@ class AudioState : public webrtc::AudioState {
@@ -119,7 +133,7 @@ index 9dfa35a..a90a71d 100644
    // Fogata: recording stopped while streams were received and played, and they
    // have been ever since: the same call, the same room (StartRecordingForCall).
 diff --git a/audio/audio_state_unittest.cc b/audio/audio_state_unittest.cc
-index 7b6f9f5..53075e2 100644
+index 7b6f9f5..d83b10c 100644
 --- a/audio/audio_state_unittest.cc
 +++ b/audio/audio_state_unittest.cc
 @@ -21,6 +21,7 @@
@@ -130,7 +144,7 @@ index 7b6f9f5..53075e2 100644
  #include "api/audio/audio_frame.h"
  #include "api/audio/audio_frame_processor.h"
  #include "api/audio/audio_mixer.h"
-@@ -519,6 +520,178 @@ TEST_P(AudioStateTest, AlwaysCallInitPlayoutBeforeStartPlayout) {
+@@ -519,6 +520,229 @@ TEST_P(AudioStateTest, AlwaysCallInitPlayoutBeforeStartPlayout) {
    audio_state->RemoveReceivingStream(&stream);
  }
  
@@ -306,11 +320,62 @@ index 7b6f9f5..53075e2 100644
 +  audio_state->RemoveReceivingStream(&heard);
 +}
 +
++// Fogata, patch 0018: muted while the device keeps a start for later (no sound
++// server answered, patch 0012: StartRecording told done, nothing recording):
++// the pause drops that start, so the server's return starts no recording while
++// muted (the system's microphone indicator would be on).
++TEST_P(AudioStateTest, PauseDropsAStartKeptForLater) {
++  ConfigHelper helper(GetParam());
++  scoped_refptr<internal::AudioState> audio_state(
++      make_ref_counted<internal::AudioState>(helper.config()));
++  auto* adm = reinterpret_cast<MockAudioDeviceModule*>(
++      helper.config().audio_device_module.get());
++  // As PulseAudio's module with no server: a start is kept (wanted) and done when
++  // the server comes back; a stop drops it.
++  bool recording = false;
++  bool wanted = false;
++  ON_CALL(*adm, Recording()).WillByDefault([&] { return recording; });
++  ON_CALL(*adm, StartRecording()).WillByDefault([&] {
++    wanted = true;
++    return 0;
++  });
++  ON_CALL(*adm, StopRecording()).WillByDefault([&] {
++    wanted = false;
++    recording = false;
++    return 0;
++  });
++  auto server_back = [&] {
++    if (wanted) {
++      recording = true;
++    }
++  };
++
++  MockAudioReceiveStream heard;
++  audio_state->AddReceivingStream(&heard);
++  MockAudioSendStream sent;
++  audio_state->AddSendingStream(&sent, kSampleRate, kNumberOfChannels);
++  EXPECT_TRUE(wanted);
++  EXPECT_FALSE(recording);
++
++  audio_state->SetRecordingPaused(true);
++  server_back();
++  EXPECT_FALSE(recording) << "recording started while muted";
++
++  // Unmuted: the start is asked for again, and done as the server answers.
++  audio_state->SetRecordingPaused(false);
++  EXPECT_TRUE(wanted);
++  server_back();
++  EXPECT_TRUE(recording);
++
++  audio_state->RemoveSendingStream(&sent);
++  audio_state->RemoveReceivingStream(&heard);
++}
++
  TEST_P(AudioStateTest, CallStopPlayoutIfPlayoutIsInitialized) {
    ConfigHelper helper(GetParam());
    scoped_refptr<internal::AudioState> audio_state(
 diff --git a/call/audio_state.h b/call/audio_state.h
-index 1609537..c2b88d2 100644
+index 1609537..3fcae9f 100644
 --- a/call/audio_state.h
 +++ b/call/audio_state.h
 @@ -62,6 +62,12 @@ class AudioState : public RefCountInterface {
@@ -327,7 +392,7 @@ index 1609537..c2b88d2 100644
  
    virtual void RemoveReceivingStream(AudioReceiveStreamInterface* stream) = 0;
 diff --git a/media/engine/webrtc_voice_engine.cc b/media/engine/webrtc_voice_engine.cc
-index a0a2927..baa3a18 100644
+index a0a2927..b384d9d 100644
 --- a/media/engine/webrtc_voice_engine.cc
 +++ b/media/engine/webrtc_voice_engine.cc
 @@ -858,6 +858,11 @@ void WebRtcVoiceEngine::SetSendStreamMuted(const void* channel,

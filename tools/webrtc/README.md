@@ -349,6 +349,8 @@ On a Mac, with the Objective-C SDK of webrtc-sdk moved to M158 (`patches/apple`)
    mute to the device stopped: 8 to 33 ms on Linux, 33 to 43 ms on macOS, 30 to 63 ms on
    Windows. Keeping AEC3's filters, delay and ERLE through the mute instead measured worse
    than the restart (more echo in double talk and before the first word) and is kept out.
+   A pause also drops a start the device keeps for later (no sound server answered, 0012),
+   so the server's return starts no recording while muted.
 19. `0019-let-the-echo-filters-learn-from-music-that-excites-them-poorly-next-to-a-reference-that-does-not`
    (A2): while the render is poorly excited (music with a few strong tones), AEC3's
    filters keep learning beside a reference echo removal, and the better of the two is
