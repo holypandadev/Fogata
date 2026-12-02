@@ -339,6 +339,25 @@ On a Mac, with the Objective-C SDK of webrtc-sdk moved to M158 (`patches/apple`)
    0.5 sends the stream the link's error ("error set output format: -16 (Device or
    resource busy)"), which reached only WebRTC's log while the application showed a
    black picture. Wrapper patch 0028 waits for a camera's start with it.
+18. `0018-let-go-of-the-microphone-at-a-mute`: recording pauses as soon as no stream
+   sends sound (every sender's track disabled, or taken away on macOS: the voice engine
+   tells the audio state, `AudioState::SetRecordingPaused`), so the device stops at the
+   mute itself rather than once the app has stopped each connection's stream (28 to 209
+   ms after the mute in the Linux call lab, up to about 1 s under load). The streams stay;
+   one sending sound again starts recording again, and the unmute restarts the echo
+   controller for recording as before (0010; 0016 after a change of devices). From the
+   mute to the device stopped: 8 to 33 ms on Linux, 33 to 43 ms on macOS, 30 to 63 ms on
+   Windows. Keeping AEC3's filters, delay and ERLE through the mute instead measured worse
+   than the restart (more echo in double talk and before the first word) and is kept out.
+19. `0019-let-the-echo-filters-learn-from-music-that-excites-them-poorly-next-to-a-reference-that-does-not`
+   (A2): while the render is poorly excited (music with a few strong tones), AEC3's
+   filters keep learning beside a reference echo removal, and the better of the two is
+   chosen per band.
+20. `0020-leave-the-higher-bands-to-the-reference`: the higher bands, which have no linear
+   filter, take the reference's removal.
+21. `0021-use-the-improved-echo-filters-only-for-music-at-a-call-s-start`: 0019's improved
+   filters are used only for music at a call's start, where they measured better; elsewhere
+   AEC3 runs as without them.
 
 `patches/apple` (macOS only, after `patches/webrtc`): see `MACOS.md`.
 
@@ -470,6 +489,9 @@ On a Mac, with the Objective-C SDK of webrtc-sdk moved to M158 (`patches/apple`)
     that runs with its first picture late counts as started. Cameras opened directly
     answer at once. The plugin waits up to 3 s and answers fogataCameraBusy for PipeWire's
     EBUSY (`fogata_portal_camera.h`).
+29. the audio state's echo test (`test/echo_restart.test.cc`) counts a restart for other
+    devices as a restart, now that WebRTC's patch 0018 mocks
+    `RestartEchoControllerForOtherDevices`, as the mock's default did.
 
 webrtc-sdk/webrtc's m150 branch carries much more (Apple audio engine, Android, H.265,
 per-track audio processing options, the frame cryptor for end-to-end encryption of

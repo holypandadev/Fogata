@@ -1,0 +1,250 @@
+Use the improved echo filters only for music at a call's start
+
+Patch 0019's improved filters, chosen per band next to a reference echo removal,
+are meant for a call that starts with music, where AEC3 lets the echo through for
+seconds. They were used with any render, for the whole call, and again after each
+restart of recording or change of devices.
+
+They now learn and are used only in the echo removal's first 15 seconds, only
+while the render is music (the share of active render blocks the render analysis
+finds poorly exciting, its mean over the first two seconds of active render, then
+smoothed over about two seconds and judged from a fifth of a second on, is above
+0.2, until it falls below 0.1), and only while AEC3's transparent mode (the
+reference's) is off. Otherwise the output is the reference's, as AEC3 has it.
+
+Measured in an AEC3-only simulation against main (aec3sim v2 with A2's cases, 8
+seeds each, 16 kHz): music echo at a call's start, 1-6 s, -3.5 dB at the mean
+and -3.4 dB at the median at -10 dB of echo (A2 v2: -4.9 / -3.5), -3.3 / -3.0 at
+-20 dB; music echo 6-12 s -4.8 / -1.7 (-10 dB) and -4.3 / -0.8 (-20 dB); words with music and in double talk with
+music +0.05 to +0.08 dB, none 1 dB worse; a headset at the start (no echo, or a
+-40 dB bleed), double talk and restarts with speech the same as main to the
+sample; aec3sim v2's 80 calls the same as main to the sample (A2 v2: 13 and 42
+more leaking windows after render overruns).
+
+diff --git a/modules/audio_processing/aec3/echo_remover.cc b/modules/audio_processing/aec3/echo_remover.cc
+--- a/modules/audio_processing/aec3/echo_remover.cc
++++ b/modules/audio_processing/aec3/echo_remover.cc
+@@ -15,6 +15,7 @@
+ #include <cmath>
+ #include <cstddef>
+ #include <memory>
++#include <numeric>
+ #include <optional>
+ #include <span>
+ #include <vector>
+@@ -65,6 +66,24 @@ constexpr float kMoreErrorThanReference = 1.5f;
+ // Where both leave about the same error, the improved output is at most this
+ // many times more powerful than the reference's.
+ constexpr float kMaxPowerOverReference = 4.f;
++// Fogata (A2 v4c): the improved filters only while the render is music. The
++// share of blocks with active render that the render analysis finds poorly
++// exciting, its mean over the first two seconds of active render and smoothed
++// over about two seconds after that (so a call's start is judged within half a
++// second, and never on its first fifth of a second); the improved
++// filters learn and their output is taken only while it is above the first
++// threshold (and until it falls below the second). Speech is poorly exciting
++// in a few blocks in a hundred, music in about half: with speech the output is
++// the reference's, as AEC3 has it.
++constexpr float kPoorExcitationShareSmoothing = 1.f / 500.f;
++constexpr float kPoorExcitationShareForMusic = 0.2f;
++constexpr float kPoorExcitationShareForNoMusic = 0.1f;
++constexpr int kPoorExcitationShareMinBlocks = 50;
++// Fogata (A2 v4c): and only at a call's start, where AEC3 lets the echo of
++// music through for seconds: in the first this many blocks of the echo removal
++// (15 s). After them the output is the reference's for good, as AEC3 has it,
++// also after a restart of recording or a change of devices.
++constexpr size_t kImprovedFiltersBlocks = 15 * kNumBlocksPerSecond;
+ 
+ // Maximum number of channels for which the capture channel data is stored on
+ // the stack. If the number of channels are larger than this, they are stored
+@@ -226,6 +245,12 @@ class EchoRemoverImpl final : public EchoRemover {
+   std::array<SubtractorOutput, 1> reference_subtractor_output_;
+   std::array<float, kFftLengthBy2Plus1> error_smoothed_{};
+   std::array<float, kFftLengthBy2Plus1> reference_error_smoothed_{};
++  // Fogata (A2 v4c): see kPoorExcitationShareSmoothing.
++  float poor_excitation_share_ = 0.f;
++  int active_render_blocks_ = 0;
++  bool render_is_music_ = false;
++  // Fogata (A2 v4c): blocks processed since the echo removal was made.
++  size_t blocks_processed_ = 0;
+   SuppressionGain suppression_gain_;
+   ComfortNoiseGenerator cng_;
+   SuppressionFilter suppression_filter_;
+@@ -474,7 +499,39 @@ void EchoRemoverImpl::ProcessCapture(
+   if (reference_subtractor_) {
+     reference_render_signal_analyzer_->Update(
+         *render_buffer, reference_aec_state_->MinDirectPathFilterDelay());
++    // Fogata (A2 v4c): whether the render is music (see the top of the file).
++    bool active_render = false;
++    for (int ch = 0; ch < x.NumChannels(); ++ch) {
++      const float x_energy =
++          std::inner_product(x.begin(/*band=*/0, ch), x.end(/*band=*/0, ch),
++                             x.begin(/*band=*/0, ch), 0.f);
++      active_render |= x_energy > (config_.render_levels.active_render_limit *
++                                   config_.render_levels.active_render_limit) *
++                                      kFftLengthBy2;
++    }
++    if (active_render) {
++      const float poor =
++          reference_render_signal_analyzer_->PoorSignalExcitation() ? 1.f : 0.f;
++      active_render_blocks_ = std::min(active_render_blocks_ + 1, 500);
++      poor_excitation_share_ +=
++          std::max(kPoorExcitationShareSmoothing, 1.f / active_render_blocks_) *
++          (poor - poor_excitation_share_);
++    }
++    render_is_music_ =
++        active_render_blocks_ >= kPoorExcitationShareMinBlocks &&
++        poor_excitation_share_ > (render_is_music_
++                                      ? kPoorExcitationShareForNoMusic
++                                      : kPoorExcitationShareForMusic);
++  }
++  // Fogata (A2 v4c): the improved filters only at the call's start, while the
++  // render is music, and not while AEC3 (the reference) finds no echo to remove
++  // (a headset).
++  if (blocks_processed_ < kImprovedFiltersBlocks) {
++    ++blocks_processed_;
+   }
++  const bool improved_filters_wanted =
++      reference_subtractor_ && blocks_processed_ < kImprovedFiltersBlocks &&
++      render_is_music_ && !reference_aec_state_->TransparentModeActive();
+ 
+   // State transition.
+   if (aec_state_.TransitionTriggered()) {
+@@ -489,7 +546,7 @@ void EchoRemoverImpl::ProcessCapture(
+   // Let the refined filter learn while the render is poorly excited once it
+   // has converged, and not while the nearend is dominant.
+   subtractor_.SetLearnWithPoorExcitation(
+-      reference_subtractor_ && aec_state_.FilterConvergenceSeen() &&
++      improved_filters_wanted && aec_state_.FilterConvergenceSeen() &&
+       !suppression_gain_.IsDominantNearend());
+ 
+   // Perform linear echo cancellation.
+@@ -686,7 +743,10 @@ void EchoRemoverImpl::ProcessCapture(
+       // (at the start, and again after a flush of the render buffer: recording
+       // started again), it learns nothing new, and the output is the
+       // reference's, as it was before this change.
+-      const bool reference_only = !aec_state_.FilterConvergenceSeen();
++      // Fogata (A2 v4c): and after the call's start, while the render is not
++      // music, or while AEC3 finds no echo to remove.
++      const bool reference_only =
++          !aec_state_.FilterConvergenceSeen() || !improved_filters_wanted;
+       std::array<FftData, 1> Y_out;
+       std::array<FftData, 1> comfort_noise_out;
+       std::array<float, kFftLengthBy2Plus1> G_out;
+diff --git a/modules/audio_processing/aec3/echo_remover_unittest.cc b/modules/audio_processing/aec3/echo_remover_unittest.cc
+--- a/modules/audio_processing/aec3/echo_remover_unittest.cc
++++ b/modules/audio_processing/aec3/echo_remover_unittest.cc
+@@ -11,6 +11,8 @@
+ #include "modules/audio_processing/aec3/echo_remover.h"
+ 
+ #include <algorithm>
++#include <array>
++#include <cmath>
+ #include <cstddef>
+ #include <memory>
+ #include <numeric>
+@@ -143,6 +145,104 @@ TEST(EchoRemoverDeathTest, NullCapture) {
+ 
+ #endif
+ 
++// Fogata (A2): runs one render through an echo remover with one capture channel
++// (with the improved filters next to a reference) and one with the same capture
++// in two channels (AEC3 as it is, no reference), and returns the largest
++// difference between their outputs over the blocks from `from_block`, against
++// the largest output there. `poorly_exciting(k)` says whether block k's render
++// is two tones at FFT bin centres (poorly exciting) or white noise.
++template <typename F>
++float OutputDifferenceFromAec3(F poorly_exciting,
++                               int num_blocks,
++                               int from_block) {
++  constexpr int kRate = 16000;
++  constexpr size_t kDelaySamples = 64 * 6;
++  const Environment env = CreateTestEnvironment();
++  EchoCanceller3Config config;
++  std::unique_ptr<EchoRemover> remover =
++      EchoRemover::Create(env, config, kRate, 1, 1, nullptr);
++  std::unique_ptr<EchoRemover> aec3 =
++      EchoRemover::Create(env, config, kRate, 1, 2, nullptr);
++  std::unique_ptr<RenderDelayBuffer> render_buffer(
++      RenderDelayBuffer::Create(config, kRate, 1));
++  std::unique_ptr<RenderDelayBuffer> aec3_render_buffer(
++      RenderDelayBuffer::Create(config, kRate, 1));
++  render_buffer->AlignFromDelay(kDelaySamples / kBlockSize);
++  aec3_render_buffer->AlignFromDelay(kDelaySamples / kBlockSize);
++  DelayBuffer<float> delay_buffer(kDelaySamples);
++  Random random_generator(42U);
++  EchoPathVariability no_change(
++      false, EchoPathVariability::DelayAdjustment::kNone, false);
++  Block x(1, 1);
++  Block y(1, 1);
++  Block y2(1, 2);
++  std::array<float, kBlockSize> echo;
++  float largest_difference = 0.f;
++  float largest_output = 0.f;
++  int n = 0;
++  for (int k = 0; k < num_blocks; ++k) {
++    for (size_t i = 0; i < kBlockSize; ++i, ++n) {
++      x.View(0, 0)[i] =
++          poorly_exciting(k)
++              ? 3000.f * (std::sin(2.f * 3.14159265f * 500.f * n / kRate) +
++                          std::sin(2.f * 3.14159265f * 1500.f * n / kRate))
++              : 3000.f * (random_generator.Rand<float>() * 2.f - 1.f);
++    }
++    delay_buffer.Delay(x.View(0, 0), echo);
++    for (size_t i = 0; i < kBlockSize; ++i) {
++      const float near = 20.f * (random_generator.Rand<float>() * 2.f - 1.f);
++      y.View(0, 0)[i] = 0.5f * echo[i] + near;
++      y2.View(0, 0)[i] = y2.View(0, 1)[i] = y.View(0, 0)[i];
++    }
++    render_buffer->Insert(x);
++    render_buffer->PrepareCaptureProcessing();
++    aec3_render_buffer->Insert(x);
++    aec3_render_buffer->PrepareCaptureProcessing();
++    remover->ProcessCapture(no_change, false, std::nullopt,
++                            render_buffer->GetRenderBuffer(), nullptr, &y);
++    aec3->ProcessCapture(no_change, false, std::nullopt,
++                         aec3_render_buffer->GetRenderBuffer(), nullptr, &y2);
++    if (k >= from_block) {
++      for (size_t i = 0; i < kBlockSize; ++i) {
++        largest_difference = std::max(
++            largest_difference, std::fabs(y.View(0, 0)[i] - y2.View(0, 0)[i]));
++        largest_output = std::max(largest_output, std::fabs(y2.View(0, 0)[i]));
++      }
++    }
++  }
++  return largest_difference / std::max(largest_output, 1.f);
++}
++
++// Fogata (A2 v4c): speech is poorly exciting now and then for a moment; the
++// improved filters must not learn from it, nor be used: the output is AEC3's.
++TEST(EchoRemover, RenderPoorlyExcitingForMomentsIsProcessedAsAec3) {
++  // White noise, with 0.2 s of two tones every 2 s once the filters have
++  // converged.
++  const float difference = OutputDifferenceFromAec3(
++      [](int k) { return k > 500 && k % 500 < 50; }, 3000, 0);
++  EXPECT_LT(difference, 1e-4f);
++}
++
++// Fogata (A2 v4c): after a call's first 15 s the improved filters are not
++// used, even with music: the output is AEC3's.
++TEST(EchoRemover, MusicAfterTheCallsStartIsProcessedAsAec3) {
++  // White noise until the filters have converged, then two tones with 0.1 s of
++  // white noise every second; compared from 15 s on.
++  const float difference = OutputDifferenceFromAec3(
++      [](int k) { return k > 500 && k % 250 >= 25; }, 4500, 3760);
++  EXPECT_LT(difference, 1e-4f);
++}
++
++// Fogata (A2): with music (mostly poorly exciting), the improved filters are
++// used: the output is not AEC3's.
++TEST(EchoRemover, MusicIsNotProcessedAsAec3) {
++  // Two tones with 0.1 s of white noise every second once the filters have
++  // converged.
++  const float difference = OutputDifferenceFromAec3(
++      [](int k) { return k > 500 && k % 250 >= 25; }, 3000, 0);
++  EXPECT_GT(difference, 1e-2f);
++}
++
+ // Performs a sanity check that the echo_remover is able to properly
+ // remove echoes.
+ TEST(EchoRemover, BasicEchoRemoval) {
