@@ -721,7 +721,11 @@ static void FlutterWebRTCApplyFieldTrials(void) {
     }];
   } else if ([@"fogataNewCall" isEqualToString:call.method]) {
     // Fogata: a call starts (FogataPlayout's newCall).
-    [FogataPlayout newCall];
+    [FogataPlayout newCall:[((NSDictionary*)call.arguments)[@"call"] integerValue]];
+    result(nil);
+  } else if ([@"fogataCallEnded" isEqualToString:call.method]) {
+    // Fogata: the call is over (FogataPlayout's callEnded).
+    [FogataPlayout callEnded:[((NSDictionary*)call.arguments)[@"call"] integerValue]];
     result(nil);
   } else if ([@"fogataTestRefuse" isEqualToString:call.method]) {
     // Fogata: for app/integration_test/call_test.dart only (FOGATA_TEST_REFUSE): see

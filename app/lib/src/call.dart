@@ -636,8 +636,13 @@ class Call extends ChangeNotifier {
     if (onMacOS) {
       // What an earlier call chose, or saw refused, is not this one's (flutter_webrtc's
       // FOGATA.md, "The devices chosen, with the microphone").
+      // Not for a call stopped meanwhile: its end may be told already.
+      if (_closed) return;
       try {
-        await WebRTC.invokeMethod<void, dynamic>('fogataNewCall');
+        _toldNewCall = true;
+        await WebRTC.invokeMethod<void, dynamic>('fogataNewCall', {
+          'call': _number,
+        });
       } catch (e) {
         _trace('new call told: $e');
       }
@@ -701,6 +706,14 @@ class Call extends ChangeNotifier {
   /// be let go of all the same, and the next call can start.
   Future<void> stop() => _stopping ??= _stop();
   Future<void>? _stopping;
+
+  /// macOS: the plugin was told this call started (`fogataNewCall`).
+  bool _toldNewCall = false;
+
+  /// This call's number for the plugin: the end of an earlier call, told after this one
+  /// started, is not this one's.
+  final int _number = ++_calls;
+  static int _calls = 0;
 
   /// Takes [peer]'s connection for one that came up, for tests.
   @visibleForTesting
@@ -806,6 +819,16 @@ class Call extends ChangeNotifier {
       } else {
         _closeEngineWhenReleased();
       }
+    }
+    if (_toldNewCall) {
+      // macOS: the device of both made for the devices chosen goes (flutter_webrtc's
+      // FogataPlayout callEnded).
+      await _letGo(
+        'the call told over',
+        () => WebRTC.invokeMethod<void, dynamic>('fogataCallEnded', {
+          'call': _number,
+        }),
+      );
     }
     // Nothing records any more.
     await _letGo('the input level', _loudInput);

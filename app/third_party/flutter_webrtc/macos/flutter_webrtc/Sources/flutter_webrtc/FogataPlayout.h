@@ -82,8 +82,9 @@ NS_ASSUME_NONNULL_BEGIN
 // ("combinable", only with a device chosen) and "reason": "rate" when their rates differ.
 // What follows the system's devices is given as those devices, by their own ids. Whether
 // the module was asked to record ("recordingAsked"),
-// whether it records now (asked, its input let in, its engine running: "recording"), and
-// whether its input is let in ("inputUsable"). Any thread.
+// whether it records now (asked, its input let in, its engine running: "recording"),
+// whether its input is let in ("inputUsable"), and how many devices made here (the
+// aggregate of the pair chosen) the system lists ("ownDevices"). Any thread.
 + (void)state:(void (^)(NSDictionary<NSString*, id>* state))answer;
 
 // Whether `deviceId` is a device made here (an aggregate), not to be listed. Any thread.
@@ -96,9 +97,14 @@ NS_ASSUME_NONNULL_BEGIN
 // once; 0, as always. Any thread.
 + (void)testRefuse:(int)mode;
 
-// A call starts: the devices chosen and the pairs refused before are forgotten (the
-// call's own choices follow), and the test's refusal is off. Any thread.
-+ (void)newCall;
+// Call `number` starts: the devices chosen and the pairs refused before are forgotten
+// (the call's own choices follow), and the test's refusal is off. Any thread.
++ (void)newCall:(NSInteger)number;
+
+// Call `number` is over (the end of an earlier one is ignored): the aggregate made for the
+// pair chosen goes, now when the module has no engine, else as its engine is released.
+// Any thread.
++ (void)callEnded:(NSInteger)number;
 
 @end
 
