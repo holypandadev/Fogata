@@ -780,11 +780,23 @@ Future<void> _call(WidgetTester tester) async {
             others.every((r) => File('$_dir/mark-$r-heard-done').existsSync()),
         seconds: 300,
       );
-      // Once the call has ended, nothing may record.
+      // Once the call has ended, nothing may record, and the device of both made for the
+      // pair chosen (macOS) is gone.
+      _log(
+        'devices made here in the call: ${(await _engineFacts())['ownDevices']}',
+      );
       await state.leaveRoom();
       await Future<void>.delayed(const Duration(seconds: 3));
       const when = 'after the call ended';
       await _checkNotRecording(when);
+      final own = (await _engineFacts())['ownDevices'];
+      _log('devices made here $when: $own');
+      if (own is int && own > 0) {
+        _swapFailed = [
+          ?_swapFailed,
+          '$own device of both still there $when',
+        ].join('; ');
+      }
       if (_swapRecordingOff.contains(when)) {
         _swapFailed = [
           ?_swapFailed,
@@ -5585,6 +5597,33 @@ Future<void> _unmute(WidgetTester tester, AppState state) async {
   }
   _mark('end');
   await _say(state, 'unmute done');
+  if (Platform.isMacOS && _role == 'a') await _ownDevicesGo(tester, state);
+}
+
+/// macOS, copy a: once it leaves the call, the device of both made for the pair chosen
+/// (FOGATA_TEST_OUTPUT and the microphone) goes: nothing plays or records any more.
+Future<void> _ownDevicesGo(WidgetTester tester, AppState state) async {
+  final before = (await _engineFacts())['ownDevices'];
+  _log('devices made here in the call: $before');
+  final group = state.callState.call!.group;
+  await state.leaveRoom();
+  await _wait(tester, const Duration(seconds: 3));
+  final after = (await _engineFacts())['ownDevices'];
+  _log('devices made here 3 s after the call: $after');
+  if (after is int && after > 0) {
+    throw StateError('$after device of both still there after the call');
+  }
+  // Back in the room, where the copies say they are done.
+  await state.openRoom(group);
+  await _until(
+    tester,
+    'in the room again',
+    () =>
+        (state.callState.call?.peers.values.where((p) => p.connected).length ??
+            0) >=
+        _copies - 1,
+    seconds: 120,
+  );
 }
 
 /// mic_check.py judges them: neither copy may play its own pitch, and b must play a's

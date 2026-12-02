@@ -1029,6 +1029,11 @@ it off. The input chosen while the output was another device met the same.
     devices): the devices an earlier call chose, the pair it gave and the devices in use,
     and the pairs it saw refused are forgotten. An engine released forgets the pair given
     to it and the devices in use.
+  - A call ends (`callEnded:`, the method `fogataCallEnded`, with the number its
+    `fogataNewCall` gave; an earlier call's end told late is ignored): the device of both
+    goes, at once when the module has no engine, else as its engine is released with
+    nothing left to play or record. Within a call it stays, also while the engine is
+    released at a mute with nobody sending, so that an unmute makes no device.
   - For the call test only, the method `fogataTestRefuse` (`testRefuse:`) makes R1 answer
     no for every pair (1), refuses the next pair given with the microphone in either order,
     once (2), or makes the next start of an engine given the pair fail, once, its formats

@@ -290,6 +290,30 @@ static int gTestRefuse = 0;
 // The system's devices other than this process's own aggregates, each by its unique id
 // and its object: a device unplugged and plugged in again between two notifications keeps
 // its unique id and comes back as another object, which is a change too.
+// How many devices made here (aggregates) the system lists now.
+static int OwnDevices(void) {
+  AudioObjectPropertyAddress address = {kAudioHardwarePropertyDevices,
+                                        kAudioObjectPropertyScopeGlobal,
+                                        kAudioObjectPropertyElementMain};
+  UInt32 size = 0;
+  if (AudioObjectGetPropertyDataSize(kAudioObjectSystemObject, &address, 0, NULL, &size) !=
+          noErr ||
+      size == 0) {
+    return 0;
+  }
+  NSMutableData* data = [NSMutableData dataWithLength:size];
+  if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &address, 0, NULL, &size,
+                                 data.mutableBytes) != noErr) {
+    return 0;
+  }
+  const AudioObjectID* devices = data.bytes;
+  int own = 0;
+  for (UInt32 i = 0; i < size / sizeof(AudioObjectID); i++) {
+    if ([UIDOf(devices[i]) hasPrefix:kOwnPrefix]) own++;
+  }
+  return own;
+}
+
 static NSSet<NSString*>* OtherDevices(void) {
   NSMutableSet<NSString*>* uids = [NSMutableSet set];
   AudioObjectPropertyAddress address = {kAudioHardwarePropertyDevices,
@@ -353,6 +377,8 @@ static NSSet<NSString*>* OtherDevices(void) {
   NSString* _aggregateOf;
   UInt32 _aggregateSkipped;
   AudioObjectID _given;
+  // The module's change under way turns everything off (nothing to play or record).
+  BOOL _allDisabled;
 
   // Any thread, under the lock: the output and input chosen (`deviceId`, nil for the
   // system's default) with the names the list gave them; the pairs ("<output uid>|<input
@@ -369,6 +395,13 @@ static NSSet<NSString*>* OtherDevices(void) {
   BOOL _anewAsked;  // a new engine following the system is asked and not made yet
   NSString* _outputInUse;  // the uid given, nil while following the system
   NSString* _inputInUse;   // likewise, of the input
+  // Whether a call goes on (from +newCall to +callEnded), and whether the module has an
+  // engine (from its creation to its release): with no call and no engine, nothing needs
+  // the aggregate, which +callEnded may then destroy off the module's thread (no change of
+  // the module can touch it before its next engine is made, which takes this lock).
+  BOOL _inCall;
+  NSInteger _call;  // the number of the call told last (+newCall:), whose end counts
+  BOOL _engineAlive;
   int _pendingChoices;
 }
 
@@ -386,7 +419,7 @@ static NSSet<NSString*>* OtherDevices(void) {
                                                      : @"nothing refused");
 }
 
-+ (void)newCall {
++ (void)newCall:(NSInteger)number {
   FogataPlayout* current = gCurrent;
   gTestRefuse = 0;
   if (current == nil) return;
@@ -401,7 +434,34 @@ static NSSet<NSString*>* OtherDevices(void) {
   current->_givenPair = nil;
   current->_outputInUse = nil;
   current->_inputInUse = nil;
+  current->_inCall = YES;
+  current->_call = number;
   os_unfair_lock_unlock(&current->_lock);
+}
+
++ (void)callEnded:(NSInteger)number {
+  FogataPlayout* current = gCurrent;
+  if (current == nil) return;
+  AudioObjectID gone = kAudioObjectUnknown;
+  os_unfair_lock_lock(&current->_lock);
+  // The end of an earlier call, told late (its stop lasted past the next call's start), is
+  // not this call's.
+  if (number != current->_call) {
+    os_unfair_lock_unlock(&current->_lock);
+    return;
+  }
+  current->_inCall = NO;
+  // An engine still there drops it as it is released (-willReleaseEngine:).
+  if (!current->_engineAlive) {
+    gone = current->_aggregate;
+    current->_aggregate = kAudioObjectUnknown;
+    current->_aggregateOf = nil;
+  }
+  os_unfair_lock_unlock(&current->_lock);
+  if (gone != kAudioObjectUnknown) {
+    AudioHardwareDestroyAggregateDevice(gone);
+    NSLog(@"Fogata: the call is over: the device of both goes");
+  }
 }
 - (instancetype)initWithModule:(RTCAudioDeviceModule*)module observe:(BOOL)observe {
   self = [super init];
@@ -541,6 +601,7 @@ static NSSet<NSString*>* OtherDevices(void) {
   facts[@"recordingAsked"] = @(asked);
   facts[@"recording"] = @(recording);
   facts[@"inputUsable"] = @(_inputAvailable);
+  facts[@"ownDevices"] = @(OwnDevices());
   return facts;
 }
 
@@ -1218,6 +1279,10 @@ static NSSet<NSString*>* OtherDevices(void) {
                didCreateEngine:(AVAudioEngine*)engine {
   _engineRouted = NO;
   _given = kAudioObjectUnknown;
+  _allDisabled = NO;
+  os_unfair_lock_lock(&_lock);
+  _engineAlive = YES;
+  os_unfair_lock_unlock(&_lock);
   return 0;
 }
 
@@ -1263,17 +1328,37 @@ static NSSet<NSString*>* OtherDevices(void) {
               didDisableEngine:(AVAudioEngine*)engine
               isPlayoutEnabled:(BOOL)isPlayoutEnabled
             isRecordingEnabled:(BOOL)isRecordingEnabled {
+  // WebRTC-SDK passes the state it changes to; the release of the engine comes after,
+  // in the same change.
+  _allDisabled = !isPlayoutEnabled && !isRecordingEnabled;
   return 0;
 }
 
-// On the module's thread: the engine goes, and what it was given with it.
+// On the module's thread: the engine goes, and what it was given with it. Released with
+// nothing left to play or record once the call is over, the aggregate goes too: it is
+// kept only for the call's next unmute (in a call, a mute while nobody sends releases the
+// engine as well), and a new call makes it again ahead of the microphone
+// (-makeAggregateFor:output:). An engine only made anew keeps it.
 - (NSInteger)audioDeviceModule:(RTCAudioDeviceModule*)audioDeviceModule
              willReleaseEngine:(AVAudioEngine*)engine {
   os_unfair_lock_lock(&_lock);
   _givenPair = nil;
   _outputInUse = nil;
   _inputInUse = nil;
+  _engineAlive = NO;
+  // Taken under the lock, as +callEnded: takes it: only one of the two destroys it.
+  AudioObjectID gone = kAudioObjectUnknown;
+  if (_allDisabled && !_inCall) {
+    gone = _aggregate;
+    _aggregate = kAudioObjectUnknown;
+    _aggregateOf = nil;
+  }
+  _allDisabled = NO;
   os_unfair_lock_unlock(&_lock);
+  if (gone != kAudioObjectUnknown) {
+    AudioHardwareDestroyAggregateDevice(gone);
+    NSLog(@"Fogata: nothing plays or records any more: the device of both goes");
+  }
   return 0;
 }
 
