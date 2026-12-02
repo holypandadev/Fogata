@@ -108,7 +108,7 @@ class Sink : public webrtc::LogSink {
 };
 
 webrtc::EchoCanceller3Config Fogata(webrtc::EchoCanceller3Config c) {
-  c.delay.delay_headroom_samples = 512;  // wrapper patch 0019
+  c.delay.delay_headroom_samples = 32;  // A10b root check: WebRTC's default, as without wrapper patch 0019
   return c;
 }
 }  // namespace
