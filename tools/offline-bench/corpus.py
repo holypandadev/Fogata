@@ -410,6 +410,22 @@ def a7_srcmove_same(seed, rep):
     return c
 
 
+def a7_srcmove_ctl(seed, rep):
+    """Lab control of a7_srcmove_same: the same call with no pause and no move (the
+    no-move level at the same moments)."""
+    c = Call('a7_srcmove_ctl', seed, 20, rep)
+    c.far_speech(0.0)
+    spk = ir(c, 'spk', 0)
+    c.path(0, np.concatenate([np.zeros(int(40 * RATE / 1000)), spk]))
+    c.path(10.0, np.concatenate([np.zeros(int(40 * RATE / 1000)), spk]))
+    c.marks.append((10.04, 'move'))
+    c.word(10.5, 0.6, 'w0.5')
+    c.word(13.5, 0.6, 'w3.5')
+    c.info['shift_ms'] = 0
+    c.goal = {'leak_ms@move': 'lower', 'echo_0.0-1.0@move': 'lower'}
+    return c
+
+
 def _a8(name, seed, rep, d1, d2):
     c = Call(name, seed, 14, rep)
     c.far_speech(0.0)
@@ -495,7 +511,7 @@ def a10c_reopen(seed, rep):
 
 
 SCENARIOS = {f.__name__: f for f in (a1_unmute_silent, a2_music_start, a2_headset_start, a2_far_restart,
-                                     a6_output_change, a6_output_return, a10b_loud_echo, a10b_loud_echo_ctl, a10b_headset_to_speakers, a7_srcmove, a7_srcmove_marked, a7_srcmove_same, a8_drop,
+                                     a6_output_change, a6_output_return, a10b_loud_echo, a10b_loud_echo_ctl, a10b_headset_to_speakers, a7_srcmove, a7_srcmove_marked, a7_srcmove_same, a7_srcmove_ctl, a8_drop,
                                      a8_drop_ref, a8_jitter, a10c_mid, a10c_reopen)}
 ITEMS = {'A1': ['a1_unmute_silent'], 'A2': ['a2_music_start', 'a2_headset_start', 'a2_far_restart'],
          'A6': ['a6_output_change', 'a6_output_return'], 'A10b': ['a10b_headset_to_speakers', 'a10b_loud_echo', 'a10b_loud_echo_ctl'], 'A7': ['a7_srcmove', 'a7_srcmove_marked', 'a7_srcmove_same'],
