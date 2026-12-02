@@ -1,0 +1,22 @@
+Set the near end detector's echo scale back when the filter loses the echo
+
+Patch 0025 keeps the scale it learned while the linear filter held the echo; after the
+filter lost it (mean ERLE under 1.5) the scale stayed as learned and was applied again as
+soon as the ERLE crept back over the gate, with the filter still barely cancelling: the
+detector took the echo for the near end (aec3sim SHORT, render late 100 ms, seed 2, word 5).
+The scale now goes back to 1 while the filter has lost the echo.
+
+diff --git a/modules/audio_processing/aec3/suppression_gain.cc b/modules/audio_processing/aec3/suppression_gain.cc
+--- a/modules/audio_processing/aec3/suppression_gain.cc
++++ b/modules/audio_processing/aec3/suppression_gain.cc
+@@ -496,6 +496,10 @@
+       float& c = echo_overestimate_[ch];
+       c += (r - c) * (r > c ? kOverestimateRiseRate : kOverestimateFallRate);
+       c = std::clamp(c, kMinOverestimateScale, 1.f);
++    } else if (filter_erle_[ch] < kMinErleForTheScale) {
++      // The filter has lost the echo: the ratio learned no longer holds, and
++      // is learned anew once the filter holds the echo again.
++      echo_overestimate_[ch] = 1.f;
+     }
+   }
+ 
