@@ -1,0 +1,84 @@
+Lengthen the refined filter by the extra delay headroom
+
+Wrapper patch 0019 asks AEC3 for 512 samples (8 blocks) of delay headroom against
+WebRTC's 32 (0.5 block), so the echo sits 8 blocks into the linear filters and the
+13-block refined filter reaches only 5 blocks (20 ms) past it. A room's reverberation
+past that is left in the linear output, and the residual echo it makes is louder than
+words said under a loud echo, which the suppressor then holds down (PENDING item 10 (b),
+A10b). Measured with the offline bench (a10b_loud_echo, seed 1, the product chain: an echo
+path with a 100 ms tail, the far side talking all along, words 6 and 10 dB under the echo
+at the microphone): main's linear filter removes 4 to 6 dB of the echo in single talk
+(Y2 against E2 per block), and the residual echo estimate is at or above the microphone's
+own level, so the dominant nearend state is never reached and the words' gains stay at
+0.01 to 0.05.
+
+Once out of the initial state the refined filter is now lengthened by the extra headroom
+(13 + 8 = 21 blocks with 0019's 512 samples), so that it reaches as far past the echo as
+with WebRTC's own headroom. The initial-state filters (12 blocks) and the coarse filter
+(13) keep their lengths: 0019's first version made both filters 8 blocks longer from the
+start, and a call's start converged so slowly that the other side's voice came back for
+seconds. With WebRTC's default headroom nothing changes.
+diff --git a/modules/audio_processing/aec3/echo_canceller3.cc b/modules/audio_processing/aec3/echo_canceller3.cc
+index e6f4db4..ec2c91f 100644
+--- a/modules/audio_processing/aec3/echo_canceller3.cc
++++ b/modules/audio_processing/aec3/echo_canceller3.cc
+@@ -280,6 +280,24 @@ EchoCanceller3Config AdjustConfig(const EchoCanceller3Config& config,
+                                   const FieldTrialsView& field_trials) {
+   EchoCanceller3Config adjusted_cfg = config;
+ 
++  // Fogata: a delay headroom over WebRTC's default places the echo that many blocks
++  // into the linear filters, which then reach that much less past it, and a room's
++  // reverberation left past their end is let through as residual echo, loud enough
++  // to hold down words said under it. Once out of the initial state the refined
++  // filter is lengthened by the extra headroom, so that it reaches as far past the
++  // echo as with WebRTC's own headroom. The initial-state filters and the coarse
++  // filter keep their lengths, so a call's start converges as before.
++  {
++    const size_t default_headroom_blocks =
++        EchoCanceller3Config().delay.delay_headroom_samples / kBlockSize;
++    const size_t headroom_blocks =
++        config.delay.delay_headroom_samples / kBlockSize;
++    if (headroom_blocks > default_headroom_blocks) {
++      adjusted_cfg.filter.refined.length_blocks +=
++          headroom_blocks - default_headroom_blocks;
++    }
++  }
++
+   if (field_trials.IsEnabled("WebRTC-Aec3StereoContentDetectionKillSwitch")) {
+     adjusted_cfg.multi_channel.detect_stereo_content = false;
+   }
+diff --git a/modules/audio_processing/aec3/echo_canceller3_unittest.cc b/modules/audio_processing/aec3/echo_canceller3_unittest.cc
+index 902ba34..657e37e 100644
+--- a/modules/audio_processing/aec3/echo_canceller3_unittest.cc
++++ b/modules/audio_processing/aec3/echo_canceller3_unittest.cc
+@@ -750,6 +750,30 @@ TEST(EchoCanceller3Messaging, EchoLeakage) {
+   }
+ }
+ 
++// A delay headroom over WebRTC's default lengthens the refined filter by as many
++// blocks once out of the initial state, so that it reaches as far past the echo as
++// with the default headroom; the initial-state and coarse filters stay as they are.
++TEST(EchoCanceller3AdjustConfig, LongerHeadroomLengthensTheRefinedFilter) {
++  EchoCanceller3Config default_config;
++  EchoCanceller3Config adjusted =
++      AdjustConfig(default_config, CreateTestFieldTrials());
++  EXPECT_EQ(default_config.filter.refined.length_blocks,
++            adjusted.filter.refined.length_blocks);
++
++  EchoCanceller3Config config;
++  config.delay.delay_headroom_samples = 512;
++  adjusted = AdjustConfig(config, CreateTestFieldTrials());
++  EXPECT_EQ(default_config.filter.refined.length_blocks + 512 / kBlockSize -
++                default_config.delay.delay_headroom_samples / kBlockSize,
++            adjusted.filter.refined.length_blocks);
++  EXPECT_EQ(config.filter.refined_initial.length_blocks,
++            adjusted.filter.refined_initial.length_blocks);
++  EXPECT_EQ(config.filter.coarse.length_blocks,
++            adjusted.filter.coarse.length_blocks);
++  EXPECT_EQ(config.filter.coarse_initial.length_blocks,
++            adjusted.filter.coarse_initial.length_blocks);
++}
++
+ // Tests the parameter functionality for the field trial override for the
+ // anti-howling gain.
+ TEST(EchoCanceller3FieldTrials, Aec3SuppressorAntiHowlingGainOverride) {
