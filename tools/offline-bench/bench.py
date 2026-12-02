@@ -56,10 +56,112 @@ def run_call(exe, call, res_file, chain):
         r = M.measure(call, out, log)
         r['cpu_s'] = round(time.time() - t0, 2)
         lines = log.read_text(errors='replace').split('\n')
+        # A4 (lab): the no-echo evidence the candidate logs, and the output's digest (is
+        # a logging-only change bit for bit the reference?).
+        r['out_sha'] = sha_file(out)[:16]
+        a4 = a4ev_parse(lines)
+        if a4:
+            r['a4ev'] = a4
         keep = [l for l in lines if 'Delay changed' in l or 'bench:' in l or 'jumped' in l][:200]
         (res_file.with_suffix('.log')).write_text('\n'.join(keep) + '\n')
     res_file.write_text(json.dumps(r))
     return r
+
+
+def a4ev_parse(lines):
+    """A4 (lab): the "AEC3 A4ev:" lines of a call's log (patch 0025 of sims/a4-evidence-log):
+    evidence blocks per 100 ms window, the totals, the transparent mode's and the initial
+    state's changes, the first convergence; times in seconds of the call. Instances: each
+    AEC3 made anew (a restart) starts its counts again ("Transparent Mode" lines, two per
+    instance with Fogata's reference echo removal)."""
+    ev, tm, init, conv, inst = [], [], [], [], []
+    for l in lines:
+        t = l.split(' ', 1)[0]
+        try:
+            t = float(t)
+        except ValueError:
+            continue
+        if 'AEC3 Transparent Mode:' in l:
+            inst.append(t)
+        i = l.find('A4ev: ')
+        if i < 0:
+            continue
+        w = l[i + 6:].split()
+        if w[0] == 'ev':
+            ev.append([t, int(w[1])])
+        elif w[0] == 'transparent':
+            tm.append([t, int(w[1])])
+        elif w[0] == 'initial':
+            init.append([t, int(w[1])])
+        elif w[0] == 'first' and w[1] == 'convergence':
+            conv.append(t)
+    if not (ev or tm or init or conv):
+        return None
+    return dict(ev=ev, tm=tm, init=init, conv=conv, inst=sorted(set(inst)))
+
+
+def a4ev_report(res, variants, scen, seeds, croot):
+    """A4 (lab): per scenario and seed, the evidence where there is no echo path and where
+    there is one (must be none), how soon it builds, and when main's mechanisms let go."""
+    out = []
+    for n, _, _ in variants:
+        if not any('a4ev' in res[n][s][0].get(sd, {}) for s in scen for sd in seeds):
+            continue
+        out.append(f'\n==== A4 no-echo evidence, {n} (blocks of 4 ms; times in s of the call)')
+        out.append('  ev_no/ev_echo: evidence blocks while the call has no echo path / has one (must be 0);'
+                   ' t1..t250: when the evidence without echo reached 1, 25, 50, 100, 250 blocks;'
+                   ' tm: legacy transparent mode on (off); conv: first converged filter; init: initial state over')
+        echo_total = 0
+        for s in scen:
+            out.append(f'\n-- {s}')
+            for sd in seeds:
+                r = res[n][s][0].get(sd, {})
+                a = r.get('a4ev')
+                case = json.loads((C.call_dir(croot, s, sd, 0) / 'case.json').read_text())
+                on = case['echo_on']
+                def echo_at(t):
+                    st = False
+                    for t0, e in on:
+                        if t0 <= t + 1e-9:
+                            st = e
+                    return st
+                if not a:
+                    out.append(f'  s{sd}: no A4ev lines')
+                    continue
+                ev_no = ev_echo = 0
+                cum, reach = 0, {}
+                for t, k in a['ev']:
+                    if echo_at(t) or echo_at(t - 0.12):
+                        ev_echo += k
+                    else:
+                        ev_no += k
+                        cum += k
+                        for m in (1, 25, 50, 100, 250):
+                            if cum >= m and m not in reach:
+                                reach[m] = t
+                echo_total += ev_echo
+                tms = ' '.join(f'{"on" if v else "off"}@{t:.2f}' for t, v in a['tm']) or '-'
+                ini = ' '.join(f'{"in" if v else "over"}@{t:.2f}' for t, v in a['init']) or '-'
+                cv = ' '.join(f'{t:.2f}' for t in a['conv']) or '-'
+                rc = ' '.join(f't{m}={reach[m]:.1f}' if m in reach else f't{m}=-' for m in (1, 25, 50, 100, 250))
+                words = [(k[6:], v) for k, v in r.items() if k.startswith('words_w') and isinstance(v, (int, float))]
+                ws = ' '.join(f'{k}:{v:.0f}' for k, v in words[:20])
+                out.append(f'  s{sd}: ev_no {ev_no:5d} ev_echo {ev_echo:4d}  {rc}  tm {tms}  conv {cv}  init {ini}'
+                           f'  instances {len(a["inst"])}' + (f'\n       words(dB) {ws}' if ws else ''))
+        out.append(f'\n  A4 evidence with an echo path, all scenarios and seeds: {echo_total} blocks'
+                   + ('  (PASS)' if echo_total == 0 else '  (FAIL)'))
+    # outputs bit for bit the reference's (a logging-only candidate must be)
+    ref = variants[0][0]
+    for n, _, _ in variants[1:]:
+        same = tot = 0
+        for s in scen:
+            for sd in seeds:
+                a, b = res[ref][s][0].get(sd, {}), res[n][s][0].get(sd, {})
+                if 'out_sha' in a and 'out_sha' in b:
+                    tot += 1
+                    same += a['out_sha'] == b['out_sha']
+        out.append(f'\n  outputs identical to {ref}: {n} {same}/{tot} calls')
+    return out
 
 
 def sha_file(p):
@@ -248,6 +350,7 @@ def main():
                 d = [a[s_][m] - b[s_][m] for s_ in seeds if m in a[s_] and m in b[s_]]
                 row.append(f'{m} {sum(d) / len(d):+6.2f}' if d else f'{m} ?')
             lines.append(f'  {n:12} ' + '   '.join(row))
+    lines += a4ev_report(res, variants, scen, seeds, croot)
     # the noise band per scenario (reference vs its replicas)
     lines.append(f'\n==== noise band of {ref_name} (2x its spread under a new noise draw), per scenario')
     band = {}
