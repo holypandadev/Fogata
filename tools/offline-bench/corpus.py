@@ -595,14 +595,55 @@ def a4_spk_steady(seed, rep):
     return c
 
 
+def _a4_spk_weak(name, seed, rep, gain_db, room):
+    """A4 safety at the evidence's bound: speakers coupled weakly (gain_db), the far end
+    in sentences with gaps, near words every 2 s, with or without a room's noise. The
+    transparent mode assumes an echo at -40 dB: a switch here lets more echo through."""
+    c = Call(name, seed, 20, rep)
+    c.room_noise = 60.0 if room else 0.0
+    far_spurts(c, A4_FAR_START[seed - 1])
+    c.path(0, ir(c, 'spk', 25, gain_db=gain_db))
+    c.marks.append((0.0, 'start'))
+    for k in range(9):
+        c.word(1.0 + 2 * k, 0.6, f'w{1.0 + 2 * k:.1f}')
+    c.goal = {'words_mean': 'higher'}
+    return c
+
+
+def a4_spk_33(seed, rep):
+    return _a4_spk_weak('a4_spk_33', seed, rep, -33.0, True)
+
+
+def a4_spk_36(seed, rep):
+    return _a4_spk_weak('a4_spk_36', seed, rep, -36.0, True)
+
+
+def a4_spk_38(seed, rep):
+    return _a4_spk_weak('a4_spk_38', seed, rep, -38.0, True)
+
+
+def a4_spk_33q(seed, rep):
+    return _a4_spk_weak('a4_spk_33q', seed, rep, -33.0, False)
+
+
+def a4_spk_36q(seed, rep):
+    return _a4_spk_weak('a4_spk_36q', seed, rep, -36.0, False)
+
+
+def a4_spk_38q(seed, rep):
+    return _a4_spk_weak('a4_spk_38q', seed, rep, -38.0, False)
+
+
 SCENARIOS = {f.__name__: f for f in (a1_unmute_silent, a2_music_start, a2_headset_start, a2_far_restart,
                                      a6_output_change, a6_output_return, a10b_loud_echo, a10b_loud_echo_ctl, a10b_headset_to_speakers, a7_srcmove, a7_srcmove_marked, a7_srcmove_same, a8_drop,
                                      a8_drop_ref, a8_jitter, a10c_mid, a10c_reopen,
-                                     a4_headset_start, a4_spk_clipped, a4_spk_quiet, a4_spk_steady)}
+                                     a4_headset_start, a4_spk_clipped, a4_spk_quiet, a4_spk_steady,
+                                     a4_spk_33, a4_spk_36, a4_spk_38, a4_spk_33q, a4_spk_36q, a4_spk_38q)}
 ITEMS = {'A1': ['a1_unmute_silent'], 'A2': ['a2_music_start', 'a2_headset_start', 'a2_far_restart'],
          'A6': ['a6_output_change', 'a6_output_return'], 'A10b': ['a10b_headset_to_speakers', 'a10b_loud_echo', 'a10b_loud_echo_ctl'], 'A7': ['a7_srcmove', 'a7_srcmove_marked', 'a7_srcmove_same'],
          'A8': ['a8_drop', 'a8_jitter'], 'A10c': ['a10c_mid', 'a10c_reopen'],
-         'A4': ['a4_headset_start', 'a4_spk_clipped', 'a4_spk_quiet', 'a4_spk_steady']}
+         'A4': ['a4_headset_start', 'a4_spk_clipped', 'a4_spk_quiet', 'a4_spk_steady',
+                'a4_spk_33', 'a4_spk_36', 'a4_spk_38', 'a4_spk_33q', 'a4_spk_36q', 'a4_spk_38q']}
 
 
 # ------------------------------------------------------------------ writing
