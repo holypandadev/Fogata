@@ -10,21 +10,21 @@
 # archives are too. Wherever it comes from, it must have the SHA-256 below.
 Pod::Spec.new do |s|
   s.name = 'WebRTC-SDK'
-  s.version = '158.8127.6'
+  s.version = '158.8127.7'
   s.summary = 'WebRTC M158 for macOS, built by Fogata.'
   s.homepage = 'https://webrtc.googlesource.com/src'
   s.license = { :type => 'BSD-3-Clause', :file => 'WebRTC.xcframework/LICENSE' }
   s.author = 'The WebRTC project authors'
 
-  sha256 = 'f13c076bfec9902e88f39160bcf1a826cd7497f242fc6f6799ac76c063765501'
+  sha256 = '7d93a4293f6cf250cfb35de1f156c23d1a39c50dcdbee0265f610e6d70fd5f58'
   local = ENV['FOGATA_WEBRTC_XCFRAMEWORK'].to_s
   if local.empty?
     store = ENV['FOGATA_LIBWEBRTC_DIR'].to_s
     store = File.join(Dir.home, 'fogata-libwebrtc') if store.empty?
-    local = File.join(store, 'fogata-libwebrtc.m158.8127.6', 'WebRTC.xcframework.zip')
+    local = File.join(store, 'fogata-libwebrtc.m158.8127.7', 'WebRTC.xcframework.zip')
   end
   published = 'https://github.com/holypandadev/fogata-libwebrtc/releases/download/' \
-              'fogata-libwebrtc.m158.8127.6/WebRTC.xcframework.zip'
+              'fogata-libwebrtc.m158.8127.7/WebRTC.xcframework.zip'
   url = File.exist?(File.expand_path(local)) ? "file://#{File.expand_path(local)}" : published
   s.source = { :http => url, :sha256 => sha256 }
 
