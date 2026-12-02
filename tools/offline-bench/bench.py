@@ -23,6 +23,7 @@ the same over its scenarios, with its goal measures named (corpus.py, `goal`).
 Writes <out>/report.txt and report.json; results are cached per driver binary (sha256)
 and call in <out>/results, so the reference's runs are reused by later comparisons.
 """
+import re
 import argparse, concurrent.futures as cf, hashlib, json, os, pathlib, shutil, subprocess, sys, tempfile, time
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -96,7 +97,8 @@ def stats(ref, reps, var, seeds):
         out[m] = dict(ref=sum(r for r, _ in pairs) / n, var=sum(v for _, v in pairs) / n, d=md, band=band,
                       n=n, verdict=verdict, dir=dirn,
                       worse_seeds=sum(1 for x in d if x * dirn < -band), better_seeds=sum(1 for x in d if x * dirn > band),
-                      worst=(min(d, key=lambda x: x * dirn) if dirn else max(d, key=abs)))
+                      worst=(min(d, key=lambda x: x * dirn) if dirn else max(d, key=abs)),
+                      per_seed=[round(x, 2) for x in d])
     return out
 
 
@@ -214,6 +216,7 @@ def main():
                              f'{x["verdict"]:6} ({x["worse_seeds"]}/{x["better_seeds"]}){flag}')
                 if x['verdict'] == 'worse':
                     worse_all.append(f'{s}:{m}')
+                    lines.append('      per seed d: ' + ' '.join(f's{sd}:{v:+.2f}' for sd, v in zip(seeds, x['per_seed'])))
                 elif x['verdict'] == 'better':
                     better_all.append(f'{s}:{m}')
         lines.append(f'\nVERDICT {n} vs {ref_name}: ' + ('WORSE in ' + ', '.join(worse_all) if worse_all else
@@ -262,9 +265,11 @@ def main():
     lines.append(f'\ntotal {report["time_s"]:.0f} s')
     # Lab (A7 debug): the kept log lines of the A7 calls, first seeds.
     for lf in sorted(out.rglob('*.log')):
-        if 'a7_srcmove_same' in str(lf):
+        if 'a7_srcmove_marked' in str(lf) and re.search(r'/s\d+\.log$', str(lf)):
+            keep = [l for l in lf.read_text(errors='replace').split('\n')
+                    if re.search(r'AEC3:|Delay changed|aligned anew|move_stream|underrun', l)]
             lines.append(f'\n==== log {lf.relative_to(out)}')
-            lines += [l for l in lf.read_text(errors='replace').split('\n') if l][:25]
+            lines += keep[:14]
     (out / 'report.txt').write_text('\n'.join(lines) + '\n')
     (out / 'report.json').write_text(json.dumps(report, indent=1))
     print('\n'.join(lines))
