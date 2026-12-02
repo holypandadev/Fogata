@@ -1,0 +1,98 @@
+Candidate kG3 on v4l (aec3sim only)
+
+diff --git a/modules/audio_processing/aec3/block_processor.cc b/modules/audio_processing/aec3/block_processor.cc
+index 0d1baa0..f1c5eca 100644
+--- a/modules/audio_processing/aec3/block_processor.cc
++++ b/modules/audio_processing/aec3/block_processor.cc
+@@ -85,6 +85,11 @@ class BlockProcessorImpl final : public BlockProcessor {
+   // The render buffer's delay after its last move to an echo sooner than the
+   // delay headroom, while the buffer stays there.
+   int underruns_at_short_lag_delay_ = 0;
++  int blocks_without_underrun_ = 0;
++  static constexpr int kRealignSettleBlocks = 10;
++  int blocks_since_realign_ = kRealignSettleBlocks;
++  std::optional<size_t> realigned_delay_;
++  bool realign_pending_ = false;
+   bool render_since_last_capture_ = false;
+   int renders_since_last_capture_ = 0;
+   std::optional<size_t> short_lag_buffer_delay_;
+@@ -202,10 +207,18 @@ void BlockProcessorImpl::ProcessCapture(bool echo_path_gain_change,
+   // gap's length (taken at once by patch 0022's shortcut); the buffer drops
+   // the surplus at once instead, at the same delay: nothing else changes.
+   constexpr int kRenderBurstBlocks = 8;
++  // (At any delay: also when no delay for short lags is in use, the surplus
++  // is dropped at the delay the buffer stood at.)
++  // Only after a gap in the capture: render that comes late, after
++  // underruns, is not surplus.
++  constexpr int kBlocksWithoutUnderrunsForAGap = 50;
+   const bool realign_after_burst =
+       renders_since_last_capture_ > kRenderBurstBlocks &&
+-      short_lag_buffer_delay_.has_value();
++      blocks_without_underrun_ > kBlocksWithoutUnderrunsForAGap;
+   const bool realign = realign_after_underruns || realign_after_burst;
++  if (blocks_since_realign_ < kRealignSettleBlocks) {
++    ++blocks_since_realign_;
++  }
+   render_since_last_capture_ = false;
+   renders_since_last_capture_ = 0;
+   if (realign) {
+@@ -227,16 +240,33 @@ void BlockProcessorImpl::ProcessCapture(bool echo_path_gain_change,
+   // anew at once at its short-lag delay (the echo path did not change: nothing
+   // moves, nothing starts again).
+   if (buffer_event == RenderDelayBuffer::BufferingEvent::kRenderUnderrun) {
+-    if (short_lag_buffer_delay_) {
++    blocks_without_underrun_ = 0;
++    if (realigned_delay_ && blocks_since_realign_ < kRealignSettleBlocks) {
++      // Fogata: an underrun right after a realign (the buffer was aligned
++      // with no render to spare until the next render frame) is not render
++      // that stopped: the delay controller is kept and the buffer goes back
++      // to that delay when render is there again.
++      realign_pending_ = true;
++    } else if (short_lag_buffer_delay_) {
+       ++underruns_at_short_lag_delay_;
+     } else if (delay_controller_) {
+       delay_controller_->Reset(false);
+     }
+   } else {
++    ++blocks_without_underrun_;
+     underruns_at_short_lag_delay_ = 0;
++    if (realign_pending_ && !realign && realigned_delay_) {
++      realign_pending_ = false;
++      render_buffer_->AlignFromDelay(*realigned_delay_);
++    }
+     if (realign) {
+-      const size_t delay = *short_lag_buffer_delay_;
++      const size_t delay = short_lag_buffer_delay_.has_value()
++                               ? *short_lag_buffer_delay_
++                               : delay_before_prepare;
+       render_buffer_->AlignFromDelay(delay);
++      realigned_delay_ = delay;
++      blocks_since_realign_ = 0;
++      realign_pending_ = false;
+       RTC_LOG(LS_INFO) << "AEC3: render back after "
+                        << (realign_after_underruns ? "underruns" : "a burst")
+                        << " at block " << capture_call_counter_
+@@ -294,14 +324,20 @@ void BlockProcessorImpl::ProcessCapture(bool echo_path_gain_change,
+         // in the same block puts it back there: the echo path did not change,
+         // so nothing moves, nothing starts again, and the buffer is still at
+         // that delay.
+-        if (excess_render && move_back &&
+-            render_buffer_->Delay() == delay_before_prepare) {
++        const bool back_at_the_realigned_delay =
++            realigned_delay_ && blocks_since_realign_ < kRealignSettleBlocks &&
++            render_buffer_->Delay() == *realigned_delay_;
++        if ((excess_render && move_back &&
++             render_buffer_->Delay() == delay_before_prepare) ||
++            back_at_the_realigned_delay) {
+           RTC_LOG(LS_INFO) << "AEC3: excess render at block "
+                            << capture_call_counter_
+                            << ", the buffer aligned back at delay "
+                            << delay_before_prepare << ", filters kept";
++          if (move_back) {
++            short_lag_buffer_delay_ = render_buffer_->Delay();
++          }
+           move_back = std::nullopt;
+-          short_lag_buffer_delay_ = render_buffer_->Delay();
+         } else if (delay_controller_->DelayFromShortLags()) {
+           MoveFilters(move_back.value_or(0) + shift, /*from_short_lags=*/true,
+                       echo_path_variability);
