@@ -1,0 +1,162 @@
+A4 lab logging of the no-echo evidence (sims only, not for main)
+
+The early route of the previous patch does not act: its evidence is logged
+("AEC3 A4ev:") per 100 ms and per second with its bands under the bar, with
+the first converged filter and each change of the transparent mode and of the
+initial state, for the offline bench's A4 report. Changes no output.
+
+diff --git a/modules/audio_processing/aec3/aec_state.cc b/modules/audio_processing/aec3/aec_state.cc
+index 2656f82..6321d87 100644
+--- a/modules/audio_processing/aec3/aec_state.cc
++++ b/modules/audio_processing/aec3/aec_state.cc
+@@ -210,6 +210,7 @@ void AecState::Update(
+   subtractor_output_analyzer_.Update(subtractor_output, &any_filter_converged,
+                                      &any_coarse_filter_converged,
+                                      &all_filters_diverged);
++  any_filter_converged_for_log_ = any_filter_converged;
+ 
+   bool any_filter_consistent;
+   float max_echo_path_gain;
+@@ -303,8 +304,10 @@ void AecState::Update(
+       }
+       no_echo_evidence_.Update(render_buffer, y);
+     }
+-    transparent_state_->SetNoEchoEvidence(!no_echo_route_off_ &&
+-                                          no_echo_evidence_.Evidence());
++    // A4 lab logging: the evidence is logged, the route does not act.
++    no_echo_evidence_for_log_ =
++        !no_echo_route_off_ && no_echo_evidence_.Evidence();
++    transparent_state_->SetNoEchoEvidence(false);
+     transparent_state_->Update(
+         delay_state_.MinDirectPathFilterDelay(), any_filter_consistent,
+         any_filter_converged, any_coarse_filter_converged, all_filters_diverged,
+diff --git a/modules/audio_processing/aec3/aec_state.h b/modules/audio_processing/aec3/aec_state.h
+index b08f698..01d10be 100644
+--- a/modules/audio_processing/aec3/aec_state.h
++++ b/modules/audio_processing/aec3/aec_state.h
+@@ -126,6 +126,17 @@ class AecState {
+     return transparent_state_ && transparent_state_->Active();
+   }
+ 
++  // A4 lab logging: the no-echo evidence (not acted on), its bands under the
++  // bar, the last update's converged filter and the initial state.
++  bool NoEchoEvidenceForLog() const { return no_echo_evidence_for_log_; }
++  int NoEchoBandsForLog() const { return no_echo_evidence_.BandsUnderBar(); }
++  bool AnyFilterConvergedForLog() const {
++    return any_filter_converged_for_log_;
++  }
++  bool InitialStateActive() const {
++    return initial_state_.InitialStateActive();
++  }
++
+   // Takes appropriate action at an echo path change.
+   void HandleEchoPathChange(const EchoPathVariability& echo_path_variability);
+ 
+@@ -324,6 +335,8 @@ class AecState {
+   // Fogata (A4): the capture's evidence that there is no echo path.
+   NoEchoEvidence no_echo_evidence_;
+   bool no_echo_route_off_ = false;
++  bool no_echo_evidence_for_log_ = false;
++  bool any_filter_converged_for_log_ = false;
+ };
+ 
+ }  // namespace webrtc
+diff --git a/modules/audio_processing/aec3/echo_remover.cc b/modules/audio_processing/aec3/echo_remover.cc
+index 05f0293..3755235 100644
+--- a/modules/audio_processing/aec3/echo_remover.cc
++++ b/modules/audio_processing/aec3/echo_remover.cc
+@@ -184,6 +184,78 @@ void FormLinearFilterOutput(bool refined_filter_output_last_selected,
+                    output);
+ }
+ 
++// A4 lab logging only: the no-echo evidence (NoEchoEvidence in
++// transparent_mode.h, not acted on here), the transparent mode's and the
++// initial state's changes and the first converged filter, for the offline
++// bench's A4 report.
++class NoEchoEvidenceLog {
++ public:
++  void Update(const AecState& aec_state) {
++    ++blocks_;
++    const bool evidence = aec_state.NoEchoEvidenceForLog();
++    if (evidence) {
++      ++evidence_total_;
++      ++window_evidence_;
++      ++second_evidence_;
++      if (evidence_total_ == 1 || evidence_total_ == 25 ||
++          evidence_total_ == 50 || evidence_total_ == 100 ||
++          evidence_total_ == 250 || evidence_total_ == 500) {
++        RTC_LOG(LS_INFO) << "AEC3 A4ev: total " << evidence_total_
++                         << " block " << blocks_ << " tm "
++                         << aec_state.TransparentModeActive() << " init "
++                         << aec_state.InitialStateActive() << " conv "
++                         << aec_state.AnyFilterConvergedForLog();
++      }
++    }
++    if (blocks_ % 25 == 0 && window_evidence_ > 0) {
++      RTC_LOG(LS_INFO) << "AEC3 A4ev: ev " << window_evidence_ << " tot "
++                       << evidence_total_;
++    }
++    if (blocks_ % 25 == 0) {
++      window_evidence_ = 0;
++    }
++    const bool converged = aec_state.AnyFilterConvergedForLog();
++    second_converged_ += converged ? 1 : 0;
++    if (converged && !convergence_seen_) {
++      convergence_seen_ = true;
++      RTC_LOG(LS_INFO) << "AEC3 A4ev: first convergence block " << blocks_
++                       << " evidence " << evidence_total_;
++    }
++    const bool tm = aec_state.TransparentModeActive();
++    if (tm != transparent_) {
++      transparent_ = tm;
++      RTC_LOG(LS_INFO) << "AEC3 A4ev: transparent " << tm << " block "
++                       << blocks_ << " evidence " << evidence_total_ << " init "
++                       << aec_state.InitialStateActive();
++    }
++    const bool init = aec_state.InitialStateActive();
++    if (init != initial_state_) {
++      initial_state_ = init;
++      RTC_LOG(LS_INFO) << "AEC3 A4ev: initial " << init << " block "
++                       << blocks_ << " evidence " << evidence_total_;
++    }
++    if (blocks_ % kNumBlocksPerSecond == 0) {
++      RTC_LOG(LS_INFO) << "AEC3 A4ev: sec ev " << second_evidence_ << " tot "
++                       << evidence_total_ << " testable "
++                       << aec_state.NoEchoBandsForLog() << " conv "
++                       << second_converged_ << " tm " << tm << " init "
++                       << init;
++      second_evidence_ = 0;
++      second_converged_ = 0;
++    }
++  }
++
++ private:
++  size_t blocks_ = 0;
++  size_t evidence_total_ = 0;
++  int window_evidence_ = 0;
++  int second_evidence_ = 0;
++  int second_converged_ = 0;
++  bool convergence_seen_ = false;
++  bool transparent_ = false;
++  bool initial_state_ = true;
++};
++
+ // Class for removing the echo from the capture signal.
+ class EchoRemoverImpl final : public EchoRemover {
+  public:
+@@ -259,6 +331,7 @@ class EchoRemoverImpl final : public EchoRemover {
+   bool echo_leakage_detected_ = false;
+   bool capture_output_used_ = true;
+   AecState aec_state_;
++  NoEchoEvidenceLog no_echo_evidence_log_;
+   EchoRemoverMetrics metrics_;
+   std::vector<std::array<float, kFftLengthBy2>> e_old_;
+   std::vector<std::array<float, kFftLengthBy2>> y_old_;
+@@ -626,6 +699,7 @@ void EchoRemoverImpl::ProcessCapture(
+   aec_state_.Update(external_delay, subtractor_.FilterFrequencyResponses(),
+                     subtractor_.FilterImpulseResponses(), *render_buffer, E2,
+                     Y2, subtractor_output);
++  no_echo_evidence_log_.Update(aec_state_);
+   if (reference_subtractor_) {
+     reference_aec_state_->Update(
+         external_delay, reference_subtractor_->FilterFrequencyResponses(),
