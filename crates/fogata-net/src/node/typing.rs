@@ -15,7 +15,7 @@
 //!   peer in that chat (they may overtake each other) is dropped.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -53,6 +53,25 @@ const SEND_GAP: Duration = Duration::from_secs(2);
 /// A chat this device said it was typing in gets "stopped" only within this long; later,
 /// the others have stopped showing it already.
 const STOP_WITHIN: Duration = Duration::from_secs(10);
+
+/// What happened to typing signals, oldest first, for whoever looks into a signal that did
+/// not arrive (tests print it when one is missing). Bounded; it changes nothing.
+pub(crate) type TypingTrace = Arc<Mutex<VecDeque<String>>>;
+const TRACE_LINES: usize = 200;
+
+/// Adds one line, with the time since the Unix epoch in milliseconds, to `trace`.
+fn note(trace: &TypingTrace, line: String) {
+    let ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    if let Ok(mut lines) = trace.lock() {
+        if lines.len() >= TRACE_LINES {
+            lines.pop_front();
+        }
+        lines.push_back(format!("{ms} {line}"));
+    }
+}
 
 /// One signal: the chat (its group and, for a room's chat, the voice room), whether the
 /// sender is typing, and the sender's count of signals, which only grows in a session.
@@ -141,6 +160,7 @@ pub(super) struct Typing {
     /// Chats this device said it was typing in, and when it last said so.
     said: HashMap<GroupId, Instant>,
     seq: u32,
+    trace: TypingTrace,
 }
 
 impl Typing {
@@ -151,6 +171,7 @@ impl Typing {
         verified: VerifiedPeers,
         stop: crate::Stopped,
         tasks: crate::Tasks,
+        trace: TypingTrace,
     ) -> Result<Self, crate::NetError> {
         let mut accepted = streams
             .accept(TYPING_PROTOCOL)
@@ -158,29 +179,48 @@ impl Typing {
         let (to_node, incoming) = mpsc::channel(QUEUE);
         let reading: Arc<Mutex<HashMap<PeerId, usize>>> = Default::default();
         let readers = tasks.clone();
+        let reader_trace = trace.clone();
         tasks.spawn(async move {
             while let Some((peer, mut stream)) =
                 crate::next_until_stopped(&stop, &mut accepted).await
             {
                 let member = verified.lock().map(|v| v.contains(&peer)).unwrap_or(false);
+                note(
+                    &reader_trace,
+                    format!("received: stream accepted from {peer}, member {member}"),
+                );
                 if !member || !Reading::start(&reading, peer) {
+                    note(&reader_trace, format!("received: stream from {peer} closed unread"));
                     continue;
                 }
                 let guard = Reading(reading.clone(), peer);
                 let to_node = to_node.clone();
+                let trace = reader_trace.clone();
                 readers.spawn(async move {
                     let _guard = guard;
                     let mut bytes = Vec::with_capacity(SIGNAL_BYTES);
                     let mut limited = (&mut stream).take(MAX_SIGNAL_BYTES as u64 + 1);
                     let read = limited.read_to_end(&mut bytes);
-                    if !matches!(tokio::time::timeout(STREAM_TIME, read).await, Ok(Ok(_))) {
+                    let result = tokio::time::timeout(STREAM_TIME, read).await;
+                    if !matches!(result, Ok(Ok(_))) {
+                        note(&trace, format!("received: read from {peer} failed: {result:?}"));
                         return;
                     }
                     match TypingSignal::decode(&bytes) {
                         Some(signal) => {
-                            let _ = to_node.try_send((peer, signal));
+                            let queued = to_node.try_send((peer, signal)).is_ok();
+                            note(
+                                &trace,
+                                format!(
+                                    "received: {peer} typing {} seq {}, queued for the node: {queued}",
+                                    signal.typing, signal.seq
+                                ),
+                            );
                         }
-                        None => tracing::debug!(%peer, "unreadable typing signal"),
+                        None => {
+                            note(&trace, format!("received: unreadable signal from {peer}"));
+                            tracing::debug!(%peer, "unreadable typing signal")
+                        }
                     }
                 });
             }
@@ -191,6 +231,7 @@ impl Typing {
             heard: HashMap::new(),
             said: HashMap::new(),
             seq: 0,
+            trace,
         })
     }
 
@@ -261,6 +302,10 @@ impl Node {
             return;
         }
         let Some((voice, peers)) = self.typing_audience(group) else {
+            note(
+                &self.typing.trace,
+                format!("sent: typing {typing} in {group:?}: no such chat here"),
+            );
             return;
         };
         if typing {
@@ -281,6 +326,14 @@ impl Node {
                 "typing not sent to devices that do not take it"
             );
         }
+        note(
+            &self.typing.trace,
+            format!(
+                "sent: typing {typing} in {group:?}: {} takers, {} others",
+                takers.len(),
+                others.len()
+            ),
+        );
         if takers.is_empty() {
             return;
         }
@@ -295,19 +348,29 @@ impl Node {
         tracing::debug!(typing, count = takers.len(), "typing signal sent");
         for peer in takers {
             let mut streams = self.typing.streams.clone();
+            let trace = self.typing.trace.clone();
             self.tasks.spawn(async move {
                 let send = async {
+                    note(&trace, format!("sent: opening a stream to {peer}"));
                     let mut stream = streams
                         .open_stream(peer, TYPING_PROTOCOL)
                         .await
                         .map_err(std::io::Error::other)?;
+                    note(&trace, format!("sent: stream to {peer} opened"));
                     stream.write_all(&frame).await?;
+                    note(&trace, format!("sent: signal written to {peer}"));
                     stream.close().await
                 };
                 match tokio::time::timeout(STREAM_TIME, send).await {
-                    Ok(Ok(())) => {}
-                    Ok(Err(e)) => tracing::debug!(%peer, "typing signal not sent: {e}"),
-                    Err(_) => tracing::debug!(%peer, "typing signal not sent in time"),
+                    Ok(Ok(())) => note(&trace, format!("sent: stream to {peer} closed")),
+                    Ok(Err(e)) => {
+                        note(&trace, format!("sent: to {peer} failed: {e}"));
+                        tracing::debug!(%peer, "typing signal not sent: {e}")
+                    }
+                    Err(_) => {
+                        note(&trace, format!("sent: to {peer} timed out"));
+                        tracing::debug!(%peer, "typing signal not sent in time")
+                    }
                 }
             });
         }
@@ -357,6 +420,10 @@ impl Node {
     /// the peer's allowance, and newer than the last one from it there.
     pub(super) fn on_typing(&mut self, peer: PeerId, signal: TypingSignal) {
         let Some(device) = self.members.get(&peer).map(|m| m.device) else {
+            note(
+                &self.typing.trace,
+                format!("node: signal from {peer} dropped, not a member"),
+            );
             return;
         };
         let now = Instant::now();
@@ -365,14 +432,26 @@ impl Node {
             last: HashMap::new(),
         });
         if !heard.allowance.take(now) {
+            note(
+                &self.typing.trace,
+                format!("node: signal from {peer} dropped, too often"),
+            );
             tracing::debug!(%peer, "typing signals too often; dropped");
             return;
         }
         let me = self.identity.public_key();
         let Some(slot) = self.groups.get(&signal.group) else {
+            note(
+                &self.typing.trace,
+                format!("node: signal from {peer} dropped, unknown group"),
+            );
             return;
         };
         if device == me || !slot.members.contains(&peer) || !slot.ctx.is_member_device(&device) {
+            note(
+                &self.typing.trace,
+                format!("node: signal from {peer} dropped, not in that chat"),
+            );
             tracing::debug!(%peer, "typing signal from someone not in that chat");
             return;
         }
@@ -386,6 +465,10 @@ impl Node {
                     Some(voice)
                 }
                 _ => {
+                    note(
+                        &self.typing.trace,
+                        format!("node: signal from {peer} dropped, other room"),
+                    );
                     tracing::debug!(%peer, "typing signal about a room this device is not in");
                     return;
                 }
@@ -397,9 +480,20 @@ impl Node {
             .get(&signal.group)
             .is_some_and(|n| *n >= signal.seq)
         {
+            note(
+                &self.typing.trace,
+                format!("node: signal from {peer} dropped, older"),
+            );
             return;
         }
         heard.last.insert(signal.group, signal.seq);
+        note(
+            &self.typing.trace,
+            format!(
+                "node: signal from {peer} typing {} passed on",
+                signal.typing
+            ),
+        );
         self.emit(NodeEvent::Typing {
             group: signal.group,
             voice,

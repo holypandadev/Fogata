@@ -479,8 +479,14 @@ async fn typing_in_a_direct_chat_and_none_while_appearing_offline() {
     .await;
 
     node_b.typing(group, true).await.unwrap();
+    let heard = seen(&mut events_a, 5, |e| matches!(e, NodeEvent::Typing { group: g, voice: None, from, typing: true } if *g == group && *from == bea.public_key())).await;
     assert!(
-        seen(&mut events_a, 5, |e| matches!(e, NodeEvent::Typing { group: g, voice: None, from, typing: true } if *g == group && *from == bea.public_key())).await
+        heard,
+        "Ana never saw Bea typing.\nBea's node (sender):\n{}\nAna's node (receiver):\n{}\nBea knows Ana in the group: {}; Bea sees Ana take typing: {}",
+        node_b.typing_trace().join("\n"),
+        node_a.typing_trace().join("\n"),
+        node_b.is_member_of(&node_a.local_peer(), &group),
+        node_b.advertises(&node_a.local_peer(), &TYPING_PROTOCOL),
     );
     node_b.typing(group, false).await.unwrap();
     assert!(

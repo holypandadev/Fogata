@@ -821,6 +821,7 @@ pub struct NodeHandle {
     group_members: GroupMembers,
     member_devices: MemberDevices,
     advertised: Advertised,
+    typing_trace: node::typing::TypingTrace,
     levels: Levels,
     waits_for_yes: WaitsCheck,
 }
@@ -1540,6 +1541,13 @@ impl NodeHandle {
         locked(&self.group_members)
             .get(group)
             .is_some_and(|set| set.contains(peer))
+    }
+
+    /// What happened to the typing signals this node sent and read, oldest first, one line
+    /// each with the time in milliseconds since the Unix epoch. For finding out why a signal
+    /// did not arrive; it changes nothing.
+    pub fn typing_trace(&self) -> Vec<String> {
+        locked(&self.typing_trace).iter().cloned().collect()
     }
 
     /// Whether connected `peer` said it takes `protocol` (one of Fogata's own, `/fogata/...`),

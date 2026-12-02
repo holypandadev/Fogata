@@ -168,6 +168,7 @@ pub(crate) fn start_with(
     let group_members: GroupMembers = Default::default();
     let member_devices: crate::MemberDevices = Default::default();
     let advertised: Advertised = Default::default();
+    let typing_trace: typing::TypingTrace = Default::default();
     let levels: Levels = Default::default();
     let waits_for_yes: crate::WaitsCheck = Default::default();
     let wanted = Wanted::default();
@@ -276,6 +277,7 @@ pub(crate) fn start_with(
         verified.clone(),
         stopped.clone(),
         tasks.clone(),
+        typing_trace.clone(),
     )?;
     // Said in identify, so members know this device takes `Spread` and `RoomEvents`; nothing
     // is sent over it, and a stream opened on it is dropped.
@@ -484,6 +486,7 @@ pub(crate) fn start_with(
             group_members,
             member_devices,
             advertised,
+            typing_trace,
             levels,
             waits_for_yes,
         },
