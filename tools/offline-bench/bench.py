@@ -265,11 +265,11 @@ def main():
     lines.append(f'\ntotal {report["time_s"]:.0f} s')
     # Lab (A7 debug): the kept log lines of the A7 calls, first seeds.
     for lf in sorted(out.rglob('*.log')):
-        if 'a7_srcmove_marked' in str(lf) and re.search(r'/s\d+\.log$', str(lf)):
+        if re.search(r'a7_srcmove_marked|a8_drop/', str(lf)) and re.search(r'/s\d+\.log$', str(lf)):
             keep = [l for l in lf.read_text(errors='replace').split('\n')
-                    if re.search(r'AEC3:|Delay changed|aligned anew|move_stream|underrun', l)]
+                    if re.search(r'AEC3:|Delay changed|aligned anew|move_stream|underrun|drop|surplus|jump', l)]
             lines.append(f'\n==== log {lf.relative_to(out)}')
-            lines += keep[:14]
+            lines += keep[:24]
     (out / 'report.txt').write_text('\n'.join(lines) + '\n')
     (out / 'report.json').write_text(json.dumps(report, indent=1))
     print('\n'.join(lines))
