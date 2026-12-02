@@ -74,7 +74,7 @@ def a4ev_parse(lines):
     state's changes, the first convergence; times in seconds of the call. Instances: each
     AEC3 made anew (a restart) starts its counts again ("Transparent Mode" lines, two per
     instance with Fogata's reference echo removal)."""
-    ev, tm, init, conv, inst = [], [], [], [], []
+    ev, tm, init, conv, inst, sec = [], [], [], [], [], []
     for l in lines:
         t = l.split(' ', 1)[0]
         try:
@@ -95,9 +95,14 @@ def a4ev_parse(lines):
             init.append([t, int(w[1])])
         elif w[0] == 'first' and w[1] == 'convergence':
             conv.append(t)
+        elif w[0] == 'sec':
+            # "sec ev N tot T ev6 N6 ev3 N3 testable K ...": the v2 logger's second
+            kv = dict(zip(w[1::2], w[2::2]))
+            sec.append([t, int(kv.get('ev', 0)), int(kv.get('ev6', -1)), int(kv.get('ev3', -1)),
+                        int(kv.get('testable', -1))])
     if not (ev or tm or init or conv):
         return None
-    return dict(ev=ev, tm=tm, init=init, conv=conv, inst=sorted(set(inst)))
+    return dict(ev=ev, tm=tm, init=init, conv=conv, inst=sorted(set(inst)), sec=sec)
 
 
 def a4ev_report(res, variants, scen, seeds, croot):
@@ -146,8 +151,16 @@ def a4ev_report(res, variants, scen, seeds, croot):
                 rc = ' '.join(f't{m}={reach[m]:.1f}' if m in reach else f't{m}=-' for m in (1, 25, 50, 100, 250))
                 words = [(k[6:], v) for k, v in r.items() if k.startswith('words_w') and isinstance(v, (int, float))]
                 ws = ' '.join(f'{k}:{v:.0f}' for k, v in words[:20])
+                sec = a.get('sec', [])
+                ps = ''
+                if sec:
+                    e6 = sum(x[2] for x in sec if x[2] >= 0)
+                    e3 = sum(x[3] for x in sec if x[3] >= 0)
+                    ps = (f'\n       per second ev: ' + ' '.join(str(x[1]) for x in sec[:30]) +
+                          f'\n       per second testable: ' + ' '.join(str(x[4]) for x in sec[:30]) +
+                          f'\n       record only: ev with 6 dB margin {e6}, with 3 dB {e3}')
                 out.append(f'  s{sd}: ev_no {ev_no:5d} ev_echo {ev_echo:4d}  {rc}  tm {tms}  conv {cv}  init {ini}'
-                           f'  instances {len(a["inst"])}' + (f'\n       words(dB) {ws}' if ws else ''))
+                           f'  instances {len(a["inst"])}' + (f'\n       words(dB) {ws}' if ws else '') + ps)
         out.append(f'\n  A4 evidence with an echo path, all scenarios and seeds: {echo_total} blocks'
                    + ('  (PASS)' if echo_total == 0 else '  (FAIL)'))
     # outputs bit for bit the reference's (a logging-only candidate must be)
