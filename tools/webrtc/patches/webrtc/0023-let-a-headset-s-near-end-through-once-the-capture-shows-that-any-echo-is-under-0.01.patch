@@ -9,45 +9,70 @@ The echo is linearly related to the render; the near end's speech and the
 room's noise are not. NoEchoEvidence (transparent_mode.h) estimates, per bin
 and per delay of every render block the buffer holds, the echo path's gain by
 weighted least squares of the capture on the render (Hann windows on both),
-with its variance from the capture itself; near-end speech and noise only add
+with its variance from the capture itself: near-end speech and noise only add
 variance, which falls with the blocks summed, never bias, and the weights never
 depend on the cell they weigh, so a loud echo cannot hide. Per band of 1 kHz
 and window of 16 delays (64 ms), the debiased gain plus 3 standard errors
-bounds the echo's power gain; when that bound is under 1e-4 (an amplitude of
+bounds the echo's power gain. When that bound is under 1e-4 (an amplitude of
 0.01, half what the transparent mode assumes as AEC3 measures it) at every
 window of delays in 6 bands of 8, evaluated every 100 ms over the blocks since
-the last reset, the legacy transparent mode is active without waiting. A
-converged filter takes it back and turns the route off until the next reset;
-any reset of the alignment starts the sums again; the route only runs with one
-capture and one render channel, while the transparent mode is not active yet.
+the last reset, the legacy transparent mode is active without waiting.
+
+Delays are counted from the echo remover's read position, which moves one
+block per capture block (the write position jumps with the render's 10 ms
+frames). A converged filter takes the transparent mode back and clears the
+evidence until the next evaluation; filters converged in more than 50 blocks
+since the last reset (the legacy check's finite ERL) turn the route off until
+the next reset; any reset of the alignment starts the sums again. A capture of
+digital silence is left out. The route only runs with one capture and one
+render channel, while the transparent mode is not active.
 
 diff --git a/modules/audio_processing/aec3/aec_state.cc b/modules/audio_processing/aec3/aec_state.cc
-index 12af813..2656f82 100644
+index 12af813..de18898 100644
 --- a/modules/audio_processing/aec3/aec_state.cc
 +++ b/modules/audio_processing/aec3/aec_state.cc
-@@ -153,6 +153,9 @@ void AecState::HandleEchoPathChange(
+@@ -38,6 +38,10 @@
+ namespace webrtc {
+ namespace {
+ 
++// Fogata (A4): blocks with a converged filter since the last reset after which
++// the early no-echo route is off (the legacy check's finite ERL).
++constexpr int kNoEchoRouteConvergedBlocks = 50;
++
+ bool SubtractorAnalyzerResetAtEchoPathChange(
+     const FieldTrialsView& field_trials) {
+   return !field_trials.IsEnabled(
+@@ -153,6 +157,10 @@ void AecState::HandleEchoPathChange(
      if (transparent_state_ && !echo_path_variability.recording_restarted) {
        transparent_state_->Reset();
      }
 +    // Fogata (A4): the no-echo evidence starts again with the alignment.
 +    no_echo_evidence_.Reset();
 +    no_echo_route_off_ = false;
++    no_echo_converged_blocks_ = 0;
      erle_estimator_.Reset(true);
      erl_estimator_.Reset();
      // Fogata: the first delay found after recording started again resets the
-@@ -280,7 +283,28 @@ void AecState::Update(
+@@ -280,7 +288,35 @@ void AecState::Update(
    initial_state_.Update(active_render, SaturatedCapture());
  
    // Detect whether the transparent mode should be activated.
 +  // Fogata (A4): with one capture and one render channel, the capture's
 +  // evidence that any echo is under the transparent mode's own assumption
 +  // (NoEchoEvidence) lets it be active without waiting for the legacy check.
-+  // A converged filter turns the route off until the next reset; while the
-+  // transparent mode is active there is nothing left to show.
++  // A converged filter clears the evidence until the next evaluation shows it
++  // again (a block that merely looks converged, as happens without any echo
++  // path, does not throw the sums away); filters converged in more than 50
++  // blocks since the last reset (the legacy check's finite ERL) turn the
++  // route off until the next reset. While the transparent mode is active
++  // there is nothing left to show.
    if (transparent_state_) {
 +    if (any_filter_converged) {
-+      no_echo_route_off_ = true;
-+      no_echo_evidence_.Reset();
++      no_echo_evidence_.ClearEvidence();
++      if (++no_echo_converged_blocks_ > kNoEchoRouteConvergedBlocks) {
++        no_echo_route_off_ = true;
++        no_echo_evidence_.Reset();
++      }
 +    }
 +    if (!no_echo_route_off_ && num_capture_channels_ == 1 &&
 +        render_buffer.GetFftBuffer()[0].size() == 1 &&
@@ -65,21 +90,22 @@ index 12af813..2656f82 100644
          delay_state_.MinDirectPathFilterDelay(), any_filter_consistent,
          any_filter_converged, any_coarse_filter_converged, all_filters_diverged,
 diff --git a/modules/audio_processing/aec3/aec_state.h b/modules/audio_processing/aec3/aec_state.h
-index 0c9407a..b08f698 100644
+index 0c9407a..7f0f49f 100644
 --- a/modules/audio_processing/aec3/aec_state.h
 +++ b/modules/audio_processing/aec3/aec_state.h
-@@ -321,6 +321,9 @@ class AecState {
+@@ -321,6 +321,10 @@ class AecState {
    ReverbModelEstimator reverb_model_estimator_;
    ReverbModel avg_render_reverb_;
    SubtractorOutputAnalyzer subtractor_output_analyzer_;
 +  // Fogata (A4): the capture's evidence that there is no echo path.
 +  NoEchoEvidence no_echo_evidence_;
 +  bool no_echo_route_off_ = false;
++  int no_echo_converged_blocks_ = 0;
  };
  
  }  // namespace webrtc
 diff --git a/modules/audio_processing/aec3/transparent_mode.cc b/modules/audio_processing/aec3/transparent_mode.cc
-index 84316ac..f34a47c 100644
+index 84316ac..e573916 100644
 --- a/modules/audio_processing/aec3/transparent_mode.cc
 +++ b/modules/audio_processing/aec3/transparent_mode.cc
 @@ -10,13 +10,22 @@
@@ -129,15 +155,16 @@ index 84316ac..f34a47c 100644
      if (linear_and_stable_echo_path_) {
        recent_convergence_during_activity_ = false;
      }
-@@ -212,6 +231,22 @@ class LegacyTransparentModeImpl : public TransparentMode {
+@@ -212,6 +231,23 @@ class LegacyTransparentModeImpl : public TransparentMode {
            strong_not_saturated_render_blocks_ > 6 * kNumBlocksPerSecond;
        transparency_activated_ = filter_should_have_converged;
      }
 +
 +    // Fogata (A4): the early route, from the capture's evidence that any echo
 +    // is under the bar (NoEchoEvidence); kept as the legacy decision is (at a
-+    // recording restart too) until a filter converges or a reset.
-+    if (any_filter_converged) {
++    // recording restart too) until a filter converges, a finite ERL is
++    // detected or a reset.
++    if (any_filter_converged || finite_erl_recently_detected_) {
 +      early_no_echo_ = false;
 +    } else if (no_echo_evidence_ && !early_no_echo_) {
 +      early_no_echo_ = true;
@@ -152,7 +179,7 @@ index 84316ac..f34a47c 100644
    }
  
   private:
-@@ -227,8 +262,222 @@ class LegacyTransparentModeImpl : public TransparentMode {
+@@ -227,8 +263,222 @@ class LegacyTransparentModeImpl : public TransparentMode {
    size_t num_converged_blocks_ = 0;
    bool recent_convergence_during_activity_ = false;
    size_t strong_not_saturated_render_blocks_ = 0;
@@ -376,7 +403,7 @@ index 84316ac..f34a47c 100644
      const Environment& env,
      const EchoCanceller3Config& config) {
 diff --git a/modules/audio_processing/aec3/transparent_mode.h b/modules/audio_processing/aec3/transparent_mode.h
-index 1caa16a..44bf515 100644
+index 1caa16a..54d4f96 100644
 --- a/modules/audio_processing/aec3/transparent_mode.h
 +++ b/modules/audio_processing/aec3/transparent_mode.h
 @@ -11,10 +11,16 @@
@@ -396,7 +423,7 @@ index 1caa16a..44bf515 100644
  
  namespace webrtc {
  
-@@ -42,6 +48,79 @@ class TransparentMode {
+@@ -42,6 +48,83 @@ class TransparentMode {
                        bool all_filters_diverged,
                        bool active_render,
                        bool saturated_capture) = 0;
@@ -443,6 +470,10 @@ index 1caa16a..44bf515 100644
 +
 +  // Bands whose bound was under the bar at the last evaluation.
 +  int BandsUnderBar() const { return bands_under_bar_; }
++
++  // Forgets the last evaluation's evidence (a filter converged); the sums are
++  // kept.
++  void ClearEvidence() { evidence_ = false; }
 +
 +  // Starts the sums again (the echo path or the alignment may have changed).
 +  void Reset();

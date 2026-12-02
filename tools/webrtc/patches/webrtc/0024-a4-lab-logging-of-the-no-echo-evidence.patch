@@ -6,10 +6,10 @@ the first converged filter and each change of the transparent mode and of the
 initial state, for the offline bench's A4 report. Changes no output.
 
 diff --git a/modules/audio_processing/aec3/aec_state.cc b/modules/audio_processing/aec3/aec_state.cc
-index 2656f82..6321d87 100644
+index de18898..9ff01c5 100644
 --- a/modules/audio_processing/aec3/aec_state.cc
 +++ b/modules/audio_processing/aec3/aec_state.cc
-@@ -210,6 +210,7 @@ void AecState::Update(
+@@ -215,6 +215,7 @@ void AecState::Update(
    subtractor_output_analyzer_.Update(subtractor_output, &any_filter_converged,
                                       &any_coarse_filter_converged,
                                       &all_filters_diverged);
@@ -17,7 +17,7 @@ index 2656f82..6321d87 100644
  
    bool any_filter_consistent;
    float max_echo_path_gain;
-@@ -303,8 +304,10 @@ void AecState::Update(
+@@ -315,8 +316,10 @@ void AecState::Update(
        }
        no_echo_evidence_.Update(render_buffer, y);
      }
@@ -31,7 +31,7 @@ index 2656f82..6321d87 100644
          delay_state_.MinDirectPathFilterDelay(), any_filter_consistent,
          any_filter_converged, any_coarse_filter_converged, all_filters_diverged,
 diff --git a/modules/audio_processing/aec3/aec_state.h b/modules/audio_processing/aec3/aec_state.h
-index b08f698..01d10be 100644
+index 7f0f49f..db24cec 100644
 --- a/modules/audio_processing/aec3/aec_state.h
 +++ b/modules/audio_processing/aec3/aec_state.h
 @@ -126,6 +126,17 @@ class AecState {
@@ -52,10 +52,10 @@ index b08f698..01d10be 100644
    // Takes appropriate action at an echo path change.
    void HandleEchoPathChange(const EchoPathVariability& echo_path_variability);
  
-@@ -324,6 +335,8 @@ class AecState {
-   // Fogata (A4): the capture's evidence that there is no echo path.
+@@ -325,6 +336,8 @@ class AecState {
    NoEchoEvidence no_echo_evidence_;
    bool no_echo_route_off_ = false;
+   int no_echo_converged_blocks_ = 0;
 +  bool no_echo_evidence_for_log_ = false;
 +  bool any_filter_converged_for_log_ = false;
  };
