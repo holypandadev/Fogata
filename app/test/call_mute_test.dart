@@ -1109,6 +1109,39 @@ void main() {
       expect(call.voiceRecoveries, 1);
     });
 
+    // The screen's sound has connections of its own on macOS, with its own recording,
+    // which the voice's restart does not touch: the restart neither turns its channel in
+    // the call's connections off nor waits for it, whatever that channel holds.
+    test('the screen sound channel is left out on macOS', () async {
+      pinnedHost = HostSystem.macos;
+      final (call, _, ana, bea, busy) = twoInCall();
+      busy.complete();
+      await settle(call);
+      // A send stream of the screen's sound, agreed and on, that stays on whatever it is
+      // asked.
+      for (final connection in [ana, bea]) {
+        connection.sound
+          ..direction = TransceiverDirection.SendRecv
+          ..current = TransceiverDirection.SendRecv;
+        connection.soundSender
+          ..makeStream()
+          ..answer = _Answer.ignores;
+      }
+      final senders = [ana.voiceSender, bea.voiceSender];
+      final askedBefore = [for (final s in senders) s.asked.length];
+      // Done well before the 3 s a restart waits for an encoding still on.
+      await call.recoverVoiceForTests().timeout(const Duration(seconds: 1));
+      await settle(call);
+      for (final (i, sender) in senders.indexed) {
+        expect(sender.asked.skip(askedBefore[i]), [false, true], reason: '$i');
+      }
+      expect(
+        _records(call.peers[_ana]!) && _records(call.peers[_bea]!),
+        isTrue,
+      );
+      expect(call.voiceRecoveries, 1);
+    });
+
     test('a step of another origin meanwhile leaves the voice off', () async {
       final (call, _, ana, bea, busy) = twoInCall();
       busy.complete();
