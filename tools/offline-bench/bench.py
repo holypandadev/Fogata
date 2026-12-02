@@ -98,8 +98,8 @@ def a4ev_parse(lines):
         elif w[0] == 'sec':
             # "sec ev N tot T ev6 N6 ev3 N3 testable K ...": the v2 logger's second
             kv = dict(zip(w[1::2], w[2::2]))
-            sec.append([t, int(kv.get('ev', 0)), int(kv.get('ev6', -1)), int(kv.get('ev3', -1)),
-                        int(kv.get('testable', -1))])
+            sec.append([t, int(kv.get('ev', 0)), int(kv.get('ev6', kv.get('evb', -1))), int(kv.get('ev3', kv.get('eva', -1))),
+                        int(kv.get('testable', -1)), int(kv.get('evk', -1))])
     if not (ev or tm or init or conv):
         return None
     return dict(ev=ev, tm=tm, init=init, conv=conv, inst=sorted(set(inst)), sec=sec)
@@ -161,9 +161,12 @@ def a4ev_report(res, variants, scen, seeds, croot):
                 if sec:
                     e6 = sum(x[2] for x in sec if x[2] >= 0)
                     e3 = sum(x[3] for x in sec if x[3] >= 0)
+                    ek = sum(x[5] for x in sec if len(x) > 5 and x[5] >= 0)
+                    v3 = any(len(x) > 5 and x[5] >= 0 for x in sec)
                     ps = (f'\n       per second ev: ' + ' '.join(str(x[1]) for x in sec[:30]) +
                           f'\n       per second testable: ' + ' '.join(str(x[4]) for x in sec[:30]) +
-                          f'\n       record only: ev with 6 dB margin {e6}, with 3 dB {e3}')
+                          (f'\n       of which block by block {e6}, over the second {e3}, over the second in blocks without near words {ek}'
+                           if v3 else f'\n       record only: ev with 6 dB margin {e6}, with 3 dB {e3}'))
                 out.append(f'  s{sd}: ev_no {ev_no:5d} ev_echo {ev_echo:4d} ev_at_change {ev_edge:3d}  {rc}  tm {tms}  conv {cv}  init {ini}'
                            f'  instances {len(a["inst"])}' + (f'\n       words(dB) {ws}' if ws else '') + ps)
         out.append(f'\n  A4 evidence with an echo path, all scenarios and seeds: {echo_total} blocks'
