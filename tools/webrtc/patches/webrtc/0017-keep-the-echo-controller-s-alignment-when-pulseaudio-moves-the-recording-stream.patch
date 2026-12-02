@@ -18,9 +18,17 @@ buffer reads past them (RenderDelayBuffer::HandleLostCaptureBlocks), as the
 lost capture would have: the alignment, the delay and the echo remover's
 filters, ERLE and suppressor state stay. The delay estimator looks for the
 delay anew: found where it was, nothing changes; found elsewhere (another path),
-it is a delay change as any other. The filters kept are tried on the first
-three blocks with echo after the move (output held at -20 dB meanwhile, at most
-8 blocks): if they do not take the echo down by 6 dB the path changed, and the
+it is a delay change as any other. The capture lost is a whole number of 10 ms
+frames, so a half block of 64 samples can be left over the blocks read past:
+the capture is then delayed by half a block from that move on, or that delay
+ends (one block more read past) when it was on, so the echo stays aligned to
+the sample and the delay never grows past 2 ms.
+
+The filters kept are tried on the first three blocks where they estimate an
+echo after the move (output held at -20 dB meanwhile, at most 8 blocks). With
+the capture y, the filters' echo estimate s and the error e = y - s, the fit
+(|y|^2 - |e|^2) / |s|^2 is near 1 when s is the echo in y, whatever the near end
+says over it, and near -1 on another path: below 0.5 the path changed, and the
 echo controller is aligned anew as a restart for recording does. A moved playout stream, a device's own
 restart, a restart after a change of devices, and a move together with any of
 those, are aligned again as before.
@@ -109,31 +117,34 @@ index 7abfc4a..b6e414f 100644
            "../../api/audio:builtin_audio_processing_builder",
            "../../api/audio:echo_control",
 diff --git a/modules/audio_processing/aec3/block_processor.cc b/modules/audio_processing/aec3/block_processor.cc
-index 0d42ab2..1dee612 100644
+index 0d42ab2..3e1e684 100644
 --- a/modules/audio_processing/aec3/block_processor.cc
 +++ b/modules/audio_processing/aec3/block_processor.cc
-@@ -33,6 +33,20 @@
+@@ -33,6 +33,23 @@
  namespace webrtc {
  namespace {
  
 +// Fogata: at a recording stream moved, the delay is looked for anew.
 +constexpr bool kLookForTheDelayAnewAtMovedRecording = true;
 +// Fogata: after a recording stream moved, the filters kept are tried on the
-+// first blocks with echo: kept when they take the echo down by more than
-+// kMovedRecordingKeptRatio (in energy) over kMovedRecordingProbeBlocks such
-+// blocks, else the path changed and the echo controller is aligned anew as a
++// first kMovedRecordingProbeBlocks blocks where they estimate an echo. With the
++// capture y, the filters' echo estimate s and the error e = y - s, the fit
++// (|y|^2 - |e|^2) / |s|^2 is near 1 when s is the echo in y, whatever else the
++// near end says over it, and near -1 when s is not in y (another path): kept
++// above kMovedRecordingKeptFit, else the echo controller is aligned anew as a
 +// restart for recording does. The output is held down meanwhile, at most
-+// kMovedRecordingMaxProbeBlocks blocks; with no echo by then the filters stay.
++// kMovedRecordingMaxProbeBlocks blocks; with no echo estimated by then the
++// filters stay.
 +constexpr int kMovedRecordingProbeBlocks = 3;
 +constexpr int kMovedRecordingMaxProbeBlocks = 8;
-+constexpr float kMovedRecordingKeptRatio = 0.25f;
++constexpr float kMovedRecordingKeptFit = 0.5f;
 +constexpr float kMovedRecordingEchoEnergy = kBlockSize * 30.f * 30.f;
 +constexpr float kMovedRecordingProbeGain = 0.1f;
 +
  enum class BlockProcessorApiCall { kCapture, kRender };
  
  class BlockProcessorImpl final : public BlockProcessor {
-@@ -65,14 +79,25 @@ class BlockProcessorImpl final : public BlockProcessor {
+@@ -65,14 +82,26 @@ class BlockProcessorImpl final : public BlockProcessor {
  
    void RestartForRecording() override;
    void RestartForOtherDevices() override;
@@ -156,10 +167,11 @@ index 0d42ab2..1dee612 100644
 +  int moved_probe_echo_blocks_ = 0;
 +  float moved_probe_capture_energy_ = 0.f;
 +  float moved_probe_error_energy_ = 0.f;
++  float moved_probe_echo_estimate_energy_ = 0.f;
    bool render_properly_started_ = false;
    const size_t sample_rate_hz_;
    std::unique_ptr<RenderDelayBuffer> render_buffer_;
-@@ -149,6 +174,27 @@ void BlockProcessorImpl::ProcessCapture(bool echo_path_gain_change,
+@@ -149,6 +178,28 @@ void BlockProcessorImpl::ProcessCapture(bool echo_path_gain_change,
    }
    render_event_ = RenderDelayBuffer::BufferingEvent::kNone;
  
@@ -182,12 +194,13 @@ index 0d42ab2..1dee612 100644
 +    moved_probe_echo_blocks_ = 0;
 +    moved_probe_capture_energy_ = 0.f;
 +    moved_probe_error_energy_ = 0.f;
++    moved_probe_echo_estimate_energy_ = 0.f;
 +  }
 +
    // Fogata: the first recorded block after recording started again resets the
    // echo remover as a delay change does, keeping its transparent mode.
    if (recording_restarted_) {
-@@ -213,6 +259,9 @@ void BlockProcessorImpl::ProcessCapture(bool echo_path_gain_change,
+@@ -213,6 +264,9 @@ void BlockProcessorImpl::ProcessCapture(bool echo_path_gain_change,
      echo_remover_->ProcessCapture(
          echo_path_variability, capture_signal_saturation, estimated_delay_,
          render_buffer_->GetRenderBuffer(), linear_output, capture_block);
@@ -197,7 +210,7 @@ index 0d42ab2..1dee612 100644
    }
  
    // Update the metrics.
-@@ -257,6 +306,54 @@ void BlockProcessorImpl::RestartForRecording() {
+@@ -257,6 +311,57 @@ void BlockProcessorImpl::RestartForRecording() {
    render_properly_started_ = false;
    capture_properly_started_ = false;
    recording_restarted_ = true;
@@ -209,17 +222,20 @@ index 0d42ab2..1dee612 100644
 +    Block* capture_block) {
 +  float capture_energy = 0.f;
 +  float error_energy = 0.f;
-+  echo_remover_->GetLinearFilterEnergies(&capture_energy, &error_energy);
-+  if (capture_energy > kMovedRecordingEchoEnergy) {
++  float echo_estimate_energy = 0.f;
++  echo_remover_->GetLinearFilterEnergies(&capture_energy, &error_energy,
++                                         &echo_estimate_energy);
++  if (echo_estimate_energy > kMovedRecordingEchoEnergy) {
 +    ++moved_probe_echo_blocks_;
 +    moved_probe_capture_energy_ += capture_energy;
 +    moved_probe_error_energy_ += error_energy;
++    moved_probe_echo_estimate_energy_ += echo_estimate_energy;
 +  }
 +  --moved_probe_blocks_left_;
 +  if (moved_probe_echo_blocks_ >= kMovedRecordingProbeBlocks) {
 +    moved_probe_blocks_left_ = 0;
-+    if (moved_probe_error_energy_ >
-+        kMovedRecordingKeptRatio * moved_probe_capture_energy_) {
++    if (moved_probe_capture_energy_ - moved_probe_error_energy_ <=
++        kMovedRecordingKeptFit * moved_probe_echo_estimate_energy_) {
 +      // Another path: aligned anew at the next block, as RestartForRecording.
 +      RTC_LOG(LS_INFO) << "AEC3: the filters kept through the recording moved "
 +                          "do not take the echo down, aligned anew at block "
@@ -269,7 +285,7 @@ index 0412c87..63ce15e 100644
  
  }  // namespace webrtc
 diff --git a/modules/audio_processing/aec3/echo_canceller3.cc b/modules/audio_processing/aec3/echo_canceller3.cc
-index e6f4db4..a94e77d 100644
+index e6f4db4..79d8809 100644
 --- a/modules/audio_processing/aec3/echo_canceller3.cc
 +++ b/modules/audio_processing/aec3/echo_canceller3.cc
 @@ -865,6 +865,23 @@ void EchoCanceller3::AnalyzeCapture(const AudioBuffer& capture) {
@@ -296,7 +312,7 @@ index e6f4db4..a94e77d 100644
  void EchoCanceller3::ProcessCapture(AudioBuffer* capture, bool level_change) {
    ProcessCapture(capture, nullptr, level_change);
  }
-@@ -903,6 +920,29 @@ void EchoCanceller3::ProcessCapture(AudioBuffer* capture,
+@@ -903,6 +920,67 @@ void EchoCanceller3::ProcessCapture(AudioBuffer* capture,
  
    EmptyRenderQueue();
  
@@ -310,11 +326,29 @@ index e6f4db4..a94e77d 100644
 +    const int64_t lost_frames = std::max<int64_t>(
 +        render_lead - UsualLead(render_leads_, num_render_leads_, render_lead),
 +        0);
-+    const size_t lost_blocks = static_cast<size_t>(
-+        (lost_frames * AudioBuffer::kSplitBandSize + kBlockSize / 2) /
-+        kBlockSize);
++    // The capture lost is read past in whole blocks; a half block left over
++    // (frames of 160 samples, blocks of 64) is made exact by delaying the
++    // capture by half a block from now on, or by ending that delay (and
++    // reading one block more) when the capture is delayed already, so the
++    // delay never grows past half a block.
++    const size_t lost_samples =
++        static_cast<size_t>(lost_frames) * AudioBuffer::kSplitBandSize;
++    size_t lost_blocks = lost_samples / kBlockSize;
++    const bool half_block_left = lost_samples % kBlockSize != 0;
++    RTC_DCHECK(!half_block_left || lost_samples % kBlockSize == kBlockSize / 2);
++    if (half_block_left) {
++      if (capture_delayed_half_block_) {
++        ++lost_blocks;
++      }
++      capture_delayed_half_block_ = !capture_delayed_half_block_;
++      for (auto& tail : capture_tail_) {
++        tail.fill(0.f);
++      }
++    }
 +    RTC_LOG(LS_INFO) << "AEC3: recording moved, " << lost_frames
-+                     << " frames of capture lost";
++                     << " frames of capture lost, capture delayed by half a "
++                        "block: "
++                     << capture_delayed_half_block_;
 +    block_processor_->RestartForMovedRecording(lost_blocks);
 +    // The lead from now on is the usual one.
 +    num_render_leads_ = 0;
@@ -323,10 +357,30 @@ index e6f4db4..a94e77d 100644
 +    ++num_render_leads_;
 +  }
 +
++  // Fogata: see capture_delayed_half_block_.
++  if (capture_delayed_half_block_) {
++    constexpr size_t kHalf = kBlockSize / 2;
++    const size_t num_bands = capture->num_bands();
++    capture_tail_.resize(num_bands * num_capture_channels_);
++    for (size_t ch = 0; ch < num_capture_channels_; ++ch) {
++      for (size_t band = 0; band < num_bands; ++band) {
++        float* x = capture->split_bands(ch)[band];
++        std::array<float, kHalf>& tail = capture_tail_[ch * num_bands + band];
++        std::array<float, kHalf> next;
++        std::copy(x + AudioBuffer::kSplitBandSize - kHalf,
++                  x + AudioBuffer::kSplitBandSize, next.begin());
++        std::copy_backward(x, x + AudioBuffer::kSplitBandSize - kHalf,
++                           x + AudioBuffer::kSplitBandSize);
++        std::copy(tail.begin(), tail.end(), x);
++        tail = next;
++      }
++    }
++  }
++
    ProcessCaptureFrameContent(
        linear_output, capture, level_change,
        multichannel_content_detector_.IsTemporaryMultiChannelContentDetected(),
-@@ -964,6 +1004,9 @@ bool EchoCanceller3::RestartForRecording() {
+@@ -964,6 +1042,9 @@ bool EchoCanceller3::RestartForRecording() {
      render_transfer_queue_.Clear();
      block_processor_->RestartForRecording();
    }
@@ -336,7 +390,7 @@ index e6f4db4..a94e77d 100644
    return true;
  }
  
-@@ -976,6 +1019,20 @@ bool EchoCanceller3::RestartForOtherDevices() {
+@@ -976,6 +1057,20 @@ bool EchoCanceller3::RestartForOtherDevices() {
      render_transfer_queue_.Clear();
      block_processor_->RestartForOtherDevices();
    }
@@ -357,7 +411,7 @@ index e6f4db4..a94e77d 100644
    return true;
  }
  
-@@ -997,6 +1054,7 @@ void EchoCanceller3::EmptyRenderQueue() {
+@@ -997,6 +1092,7 @@ void EchoCanceller3::EmptyRenderQueue() {
    while (frame_to_buffer) {
      // Report render call in the metrics.
      api_call_metrics_.ReportRenderCall();
@@ -366,7 +420,7 @@ index e6f4db4..a94e77d 100644
      if (multichannel_content_detector_.UpdateDetection(
              render_queue_output_frame_)) {
 diff --git a/modules/audio_processing/aec3/echo_canceller3.h b/modules/audio_processing/aec3/echo_canceller3.h
-index 540f729..8929cab 100644
+index 540f729..97b40ec 100644
 --- a/modules/audio_processing/aec3/echo_canceller3.h
 +++ b/modules/audio_processing/aec3/echo_canceller3.h
 @@ -13,7 +13,9 @@
@@ -388,7 +442,7 @@ index 540f729..8929cab 100644
  
    // Signals whether an external detector has detected echo leakage from the
    // echo canceller.
-@@ -234,6 +238,16 @@ class EchoCanceller3 : public EchoControl {
+@@ -234,6 +238,23 @@ class EchoCanceller3 : public EchoControl {
    std::unique_ptr<BlockDelayBuffer> block_delay_buffer_
        RTC_GUARDED_BY(capture_race_checker_);
    ApiCallJitterMetrics api_call_metrics_ RTC_GUARDED_BY(capture_race_checker_);
@@ -402,11 +456,18 @@ index 540f729..8929cab 100644
 +      RTC_GUARDED_BY(capture_race_checker_) = {};
 +  size_t num_render_leads_ RTC_GUARDED_BY(capture_race_checker_) = 0;
 +  bool recording_moved_ RTC_GUARDED_BY(capture_race_checker_) = false;
++  // Fogata: the capture delayed by half a block since a recording stream moved
++  // lost a whole number of frames and a half block over the blocks read past;
++  // the last half block of each band and channel, put first in the next frame.
++  bool capture_delayed_half_block_ RTC_GUARDED_BY(capture_race_checker_) =
++      false;
++  std::vector<std::array<float, kBlockSize / 2>> capture_tail_
++      RTC_GUARDED_BY(capture_race_checker_);
  };
  }  // namespace webrtc
  
 diff --git a/modules/audio_processing/aec3/echo_canceller3_unittest.cc b/modules/audio_processing/aec3/echo_canceller3_unittest.cc
-index 902ba34..73ba20d 100644
+index 902ba34..73942f5 100644
 --- a/modules/audio_processing/aec3/echo_canceller3_unittest.cc
 +++ b/modules/audio_processing/aec3/echo_canceller3_unittest.cc
 @@ -12,7 +12,9 @@
@@ -419,7 +480,7 @@ index 902ba34..73ba20d 100644
  #include <deque>
  #include <memory>
  #include <optional>
-@@ -1228,6 +1230,125 @@ TEST(EchoCanceller3, InjectedNeuralResidualEchoEstimatorIsUsed) {
+@@ -1228,6 +1230,167 @@ TEST(EchoCanceller3, InjectedNeuralResidualEchoEstimatorIsUsed) {
        neural_residual_echo_estimator.residual_echo_estimate_requested());
  }
  
@@ -427,18 +488,24 @@ index 902ba34..73ba20d 100644
 +// path all along. After 6 s, recording pauses for `gap_frames` frames while the
 +// played sound goes on (the sound server moving the recording stream), the
 +// echo then comes `extra_delay_samples` later, `restart` is called and
-+// recording goes on. Gives the echo left in the 250 ms after the pause, in dB
-+// against the echo at the microphone, and the delay AEC3 reports before the
-+// pause and 2 s after it.
++// recording goes on; `moves` such pauses, 1 s apart. With `near_gain` above 0,
++// the near end talks over the echo in the 250 ms after the last pause, at that
++// gain of the echo's level. Gives the sound left in those 250 ms, in dB against
++// the echo at the microphone (echo only) or against the near end's own sound
++// (near end talking), and the delay AEC3 reports before the first pause and
++// 2 s after the last.
 +struct PausedRecordingResult {
 +  float echo_left_db = 0.f;
++  float near_kept_db = 0.f;
 +  int delay_before_ms = 0;
 +  int delay_after_ms = 0;
 +};
 +template <typename Restart>
 +PausedRecordingResult RunPausedRecording(int gap_frames,
 +                                         size_t extra_delay_samples,
-+                                         Restart restart) {
++                                         Restart restart,
++                                         float near_gain = 0.f,
++                                         int moves = 1) {
 +  constexpr int kRateHz = 16000;
 +  constexpr size_t kFrameLength = 160;
 +  constexpr size_t kEchoDelaySamples = 640;
@@ -449,81 +516,117 @@ index 902ba34..73ba20d 100644
 +  AudioBuffer render(kRateHz, 1, kRateHz, 1, kRateHz, 1);
 +  AudioBuffer capture(kRateHz, 1, kRateHz, 1, kRateHz, 1);
 +  std::vector<float> played;
-+  uint32_t seed = 12345;
-+  auto noise = [&seed]() {
-+    seed = seed * 1664525u + 1013904223u;
-+    return (static_cast<float>(seed >> 8) / (1 << 24) - 0.5f) * 8000.f;
++  auto make_noise = [](uint32_t seed) {
++    return [seed]() mutable {
++      seed = seed * 1664525u + 1013904223u;
++      return (static_cast<float>(seed >> 8) / (1 << 24) - 0.5f) * 8000.f;
++    };
 +  };
++  auto noise = make_noise(12345);
++  auto near_noise = make_noise(777);
 +  size_t echo_delay = kEchoDelaySamples;
-+  // One frame of played sound, and of its echo recorded when `record`. Gives
-+  // the energies of the echo recorded and of what AEC3 left of it.
-+  auto frame = [&](bool record) {
++  // One frame of played sound, and of its echo recorded when `record`, with
++  // the near end at `near` of the echo's level. Gives the energies of the echo
++  // recorded, of what AEC3 left of the capture and of the near end recorded.
++  struct Energies {
++    float echo = 0.f;
++    float out = 0.f;
++    float near = 0.f;
++  };
++  auto frame = [&](bool record, float near) {
 +    const size_t start = played.size();
 +    for (size_t k = 0; k < kFrameLength; ++k) {
 +      played.push_back(noise());
 +      render.channels()[0][k] = played.back();
 +    }
 +    aec3.AnalyzeRender(&render);
-+    std::pair<float, float> energies = {0.f, 0.f};
++    Energies energies;
 +    if (!record) {
 +      return energies;
 +    }
 +    for (size_t k = 0; k < kFrameLength; ++k) {
 +      const size_t t = start + k;
 +      const float y = t >= echo_delay ? 0.5f * played[t - echo_delay] : 0.f;
-+      capture.channels()[0][k] = y;
-+      energies.first += y * y;
++      const float s = near * 0.5f * near_noise();
++      capture.channels()[0][k] = y + s;
++      energies.echo += y * y;
++      energies.near += s * s;
 +    }
 +    aec3.AnalyzeCapture(&capture);
 +    aec3.ProcessCapture(&capture, false);
 +    for (size_t k = 0; k < kFrameLength; ++k) {
-+      energies.second += capture.channels()[0][k] * capture.channels()[0][k];
++      energies.out += capture.channels()[0][k] * capture.channels()[0][k];
 +    }
 +    return energies;
 +  };
 +  for (int n = 0; n < 600; ++n) {
-+    frame(true);
++    frame(true, 0.f);
 +  }
 +  PausedRecordingResult result;
 +  result.delay_before_ms = aec3.GetMetrics().delay_ms;
-+  for (int n = 0; n < gap_frames; ++n) {
-+    frame(false);
++  for (int move = 0; move < moves; ++move) {
++    if (move > 0) {
++      for (int n = 0; n < 100; ++n) {
++        frame(true, 0.f);
++      }
++    }
++    for (int n = 0; n < gap_frames; ++n) {
++      frame(false, 0.f);
++    }
++    echo_delay += extra_delay_samples;
++    restart(aec3);
 +  }
-+  echo_delay += extra_delay_samples;
-+  restart(aec3);
-+  float echo = 0.f;
-+  float left = 0.f;
++  Energies sum;
 +  for (int n = 0; n < 25; ++n) {
-+    const auto e = frame(true);
-+    echo += e.first;
-+    left += e.second;
++    const Energies e = frame(true, near_gain);
++    sum.echo += e.echo;
++    sum.out += e.out;
++    sum.near += e.near;
 +  }
 +  for (int n = 0; n < 175; ++n) {
-+    frame(true);
++    frame(true, 0.f);
 +  }
-+  result.echo_left_db = 10.f * std::log10((left + 1e-3f) / (echo + 1e-3f));
++  result.echo_left_db =
++      10.f * std::log10((sum.out + 1e-3f) / (sum.echo + 1e-3f));
++  result.near_kept_db =
++      10.f * std::log10((sum.out + 1e-3f) / (sum.near + 1e-3f));
 +  result.delay_after_ms = aec3.GetMetrics().delay_ms;
 +  return result;
 +}
 +
 +// Fogata: the recording stream moved by the sound server, the echo coming back
 +// by the same path (RestartForMovedStream), keeps the echo cancelled through
-+// the capture lost, where a restart for recording (the realign such a move took
-+// before) lets it through while AEC3 aligns and learns again.
++// the capture lost and lets the near end through right away, where a restart
++// for recording (the realign such a move took before) suppresses the near end
++// while AEC3 aligns and learns again.
 +TEST(EchoCanceller3, RecordingMovedOnTheSamePathKeepsTheEchoCancelled) {
-+  for (int gap_frames : {0, 3, 4, 10}) {
++  // The near end 12 dB over the echo.
++  constexpr float kNearGain = 4.f;
++  auto move = [](EchoCanceller3& aec3) {
++    EXPECT_TRUE(aec3.RestartForMovedStream());
++  };
++  auto realign = [](EchoCanceller3& aec3) {
++    EXPECT_TRUE(aec3.RestartForRecording());
++  };
++  auto no_move = [](EchoCanceller3&) {};
++  // Gaps of whole blocks, of a half block over (3 frames), and two such moves.
++  for (auto [gap_frames, moves] :
++       {std::pair{0, 1}, {3, 1}, {4, 1}, {10, 1}, {3, 2}}) {
 +    SCOPED_TRACE(gap_frames);
++    SCOPED_TRACE(moves);
 +    const PausedRecordingResult moved =
-+        RunPausedRecording(gap_frames, 0, [](EchoCanceller3& aec3) {
-+          EXPECT_TRUE(aec3.RestartForMovedStream());
-+        });
-+    const PausedRecordingResult realigned =
-+        RunPausedRecording(gap_frames, 0, [](EchoCanceller3& aec3) {
-+          EXPECT_TRUE(aec3.RestartForRecording());
-+        });
++        RunPausedRecording(gap_frames, 0, move, 0.f, moves);
 +    EXPECT_LT(moved.echo_left_db, -30.f);
-+    EXPECT_LT(moved.echo_left_db, realigned.echo_left_db - 10.f);
 +    EXPECT_EQ(moved.delay_before_ms, moved.delay_after_ms);
++    const PausedRecordingResult moved_talking =
++        RunPausedRecording(gap_frames, 0, move, kNearGain, moves);
++    const PausedRecordingResult realigned_talking =
++        RunPausedRecording(gap_frames, 0, realign, kNearGain, moves);
++    // The near end with no pause at all: what a move on the same path keeps.
++    const PausedRecordingResult still_talking =
++        RunPausedRecording(0, 0, no_move, kNearGain);
++    EXPECT_GT(moved_talking.near_kept_db, still_talking.near_kept_db - 1.f);
++    EXPECT_GT(moved_talking.near_kept_db, realigned_talking.near_kept_db + 20.f);
 +  }
 +}
 +
@@ -546,27 +649,30 @@ index 902ba34..73ba20d 100644
  
  TEST(EchoCanceller3InputCheckDeathTest, WrongCaptureNumBandsCheckVerification) {
 diff --git a/modules/audio_processing/aec3/echo_remover.cc b/modules/audio_processing/aec3/echo_remover.cc
-index 9919b6f..6e7f0cc 100644
+index 9919b6f..704ac82 100644
 --- a/modules/audio_processing/aec3/echo_remover.cc
 +++ b/modules/audio_processing/aec3/echo_remover.cc
-@@ -181,7 +181,16 @@ class EchoRemoverImpl final : public EchoRemover {
+@@ -181,7 +181,19 @@ class EchoRemoverImpl final : public EchoRemover {
      capture_output_used_ = capture_output_used;
    }
  
 +  void GetLinearFilterEnergies(float* capture_energy,
-+                               float* error_energy) const override {
++                               float* error_energy,
++                               float* echo_estimate_energy) const override {
 +    *capture_energy = last_capture_energy_;
 +    *error_energy = last_error_energy_;
++    *echo_estimate_energy = last_echo_estimate_energy_;
 +  }
 +
   private:
 +  // Fogata: see EchoRemover::GetLinearFilterEnergies.
 +  float last_capture_energy_ = 0.f;
 +  float last_error_energy_ = 0.f;
++  float last_echo_estimate_energy_ = 0.f;
    static std::atomic<int> instance_count_;
    const EchoCanceller3Config config_;
    const std::optional<EchoCanceller3Config::Suppressor>
-@@ -449,6 +458,15 @@ void EchoRemoverImpl::ProcessCapture(
+@@ -449,6 +461,18 @@ void EchoRemoverImpl::ProcessCapture(
      E[ch].Spectrum(optimization_, E2[ch]);
    }
    refined_filter_output_last_selected_ = use_refined_output;
@@ -574,30 +680,36 @@ index 9919b6f..6e7f0cc 100644
 +    std::span<const float, kBlockSize> y0 = y->View(/*band=*/0, /*channel=*/0);
 +    last_capture_energy_ = 0.f;
 +    last_error_energy_ = 0.f;
++    last_echo_estimate_energy_ = 0.f;
 +    for (size_t k = 0; k < kBlockSize; ++k) {
 +      last_capture_energy_ += y0[k] * y0[k];
 +      last_error_energy_ += e[0][k] * e[0][k];
++      const float s = y0[k] - e[0][k];
++      last_echo_estimate_energy_ += s * s;
 +    }
 +  }
    const auto& nearend_spectrum = aec_state_.UsableLinearEstimate() ? E2 : Y2;
    // `y_old_` and `e_old_` now point to the current block. Though their channel
    // layout is already suitable for residual echo estimation, an alias is
 diff --git a/modules/audio_processing/aec3/echo_remover.h b/modules/audio_processing/aec3/echo_remover.h
-index afacbdb..5ccba9c 100644
+index afacbdb..d923dfd 100644
 --- a/modules/audio_processing/aec3/echo_remover.h
 +++ b/modules/audio_processing/aec3/echo_remover.h
-@@ -61,6 +61,15 @@ class EchoRemover {
+@@ -61,6 +61,18 @@ class EchoRemover {
    // resulting output is anyway not used, for instance when the endpoint is
    // muted.
    virtual void SetCaptureOutputUsage(bool capture_output_used) = 0;
 +
-+  // Fogata: the energy of the last capture block (lower band, first channel)
-+  // before and after the linear filter, to judge the filter kept through a
-+  // recording stream moved by the sound server.
++  // Fogata: the energies of the last capture block (lower band, first
++  // channel) before and after the linear filter, and of the linear filter's
++  // echo estimate, to judge the filter kept through a recording stream moved by
++  // the sound server.
 +  virtual void GetLinearFilterEnergies(float* capture_energy,
-+                                       float* error_energy) const {
++                                       float* error_energy,
++                                       float* echo_estimate_energy) const {
 +    *capture_energy = 0.f;
 +    *error_energy = 0.f;
++    *echo_estimate_energy = 0.f;
 +  }
  };
  
