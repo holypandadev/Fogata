@@ -1,0 +1,117 @@
+Candidate kd on v4l (aec3sim only)
+
+diff --git a/modules/audio_processing/aec3/block_processor.cc b/modules/audio_processing/aec3/block_processor.cc
+index 0d1baa0..5ee6cbe 100644
+--- a/modules/audio_processing/aec3/block_processor.cc
++++ b/modules/audio_processing/aec3/block_processor.cc
+@@ -237,6 +237,7 @@ void BlockProcessorImpl::ProcessCapture(bool echo_path_gain_change,
+     if (realign) {
+       const size_t delay = *short_lag_buffer_delay_;
+       render_buffer_->AlignFromDelay(delay);
++      echo_remover_->RenderAlignedAnew();
+       RTC_LOG(LS_INFO) << "AEC3: render back after "
+                        << (realign_after_underruns ? "underruns" : "a burst")
+                        << " at block " << capture_call_counter_
+diff --git a/modules/audio_processing/aec3/echo_remover.cc b/modules/audio_processing/aec3/echo_remover.cc
+index 8e3d080..2c7b0fb 100644
+--- a/modules/audio_processing/aec3/echo_remover.cc
++++ b/modules/audio_processing/aec3/echo_remover.cc
+@@ -195,6 +195,10 @@ class EchoRemoverImpl final : public EchoRemover {
+   bool FiltersLostTheEchoToAShift() const override {
+     return aec_state_.FiltersLostTheEchoToAShift();
+   }
++  void RenderAlignedAnew() override {
++    filters_unproven_ = true;
++    removal_share_ = 1.f;
++  }
+ 
+  private:
+   static std::atomic<int> instance_count_;
+@@ -220,6 +224,8 @@ class EchoRemoverImpl final : public EchoRemover {
+   EchoRemoverMetrics metrics_;
+   std::vector<std::array<float, kFftLengthBy2>> e_old_;
+   std::vector<std::array<float, kFftLengthBy2>> y_old_;
++  bool filters_unproven_ = false;
++  float removal_share_ = 1.f;
+   size_t block_counter_ = 0;
+   int gain_change_hangover_ = 0;
+   bool refined_filter_output_last_selected_ = true;
+@@ -543,6 +549,22 @@ void EchoRemoverImpl::ProcessCapture(
+     // the one before, as the output fades from one filter to the other).
+     for (size_t ch = 0; ch < num_capture_channels_; ++ch) {
+       const auto& erle = aec_state_.Erle(/*onset_compensated=*/true)[ch];
++      // Fogata: see RenderAlignedAnew. The share of the capture's energy
++      // the filters leave, smoothed over blocks with echo; proven at under
++      // half (3 dB taken out).
++      if (filters_unproven_ && subtractor_output[ch].y2 > 0.f) {
++        constexpr float kRemovalShareRate = 0.05f;
++        constexpr float kProvenRemovalShare = 0.5f;
++        const float left = std::min(subtractor_output[ch].e2_refined,
++                                    subtractor_output[ch].e2_coarse) /
++                           subtractor_output[ch].y2;
++        removal_share_ += (std::min(left, 1.f) - removal_share_) *
++                          kRemovalShareRate;
++        if (removal_share_ < kProvenRemovalShare) {
++          filters_unproven_ = false;
++        }
++      }
++      suppression_gain_.SetFiltersUnproven(filters_unproven_);
+       suppression_gain_.SetFilterErle(
+           ch, std::accumulate(erle.begin() + 1, erle.begin() + 33, 0.f) / 32.f);
+       suppression_gain_.SetLinearFilterState(
+diff --git a/modules/audio_processing/aec3/echo_remover.h b/modules/audio_processing/aec3/echo_remover.h
+index 2528964..429d6b6 100644
+--- a/modules/audio_processing/aec3/echo_remover.h
++++ b/modules/audio_processing/aec3/echo_remover.h
+@@ -74,6 +74,12 @@ class EchoRemover {
+   // Fogata: whether a move of the filters took the echo's direct path out of
+   // them, and the filter analysis has not found it again since.
+   virtual bool FiltersLostTheEchoToAShift() const = 0;
++
++  // Fogata: the render buffer was aligned anew at the delay it stood at
++  // (render back after a gap); until the linear filters prove that they take
++  // the echo out, the near end detection does not take what they leave for
++  // talk.
++  virtual void RenderAlignedAnew() {}
+ };
+ 
+ }  // namespace webrtc
+diff --git a/modules/audio_processing/aec3/suppression_gain.cc b/modules/audio_processing/aec3/suppression_gain.cc
+index 6c7fa65..023abf2 100644
+--- a/modules/audio_processing/aec3/suppression_gain.cc
++++ b/modules/audio_processing/aec3/suppression_gain.cc
+@@ -509,8 +509,9 @@ void SuppressionGain::GetGain(
+     unexplained_echo_share_[ch] +=
+         ((unexplained_echo ? 1.f : 0.f) - unexplained_echo_share_[ch]) *
+         kUnexplainedEchoShareRate;
+-    gated_[ch] = unexplained_echo &&
+-                 unexplained_echo_share_[ch] >= kUnexplainedEchoShareThreshold;
++    gated_[ch] = (unexplained_echo &&
++                  unexplained_echo_share_[ch] >= kUnexplainedEchoShareThreshold) ||
++                 filters_unproven_;
+     if (gated_[ch]) {
+       for (size_t k = 0; k < kFftLengthBy2Plus1; ++k) {
+         detector_echo_[ch][k] = std::max(echo[ch][k], nearend_spectrum[ch][k]);
+diff --git a/modules/audio_processing/aec3/suppression_gain.h b/modules/audio_processing/aec3/suppression_gain.h
+index 6c399f8..26a7957 100644
+--- a/modules/audio_processing/aec3/suppression_gain.h
++++ b/modules/audio_processing/aec3/suppression_gain.h
+@@ -82,6 +82,10 @@ class SuppressionGain {
+   // for the dominant nearend detector only while it is high enough.
+   void SetFilterErle(size_t ch, float erle) { filter_erle_[ch] = erle; }
+ 
++  // Fogata: whether the linear filters have yet to prove that they take the
++  // echo out since the render buffer was aligned anew (see EchoRemover).
++  void SetFiltersUnproven(bool unproven) { filters_unproven_ = unproven; }
++
+   // Fogata: forgets the share of blocks with echo the linear filter does not
+   // explain; called when the delay changes.
+   void ResetUnexplainedEcho();
+@@ -176,6 +180,7 @@ class SuppressionGain {
+   std::vector<bool> gated_;
+   std::vector<float> echo_overestimate_;
+   std::vector<float> filter_erle_;
++  bool filters_unproven_ = false;
+   std::vector<std::array<float, kFftLengthBy2Plus1>> detector_echo_;
+ };
+ 
