@@ -1,0 +1,89 @@
+Experiment (not for main): at a restart of recording, keep 'E' of the echo remover (F filters, E ERLE and ERL, I initial state, S suppressor not back to its initial state, Q filter analysis and quality); the realignment itself as main.
+---
+diff --git a/modules/audio_processing/aec3/aec_state.cc b/modules/audio_processing/aec3/aec_state.cc
+index cf50821..ad5a4fa 100644
+--- a/modules/audio_processing/aec3/aec_state.cc
++++ b/modules/audio_processing/aec3/aec_state.cc
+@@ -35,6 +35,9 @@
+ #include "modules/audio_processing/logging/apm_data_dumper.h"
+ #include "rtc_base/checks.h"
+ 
++#include <cstdlib>
++#include <cstring>
++static bool FogExp(char c){ return strchr("E", c) != nullptr; }
+ namespace webrtc {
+ namespace {
+ 
+@@ -143,19 +146,19 @@ AecState::~AecState() = default;
+ void AecState::HandleEchoPathChange(
+     const EchoPathVariability& echo_path_variability) {
+   const auto full_reset = [&]() {
+-    filter_analyzer_.Reset();
++    const bool rr = echo_path_variability.recording_restarted;
++    if (!(rr && FogExp('Q'))) filter_analyzer_.Reset();
+     capture_signal_saturation_ = false;
+     strong_not_saturated_render_blocks_ = 0;
+     blocks_with_active_render_ = 0;
+-    initial_state_.Reset();
++    if (!(rr && FogExp('I'))) initial_state_.Reset();
+     // Fogata: recording starting again keeps the transparent mode: whether there
+     // is an echo path is the room's, not the alignment's.
+     if (transparent_state_ && !echo_path_variability.recording_restarted) {
+       transparent_state_->Reset();
+     }
+-    erle_estimator_.Reset(true);
+-    erl_estimator_.Reset();
+-    filter_quality_state_.Reset();
++    if (!(rr && FogExp('E'))) { erle_estimator_.Reset(true); erl_estimator_.Reset(); }
++    if (!(rr && FogExp('Q'))) filter_quality_state_.Reset();
+   };
+ 
+   // TODO(peah): Refine the reset scheme according to the type of gain and
+diff --git a/modules/audio_processing/aec3/echo_remover.cc b/modules/audio_processing/aec3/echo_remover.cc
+index 9919b6f..868d5f7 100644
+--- a/modules/audio_processing/aec3/echo_remover.cc
++++ b/modules/audio_processing/aec3/echo_remover.cc
+@@ -43,6 +43,9 @@
+ #include "rtc_base/checks.h"
+ #include "rtc_base/logging.h"
+ 
++#include <cstdlib>
++#include <cstring>
++static bool FogExp(char c){ return strchr("E", c) != nullptr; }
+ namespace webrtc {
+ 
+ namespace {
+@@ -403,7 +406,8 @@ void EchoRemoverImpl::ProcessCapture(
+ 
+     if (echo_path_variability.delay_change !=
+         EchoPathVariability::DelayAdjustment::kNone) {
+-      suppression_gain_.SetInitialState(true);
++      if (!(echo_path_variability.recording_restarted && FogExp('S')))
++        suppression_gain_.SetInitialState(true);
+     }
+   }
+   if (gain_change_hangover_ > 0) {
+diff --git a/modules/audio_processing/aec3/subtractor.cc b/modules/audio_processing/aec3/subtractor.cc
+index d1f715d..2fac916 100644
+--- a/modules/audio_processing/aec3/subtractor.cc
++++ b/modules/audio_processing/aec3/subtractor.cc
+@@ -36,6 +36,9 @@
+ #include "rtc_base/checks.h"
+ #include "rtc_base/numerics/safe_minmax.h"
+ 
++#include <cstdlib>
++#include <cstring>
++static bool FogExp(char c){ return strchr("E", c) != nullptr; }
+ namespace webrtc {
+ 
+ namespace {
+@@ -163,7 +166,8 @@ void Subtractor::HandleEchoPathChange(
+   };
+ 
+   if (echo_path_variability.delay_change !=
+-      EchoPathVariability::DelayAdjustment::kNone) {
++          EchoPathVariability::DelayAdjustment::kNone &&
++      !(echo_path_variability.recording_restarted && FogExp('F'))) {
+     full_reset();
+   }
+ 
