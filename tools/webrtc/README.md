@@ -369,6 +369,10 @@ On a Mac, with the Objective-C SDK of webrtc-sdk moved to M158 (`patches/apple`)
    while a filter's echo estimate fits the echo in the capture, after strong cancellation,
    the residual echo follows the ERLE it measures (with a margin, never above the bounded
    estimate), so a near end under the echo's level is not suppressed with an overestimated echo.
+24. `0024-count-a-stream-s-end-as-stopped-in-the-call-only-if-recording-ran`: the last
+   sending stream's end marks the microphone as stopped in the call (patch 0010) only if the
+   device was recording, so after a start kept for later and a mute the next start makes the
+   echo controller anew, as after a mute (patch 0018).
 
 `patches/apple` (macOS only, after `patches/webrtc`): see `MACOS.md`.
 
