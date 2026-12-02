@@ -9,7 +9,7 @@ index 0d1baa0..f1c5eca 100644
    // delay headroom, while the buffer stays there.
    int underruns_at_short_lag_delay_ = 0;
 +  int blocks_without_underrun_ = 0;
-+  static constexpr int kRealignSettleBlocks = 10;
++  static constexpr int kRealignSettleBlocks = 3;
 +  int blocks_since_realign_ = kRealignSettleBlocks;
 +  std::optional<size_t> realigned_delay_;
 +  bool realign_pending_ = false;
