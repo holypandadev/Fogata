@@ -1,9 +1,35 @@
-Candidate kG3 on v4l (aec3sim only)
+Drop the surplus render at once after a gap in the capture at any delay
+
+Patch 0033 drops the surplus render at once after a gap in the capture
+only while the buffer stands at a delay for short lags. At any other delay
+the filters read render as old as the gap was long until the excess is
+noticed some 2 s later, and the delay estimator finds a far lag of the
+gap's length (aec3sim's JIT calls with a capture gap: the echo leaks for
+seconds after each gap).
+
+Now after a gap in the capture (more than 8 render blocks since the last
+capture block, with the render flowing before it: no underrun in the last
+50 blocks and render inserted within the last 3 capture blocks) the buffer
+drops the surplus and is aligned anew at the delay in use: the short-lag
+delay, else the delay the delay controller last gave the buffer (kept when
+underruns reset the controller), never the buffer's own delay after its
+underruns (often 0). Render that comes in a burst after 4 or more capture
+blocks without render came late (jitter in its delivery): it is not
+surplus and the buffer keeps it. An underrun right after a realign (no
+render to spare until the next render frame) keeps the delay controller
+and puts the buffer back at that delay when render is there again; a
+delay found back at the realigned delay right after it changes nothing.
+
+Before the two last conditions (any burst taken for a gap, realigned at
+the buffer's delay of 0) the offline bench's render jitter scenarios
+(a8_drop, a8_drop_ref, a8_jitter) let 1.5 to 4 dB more echo through than
+main in both chains; with them they are as main.
+
 diff --git a/modules/audio_processing/aec3/block_processor.cc b/modules/audio_processing/aec3/block_processor.cc
-index 46a3996..5c1a9cd 100644
+index 46a3996..d8af75b 100644
 --- a/modules/audio_processing/aec3/block_processor.cc
 +++ b/modules/audio_processing/aec3/block_processor.cc
-@@ -87,6 +87,11 @@ class BlockProcessorImpl final : public BlockProcessor {
+@@ -87,6 +87,17 @@ class BlockProcessorImpl final : public BlockProcessor {
    // The render buffer's delay after its last move to an echo sooner than the
    // delay headroom, while the buffer stays there.
    int underruns_at_short_lag_delay_ = 0;
@@ -11,11 +37,17 @@ index 46a3996..5c1a9cd 100644
 +  static constexpr int kRealignSettleBlocks = 10;
 +  int blocks_since_realign_ = kRealignSettleBlocks;
 +  std::optional<size_t> realigned_delay_;
++  // Fogata: the delay the delay controller last gave the buffer, kept when
++  // underruns reset the controller.
++  std::optional<size_t> delay_in_use_;
++  // Fogata: capture blocks in a row before this one with no render inserted
++  // since the previous capture block.
++  int captures_without_render_ = 0;
 +  bool realign_pending_ = false;
    bool render_since_last_capture_ = false;
    int renders_since_last_capture_ = 0;
    std::optional<size_t> short_lag_buffer_delay_;
-@@ -205,10 +210,18 @@ void BlockProcessorImpl::ProcessCapture(bool echo_path_gain_change,
+@@ -205,10 +216,30 @@ void BlockProcessorImpl::ProcessCapture(bool echo_path_gain_change,
    // gap's length (taken at once by patch 0022's shortcut); the buffer drops
    // the surplus at once instead, at the same delay: nothing else changes.
    constexpr int kRenderBurstBlocks = 8;
@@ -24,18 +56,30 @@ index 46a3996..5c1a9cd 100644
 +  // Only after a gap in the capture: render that comes late, after
 +  // underruns, is not surplus.
 +  constexpr int kBlocksWithoutUnderrunsForAGap = 50;
++  // Render that comes in a burst after capture blocks that had none (the
++  // render came late: jitter in its delivery) is not surplus either: the
++  // capture went on, and the buffer keeps it to read.
++  constexpr int kCapturesWithoutRenderForLateRender = 4;
++  const bool render_came_late =
++      captures_without_render_ >= kCapturesWithoutRenderForLateRender;
    const bool realign_after_burst =
        renders_since_last_capture_ > kRenderBurstBlocks &&
 -      short_lag_buffer_delay_.has_value();
-+      blocks_without_underrun_ > kBlocksWithoutUnderrunsForAGap;
++      blocks_without_underrun_ > kBlocksWithoutUnderrunsForAGap &&
++      !render_came_late;
    const bool realign = realign_after_underruns || realign_after_burst;
 +  if (blocks_since_realign_ < kRealignSettleBlocks) {
 +    ++blocks_since_realign_;
 +  }
++  if (render_since_last_capture_) {
++    captures_without_render_ = 0;
++  } else {
++    ++captures_without_render_;
++  }
    render_since_last_capture_ = false;
    renders_since_last_capture_ = 0;
    if (realign) {
-@@ -230,16 +243,33 @@ void BlockProcessorImpl::ProcessCapture(bool echo_path_gain_change,
+@@ -230,16 +261,33 @@ void BlockProcessorImpl::ProcessCapture(bool echo_path_gain_change,
    // anew at once at its short-lag delay (the echo path did not change: nothing
    // moves, nothing starts again).
    if (buffer_event == RenderDelayBuffer::BufferingEvent::kRenderUnderrun) {
@@ -63,7 +107,7 @@ index 46a3996..5c1a9cd 100644
 -      const size_t delay = *short_lag_buffer_delay_;
 +      const size_t delay = short_lag_buffer_delay_.has_value()
 +                               ? *short_lag_buffer_delay_
-+                               : delay_before_prepare;
++                               : delay_in_use_.value_or(delay_before_prepare);
        render_buffer_->AlignFromDelay(delay);
 +      realigned_delay_ = delay;
 +      blocks_since_realign_ = 0;
@@ -71,7 +115,15 @@ index 46a3996..5c1a9cd 100644
        RTC_LOG(LS_INFO) << "AEC3: render back after "
                         << (realign_after_underruns ? "underruns" : "a burst")
                         << " at block " << capture_call_counter_
-@@ -297,14 +327,20 @@ void BlockProcessorImpl::ProcessCapture(bool echo_path_gain_change,
+@@ -277,6 +325,7 @@ void BlockProcessorImpl::ProcessCapture(bool echo_path_gain_change,
+ 
+     const size_t buffer_delay_before = render_buffer_->Delay();
+     if (estimated_delay_) {
++      delay_in_use_ = estimated_delay_->delay;
+       bool delay_change =
+           render_buffer_->AlignFromDelay(estimated_delay_->delay);
+       if (delay_change) {
+@@ -297,14 +346,20 @@ void BlockProcessorImpl::ProcessCapture(bool echo_path_gain_change,
          // in the same block puts it back there: the echo path did not change,
          // so nothing moves, nothing starts again, and the buffer is still at
          // that delay.

@@ -12,12 +12,12 @@ samples from before it, not judged): with the fit (|y|^2 - |e|^2) / |s|^2 at 0.5
 (the estimate is not the echo in the capture) the delay controller looks for the delay
 anew, as without the drop.
 diff --git a/modules/audio_processing/aec3/block_processor.cc b/modules/audio_processing/aec3/block_processor.cc
-index 5c1a9cd..da4ea48 100644
+index d8af75b..32a7554 100644
 --- a/modules/audio_processing/aec3/block_processor.cc
 +++ b/modules/audio_processing/aec3/block_processor.cc
-@@ -92,6 +92,16 @@ class BlockProcessorImpl final : public BlockProcessor {
-   int blocks_since_realign_ = kRealignSettleBlocks;
-   std::optional<size_t> realigned_delay_;
+@@ -98,6 +98,16 @@ class BlockProcessorImpl final : public BlockProcessor {
+   // since the previous capture block.
+   int captures_without_render_ = 0;
    bool realign_pending_ = false;
 +  // Fogata: the surplus render dropped after a gap in the capture at a delay
 +  // that is not for short lags is judged on the next blocks with echo: if the
@@ -32,7 +32,7 @@ index 5c1a9cd..da4ea48 100644
    bool render_since_last_capture_ = false;
    int renders_since_last_capture_ = 0;
    std::optional<size_t> short_lag_buffer_delay_;
-@@ -227,6 +237,15 @@ void BlockProcessorImpl::ProcessCapture(bool echo_path_gain_change,
+@@ -245,6 +255,15 @@ void BlockProcessorImpl::ProcessCapture(bool echo_path_gain_change,
    if (realign) {
      render_buffer_->Reset();
    }
@@ -48,7 +48,7 @@ index 5c1a9cd..da4ea48 100644
    RenderDelayBuffer::BufferingEvent buffer_event =
        render_buffer_->PrepareCaptureProcessing();
    const bool excess_render =
-@@ -379,6 +398,34 @@ void BlockProcessorImpl::ProcessCapture(bool echo_path_gain_change,
+@@ -398,6 +417,34 @@ void BlockProcessorImpl::ProcessCapture(bool echo_path_gain_change,
      echo_remover_->ProcessCapture(
          echo_path_variability, capture_signal_saturation, estimated_delay_,
          render_buffer_->GetRenderBuffer(), linear_output, capture_block);
