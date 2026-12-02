@@ -360,6 +360,10 @@ On a Mac, with the Objective-C SDK of webrtc-sdk moved to M158 (`patches/apple`)
 21. `0021-use-the-improved-echo-filters-only-for-music-at-a-call-s-start`: 0019's improved
    filters are used only for music at a call's start, where they measured better; elsewhere
    AEC3 runs as without them.
+22. `0022-trust-the-erle-the-echo-filters-measure-while-they-explain-the-echo` (A10b):
+   while a filter's echo estimate fits the echo in the capture, after strong cancellation,
+   the residual echo follows the ERLE it measures (down to 12 dB under the bounded estimate),
+   so a near end under the echo's level is not suppressed with an overestimated echo.
 
 `patches/apple` (macOS only, after `patches/webrtc`): see `MACOS.md`.
 
