@@ -4,7 +4,8 @@
 # that hold libwebrtc's objects, the microphone's calls on the audio worker, a reply's response
 # handle, the retired textures', a shared screen's sound
 # and the silent input against a PipeWire server of the tests' own (no daemon is reached),
-# an event channel's, a desktop capture's end and the Windows screen sound's start
+# an event channel's, a desktop capture's end, a camera's or shared screen's capture
+# stopped off the platform thread and the Windows screen sound's start
 # with ThreadSanitizer, the check of the
 # noise suppression table, the order the system's
 # default microphone and speaker are listed in, the error for a camera through the
@@ -107,6 +108,16 @@ TSAN_OPTIONS="halt_on_error=1 exitcode=66" "$out/event_channel_test"
   "$root/common/cpp/src/flutter_utf8_sanitize.cc" "$root/linux/portal_screen_capturer.cc" \
   -L"$lib" -Wl,-rpath,"$lib" -lwebrtc -lpthread -o "$out/screen_capture_end_test"
 TSAN_OPTIONS="halt_on_error=1 exitcode=66" "$out/screen_capture_end_test"
+# A camera's or a shared screen's track and stream let go of without holding the platform
+# thread, the capture stopped in a lane of its own (FlutterMediaStream's dispose, the
+# plugin's own code, with libwebrtc's objects and the plugin's base reduced to the test's).
+"${CXX:-clang++}" -std=c++17 -g -O1 -fsanitize=thread -DRTC_DESKTOP_DEVICE \
+  -I"$root/common/cpp/include" -I"$root/linux" -I"$root/linux/flutter/include" \
+  -I"$webrtc/include" -I"$engine" $(pkg-config --cflags gtk+-3.0) \
+  "$here/capture_stop_test.cc" "$root/common/cpp/src/flutter_media_stream.cc" \
+  "$root/common/cpp/src/flutter_utf8_sanitize.cc" "$root/linux/test_camera.cc" \
+  -L"$lib" -Wl,-rpath,"$lib" -lwebrtc -lpthread -o "$out/capture_stop_test"
+TSAN_OPTIONS="halt_on_error=1 exitcode=66" "$out/capture_stop_test"
 # A shared screen's sound started off the platform thread (Windows; fogata_sound_start.h):
 # told once or cancelled, what opens late or unwanted let go of once, with a fake audio
 # service that answers at once, late or never: ThreadSanitizer, plain C++.

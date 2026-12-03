@@ -206,8 +206,14 @@ class FlutterWebRTCBase {
   ReceivedInStreams received_in_streams_;
   std::map<std::string, scoped_refptr<RTCVideoCapturer>> video_capturers_;
   // Fogata: stops what feeds a local track (the portal's screen capture) when the
-  // track or its stream is disposed.
+  // track or its stream is disposed. Run on the platform thread, so it never waits:
+  // what may wait goes in track_closers_.
   std::map<std::string, std::function<void()>> track_stoppers_;
+  // Fogata: the rest of stopping a local track's capture, which may wait for the
+  // capture's own thread (a desktop capturer's Stop, the portal's PipeWire stream let
+  // go of): run on capture_worker_ when the track or its stream is disposed, after
+  // its stopper (FlutterMediaStream::StopCaptureOf).
+  std::map<std::string, std::function<void()>> track_closers_;
   // Fogata: sets how many frames a second a screen captured through the portal sends,
   // by its track.
   std::map<std::string, std::function<void(int)>> track_rates_;
@@ -273,6 +279,15 @@ class FlutterWebRTCBase {
   // gate and before libwebrtc ends.
   AudioWorker audio_worker_;
   AudioWorker release_worker_;
+  // Fogata: a camera's or a shared screen's capture stopped off the platform thread, in
+  // a lane of its own (FlutterMediaStream::StopCaptureOf): stopping a capturer waits for
+  // its thread (seconds on a loaded computer), and the track and stream let go of after
+  // it, on release_worker_ as the microphone's, may wait for libwebrtc's signalling
+  // thread and end the capturer there. A capture stop never waits behind a release that
+  // stalls (a microphone's close), so a share or camera stopped stops capturing at once.
+  // A desktop capturer's hold given back on the platform thread is let go of here too.
+  // FlutterWebRTC's destructor closes it with the others.
+  AudioWorker capture_worker_;
   // Fogata: the streams and connections the audio worker has, and the method calls
   // waiting for them (fogata_parked_calls.h). Platform thread only.
   ParkedCalls<std::function<void()>> parked_calls_;

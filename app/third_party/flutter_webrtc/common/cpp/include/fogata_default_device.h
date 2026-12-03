@@ -64,9 +64,21 @@ inline std::vector<uint16_t> ListingOrder(int count, uint16_t first) {
 // The endpoint id of the system's default input (`capture`) or output for calls, as
 // libwebrtc gives it for a device's guid; "" where it cannot be told (not Windows, COM
 // not usable on this thread, no such device). Called on the platform thread, where the
-// application's runner has started COM.
+// application's runner has started COM, and on the plugin's audio worker
+// (getUserMedia's microphone, fogata_audio_worker.h), where nothing has: COM is started
+// here for the call where the thread has none (and ended after), rather than counting on
+// an apartment libwebrtc happened to leave behind.
 inline std::string DefaultAudioEndpoint(bool capture) {
 #ifdef _WIN32
+  struct Com {
+    // S_OK or S_FALSE: this call's to end. RPC_E_CHANGED_MODE: the thread's own
+    // apartment (the platform thread's), used as it is.
+    bool ours = false;
+    Com() { ours = SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED)); }
+    ~Com() {
+      if (ours) CoUninitialize();
+    }
+  } com;
   IMMDeviceEnumerator* enumerator = nullptr;
   if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
                               __uuidof(IMMDeviceEnumerator),

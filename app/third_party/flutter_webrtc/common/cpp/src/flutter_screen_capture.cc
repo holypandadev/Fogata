@@ -47,19 +47,22 @@ static bool OwnWindow(const scoped_refptr<MediaSource>& source) {
 
 namespace {
 
-// Fogata: stops a screen's sound without waiting on the audio service here, on the
-// platform thread: its feeding stops at once (Quiet: its threads end within a few
-// milliseconds, and nothing of libwebrtc is touched after), and the rest is let go of on
-// a thread of its own (Windows: stopping and releasing the WASAPI client may wait on a
-// stalled audio service). Elsewhere Stop() does not wait on it.
-void StopElsewhere(std::unique_ptr<LoopbackCapturer> capturer) {
+// Fogata: stops a screen's sound without waiting on the platform thread: its feeding
+// stops at once (Quiet: nothing of libwebrtc is touched after), and the rest is let go
+// of elsewhere (Close). Windows: on a thread of its own, as stopping and releasing the
+// WASAPI client may wait on a stalled audio service. Elsewhere on the capture worker
+// [worker] (FlutterWebRTCBase::capture_worker_): the PipeWire stream's end waits for
+// PipeWire's thread.
+void StopElsewhere(std::unique_ptr<LoopbackCapturer> capturer, AudioWorker& worker) {
   if (!capturer) return;
-#ifdef _WIN32
   capturer->Quiet();
   std::shared_ptr<LoopbackCapturer> rest(std::move(capturer));
+#ifdef _WIN32
+  (void)worker;
   std::thread([rest]() { rest->Close(); }).detach();
 #else
-  capturer->Stop();
+  // Moved into the job, so that the last hold goes there too.
+  worker.Post("captureStop", [rest = std::move(rest)]() { rest->Close(); });
 #endif
 }
 
@@ -159,7 +162,7 @@ FlutterScreenCapture::~FlutterScreenCapture() {
     pending_sound_->start->Cancel();
     pending_sound_.reset();
   }
-  StopElsewhere(std::move(loopback_capturer_));
+  StopElsewhere(std::move(loopback_capturer_), base_->capture_worker_);
   loopback_audio_source_ = nullptr;
   loopback_owner_ = nullptr;
 #endif
@@ -304,37 +307,54 @@ void FlutterScreenCapture::OnPaused(
     scoped_refptr<RTCDesktopCapturer> capturer) {}
 
 // The capturer is held by the task, so another one made meanwhile cannot take its
-// address and be taken for it.
+// address and be taken for it. That hold can be the last one (a capturer stopped as its
+// track was let go of): it is given back on the capture worker (LetGoOf), as the
+// capturer's end waits for its own thread.
 void FlutterScreenCapture::OnStop(scoped_refptr<RTCDesktopCapturer> capturer) {
-  OnPlatformThread([this, capturer]() {
-#ifdef _WIN32
-    if (FailPendingSound(capturer.get())) return;
-#endif
-    StopSoundOf(capturer.get());
-    capture_tracks_.erase(capturer.get());
+  OnPlatformThread([this, capturer]() mutable {
+    Stopped(capturer.get());
+    LetGoOf(std::move(capturer));
   });
 }
 
-void FlutterScreenCapture::OnError(scoped_refptr<RTCDesktopCapturer> capturer) {
-  OnPlatformThread([this, capturer]() {
+void FlutterScreenCapture::Stopped(RTCDesktopCapturer* capturer) {
 #ifdef _WIN32
-    // A share not yet answered is answered with the error instead: Dart has no track
-    // to be told about.
-    if (FailPendingSound(capturer.get())) return;
+  if (FailPendingSound(capturer)) return;
 #endif
-    // Fogata: no sound goes on without its picture, and Dart is told the capture
-    // ended (as the portal's and macOS's are), so the share stops instead of
-    // showing a frozen picture.
-    StopSoundOf(capturer.get());
-    auto it = capture_tracks_.find(capturer.get());
-    if (it == capture_tracks_.end()) return;
-    const std::string track_id = it->second;
-    capture_tracks_.erase(it);
-    EncodableMap event;
-    event[EncodableValue("event")] = EncodableValue("mediaStreamTrackEnded");
-    event[EncodableValue("trackId")] = EncodableValue(track_id);
-    base_->event_channel()->Success(EncodableValue(event));
+  StopSoundOf(capturer);
+  capture_tracks_.erase(capturer);
+}
+
+void FlutterScreenCapture::LetGoOf(scoped_refptr<RTCDesktopCapturer> capturer) {
+  base_->capture_worker_.Post(std::string(),
+                              [gone = std::move(capturer)]() { (void)gone; });
+}
+
+void FlutterScreenCapture::OnError(scoped_refptr<RTCDesktopCapturer> capturer) {
+  OnPlatformThread([this, capturer]() mutable {
+    Failed(capturer.get());
+    LetGoOf(std::move(capturer));
   });
+}
+
+void FlutterScreenCapture::Failed(RTCDesktopCapturer* capturer) {
+#ifdef _WIN32
+  // A share not yet answered is answered with the error instead: Dart has no track
+  // to be told about.
+  if (FailPendingSound(capturer)) return;
+#endif
+  // Fogata: no sound goes on without its picture, and Dart is told the capture
+  // ended (as the portal's and macOS's are), so the share stops instead of
+  // showing a frozen picture.
+  StopSoundOf(capturer);
+  auto it = capture_tracks_.find(capturer);
+  if (it == capture_tracks_.end()) return;
+  const std::string track_id = it->second;
+  capture_tracks_.erase(it);
+  EncodableMap event;
+  event[EncodableValue("event")] = EncodableValue("mediaStreamTrackEnded");
+  event[EncodableValue("trackId")] = EncodableValue(track_id);
+  base_->event_channel()->Success(EncodableValue(event));
 }
 
 void FlutterScreenCapture::OnPlatformThread(std::function<void()> task) {
@@ -350,7 +370,7 @@ void FlutterScreenCapture::OnPlatformThread(std::function<void()> task) {
 // stops: the old one's end must leave the new sound alone.
 void FlutterScreenCapture::StopSoundOf(RTCDesktopCapturer* capturer) {
   if (loopback_capturer_ && capturer == loopback_owner_) {
-    StopElsewhere(std::move(loopback_capturer_));
+    StopElsewhere(std::move(loopback_capturer_), base_->capture_worker_);
     loopback_audio_source_ = nullptr;
     loopback_owner_ = nullptr;
   }
@@ -562,6 +582,12 @@ void FlutterScreenCapture::GetDisplayMedia(
     return;
   }
   capture_tracks_[desktop_capturer.get()] = track->id().std_string();
+  // Fogata: the capture stops when its track or stream is disposed, on the capture
+  // worker (Stop tells the observer on libwebrtc's signalling thread and waits for it);
+  // until then it ended only with the track's last hold, wherever that went.
+  base_->track_closers_[track->id().std_string()] = [desktop_capturer]() {
+    desktop_capturer->Stop();
+  };
 
   // AUDIO
 
@@ -580,7 +606,7 @@ void FlutterScreenCapture::GetDisplayMedia(
   if (capture_audio) {
     // Stop any previous loopback session before starting a new one.
     if (loopback_capturer_) {
-      StopElsewhere(std::move(loopback_capturer_));
+      StopElsewhere(std::move(loopback_capturer_), base_->capture_worker_);
       loopback_owner_ = nullptr;
     }
 #ifdef _WIN32
@@ -690,7 +716,7 @@ void FlutterScreenCapture::SoundSettled(
     if (loopback && loopback->Start(pending->source)) {
       // None was started meanwhile (one start at a time, and a share with sound stops
       // the one before), but two never go on together.
-      StopElsewhere(std::move(loopback_capturer_));
+      StopElsewhere(std::move(loopback_capturer_), base_->capture_worker_);
       loopback_capturer_ = std::move(loopback);
       loopback_audio_source_ = pending->source;
       loopback_owner_ = pending->capturer.get();
@@ -715,7 +741,7 @@ void FlutterScreenCapture::SoundSettled(
       pending->result->Success(EncodableValue(pending->params));
       return;
     }
-    StopElsewhere(std::move(loopback));
+    StopElsewhere(std::move(loopback), base_->capture_worker_);
   }
   if (outcome == SoundOutcome::kTimedOut) {
     std::cerr << "[LoopbackCapturer] The sound did not start in "
@@ -746,6 +772,14 @@ bool FlutterScreenCapture::FailPendingSound(RTCDesktopCapturer* capturer) {
   // As a capture that does not start: no stream nor track is kept.
   capture_tracks_.erase(capturer);
   pending->capturer->DeRegisterDesktopCapturerObserver();
+  // The capture stops on the capture worker, as a dispose would stop it (its observer,
+  // taken off above, is told nothing), and what its closer holds is let go of there.
+  auto closer = base_->track_closers_.find(pending->video_track_id);
+  if (closer != base_->track_closers_.end()) {
+    base_->capture_worker_.Post(
+        "captureStop", [close = std::move(closer->second)]() { close(); });
+    base_->track_closers_.erase(closer);
+  }
   base_->local_tracks_.erase(pending->video_track_id);
   base_->local_streams_.erase(pending->stream_id);
   pending->result->Error("Bad Arguments",
@@ -791,7 +825,11 @@ void FlutterScreenCapture::GetDisplayMediaFromPortal(
         *track_id = track->id().std_string();
         base_->local_tracks_[*track_id] = track;
         base_->local_streams_[uuid] = stream;
-        base_->track_stoppers_[*track_id] = [capturer]() { capturer->Stop(); };
+        // Fogata: the capture's frames stop at once and its portal session is
+        // closed, here without waiting; its PipeWire stream, whose end waits for
+        // PipeWire's thread, is let go of on the capture worker.
+        base_->track_stoppers_[*track_id] = [capturer]() { capturer->Quiet(); };
+        base_->track_closers_[*track_id] = [capturer]() { capturer->Close(); };
         base_->track_rates_[*track_id] = [capturer](int fps) {
           capturer->SetFps(fps);
         };
@@ -815,8 +853,7 @@ void FlutterScreenCapture::GetDisplayMediaFromPortal(
         EncodableList audio_tracks;
         if (capture_audio && capturer->SharesScreen()) {
           if (loopback_capturer_) {
-            loopback_capturer_->Stop();
-            loopback_capturer_.reset();
+            StopElsewhere(std::move(loopback_capturer_), base_->capture_worker_);
             loopback_owner_ = nullptr;
           }
           scoped_refptr<RTCAudioSource> sound = base_->factory_->CreateAudioSource(
@@ -830,11 +867,19 @@ void FlutterScreenCapture::GetDisplayMediaFromPortal(
             stream->AddTrack(audio);
             const std::string audio_id = audio->id().std_string();
             base_->local_tracks_[audio_id] = audio;
-            base_->track_stoppers_[audio_id] = [loopback]() { loopback->Stop(); };
+            // Fogata: stopped as the picture is (track_stoppers_ without waiting,
+            // track_closers_ on the capture worker), by either track.
+            base_->track_stoppers_[audio_id] = [loopback]() { loopback->Quiet(); };
+            base_->track_closers_[audio_id] = [loopback]() { loopback->Close(); };
             auto video_stop = base_->track_stoppers_[*track_id];
             base_->track_stoppers_[*track_id] = [video_stop, loopback]() {
               video_stop();
-              loopback->Stop();
+              loopback->Quiet();
+            };
+            auto video_close = base_->track_closers_[*track_id];
+            base_->track_closers_[*track_id] = [video_close, loopback]() {
+              video_close();
+              loopback->Close();
             };
             EncodableMap audio_info;
             audio_info[EncodableValue("id")] = EncodableValue(audio_id);

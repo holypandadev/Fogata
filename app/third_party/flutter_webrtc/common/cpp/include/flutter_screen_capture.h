@@ -88,6 +88,16 @@ class FlutterScreenCapture : public MediaListObserver,
   // Fogata: stops the loopback capturer if it was started with |capturer|.
   void StopSoundOf(RTCDesktopCapturer* capturer);
 
+  // Fogata: what a desktop capture's end (OnStop) and failure (OnError) do, on the
+  // platform thread.
+  void Stopped(RTCDesktopCapturer* capturer);
+  void Failed(RTCDesktopCapturer* capturer);
+
+  // Fogata: lets go of a hold of |capturer| on the capture worker
+  // (FlutterWebRTCBase::capture_worker_): the last one ends the capturer, which waits
+  // for its own thread, never on the platform thread.
+  void LetGoOf(scoped_refptr<RTCDesktopCapturer> capturer);
+
   // Fogata: runs |task| on the platform thread. The desktop capturer's observer is
   // called on libwebrtc's capture thread, while the platform thread starts and stops
   // captures and their sound.

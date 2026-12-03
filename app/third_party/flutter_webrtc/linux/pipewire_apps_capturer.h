@@ -17,6 +17,11 @@ class PipeWireAppsCapturer : public LoopbackCapturer {
 
   bool Start(scoped_refptr<RTCAudioSource> source) override;
   void Stop() override;
+  // Fogata: Stop in two parts (loopback_capturer.h): Quiet feeds no more sound, at once
+  // and without waiting; Close lets go of the PipeWire stream, waiting for PipeWire's
+  // thread, from any thread, never the platform thread.
+  void Quiet() override;
+  void Close() override;
 
   // Whether a PipeWire server takes a connection here: without one a shared
   // screen goes without sound (see loopback_capturer_factory.cc), which the

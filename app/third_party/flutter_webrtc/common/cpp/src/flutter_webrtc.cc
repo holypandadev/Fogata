@@ -54,6 +54,8 @@ FlutterWebRTC::~FlutterWebRTC() {
   // through the gate closed above, are dropped.
   audio_worker_.Close();
   release_worker_.Close();
+  // A camera's or shared screen's capture stop, the same way (capture_worker_).
+  capture_worker_.Close();
   // Fogata: a connection's addition still running on a thread of its own (Windows)
   // holds the connection and its track; libwebrtc ends after this
   // (~FlutterWebRTCBase), so it is waited for here. One still in its call after the
@@ -341,6 +343,7 @@ void FlutterWebRTC::DispatchMethodCall(
     counts[EncodableValue("tracks")] = count(local_tracks_.size());
     counts[EncodableValue("capturers")] = count(video_capturers_.size());
     counts[EncodableValue("stoppers")] = count(track_stoppers_.size());
+    counts[EncodableValue("closers")] = count(track_closers_.size());
     counts[EncodableValue("renderers")] = count(renders_.size());
     counts[EncodableValue("dataChannels")] = count(data_channel_observers_.size());
     result->Success(EncodableValue(counts));

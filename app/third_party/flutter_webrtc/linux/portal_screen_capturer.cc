@@ -21,6 +21,7 @@
 #include <cstdio>
 #include <iostream>
 #include <memory>
+#include <mutex>
 #include <vector>
 
 #include "portal_i420.h"
@@ -58,6 +59,10 @@ bool PortalScreenCapturer::SharesScreen() const {
   return false;
 }
 
+void PortalScreenCapturer::Quiet() {}
+
+void PortalScreenCapturer::Close() {}
+
 void PortalScreenCapturer::Stop() {}
 
 #else
@@ -69,7 +74,15 @@ struct PortalScreenCapturer::State {
   FrameCallback on_frame;
   StartedCallback started;
   EndedCallback ended;
+  // Set on the GLib main thread as the capture stops (QuietState); from then on that
+  // thread touches nothing of PipeWire's, which ClosePipeWire lets go of, maybe on
+  // another thread.
   bool stopped = false;
+  // Read on PipeWire's thread: no frame goes on once set.
+  std::atomic<bool> quiet{false};
+  // ClosePipeWire's, which may run on two threads (Close, and Stop as the capturer
+  // goes).
+  std::mutex close_lock;
 
   GDBusConnection* bus = nullptr;
   std::string session;
@@ -203,29 +216,40 @@ void ReadProperty(const StatePtr& s,
 // Asks the portal for a session, then for what to share.
 void CreateSession(const StatePtr& s, uint32_t types, uint32_t cursor_mode);
 
-void StopState(const StatePtr& s) {
+// Lets go of the PipeWire stream, which waits for PipeWire's thread (the frame it is
+// converting, then its end): any thread, once QuietState ran (the GLib main thread no
+// longer touches it then).
+void ClosePipeWire(const StatePtr& s) {
+  std::lock_guard<std::mutex> once(s->close_lock);
+  if (s->loop == nullptr) return;
+  pw_thread_loop_lock(s->loop);
+  if (s->stream != nullptr) {
+    pw_stream_disconnect(s->stream);
+    pw_stream_destroy(s->stream);
+    s->stream = nullptr;
+  }
+  if (s->core != nullptr) {
+    pw_core_disconnect(s->core);
+    s->core = nullptr;
+  }
+  pw_thread_loop_unlock(s->loop);
+  pw_thread_loop_stop(s->loop);
+  if (s->context != nullptr) {
+    pw_context_destroy(s->context);
+    s->context = nullptr;
+  }
+  pw_thread_loop_destroy(s->loop);
+  s->loop = nullptr;
+}
+
+// Stops the capture without waiting, on the GLib main thread: no frame goes on from
+// now (the one being given, if any, is the last), and the portal's session and any
+// request still open are closed (asynchronous calls). The PipeWire stream is left to
+// ClosePipeWire.
+void QuietState(const StatePtr& s) {
   if (s->stopped) return;
   s->stopped = true;
-  if (s->loop != nullptr) {
-    pw_thread_loop_lock(s->loop);
-    if (s->stream != nullptr) {
-      pw_stream_disconnect(s->stream);
-      pw_stream_destroy(s->stream);
-      s->stream = nullptr;
-    }
-    if (s->core != nullptr) {
-      pw_core_disconnect(s->core);
-      s->core = nullptr;
-    }
-    pw_thread_loop_unlock(s->loop);
-    pw_thread_loop_stop(s->loop);
-    if (s->context != nullptr) {
-      pw_context_destroy(s->context);
-      s->context = nullptr;
-    }
-    pw_thread_loop_destroy(s->loop);
-    s->loop = nullptr;
-  }
+  s->quiet = true;
   if (s->bus != nullptr && s->closed_signal != 0) {
     g_dbus_connection_signal_unsubscribe(s->bus, s->closed_signal);
     s->closed_signal = 0;
@@ -246,6 +270,11 @@ void StopState(const StatePtr& s) {
                            nullptr, nullptr, nullptr);
     s->session.clear();
   }
+}
+
+void StopState(const StatePtr& s) {
+  QuietState(s);
+  ClosePipeWire(s);
 }
 
 void Finish(const StatePtr& s, bool started, const std::string& error) {
@@ -391,7 +420,7 @@ void OnProcess(void* data) {
              : !picture ? "buffer without a picture"
              : !due     ? "buffer not due"
                         : "buffer");
-  if (picture && due && s->on_frame) {
+  if (picture && due && s->on_frame && !s->quiet) {
     s->next_frame_ns =
         std::max(s->next_frame_ns + interval, now + interval * 3 / 4);
     const int stride = d->chunk->stride > 0 ? d->chunk->stride : width * 4;
@@ -715,6 +744,14 @@ bool PortalScreenCapturer::Refresh() {
 bool PortalScreenCapturer::SharesScreen() const {
   const State& s = *state_;
   return s.source_type == kMonitor || (s.source_type == 0 && s.types == kMonitor);
+}
+
+void PortalScreenCapturer::Quiet() {
+  QuietState(state_);
+}
+
+void PortalScreenCapturer::Close() {
+  ClosePipeWire(state_);
 }
 
 void PortalScreenCapturer::Stop() {
