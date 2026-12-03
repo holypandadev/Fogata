@@ -1,0 +1,529 @@
+Let the suppressor's gain rise at once while the echo filter's output is shown to be the near end
+
+When the near end starts talking under a loud echo that the linear filter cancels well,
+AEC3 keeps the word's start out twice. Before the word, its residual echo estimate
+(the filter's echo estimate over an ERLE bounded at 4 and 1.5) stands far above the echo
+really left, so the suppressor's gain sits 50 to 57 dB down. When the word comes, the
+dominant nearend detector needs 12 blocks (48 ms) to set the nearend state; from then the
+gain it computes lets the word through, but the gain may only rise by max_inc_factor (2,
+3 dB) per block, so it climbs from 50 dB down for another 16 to 19 blocks (64 to 76 ms).
+In a model of the A10b call (AEC3 alone, real far speech, its echo 60 ms later at
+-26 dBFS, a's words 6 and 10 dB under it, 6 seeds) the climb is most of the loss: the first
+0.2 s of the words lose 4.6 and 6.4 dB against the same call without echo (the real-call
+pilots: 5.7 to 8.1 and 8.9 to 11.8 dB); with the gain free to rise in the nearend state,
+1.4 and 2.0 dB. That climb is also what holds a false nearend state back: an echo turned
+louder or quieter, or moved, with no change of path signalled, leaves a remainder in the
+filter's output that the detector takes for a near end, and without the climb it is let
+through 14 to 27 dB louder in the first 250 ms.
+
+So the gain rises at once only while each echo removal (AEC3's and the reference one)
+shows its filter output E to be the near end, by three things an echo would show and a
+near end does not, over 0 to 4 kHz: the filter takes the capture down (smoothed |E|^2
+under half of |Y|^2; a filter that no longer models the echo adds its estimate to it),
+E is no scaled copy of the filter's echo estimate S = Y - E (its coherence with S under
+0.15, about 0.05 with a near end; a louder or quieter echo leaves (a - 1) S, coherence
+near 1), and E is not the render at the echo's delay (its coherence summed over the
+render's partitions within 2 of the filter's direct path under 0.3, about 0.13 with a
+near end; an echo moved within the filter's reach shows 0.9 and more). None of them uses
+the filter's estimate of the echo's level, so none of them holds when the echo left is
+more than the filter predicts. The residual echo estimate, the detector and every other
+gain bound stay as they were: the gain is never lower than before, and differs only in
+the nearend state, where it reaches the gain AEC3 computes sooner.
+
+Model (A10b call, 6 seeds, first 0.2 s of each sub-word against no echo, median per seed,
+mean): words 6 dB under the echo -4.6 -> -1.9 dB, 10 dB under -6.4 -> -2.2 dB (starts
+more than 6 dB down: 42% -> 9%, 53% -> 10%). Echo alone after a change with no path change
+signalled (echo 6 and 2 dB louder, 6 dB quieter, 2, 5 and 40 ms later, 20 ms sooner, and
+with a 60 ms tail 6 dB louder and 5 ms later; 4 seeds): every 250 ms of the first second
+and the 2-10 s after the change as loud as before (largest difference +0.0 dB).
+
+Tests: EchoCanceller3.LouderEchoIsNotLetThroughByTheNearEndShown and
+ChangedEchoIsNotLetThroughByTheNearEndShown (an echo 6 dB louder, 6 dB quieter, 5 ms later
+and 20 ms sooner from 6 s on, no change of path signalled: per 250 ms over 2 s the output
+no louder than without this change within 1 dB, and with a near end 6 dB under the echo,
+the echo in the output no louder either), NearEndUnderACleanlyCancelledEchoComesThroughSooner
+(a near end 6 dB under a cleanly cancelled echo: -11 dB over its first 250 ms, -48 dB
+without this change; the echo in what comes through 39 dB under the near end; the echo
+alone under -30 dB). SetEchoRemoverShowsNearendForTesting turns this change off for the
+echo removers made after it, for these comparisons.
+diff --git a/modules/audio_processing/aec3/echo_canceller3_unittest.cc b/modules/audio_processing/aec3/echo_canceller3_unittest.cc
+index 902ba34..0cdf83f 100644
+--- a/modules/audio_processing/aec3/echo_canceller3_unittest.cc
++++ b/modules/audio_processing/aec3/echo_canceller3_unittest.cc
+@@ -12,7 +12,9 @@
+ 
+ #include <algorithm>
+ #include <array>
++#include <cmath>
+ #include <cstddef>
++#include <cstdint>
+ #include <deque>
+ #include <memory>
+ #include <optional>
+@@ -29,6 +31,7 @@
+ #include "modules/audio_processing/aec3/aec3_common.h"
+ #include "modules/audio_processing/aec3/block.h"
+ #include "modules/audio_processing/aec3/block_processor.h"
++#include "modules/audio_processing/aec3/echo_remover.h"
+ #include "modules/audio_processing/aec3/mock/mock_block_processor.h"
+ #include "modules/audio_processing/audio_buffer.h"
+ #include "modules/audio_processing/high_pass_filter.h"
+@@ -1228,6 +1231,189 @@ TEST(EchoCanceller3, InjectedNeuralResidualEchoEstimatorIsUsed) {
+       neural_residual_echo_estimator.residual_echo_estimate_requested());
+ }
+ 
++// Fogata: a call where the echo comes 40 ms after the played sound by a clean
++// path, which the linear filter removes almost whole. From 6 s on, the near
++// end talks at `near_gain` of the echo's level (0 for none), and the echo comes
++// at `later_echo_gain` times its level until then and `later_delay_samples`
++// later (negative: sooner), with no change of the echo path signalled to AEC3.
++// Gives the microphone's echo, the near end and the output from 6 s on,
++// `measured_frames` 10 ms frames, with the echo removers letting the gain rise
++// at once while their filter's output is shown to be near end, or not (as
++// without that change).
++struct CleanEchoPathSignals {
++  std::vector<float> echo;
++  std::vector<float> near;
++  std::vector<float> out;
++};
++
++CleanEchoPathSignals CleanEchoPathRun(float near_gain,
++                                      float later_echo_gain,
++                                      int later_delay_samples,
++                                      int measured_frames,
++                                      bool shows_nearend) {
++  constexpr int kRateHz = 16000;
++  constexpr size_t kFrameLength = 160;
++  constexpr int kEchoDelaySamples = 640;
++  constexpr int kFramesBefore = 600;
++  SetEchoRemoverShowsNearendForTesting(shows_nearend);
++  EchoCanceller3 aec3(CreateTestEnvironment(), EchoCanceller3Config(),
++                      /*multichannel_config=*/std::nullopt,
++                      /*neural_residual_echo_estimator=*/nullptr, kRateHz, 1,
++                      1);
++  SetEchoRemoverShowsNearendForTesting(true);
++  AudioBuffer render(kRateHz, 1, kRateHz, 1, kRateHz, 1);
++  AudioBuffer capture(kRateHz, 1, kRateHz, 1, kRateHz, 1);
++  std::vector<float> played;
++  auto make_noise = [](uint32_t seed) {
++    return [seed]() mutable {
++      seed = seed * 1664525u + 1013904223u;
++      return (static_cast<float>(seed >> 8) / (1 << 24) - 0.5f) * 8000.f;
++    };
++  };
++  auto noise = make_noise(12345);
++  auto near_noise = make_noise(777);
++  CleanEchoPathSignals signals;
++  for (int n = 0; n < kFramesBefore + measured_frames; ++n) {
++    const bool measured = n >= kFramesBefore;
++    const float near = measured ? near_gain : 0.f;
++    const float echo_gain = measured ? 0.5f * later_echo_gain : 0.5f;
++    const int delay =
++        kEchoDelaySamples + (measured ? later_delay_samples : 0);
++    const size_t start = played.size();
++    for (size_t k = 0; k < kFrameLength; ++k) {
++      played.push_back(noise());
++      render.channels()[0][k] = played.back();
++    }
++    aec3.AnalyzeRender(&render);
++    for (size_t k = 0; k < kFrameLength; ++k) {
++      const int t = static_cast<int>(start + k);
++      const float y = t >= delay ? echo_gain * played[t - delay] : 0.f;
++      const float s = near * 0.5f * near_noise();
++      capture.channels()[0][k] = y + s;
++      if (measured) {
++        signals.echo.push_back(y);
++        signals.near.push_back(s);
++      }
++    }
++    aec3.AnalyzeCapture(&capture);
++    aec3.ProcessCapture(&capture, false);
++    if (measured) {
++      for (size_t k = 0; k < kFrameLength; ++k) {
++        signals.out.push_back(capture.channels()[0][k]);
++      }
++    }
++  }
++  return signals;
++}
++
++float EnergyDb(const std::vector<float>& x, size_t begin, size_t end) {
++  float energy = 0.f;
++  for (size_t t = begin; t < end; ++t) {
++    energy += x[t] * x[t];
++  }
++  return 10.f * std::log10(energy + 1e-3f);
++}
++
++// The largest normalized correlation of `out` with `x` delayed by up to 20 ms.
++float MaxCorrelation(const std::vector<float>& out,
++                     const std::vector<float>& x) {
++  float best = 0.f;
++  for (size_t lag = 0; lag <= 320; ++lag) {
++    double xy = 0.0, xx = 0.0, yy = 0.0;
++    for (size_t t = lag; t < out.size(); ++t) {
++      xy += static_cast<double>(out[t]) * x[t - lag];
++      xx += static_cast<double>(x[t - lag]) * x[t - lag];
++      yy += static_cast<double>(out[t]) * out[t];
++    }
++    best = std::max(best, static_cast<float>(std::abs(xy) /
++                                             std::sqrt(xx * yy + 1e-9)));
++  }
++  return best;
++}
++
++// Fogata: the echo in `out`, in dB against `reference`: the output's
++// correlation with the microphone's echo (see MaxCorrelation) applied to its
++// level.
++float EchoInOutputDb(const CleanEchoPathSignals& signals,
++                     const std::vector<float>& reference) {
++  return 20.f * std::log10(MaxCorrelation(signals.out, signals.echo) + 1e-6f) +
++         EnergyDb(signals.out, 0, signals.out.size()) -
++         EnergyDb(reference, 0, reference.size());
++}
++
++// Fogata: per 250 ms over the 2 s after a change of the echo with no change
++// of path signalled (`later_echo_gain`, `later_delay_samples`), the output with
++// the echo alone is no louder than without the gain's rise at once, within
++// 1 dB; with a near end 6 dB under the echo, the echo in the output is no
++// louder either.
++void ExpectChangedEchoNotLetThrough(float later_echo_gain,
++                                    int later_delay_samples) {
++  constexpr int kMeasuredFrames = 200;
++  constexpr size_t kWindow = 25 * 160;
++  constexpr float kMarginDb = 1.f;
++  const CleanEchoPathSignals shown =
++      CleanEchoPathRun(0.f, later_echo_gain, later_delay_samples,
++                       kMeasuredFrames, /*shows_nearend=*/true);
++  const CleanEchoPathSignals reverted =
++      CleanEchoPathRun(0.f, later_echo_gain, later_delay_samples,
++                       kMeasuredFrames, /*shows_nearend=*/false);
++  ASSERT_EQ(shown.out.size(), reverted.out.size());
++  for (size_t begin = 0; begin < shown.out.size(); begin += kWindow) {
++    const size_t end = std::min(begin + kWindow, shown.out.size());
++    EXPECT_LT(EnergyDb(shown.out, begin, end),
++              EnergyDb(reverted.out, begin, end) + kMarginDb)
++        << "from " << begin / 16 << " ms after the change";
++  }
++  const CleanEchoPathSignals shown_talk = CleanEchoPathRun(
++      0.5f, later_echo_gain, later_delay_samples, 25, /*shows_nearend=*/true);
++  const CleanEchoPathSignals reverted_talk = CleanEchoPathRun(
++      0.5f, later_echo_gain, later_delay_samples, 25, /*shows_nearend=*/false);
++  EXPECT_LT(EchoInOutputDb(shown_talk, shown_talk.near),
++            EchoInOutputDb(reverted_talk, reverted_talk.near) + kMarginDb);
++}
++
++// Fogata: the echo comes 6 dB louder from 6 s on (the speaker's volume turned
++// up) with no change of the echo path signalled: the remainder of the echo in
++// the filter's output, a copy of its echo estimate, is not taken for a near
++// end, and the gain rises no sooner than without that change.
++TEST(EchoCanceller3, LouderEchoIsNotLetThroughByTheNearEndShown) {
++  ExpectChangedEchoNotLetThrough(2.f, 0);
++}
++
++// Fogata: the same with the echo 6 dB quieter, 5 ms later and 20 ms sooner.
++TEST(EchoCanceller3, ChangedEchoIsNotLetThroughByTheNearEndShown) {
++  ExpectChangedEchoNotLetThrough(0.5f, 0);
++  ExpectChangedEchoNotLetThrough(1.f, 80);
++  ExpectChangedEchoNotLetThrough(1.f, -320);
++}
++
++// Fogata: where the linear filter removes the echo almost whole, a near end
++// 6 dB under the echo's level comes through once the dominant nearend state is
++// set, instead of climbing 3 dB per block from where the echo put the gain:
++// over its first 250 ms, far louder than without that change, and what comes
++// through is the near end, not echo; the echo alone stays removed.
++TEST(EchoCanceller3, NearEndUnderACleanlyCancelledEchoComesThroughSooner) {
++  const CleanEchoPathSignals echo_alone =
++      CleanEchoPathRun(0.f, 1.f, 0, 25, /*shows_nearend=*/true);
++  EXPECT_LT(EnergyDb(echo_alone.out, 0, echo_alone.out.size()) -
++                EnergyDb(echo_alone.echo, 0, echo_alone.echo.size()),
++            -30.f);
++  const CleanEchoPathSignals shown =
++      CleanEchoPathRun(0.5f, 1.f, 0, 25, /*shows_nearend=*/true);
++  const CleanEchoPathSignals reverted =
++      CleanEchoPathRun(0.5f, 1.f, 0, 25, /*shows_nearend=*/false);
++  const float shown_db = EnergyDb(shown.out, 0, shown.out.size()) -
++                         EnergyDb(shown.near, 0, shown.near.size());
++  const float reverted_db = EnergyDb(reverted.out, 0, reverted.out.size()) -
++                            EnergyDb(reverted.near, 0, reverted.near.size());
++  // -11 dB against -48 dB without that change (synthetic call).
++  EXPECT_GT(shown_db, reverted_db + 20.f);
++  // Nothing louder than the near end comes through, and the echo in it (-39 dB)
++  // stays 30 dB under the near end.
++  EXPECT_LT(shown_db, 1.f);
++  EXPECT_LT(EchoInOutputDb(shown, shown.near), -30.f);
++}
++
+ #if RTC_DCHECK_IS_ON && GTEST_HAS_DEATH_TEST && !defined(WEBRTC_ANDROID)
+ 
+ TEST(EchoCanceller3InputCheckDeathTest, WrongCaptureNumBandsCheckVerification) {
+diff --git a/modules/audio_processing/aec3/echo_remover.cc b/modules/audio_processing/aec3/echo_remover.cc
+index 05f0293..7e7ae90 100644
+--- a/modules/audio_processing/aec3/echo_remover.cc
++++ b/modules/audio_processing/aec3/echo_remover.cc
+@@ -184,6 +184,130 @@ void FormLinearFilterOutput(bool refined_filter_output_last_selected,
+                    output);
+ }
+ 
++// Fogata: see SetEchoRemoverShowsNearendForTesting.
++std::atomic<bool>& ShowsNearend() {
++  static std::atomic<bool> shows(true);
++  return shows;
++}
++
++// Fogata: whether a linear filter's output E is near end and not echo, from
++// three things the echo would show and a near end does not, over bins 1 to 32
++// (0 to 4 kHz):
++// - the filter takes the capture Y down (smoothed |E|^2 / |Y|^2 under 0.5): a
++//   filter that no longer models the echo (a change of path) adds its estimate
++//   to the echo instead (|E|^2 near |Y|^2 + |S|^2);
++// - E is not a scaled copy of the filter's echo estimate S = Y - E (coherence
++//   of E with S under 0.15, its floor with a near end 0.05): an echo louder or
++//   quieter than the estimate with no change of path signalled leaves
++//   (a - 1) S in E, fully coherent with S;
++// - E is not the render at the echo's delay (summed coherence of E with the
++//   render's partitions within 2 of the filter's direct path, under 0.3, its
++//   floor with a near end 0.13): a change of path within the filter's reach
++//   leaves the render there in E.
++// None of these trusts the filter's estimate of the echo's level: each fails
++// exactly when the echo in E is more than the filter predicts.
++class LinearOutputEvidence {
++ public:
++  void Update(const FftData& E,
++              const FftData& Y,
++              const RenderBuffer& render_buffer,
++              int direct_path_partition) {
++    float e2 = 0.f;
++    float y2 = 0.f;
++    for (int k = kFirstBin; k <= kLastBin; ++k) {
++      e2 += E.re[k] * E.re[k] + E.im[k] * E.im[k];
++      y2 += Y.re[k] * Y.re[k] + Y.im[k] * Y.im[k];
++    }
++    e2_ += kLevelSmoothing * (e2 - e2_);
++    y2_ += kLevelSmoothing * (y2 - y2_);
++
++    float echo_estimate_share = 0.f;
++    float e2_smoothed = 0.f;
++    for (int k = kFirstBin; k <= kLastBin; ++k) {
++      const float s_re = Y.re[k] - E.re[k];
++      const float s_im = Y.im[k] - E.im[k];
++      const int i = k - kFirstBin;
++      es_re_[i] += kEstimateSmoothing *
++                   (E.re[k] * s_re + E.im[k] * s_im - es_re_[i]);
++      es_im_[i] += kEstimateSmoothing *
++                   (E.im[k] * s_re - E.re[k] * s_im - es_im_[i]);
++      s2_[i] += kEstimateSmoothing * (s_re * s_re + s_im * s_im - s2_[i]);
++      e2s_[i] += kEstimateSmoothing *
++                 (E.re[k] * E.re[k] + E.im[k] * E.im[k] - e2s_[i]);
++      echo_estimate_share +=
++          (es_re_[i] * es_re_[i] + es_im_[i] * es_im_[i]) / (s2_[i] + 1.f);
++      e2_smoothed += e2s_[i];
++    }
++    echo_estimate_share_ = echo_estimate_share / (e2_smoothed + 1.f);
++
++    std::span<const std::vector<FftData>> render =
++        render_buffer.GetFftBuffer();
++    size_t index = render_buffer.Position();
++    float render_share = 0.f;
++    float e2_render_smoothed = 0.f;
++    for (int k = kFirstBin; k <= kLastBin; ++k) {
++      const int i = k - kFirstBin;
++      e2x_[i] += kRenderSmoothing *
++                 (E.re[k] * E.re[k] + E.im[k] * E.im[k] - e2x_[i]);
++      e2_render_smoothed += e2x_[i];
++    }
++    for (int p = 0; p < kPartitions; ++p) {
++      const FftData& X = render[index][0];
++      const bool near_direct_path = p >= direct_path_partition - 2 &&
++                                    p <= direct_path_partition + 2;
++      for (int k = kFirstBin; k <= kLastBin; ++k) {
++        const int i = k - kFirstBin;
++        ex_re_[p][i] += kRenderSmoothing *
++                        (E.re[k] * X.re[k] + E.im[k] * X.im[k] - ex_re_[p][i]);
++        ex_im_[p][i] += kRenderSmoothing *
++                        (E.im[k] * X.re[k] - E.re[k] * X.im[k] - ex_im_[p][i]);
++        x2_[p][i] += kRenderSmoothing *
++                     (X.re[k] * X.re[k] + X.im[k] * X.im[k] - x2_[p][i]);
++        if (near_direct_path) {
++          render_share +=
++              (ex_re_[p][i] * ex_re_[p][i] + ex_im_[p][i] * ex_im_[p][i]) /
++              (x2_[p][i] + 1.f);
++        }
++      }
++      index = index < render.size() - 1 ? index + 1 : 0;
++    }
++    render_share_ = render_share / (e2_render_smoothed + 1.f);
++  }
++
++  bool NearendShown() const {
++    return e2_ < kMaxOutputOverCapture * y2_ &&
++           echo_estimate_share_ < kMaxEchoEstimateShare &&
++           render_share_ < kMaxRenderShare;
++  }
++
++  void Reset() { *this = LinearOutputEvidence(); }
++
++ private:
++  static constexpr int kFirstBin = 1;
++  static constexpr int kLastBin = 32;
++  static constexpr int kBins = kLastBin - kFirstBin + 1;
++  // The refined filter's partitions (EchoCanceller3Config::Filter).
++  static constexpr int kPartitions = 13;
++  static constexpr float kLevelSmoothing = 0.3f;
++  static constexpr float kEstimateSmoothing = 0.1f;
++  static constexpr float kRenderSmoothing = 0.05f;
++  static constexpr float kMaxOutputOverCapture = 0.5f;
++  static constexpr float kMaxEchoEstimateShare = 0.15f;
++  static constexpr float kMaxRenderShare = 0.3f;
++  float e2_ = 0.f;
++  float y2_ = 0.f;
++  std::array<float, kBins> es_re_{};
++  std::array<float, kBins> es_im_{};
++  std::array<float, kBins> s2_{};
++  std::array<float, kBins> e2s_{};
++  float echo_estimate_share_ = 1.f;
++  std::array<std::array<float, kBins>, kPartitions> ex_re_{};
++  std::array<std::array<float, kBins>, kPartitions> ex_im_{};
++  std::array<std::array<float, kBins>, kPartitions> x2_{};
++  std::array<float, kBins> e2x_{};
++  float render_share_ = 1.f;
++};
++
+ // Class for removing the echo from the capture signal.
+ class EchoRemoverImpl final : public EchoRemover {
+  public:
+@@ -266,6 +390,11 @@ class EchoRemoverImpl final : public EchoRemover {
+   int gain_change_hangover_ = 0;
+   bool refined_filter_output_last_selected_ = true;
+   bool ml_ree_was_active_ = false;
++  // Fogata: see LinearOutputEvidence, for this echo removal's filter and the
++  // reference's.
++  const bool shows_nearend_;
++  LinearOutputEvidence linear_output_evidence_;
++  LinearOutputEvidence reference_linear_output_evidence_;
+ 
+   std::vector<std::array<float, kFftLengthBy2>> e_heap_;
+   std::vector<std::array<float, kFftLengthBy2Plus1>> Y2_heap_;
+@@ -325,6 +454,7 @@ EchoRemoverImpl::EchoRemoverImpl(
+       aec_state_(env, config_, num_capture_channels_),
+       e_old_(num_capture_channels_, {0.f}),
+       y_old_(num_capture_channels_, {0.f}),
++      shows_nearend_(ShowsNearend()),
+       e_heap_(NumChannelsOnHeap(num_capture_channels_), {0.f}),
+       Y2_heap_(NumChannelsOnHeap(num_capture_channels_)),
+       E2_heap_(NumChannelsOnHeap(num_capture_channels_)),
+@@ -476,6 +606,8 @@ void EchoRemoverImpl::ProcessCapture(
+ 
+     subtractor_.HandleEchoPathChange(echo_path_variability);
+     aec_state_.HandleEchoPathChange(echo_path_variability);
++    linear_output_evidence_.Reset();
++    reference_linear_output_evidence_.Reset();
+     if (reference_subtractor_) {
+       reference_subtractor_->HandleEchoPathChange(echo_path_variability);
+       reference_aec_state_->HandleEchoPathChange(echo_path_variability);
+@@ -695,6 +827,15 @@ void EchoRemoverImpl::ProcessCapture(
+     const bool config_changed = (ml_ree_is_active != ml_ree_was_active_);
+     ml_ree_was_active_ = ml_ree_is_active;
+ 
++    // Fogata: see LinearOutputEvidence. Only one capture channel is followed;
++    // with more, the gain rises as without it.
++    linear_output_evidence_.Update(E[0], Y[0], *render_buffer,
++                                   aec_state_.MinDirectPathFilterDelay());
++    suppression_gain_.SetNearendShownByLinearOutput(
++        shows_nearend_ && num_capture_channels_ == 1 &&
++        aec_state_.UsableLinearEstimate() &&
++        linear_output_evidence_.NearendShown());
++
+     // Compute preferred gains.
+     float high_bands_gain;
+     suppression_gain_.GetGain(active_suppressor_config, config_changed,
+@@ -727,6 +868,12 @@ void EchoRemoverImpl::ProcessCapture(
+             : reference_usable ? std::min(reference_E2[0][k], Y2[0][k])
+                                : reference_E2[0][k];
+       }
++      reference_linear_output_evidence_.Update(
++          reference_E, Y[0], *render_buffer,
++          reference_aec_state_->MinDirectPathFilterDelay());
++      reference_suppression_gain_->SetNearendShownByLinearOutput(
++          shows_nearend_ && reference_usable &&
++          reference_linear_output_evidence_.NearendShown());
+       float reference_high_bands_gain;
+       std::array<float, kFftLengthBy2Plus1> reference_G;
+       reference_suppression_gain_->GetGain(
+@@ -836,6 +983,10 @@ void EchoRemoverImpl::ProcessCapture(
+ 
+ }  // namespace
+ 
++void SetEchoRemoverShowsNearendForTesting(bool shows) {
++  ShowsNearend() = shows;
++}
++
+ std::unique_ptr<EchoRemover> EchoRemover::Create(
+     const Environment& env,
+     const EchoCanceller3Config& config,
+diff --git a/modules/audio_processing/aec3/echo_remover.h b/modules/audio_processing/aec3/echo_remover.h
+index afacbdb..50e1678 100644
+--- a/modules/audio_processing/aec3/echo_remover.h
++++ b/modules/audio_processing/aec3/echo_remover.h
+@@ -63,6 +63,12 @@ class EchoRemover {
+   virtual void SetCaptureOutputUsage(bool capture_output_used) = 0;
+ };
+ 
++// Fogata, for tests only: whether the echo removers made from now on let the
++// suppressor's gain rise at once while their linear filter's output is shown
++// to be near end (see LinearOutputEvidence in echo_remover.cc). On by default;
++// off is AEC3 as without it.
++void SetEchoRemoverShowsNearendForTesting(bool shows);
++
+ }  // namespace webrtc
+ 
+ #endif  // MODULES_AUDIO_PROCESSING_AEC3_ECHO_REMOVER_H_
+diff --git a/modules/audio_processing/aec3/suppression_gain.cc b/modules/audio_processing/aec3/suppression_gain.cc
+index fe9c46e..1ee578d 100644
+--- a/modules/audio_processing/aec3/suppression_gain.cc
++++ b/modules/audio_processing/aec3/suppression_gain.cc
+@@ -279,6 +279,16 @@ void SuppressionGain::GetMinGain(
+ // gain.
+ void SuppressionGain::GetMaxGain(float floor_first_increase,
+                                  std::span<float> max_gain) const {
++  // Fogata: after a word's first 12 blocks have set the dominant nearend state,
++  // the gain would still climb from where the echo before the word put it
++  // (often 50 dB down) by 3 dB per block, cutting the word's first ~70 ms. While
++  // the linear filter's output is shown to be the near end, the gain computed
++  // (from the residual echo estimate, unchanged) applies at once.
++  if (nearend_shown_by_linear_output_ &&
++      dominant_nearend_detector_->IsNearendState()) {
++    std::fill(max_gain.begin(), max_gain.end(), 1.f);
++    return;
++  }
+   const auto& inc = dominant_nearend_detector_->IsNearendState()
+                         ? nearend_params_.max_inc_factor
+                         : normal_params_.max_inc_factor;
+diff --git a/modules/audio_processing/aec3/suppression_gain.h b/modules/audio_processing/aec3/suppression_gain.h
+index 6d09207..e6a27f8 100644
+--- a/modules/audio_processing/aec3/suppression_gain.h
++++ b/modules/audio_processing/aec3/suppression_gain.h
+@@ -67,6 +67,14 @@ class SuppressionGain {
+   // Toggles the usage of the initial state.
+   void SetInitialState(bool state);
+ 
++  // Fogata: whether the linear filter's output in the coming block is shown to
++  // be near end, not echo (see LinearOutputEvidence in echo_remover.cc). While
++  // it is and the dominant nearend state is on, the gain may rise to the gain
++  // computed at once instead of by max_inc_factor per block.
++  void SetNearendShownByLinearOutput(bool shown) {
++    nearend_shown_by_linear_output_ = shown;
++  }
++
+  private:
+   FRIEND_TEST_ALL_PREFIXES(SuppressionGainTest, UpdateStateDependingOnConfig);
+ 
+@@ -144,6 +152,7 @@ class SuppressionGain {
+   std::vector<std::array<float, kFftLengthBy2Plus1>> last_echo_;
+   LowNoiseRenderDetector low_render_detector_;
+   bool initial_state_ = true;
++  bool nearend_shown_by_linear_output_ = false;
+   std::vector<MovingAverageSpectrum> nearend_smoothers_;
+   GainParameters nearend_params_;
+   GainParameters normal_params_;

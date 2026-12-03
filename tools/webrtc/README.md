@@ -365,6 +365,11 @@ On a Mac, with the Objective-C SDK of webrtc-sdk moved to M158 (`patches/apple`)
    0.8 s after an output or microphone change), the fresh filters' estimate is usable as
    soon as the refined filter takes the capture down by 10 dB, instead of after 0.2 s, so
    the first words after the change are not suppressed with the echo.
+23. `0023-let-the-suppressor-s-gain-rise-at-once-while-the-echo-filter-s-output-is-shown-to-be-the-near-end`
+   (A10b): in the dominant nearend state, while the linear filter's output takes the
+   capture down and is coherent with neither the filter's echo estimate nor the render at
+   the echo's delay, the suppressor's gain reaches the gain it computes at once instead of
+   climbing 3 dB per block from where the echo before the word put it.
 
 `patches/apple` (macOS only, after `patches/webrtc`): see `MACOS.md`.
 
