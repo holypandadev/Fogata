@@ -1,0 +1,509 @@
+Let a headset's near end through once the capture shows that any echo is under 0.01
+
+With a headset, at a call's start while the far end talks, the near end's first
+words were held 3 to 13 s: AEC3 assumes the full echo gain until its legacy
+transparent mode switches, after about 6 s of loud render with no filter
+convergence (later when the far end talks in sentences).
+
+The echo is linearly related to the render; the near end's speech and the
+room's noise are not. NoEchoEvidence (transparent_mode.h) estimates, per bin
+and per delay of every render block the buffer holds, the echo path's gain by
+weighted least squares of the capture on the render (Hann windows on both),
+with its variance from the capture itself: near-end speech and noise only add
+variance, which falls with the blocks summed, never bias, and the weights never
+depend on the cell they weigh, so a loud echo cannot hide. Per band of 1 kHz
+and window of 16 delays (64 ms), the debiased gain plus 3 standard errors
+bounds the echo's power gain. When that bound is under 1e-4 (an amplitude of
+0.01, half what the transparent mode assumes as AEC3 measures it) at every
+window of delays in 6 bands of 8, evaluated every 100 ms over the blocks since
+the last reset, the legacy transparent mode is active without waiting.
+
+Delays are counted from the echo remover's read position, which moves one
+block per capture block (the write position jumps with the render's 10 ms
+frames). A converged filter takes the transparent mode back and clears the
+evidence until the next evaluation; filters converged in more than 50 blocks
+since the last reset (the legacy check's finite ERL) turn the route off until
+the next reset; any reset of the alignment starts the sums again. A capture of
+digital silence is left out. The route only runs with one capture and one
+render channel, while the transparent mode is not active.
+
+diff --git a/modules/audio_processing/aec3/aec_state.cc b/modules/audio_processing/aec3/aec_state.cc
+index 12af813..de18898 100644
+--- a/modules/audio_processing/aec3/aec_state.cc
++++ b/modules/audio_processing/aec3/aec_state.cc
+@@ -38,6 +38,10 @@
+ namespace webrtc {
+ namespace {
+ 
++// Fogata (A4): blocks with a converged filter since the last reset after which
++// the early no-echo route is off (the legacy check's finite ERL).
++constexpr int kNoEchoRouteConvergedBlocks = 50;
++
+ bool SubtractorAnalyzerResetAtEchoPathChange(
+     const FieldTrialsView& field_trials) {
+   return !field_trials.IsEnabled(
+@@ -153,6 +157,10 @@ void AecState::HandleEchoPathChange(
+     if (transparent_state_ && !echo_path_variability.recording_restarted) {
+       transparent_state_->Reset();
+     }
++    // Fogata (A4): the no-echo evidence starts again with the alignment.
++    no_echo_evidence_.Reset();
++    no_echo_route_off_ = false;
++    no_echo_converged_blocks_ = 0;
+     erle_estimator_.Reset(true);
+     erl_estimator_.Reset();
+     // Fogata: the first delay found after recording started again resets the
+@@ -280,7 +288,35 @@ void AecState::Update(
+   initial_state_.Update(active_render, SaturatedCapture());
+ 
+   // Detect whether the transparent mode should be activated.
++  // Fogata (A4): with one capture and one render channel, the capture's
++  // evidence that any echo is under the transparent mode's own assumption
++  // (NoEchoEvidence) lets it be active without waiting for the legacy check.
++  // A converged filter clears the evidence until the next evaluation shows it
++  // again (a block that merely looks converged, as happens without any echo
++  // path, does not throw the sums away); filters converged in more than 50
++  // blocks since the last reset (the legacy check's finite ERL) turn the
++  // route off until the next reset. While the transparent mode is active
++  // there is nothing left to show.
+   if (transparent_state_) {
++    if (any_filter_converged) {
++      no_echo_evidence_.ClearEvidence();
++      if (++no_echo_converged_blocks_ > kNoEchoRouteConvergedBlocks) {
++        no_echo_route_off_ = true;
++        no_echo_evidence_.Reset();
++      }
++    }
++    if (!no_echo_route_off_ && num_capture_channels_ == 1 &&
++        render_buffer.GetFftBuffer()[0].size() == 1 &&
++        !transparent_state_->Active()) {
++      std::array<float, kBlockSize> y;
++      for (size_t i = 0; i < kBlockSize; ++i) {
++        y[i] = subtractor_output[0].e_refined[i] +
++               subtractor_output[0].s_refined[i];
++      }
++      no_echo_evidence_.Update(render_buffer, y);
++    }
++    transparent_state_->SetNoEchoEvidence(!no_echo_route_off_ &&
++                                          no_echo_evidence_.Evidence());
+     transparent_state_->Update(
+         delay_state_.MinDirectPathFilterDelay(), any_filter_consistent,
+         any_filter_converged, any_coarse_filter_converged, all_filters_diverged,
+diff --git a/modules/audio_processing/aec3/aec_state.h b/modules/audio_processing/aec3/aec_state.h
+index 0c9407a..7f0f49f 100644
+--- a/modules/audio_processing/aec3/aec_state.h
++++ b/modules/audio_processing/aec3/aec_state.h
+@@ -321,6 +321,10 @@ class AecState {
+   ReverbModelEstimator reverb_model_estimator_;
+   ReverbModel avg_render_reverb_;
+   SubtractorOutputAnalyzer subtractor_output_analyzer_;
++  // Fogata (A4): the capture's evidence that there is no echo path.
++  NoEchoEvidence no_echo_evidence_;
++  bool no_echo_route_off_ = false;
++  int no_echo_converged_blocks_ = 0;
+ };
+ 
+ }  // namespace webrtc
+diff --git a/modules/audio_processing/aec3/transparent_mode.cc b/modules/audio_processing/aec3/transparent_mode.cc
+index 84316ac..e573916 100644
+--- a/modules/audio_processing/aec3/transparent_mode.cc
++++ b/modules/audio_processing/aec3/transparent_mode.cc
+@@ -10,13 +10,22 @@
+ 
+ #include "modules/audio_processing/aec3/transparent_mode.h"
+ 
++#include <algorithm>
++#include <array>
++#include <cmath>
+ #include <cstddef>
+ #include <memory>
++#include <numeric>
++#include <span>
++#include <vector>
+ 
+ #include "api/audio/echo_canceller3_config.h"
+ #include "api/environment/environment.h"
+ #include "api/field_trials_view.h"
+ #include "modules/audio_processing/aec3/aec3_common.h"
++#include "modules/audio_processing/aec3/aec3_fft.h"
++#include "modules/audio_processing/aec3/fft_data.h"
++#include "modules/audio_processing/aec3/render_buffer.h"
+ #include "rtc_base/checks.h"
+ #include "rtc_base/logging.h"
+ 
+@@ -27,6 +36,15 @@ constexpr size_t kBlocksSinceConvergencedFilterInit = 10000;
+ constexpr size_t kBlocksSinceConsistentEstimateInit = 10000;
+ constexpr float kInitialTransparentStateProbability = 0.2f;
+ 
++// Fogata (A4): NoEchoEvidence's bar (an echo's power gain), its standard
++// errors, its window of delays, the bands that must be under the bar, and how
++// often it is evaluated.
++constexpr float kNoEchoPowerGainBar = 1e-4f;
++constexpr float kNoEchoStandardErrors = 3.f;
++constexpr int kNoEchoDelaysPerWindow = 16;
++constexpr int kNoEchoBandsUnderBar = 6;
++constexpr int kNoEchoEvaluationBlocks = kNumBlocksPerSecond / 10;
++
+ bool ActivateTransparentModeHmm(const FieldTrialsView& field_trials) {
+   return field_trials.IsEnabled("WebRTC-Aec3TransparentModeHmm");
+ }
+@@ -139,6 +157,7 @@ class LegacyTransparentModeImpl : public TransparentMode {
+     non_converged_sequence_size_ = kBlocksSinceConvergencedFilterInit;
+     diverged_sequence_size_ = 0;
+     strong_not_saturated_render_blocks_ = 0;
++    early_no_echo_ = false;
+     if (linear_and_stable_echo_path_) {
+       recent_convergence_during_activity_ = false;
+     }
+@@ -212,6 +231,23 @@ class LegacyTransparentModeImpl : public TransparentMode {
+           strong_not_saturated_render_blocks_ > 6 * kNumBlocksPerSecond;
+       transparency_activated_ = filter_should_have_converged;
+     }
++
++    // Fogata (A4): the early route, from the capture's evidence that any echo
++    // is under the bar (NoEchoEvidence); kept as the legacy decision is (at a
++    // recording restart too) until a filter converges, a finite ERL is
++    // detected or a reset.
++    if (any_filter_converged || finite_erl_recently_detected_) {
++      early_no_echo_ = false;
++    } else if (no_echo_evidence_ && !early_no_echo_) {
++      early_no_echo_ = true;
++      RTC_LOG(LS_INFO) << "AEC3 Transparent Mode: no echo path found after "
++                       << capture_block_counter_ << " blocks";
++    }
++    transparency_activated_ = transparency_activated_ || early_no_echo_;
++  }
++
++  void SetNoEchoEvidence(bool evidence) override {
++    no_echo_evidence_ = evidence;
+   }
+ 
+  private:
+@@ -227,8 +263,222 @@ class LegacyTransparentModeImpl : public TransparentMode {
+   size_t num_converged_blocks_ = 0;
+   bool recent_convergence_during_activity_ = false;
+   size_t strong_not_saturated_render_blocks_ = 0;
++  bool no_echo_evidence_ = false;
++  bool early_no_echo_ = false;
+ };
+ 
++NoEchoEvidence::NoEchoEvidence() = default;
++NoEchoEvidence::~NoEchoEvidence() = default;
++
++void NoEchoEvidence::Reset() {
++  for (auto* v : {&s_, &c_re_, &c_im_, &a_}) {
++    for (auto& d : *v) {
++      d.fill(0.f);
++    }
++  }
++  blocks_ = 0;
++  lead_ = -1;
++  evidence_ = false;
++  bands_under_bar_ = 0;
++}
++
++void NoEchoEvidence::Update(const RenderBuffer& render_buffer,
++                            std::span<const float> y) {
++  RTC_DCHECK_EQ(y.size(), kBlockSize);
++  const SpectrumBuffer& spectra = render_buffer.GetSpectrumBuffer();
++  const std::span<const std::vector<FftData>> ffts =
++      render_buffer.GetFftBuffer();
++  const int size = spectra.size;
++  if (size != size_) {
++    size_ = size;
++    last_write_ = -1;
++    xh_re_.assign(size, {});
++    xh_im_.assign(size, {});
++    s_.assign(size, {});
++    c_re_.assign(size, {});
++    c_im_.assign(size, {});
++    a_.assign(size, {});
++    g_.assign(size, {});
++    var_.assign(size, {});
++    informed_.assign(size, {});
++    Reset();
++  }
++
++  // A periodic Hann window over the 128 samples of an FFT, from its
++  // rectangular one: X_h(k) = X(k) / 2 - (X(k - 1) + X(k + 1)) / 4, with
++  // X(65) = X(63)* for a real signal.
++  const auto hann = [](const FftData& X, std::array<float, kBins>& re,
++                       std::array<float, kBins>& im) {
++    for (int k = 1; k <= kBins; ++k) {
++      const float re_next = k + 1 <= kFftLengthBy2 ? X.re[k + 1] : X.re[k - 1];
++      const float im_next =
++          k + 1 <= kFftLengthBy2 ? X.im[k + 1] : -X.im[k - 1];
++      re[k - 1] = 0.5f * X.re[k] - 0.25f * (X.re[k - 1] + re_next);
++      im[k - 1] = 0.5f * X.im[k] - 0.25f * (X.im[k - 1] + im_next);
++    }
++  };
++
++  // The render blocks written since the last block (the write index
++  // decreases; the newest is at write, delay d at write + d).
++  const int write = spectra.write;
++  const int fresh =
++      last_write_ < 0 ? size : (last_write_ - write + size) % size;
++  for (int d = 0; d < fresh; ++d) {
++    const int i = spectra.OffsetIndex(write, d);
++    hann(ffts[i][0], xh_re_[i], xh_im_[i]);
++  }
++  last_write_ = write;
++
++  // The capture's Hann-windowed spectrum. A capture of digital silence (a
++  // microphone that gives zeros) tells nothing and is left out.
++  FftData Y;
++  fft_.PaddedFft(y, y_old_, Aec3Fft::Window::kRectangular, &Y);
++  const float y_energy = std::inner_product(y.begin(), y.end(), y.begin(), 0.f) +
++                         std::inner_product(y_old_.begin(), y_old_.end(),
++                                            y_old_.begin(), 0.f);
++  std::copy(y.begin(), y.end(), y_old_.begin());
++  if (y_energy < kFftLength) {
++    return;
++  }
++  std::array<float, kBins> y_re;
++  std::array<float, kBins> y_im;
++  hann(Y, y_re, y_im);
++  std::array<float, kBins> y2;
++  for (int k = 0; k < kBins; ++k) {
++    y2[k] = y_re[k] * y_re[k] + y_im[k] * y_im[k];
++  }
++
++  // The weights: per bin, 1 / (the capture's mean power over its band outside
++  // bins k-1..k+1 + an echo at the bar under the render's mean power over the
++  // buffer's delays in that band).
++  std::array<float, kBands> render_band{};
++  for (int i = 0; i < size; ++i) {
++    for (int k = 0; k < kBins; ++k) {
++      render_band[k / kBinsPerBand] +=
++          xh_re_[i][k] * xh_re_[i][k] + xh_im_[i][k] * xh_im_[i][k];
++    }
++  }
++  std::array<float, kBins> w;
++  for (int b = 0; b < kBands; ++b) {
++    const int k0 = b * kBinsPerBand;
++    float band = 0.f;
++    for (int k = k0; k < k0 + kBinsPerBand; ++k) {
++      band += y2[k];
++    }
++    const float floor = kNoEchoPowerGainBar * render_band[b] /
++                            (size * kBinsPerBand) +
++                        1e-6f;
++    for (int k = k0; k < k0 + kBinsPerBand; ++k) {
++      float outside = band;
++      int n = kBinsPerBand;
++      for (int j = std::max(k - 1, k0); j <= std::min(k + 1, k0 + 7); ++j) {
++        outside -= y2[j];
++        --n;
++      }
++      w[k] = 1.f / (std::max(outside, 0.f) / n + floor);
++    }
++  }
++
++  // The sums, at every delay of the render blocks the buffer holds, counted
++  // from the echo remover's read position, which moves one block per capture
++  // block (the write position jumps with the render's 10 ms frames): delay d
++  // is the block `d - lead_` after the read position, lead_ being the
++  // headroom at the first block after a reset. A delay whose block is not in
++  // the buffer at this block (the headroom varies with the render's jitter)
++  // is left out of this block.
++  const int read = spectra.read;
++  const int headroom = render_buffer.Headroom();
++  if (lead_ < 0) {
++    lead_ = headroom;
++  }
++  for (int d = 0; d < size; ++d) {
++    const int offset = d - lead_;
++    if (offset < -headroom || offset > size - 1 - headroom) {
++      continue;
++    }
++    const int i = spectra.OffsetIndex(read, offset);
++    const std::array<float, kBins>& xr = xh_re_[i];
++    const std::array<float, kBins>& xi = xh_im_[i];
++    std::array<float, kBins>& s = s_[d];
++    std::array<float, kBins>& cr = c_re_[d];
++    std::array<float, kBins>& ci = c_im_[d];
++    std::array<float, kBins>& a = a_[d];
++    for (int k = 0; k < kBins; ++k) {
++      const float wx2 = w[k] * (xr[k] * xr[k] + xi[k] * xi[k]);
++      s[k] += wx2;
++      cr[k] += w[k] * (y_re[k] * xr[k] + y_im[k] * xi[k]);
++      ci[k] += w[k] * (y_im[k] * xr[k] - y_re[k] * xi[k]);
++      a[k] += w[k] * wx2 * y2[k];
++    }
++  }
++
++  if (++blocks_ % kNoEchoEvaluationBlocks == 0) {
++    Evaluate();
++  }
++}
++
++void NoEchoEvidence::Evaluate() {
++  // Per band and delay: the mean over the band's bins of |h|^2 - V and the
++  // variance of that mean (|h|^2 of a complex Gaussian estimate has variance
++  // V^2 + 2 |h|^2 V); a delay where a bin has no render yet tells nothing.
++  const int size = size_;
++  if (size < kNoEchoDelaysPerWindow) {
++    bands_under_bar_ = 0;
++    evidence_ = false;
++    return;
++  }
++  for (int d = 0; d < size; ++d) {
++    for (int b = 0; b < kBands; ++b) {
++      float gb = 0.f;
++      float vb = 0.f;
++      bool informed = true;
++      for (int k = b * kBinsPerBand; k < (b + 1) * kBinsPerBand; ++k) {
++        const float s = s_[d][k];
++        if (!(s > 0.f)) {
++          informed = false;
++          break;
++        }
++        const float s2 = s * s;
++        const float h2 =
++            (c_re_[d][k] * c_re_[d][k] + c_im_[d][k] * c_im_[d][k]) / s2;
++        const float v = a_[d][k] / s2;
++        gb += h2 - v;
++        vb += v * v + 2.f * std::max(h2 - v, 0.f) * v;
++      }
++      informed_[d][b] = informed;
++      g_[d][b] = informed ? gb / kBinsPerBand : 0.f;
++      var_[d][b] = informed ? vb / (kBinsPerBand * kBinsPerBand) : 0.f;
++    }
++  }
++  // Per band, the worst window of delays.
++  int under = 0;
++  for (int b = 0; b < kBands; ++b) {
++    bool below = true;
++    double gw = 0.0;
++    double vw = 0.0;
++    int uninformed = 0;
++    for (int d = 0; d < size && below; ++d) {
++      gw += g_[d][b];
++      vw += var_[d][b];
++      uninformed += informed_[d][b] ? 0 : 1;
++      if (d >= kNoEchoDelaysPerWindow) {
++        const int o = d - kNoEchoDelaysPerWindow;
++        gw -= g_[o][b];
++        vw -= var_[o][b];
++        uninformed -= informed_[o][b] ? 0 : 1;
++      }
++      if (d >= kNoEchoDelaysPerWindow - 1) {
++        below = uninformed == 0 &&
++                gw + kNoEchoStandardErrors * std::sqrt(std::max(vw, 0.0)) <
++                    kNoEchoPowerGainBar;
++      }
++    }
++    under += below ? 1 : 0;
++  }
++  bands_under_bar_ = under;
++  evidence_ = under >= kNoEchoBandsUnderBar;
++}
++
+ std::unique_ptr<TransparentMode> TransparentMode::Create(
+     const Environment& env,
+     const EchoCanceller3Config& config) {
+diff --git a/modules/audio_processing/aec3/transparent_mode.h b/modules/audio_processing/aec3/transparent_mode.h
+index 1caa16a..54d4f96 100644
+--- a/modules/audio_processing/aec3/transparent_mode.h
++++ b/modules/audio_processing/aec3/transparent_mode.h
+@@ -11,10 +11,16 @@
+ #ifndef MODULES_AUDIO_PROCESSING_AEC3_TRANSPARENT_MODE_H_
+ #define MODULES_AUDIO_PROCESSING_AEC3_TRANSPARENT_MODE_H_
+ 
++#include <array>
+ #include <memory>
++#include <span>
++#include <vector>
+ 
+ #include "api/audio/echo_canceller3_config.h"
+ #include "api/environment/environment.h"
++#include "modules/audio_processing/aec3/aec3_common.h"
++#include "modules/audio_processing/aec3/aec3_fft.h"
++#include "modules/audio_processing/aec3/render_buffer.h"
+ 
+ namespace webrtc {
+ 
+@@ -42,6 +48,83 @@ class TransparentMode {
+                       bool all_filters_diverged,
+                       bool active_render,
+                       bool saturated_capture) = 0;
++
++  // Fogata (A4): whether the capture shows that any echo is under the gain
++  // the transparent mode assumes (NoEchoEvidence below), given before each
++  // Update. The legacy detector then need not wait for its 6 s of render.
++  virtual void SetNoEchoEvidence(bool /* evidence */) {}
++};
++
++// Fogata (A4): evidence that there is no echo path worth the name, so that a
++// headset's call need not wait for the legacy transparent mode (about 6 s of
++// loud render without filter convergence) before the near end is let through.
++//
++// The echo is linearly related to the render and the near end's speech and
++// the room's noise are not. Per bin k (1..64 of the 16 kHz band, Hann windows
++// on the capture and the render) and per delay d of every render block the
++// buffer holds, the echo path's gain is estimated by weighted least squares,
++//   h(d, k) = sum_t w Y(t, k) X*(t - d, k) / sum_t w |X(t - d, k)|^2,
++// whose variance V = sum w^2 |Y|^2 |X|^2 / (sum w |X|^2)^2 comes from the
++// capture itself: near-end speech and noise only add variance, which falls
++// with the blocks summed, never bias. |h|^2 - V estimates |h|^2 without bias.
++// The weights are 1 / (the capture's power in the bin's band of 8 bins
++// outside bins k-1..k+1, plus the power an echo at the bar would have), so
++// they never depend on the cell itself: a loud echo cannot hide by lowering
++// its own weight, and blocks with near-end speech weigh less. Per band and
++// window of 16 delays (64 ms, where a room's response has most of its
++// energy), the sum over the window of the band's mean |h|^2 - V, plus 3
++// standard errors, bounds the echo's power gain; the evidence is that bound
++// under 1e-4 (an amplitude of 0.01, half the power gain the transparent mode
++// assumes as AEC3 measures it) at every window of delays, in 6 bands of 8.
++// Evaluated every 100 ms over the blocks since the last Reset.
++class NoEchoEvidence {
++ public:
++  NoEchoEvidence();
++  ~NoEchoEvidence();
++
++  // One capture block: y is the capture's band 0 (16 kHz, one channel), the
++  // render buffer's first channel is used.
++  void Update(const RenderBuffer& render_buffer, std::span<const float> y);
++
++  // Whether the last evaluation bounded any echo under the bar.
++  bool Evidence() const { return evidence_; }
++
++  // Bands whose bound was under the bar at the last evaluation.
++  int BandsUnderBar() const { return bands_under_bar_; }
++
++  // Forgets the last evaluation's evidence (a filter converged); the sums are
++  // kept.
++  void ClearEvidence() { evidence_ = false; }
++
++  // Starts the sums again (the echo path or the alignment may have changed).
++  void Reset();
++
++ private:
++  static constexpr int kBands = 8;
++  static constexpr int kBinsPerBand = 8;
++  static constexpr int kBins = kBands * kBinsPerBand;  // bins 1..64
++  void Evaluate();
++
++  Aec3Fft fft_;
++  std::array<float, kBlockSize> y_old_{};
++  int size_ = 0;
++  int last_write_ = -1;
++  int lead_ = -1;
++  // The render's Hann-windowed spectra (bins 1..64) by buffer index.
++  std::vector<std::array<float, kBins>> xh_re_;
++  std::vector<std::array<float, kBins>> xh_im_;
++  // The sums by delay (0 = the newest render block after a reset).
++  std::vector<std::array<float, kBins>> s_;
++  std::vector<std::array<float, kBins>> c_re_;
++  std::vector<std::array<float, kBins>> c_im_;
++  std::vector<std::array<float, kBins>> a_;
++  // The evaluation's per delay and band values.
++  std::vector<std::array<float, kBands>> g_;
++  std::vector<std::array<float, kBands>> var_;
++  std::vector<std::array<bool, kBands>> informed_;
++  int blocks_ = 0;
++  bool evidence_ = false;
++  int bands_under_bar_ = 0;
+ };
+ 
+ }  // namespace webrtc

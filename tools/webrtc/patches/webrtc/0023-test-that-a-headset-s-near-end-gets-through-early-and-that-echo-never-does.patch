@@ -1,0 +1,260 @@
+Test that a headset's near end gets through early and that echo never does (tests for the next patch)
+
+AecState tests for the early no-echo route of the next patch, through
+AecState's own interface: a headset's call (no echo path) lets the near end
+through within 2 s of the far end's first words, in double talk and in a room's
+noise, where the legacy transparent mode needs 6 s of loud render; a converged
+filter takes it back; weak speakers (-38 dB), a clipping speaker, a silent
+microphone and loud speakers right after a delay change never switch before the
+legacy check. Without the next patch the first three fail.
+
+diff --git a/modules/audio_processing/aec3/aec_state_unittest.cc b/modules/audio_processing/aec3/aec_state_unittest.cc
+index 8902075..1c68d7a 100644
+--- a/modules/audio_processing/aec3/aec_state_unittest.cc
++++ b/modules/audio_processing/aec3/aec_state_unittest.cc
+@@ -13,8 +13,10 @@
+ #include <algorithm>
+ #include <array>
+ #include <cstddef>
++#include <deque>
+ #include <memory>
+ #include <optional>
++#include <random>
+ #include <tuple>
+ #include <vector>
+ 
+@@ -24,6 +26,7 @@
+ #include "modules/audio_processing/aec3/block.h"
+ #include "modules/audio_processing/aec3/delay_estimate.h"
+ #include "modules/audio_processing/aec3/echo_path_variability.h"
++#include "modules/audio_processing/aec3/fft_data.h"
+ #include "modules/audio_processing/aec3/render_delay_buffer.h"
+ #include "modules/audio_processing/aec3/subtractor_output.h"
+ #include "modules/audio_processing/logging/apm_data_dumper.h"
+@@ -344,6 +347,226 @@ TEST(AecState, FirstDelayAfterRestartUsesTheFiltersOnceConverged) {
+   EXPECT_TRUE(state.UsableLinearEstimate());
+ }
+ 
++// Fogata (A4): a call through AecState at 16 kHz for the early route to the
++// transparent mode. The render is noise (RMS 3000, about -21 dBFS) or silence;
++// the capture is the microphone's noise (RMS 5 by default), the near end's
++// speech (noise of RMS 3000) when it talks, and an echo of the render 10 blocks
++// later at an amplitude gain, optionally through a speaker that clips. The
++// subtractor's output is the capture itself (the filters never converge unless
++// a block is said to be converged).
++class A4Call {
++ public:
++  explicit A4Call(float noise_rms = 5.f)
++      : noise_rms_(noise_rms),
++        state_(CreateTestEnvironment(), config_, 1),
++        render_delay_buffer_(RenderDelayBuffer::Create(config_, 16000, 1)),
++        x_(1, 1),
++        E2_(1),
++        Y2_(1),
++        subtractor_output_(1),
++        frequency_response_(
++            1,
++            std::vector<std::array<float, kFftLengthBy2Plus1>>(10)),
++        impulse_response_(
++            1,
++            std::vector<float>(
++                GetTimeDomainLength(config_.filter.refined.length_blocks),
++                0.f)) {
++    for (auto& v : frequency_response_[0]) {
++      v.fill(0.01f);
++    }
++    y_old_.fill(0.f);
++    for (int k = 0; k < kEchoDelayBlocks; ++k) {
++      past_render_.emplace_back();
++      past_render_.back().fill(0.f);
++    }
++  }
++
++  AecState& state() { return state_; }
++
++  // One block; returns whether the transparent mode is active after it.
++  bool Step(bool far,
++            bool near,
++            float echo_gain,
++            bool clipped_speaker = false,
++            bool converged = false,
++            bool silent_microphone = false) {
++    std::array<float, kBlockSize> x;
++    for (float& v : x) {
++      v = far ? Noise(3000.f) : 0.f;
++    }
++    std::copy(x.begin(), x.end(), x_.begin(0, 0));
++    render_delay_buffer_->Insert(x_);
++    render_delay_buffer_->PrepareCaptureProcessing();
++    past_render_.push_back(x);
++    const std::array<float, kBlockSize> echo_source = past_render_.front();
++    past_render_.pop_front();
++
++    std::array<float, kBlockSize> y;
++    for (size_t i = 0; i < kBlockSize; ++i) {
++      float e = echo_source[i];
++      if (clipped_speaker) {
++        e = std::clamp(e, -1500.f, 1500.f);
++      }
++      y[i] = silent_microphone ? 0.f
++                               : echo_gain * e + Noise(noise_rms_) +
++                                     (near ? Noise(3000.f) : 0.f);
++    }
++    FftData Y;
++    fft_.PaddedFft(y, y_old_, Aec3Fft::Window::kSqrtHanning, &Y);
++    y_old_ = y;
++    Y.Spectrum(Aec3Optimization::kNone, Y2_[0]);
++    E2_[0] = Y2_[0];
++
++    subtractor_output_[0].Reset();
++    if (converged) {
++      std::array<float, kBlockSize> loud;
++      loud.fill(1000.f);
++      subtractor_output_[0].e_refined.fill(100.f);
++      subtractor_output_[0].e_coarse.fill(100.f);
++      subtractor_output_[0].ComputeMetrics(loud);
++    } else {
++      std::copy(y.begin(), y.end(), subtractor_output_[0].e_refined.begin());
++      std::copy(y.begin(), y.end(), subtractor_output_[0].e_coarse.begin());
++      subtractor_output_[0].ComputeMetrics(y);
++    }
++    state_.Update(DelayEstimate(DelayEstimate::Quality::kRefined, 10),
++                  frequency_response_, impulse_response_,
++                  *render_delay_buffer_->GetRenderBuffer(), E2_, Y2_,
++                  subtractor_output_);
++    ++blocks_;
++    return state_.TransparentModeActive();
++  }
++
++  // The near end talks 0.6 s and is silent 0.4 s, from the call's start.
++  bool NearTalks() const { return (blocks_ % 250) < 150; }
++
++  // `n` blocks; returns the first one (counted from this call's start) after
++  // which the transparent mode is active, or -1.
++  int Run(int n,
++          bool far,
++          bool double_talk,
++          float echo_gain,
++          bool clipped_speaker = false,
++          bool silent_microphone = false) {
++    int first = -1;
++    for (int k = 0; k < n; ++k) {
++      const bool near = double_talk && NearTalks();
++      if (Step(far, near, echo_gain, clipped_speaker, /*converged=*/false,
++               silent_microphone) &&
++          first < 0) {
++        first = blocks_;
++      }
++    }
++    return first;
++  }
++
++ private:
++  static constexpr int kEchoDelayBlocks = 10;
++  float Noise(float rms) {
++    return rms * 1.7320508f * (2.f * uniform_(random_) - 1.f);
++  }
++
++  const float noise_rms_;
++  EchoCanceller3Config config_;
++  AecState state_;
++  std::unique_ptr<RenderDelayBuffer> render_delay_buffer_;
++  Block x_;
++  Aec3Fft fft_;
++  std::array<float, kBlockSize> y_old_;
++  std::deque<std::array<float, kBlockSize>> past_render_;
++  std::vector<std::array<float, kFftLengthBy2Plus1>> E2_;
++  std::vector<std::array<float, kFftLengthBy2Plus1>> Y2_;
++  std::vector<SubtractorOutput> subtractor_output_;
++  std::vector<std::vector<std::array<float, kFftLengthBy2Plus1>>>
++      frequency_response_;
++  std::vector<std::vector<float>> impulse_response_;
++  std::mt19937 random_{42};
++  std::uniform_real_distribution<float> uniform_{0.f, 1.f};
++  int blocks_ = 0;
++};
++
++// The legacy check needs 6 s of loud render (1500 blocks). With a headset (no
++// echo path) the transparent mode is active within 2 s of the far end's
++// first words, also with the near end talking 60% of the time at the far
++// end's level.
++TEST(AecState, HeadsetLetsTheNearEndThroughWithin2sInDoubleTalk) {
++  A4Call call;
++  EXPECT_EQ(call.Run(200, /*far=*/false, /*double_talk=*/true, 0.f), -1);
++  const int first = call.Run(1200, /*far=*/true, /*double_talk=*/true, 0.f);
++  ASSERT_GT(first, 200);
++  EXPECT_LE(first, 200 + 500);
++  EXPECT_TRUE(call.state().TransparentModeActive());
++}
++
++// The same in a room's noise (RMS 64, -54 dBFS), the near end silent.
++TEST(AecState, HeadsetInARoomsNoiseLetsTheNearEndThroughWithin2s) {
++  A4Call call(/*noise_rms=*/64.f);
++  EXPECT_EQ(call.Run(200, false, false, 0.f), -1);
++  const int first = call.Run(1200, true, false, 0.f);
++  ASSERT_GT(first, 200);
++  EXPECT_LE(first, 200 + 500);
++}
++
++// A converged filter takes the transparent mode back at once; a filter that
++// keeps converging (an echo path) keeps it off.
++TEST(AecState, HeadsetsEarlyTransparentModeEndsWithAConvergedFilter) {
++  A4Call call;
++  call.Run(200, false, true, 0.f);
++  ASSERT_GT(call.Run(1000, true, true, 0.f), -1);
++  EXPECT_FALSE(call.Step(true, false, 0.f, false, /*converged=*/true));
++  for (int k = 0; k < 60; ++k) {
++    call.Step(true, false, 0.f, false, /*converged=*/true);
++  }
++  for (int k = 0; k < 300; ++k) {
++    ASSERT_FALSE(call.Step(true, true, 0.f)) << k;
++  }
++}
++
++// Weak speakers (an echo at amplitude 0.013, -38 dB, over the 0.01 the
++// transparent mode's early route must show) with and without double talk, in
++// a quiet room and in a room's noise: never before the legacy check's 6 s.
++TEST(AecState, WeakSpeakersNeverSwitchEarly) {
++  for (float noise : {5.f, 64.f}) {
++    for (bool double_talk : {false, true}) {
++      SCOPED_TRACE(noise);
++      SCOPED_TRACE(double_talk);
++      A4Call call(noise);
++      EXPECT_EQ(call.Run(200, false, double_talk, 0.013f), -1);
++      EXPECT_EQ(call.Run(1400, true, double_talk, 0.013f), -1);
++    }
++  }
++}
++
++// A speaker that clips (the render's peaks cut 6 dB under its RMS) on an echo
++// path of -10 dB, in double talk: never before the legacy check's 6 s.
++TEST(AecState, ClippingSpeakerNeverSwitchesEarly) {
++  A4Call call;
++  EXPECT_EQ(call.Run(200, false, true, 0.3f, /*clipped_speaker=*/true), -1);
++  EXPECT_EQ(call.Run(1400, true, true, 0.3f, /*clipped_speaker=*/true), -1);
++}
++
++// A microphone that gives zeros shows nothing: never before 6 s.
++TEST(AecState, SilentMicrophoneNeverSwitchesEarly) {
++  A4Call call;
++  EXPECT_EQ(call.Run(1400, true, false, 0.f, false,
++                     /*silent_microphone=*/true),
++            -1);
++}
++
++// After a delay change the evidence from before counts no more: loud speakers
++// in double talk right after a headset's switch never switch again.
++TEST(AecState, EvidenceStartsAgainAfterADelayChange) {
++  A4Call call;
++  call.Run(200, false, true, 0.f);
++  ASSERT_GT(call.Run(700, true, true, 0.f), -1);
++  call.state().HandleEchoPathChange(EchoPathVariability(
++      false, EchoPathVariability::DelayAdjustment::kNewDetectedDelay, false));
++  for (int k = 0; k < 1400; ++k) {
++    ASSERT_FALSE(call.Step(true, /*near=*/true, 0.5f)) << k;
++  }
++}
++
+ // Verifies the delay for a converged filter is correctly identified.
+ TEST(AecState, ConvergedFilterDelay) {
+   constexpr int kFilterLengthBlocks = 10;
