@@ -4,17 +4,18 @@ AecState tests for the early no-echo route of the next patch, through
 AecState's own interface: a headset's call (no echo path) lets the near end
 through within 2 s of the far end's first words, in double talk and in a room's
 noise, where the legacy transparent mode needs 6 s of loud render; a converged
-filter takes it back; weak speakers (-38 dB), a clipping speaker, a silent
-microphone and loud speakers right after a delay change never switch before the
-legacy check. Without the next patch the first three fail, and so does the
-last (the legacy check alone never switches there either way).
+filter takes it back; weak speakers (-40 dB), a small speaker whose echo is
+only around 2 kHz, a clipping speaker, a silent microphone and loud speakers
+right after a delay change never switch before the legacy check. Without the
+next patch the first three fail, and so does the last (it needs a switch
+first).
 
 The residual echo estimator's metrics tests ran AecState on a capture with no
 echo of the render at all, where the early route rightly switches; their
 capture now holds the echo their filters' responses describe.
 
 diff --git a/modules/audio_processing/aec3/aec_state_unittest.cc b/modules/audio_processing/aec3/aec_state_unittest.cc
-index 8902075..1c68d7a 100644
+index 8902075..0b9004b 100644
 --- a/modules/audio_processing/aec3/aec_state_unittest.cc
 +++ b/modules/audio_processing/aec3/aec_state_unittest.cc
 @@ -13,8 +13,10 @@
@@ -36,7 +37,7 @@ index 8902075..1c68d7a 100644
  #include "modules/audio_processing/aec3/render_delay_buffer.h"
  #include "modules/audio_processing/aec3/subtractor_output.h"
  #include "modules/audio_processing/logging/apm_data_dumper.h"
-@@ -344,6 +347,226 @@ TEST(AecState, FirstDelayAfterRestartUsesTheFiltersOnceConverged) {
+@@ -344,6 +347,260 @@ TEST(AecState, FirstDelayAfterRestartUsesTheFiltersOnceConverged) {
    EXPECT_TRUE(state.UsableLinearEstimate());
  }
  
@@ -84,6 +85,8 @@ index 8902075..1c68d7a 100644
 +            bool clipped_speaker = false,
 +            bool converged = false,
 +            bool silent_microphone = false) {
++    // A small speaker's echo only around 2 kHz (a two-pole resonator, about
++    // 1.6-2.5 kHz) when narrowband_.
 +    std::array<float, kBlockSize> x;
 +    for (float& v : x) {
 +      v = far ? Noise(3000.f) : 0.f;
@@ -98,6 +101,18 @@ index 8902075..1c68d7a 100644
 +    std::array<float, kBlockSize> y;
 +    for (size_t i = 0; i < kBlockSize; ++i) {
 +      float e = echo_source[i];
++      if (narrowband_) {
++        // y[n] = (1 - r) (x[n] - x[n - 2]) + 2 r cos(w) y[n - 1] - r^2 y[n - 2].
++        constexpr float kR = 0.85f;
++        constexpr float kCosW = 0.70710678f;  // 2 kHz at 16 kHz.
++        const float out = (1.f - kR) * (e - bp_x2_) + 2.f * kR * kCosW * bp_y1_ -
++                          kR * kR * bp_y2_;
++        bp_x2_ = bp_x1_;
++        bp_x1_ = e;
++        bp_y2_ = bp_y1_;
++        bp_y1_ = out;
++        e = 4.f * out;
++      }
 +      if (clipped_speaker) {
 +        e = std::clamp(e, -1500.f, 1500.f);
 +      }
@@ -130,6 +145,8 @@ index 8902075..1c68d7a 100644
 +    ++blocks_;
 +    return state_.TransparentModeActive();
 +  }
++
++  void SetNarrowbandSpeaker() { narrowband_ = true; }
 +
 +  // The near end talks 0.6 s and is silent 0.4 s, from the call's start.
 +  bool NearTalks() const { return (blocks_ % 250) < 150; }
@@ -177,6 +194,11 @@ index 8902075..1c68d7a 100644
 +  std::mt19937 random_{42};
 +  std::uniform_real_distribution<float> uniform_{0.f, 1.f};
 +  int blocks_ = 0;
++  bool narrowband_ = false;
++  float bp_x1_ = 0.f;
++  float bp_x2_ = 0.f;
++  float bp_y1_ = 0.f;
++  float bp_y2_ = 0.f;
 +};
 +
 +// The legacy check needs 6 s of loud render (1500 blocks). With a headset (no
@@ -216,7 +238,7 @@ index 8902075..1c68d7a 100644
 +  }
 +}
 +
-+// Weak speakers (an echo at amplitude 0.013, -38 dB, over the 0.01 the
++// Weak speakers (an echo at amplitude 0.01, -40 dB, over the 0.007 the
 +// transparent mode's early route must show) with and without double talk, in
 +// a quiet room and in a room's noise: never before the legacy check's 6 s.
 +TEST(AecState, WeakSpeakersNeverSwitchEarly) {
@@ -225,9 +247,22 @@ index 8902075..1c68d7a 100644
 +      SCOPED_TRACE(noise);
 +      SCOPED_TRACE(double_talk);
 +      A4Call call(noise);
-+      EXPECT_EQ(call.Run(200, false, double_talk, 0.013f), -1);
-+      EXPECT_EQ(call.Run(1400, true, double_talk, 0.013f), -1);
++      EXPECT_EQ(call.Run(200, false, double_talk, 0.01f), -1);
++      EXPECT_EQ(call.Run(1400, true, double_talk, 0.01f), -1);
 +    }
++  }
++}
++
++// A small speaker whose echo is only around 2 kHz (-30 dB there, nothing
++// elsewhere): every band the far end excites must show no echo, so it never
++// switches early, also in double talk.
++TEST(AecState, NarrowbandSpeakerNeverSwitchesEarly) {
++  for (bool double_talk : {false, true}) {
++    SCOPED_TRACE(double_talk);
++    A4Call call;
++    call.SetNarrowbandSpeaker();
++    EXPECT_EQ(call.Run(200, false, double_talk, 0.0316f), -1);
++    EXPECT_EQ(call.Run(1400, true, double_talk, 0.0316f), -1);
 +  }
 +}
 +
