@@ -212,6 +212,10 @@ pub(crate) struct CallEntry {
     replaces: Option<GroupId>,
     /// A friend's ring answered here at once (see [`answered_at_once`]).
     at_once: bool,
+    /// The friend this device rang counted as answering by coming into the call's room (see
+    /// [`on_joined`]), and its own answer not heard yet: a `Decline` still to come (it hung
+    /// up as it answered by itself) ends the call as declined.
+    joined_answer: bool,
     /// Those who said they left the call (`Cancel`, `End`) and did not come back since: no
     /// longer in it, though its room may still show them a moment.
     said_left: HashSet<DevicePublicKey>,
@@ -245,6 +249,7 @@ impl CallEntry {
             answering: false,
             replaces: None,
             at_once: false,
+            joined_answer: false,
             said_left: HashSet::new(),
         }
     }
@@ -1042,7 +1047,7 @@ pub(crate) async fn on_call(inner: &Arc<Inner>, from: DevicePublicKey, message: 
         signal => signal,
     };
     on_left_signal(inner, from, group, &signal).await;
-    let (phase, with, adding, at_once) = {
+    let (phase, with, adding, at_once, joined_answer) = {
         let state = inner.lock();
         match state.calls.get(&group) {
             Some(call) if call.knows(&from) => (
@@ -1050,6 +1055,7 @@ pub(crate) async fn on_call(inner: &Arc<Inner>, from: DevicePublicKey, message: 
                 call.with,
                 call.adding.contains_key(&from),
                 call.at_once,
+                call.joined_answer,
             ),
             _ => return,
         }
@@ -1103,6 +1109,33 @@ pub(crate) async fn on_call(inner: &Arc<Inner>, from: DevicePublicKey, message: 
         }
         (CallSignal::Decline, CallPhase::Ringing) if from == with => {
             finish(inner, group, CallEnd::Declined).await
+        }
+        // The friend rung came into the call's room, which counted as its answer, and then
+        // said it cannot come (it was hung up as its device answered by itself): the ring
+        // was declined, and no call took place.
+        (CallSignal::Decline, CallPhase::Connected) if from == with && joined_answer => {
+            let declined = {
+                let mut state = inner.lock();
+                match state.calls.get_mut(&group) {
+                    Some(call) if call.joined_answer => {
+                        call.phase = CallPhase::Ringing;
+                        true
+                    }
+                    _ => false,
+                }
+            };
+            if declined {
+                finish_if(inner, group, CallEnd::Declined, |c| {
+                    c.phase == CallPhase::Ringing
+                })
+                .await;
+            }
+        }
+        // The friend rung, already counted in by coming into the room, says it answered.
+        (CallSignal::Accept, CallPhase::Connected) if from == with && joined_answer => {
+            if let Some(call) = inner.lock().calls.get_mut(&group) {
+                call.joined_answer = false;
+            }
         }
         (CallSignal::Busy, CallPhase::Ringing) if from == with => {
             finish(inner, group, CallEnd::Busy).await
@@ -1718,6 +1751,9 @@ pub(crate) async fn on_joined(
             .is_some_and(|c| c.outgoing && c.phase == CallPhase::Ringing && c.with == device);
         if accepted {
             answered(&mut state, group);
+            if let Some(call) = state.calls.get_mut(&group) {
+                call.joined_answer = true;
+            }
         }
         let changed = state.calls.get_mut(&group).is_some_and(|c| {
             c.seen.insert(device);
@@ -3830,6 +3866,48 @@ mod tests {
             .get(&group)
             .map(|c| c.alone_since.is_some());
         assert_eq!(alone, Some(true));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// A friend rung who came into the call's room (counted as its answer) and then says it
+    /// cannot come ends the call as declined; once its answer came, a decline changes
+    /// nothing.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_friend_rung_who_comes_into_the_room_then_declines_has_declined() {
+        let base =
+            std::env::temp_dir().join(format!("fogata-call-joined-no-{}", std::process::id()));
+        let (ana, bea) = ana_alone(&base);
+        for answer_first in [false, true] {
+            let mut log = GroupLog::create(&ana.inner.identity, "Call", now_ms()).unwrap();
+            log.add(&ana.inner.identity, bea.public_key(), "Bea", now_ms())
+                .unwrap();
+            let group = log.group_id();
+            ana.inner.lock().calls.insert(
+                group,
+                CallEntry::new(bea.public_key(), true, CallPhase::Ringing, log),
+            );
+            on_joined(&ana.inner, group, bea.public_key(), "Bea").await;
+            if answer_first {
+                on_call(
+                    &ana.inner,
+                    bea.public_key(),
+                    step(group, CallSignal::Accept),
+                )
+                .await;
+            }
+            on_call(
+                &ana.inner,
+                bea.public_key(),
+                step(group, CallSignal::Decline),
+            )
+            .await;
+            let phase = ana.inner.lock().calls.get(&group).map(|c| c.phase);
+            if answer_first {
+                assert_eq!(phase, Some(CallPhase::Connected));
+            } else {
+                assert_eq!(phase, None, "the call ended as declined");
+            }
+        }
         let _ = std::fs::remove_dir_all(&base);
     }
 
