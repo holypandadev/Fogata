@@ -369,6 +369,13 @@ class _Stream implements MediaStream {
   final bool sound;
   late final track = _Track(breaks);
 
+  /// Let go of ([dispose]).
+  bool disposed = false;
+
+  /// Held until completed: stopping its track and letting it go, as with a plugin that
+  /// does not answer while it closes the microphone.
+  set hold(Completer<void> hold) => track.hold = hold;
+
   @override
   List<MediaStreamTrack> getTracks() => [if (sound) track];
 
@@ -379,7 +386,10 @@ class _Stream implements MediaStream {
   List<MediaStreamTrack> getVideoTracks() => [];
 
   @override
-  Future<void> dispose() async {}
+  Future<void> dispose() async {
+    await track.hold?.future;
+    disposed = true;
+  }
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
@@ -390,6 +400,9 @@ class _Track implements MediaStreamTrack {
   final bool breaks;
   bool stopped = false;
 
+  /// Held until completed: stopping it ([_Stream.hold]).
+  Completer<void>? hold;
+
   @override
   bool enabled = true;
 
@@ -398,6 +411,7 @@ class _Track implements MediaStreamTrack {
 
   @override
   Future<void> stop() async {
+    await hold?.future;
     if (breaks) throw StateError('no');
     stopped = true;
   }
@@ -2148,11 +2162,19 @@ void main() {
 
     /// How long the system takes to give the microphone (asking first, say).
     var opening = Duration.zero;
+
+    /// Held until completed: giving the microphone (a system that never answers, say).
+    Completer<void>? holdOpen;
+
+    /// The microphones' tracks and streams the plugin was asked to let go of.
+    final letGo = <String>[];
     setUp(() {
       opened = 0;
       refuse = false;
       silence = false;
       opening = Duration.zero;
+      holdOpen = null;
+      letGo.clear();
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(channel, (call) async {
             // As Linux's and Windows' plugin: a method it does not have is missing.
@@ -2174,9 +2196,17 @@ void main() {
                 ],
               };
             }
+            final args = call.arguments as Map?;
+            switch (call.method) {
+              case 'trackDispose':
+                letGo.add('${args?['trackId']}');
+              case 'streamDispose':
+                letGo.add('${args?['streamId']}');
+            }
             if (call.method != 'getUserMedia') return null;
             opened++;
             await Future<void>.delayed(opening);
+            await holdOpen?.future;
             if (refuse) throw PlatformException(code: 'no');
             return {
               'streamId': 's$opened',
@@ -2311,6 +2341,112 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 100));
       expect(opened, 0);
       expect(connection.voiceSender.asked, hasLength(asked));
+    });
+
+    // The plugin does not answer while it closes the microphone of a mute: the unmute
+    // after it opens another at once, and every connection sends that one.
+    test('an unmute is not held up by a close that hangs', () async {
+      final connection = _Connection();
+      final (call, _) = inCall(connection, mic: true);
+      final first = _Stream()..hold = Completer();
+      call.holdForTests(streams: [first]);
+      await call.setMic(false).timeout(soon);
+      await pumpEventQueue();
+      expect(first.track.stopped, isFalse);
+      await call.setMic(true).timeout(soon);
+      expect(opened, 1);
+      await settle(call);
+      expect(connection.voiceSender.sent?.id, 'mic1');
+      _holds(call);
+      expect(first.track.stopped, isFalse);
+    });
+
+    // Once the plugin answers at last, the close lets go of the microphone it was for,
+    // and of nothing else: the one opened since stays, sent. The call says meanwhile
+    // that a microphone is still being closed.
+    test('a close that ends late lets go of the old microphone only', () async {
+      final connection = _Connection();
+      final (call, _) = inCall(connection, mic: true);
+      final first = _Stream();
+      final hold = first.hold = Completer<void>();
+      call.holdForTests(streams: [first]);
+      final closing = [call.micClosing];
+      call.addListener(() {
+        if (closing.lastOrNull != call.micClosing) closing.add(call.micClosing);
+      });
+      await call.setMic(false);
+      await call.setMic(true).timeout(soon);
+      await settle(call);
+      expect(call.micClosing, isTrue);
+      hold.complete();
+      await until(() => first.disposed);
+      expect(first.track.stopped, isTrue);
+      expect(call.micClosing, isFalse);
+      expect(closing, [false, true, false]);
+      // Nothing of the new one let go of.
+      expect(letGo, isEmpty);
+      await settle(call);
+      expect(connection.voiceSender.sent?.id, 'mic1');
+      _holds(call);
+    });
+
+    // The system does not answer while it opens the microphone (asking first, say), and
+    // the person turns it on and off twice meanwhile: once the system answers, the last
+    // change holds, muted, and whatever was opened is let go of.
+    test(
+      'an unmute, a mute, an unmute and a mute during an open that hangs end '
+      'muted',
+      () async {
+        final connection = _Connection();
+        final (call, peer) = inCall(connection, mic: true);
+        await call.setMic(false);
+        await settle(call);
+        final hold = holdOpen = Completer();
+        final first = call.setMic(true);
+        await until(() => opened == 1);
+        await call.setMic(false).timeout(soon);
+        final second = call.setMic(true);
+        sent.clear();
+        await call.setMic(false).timeout(soon);
+        expect(sent.where((s) => s.$2['t'] == 'state').last.$2['mic'], isFalse);
+        expect(_records(peer), isFalse);
+        hold.complete();
+        await Future.wait([first, second]).timeout(soon);
+        await settle(call);
+        expect(call.mic, isFalse);
+        await until(() => !call.micClosing);
+        // Every microphone opened, its track and its stream, let go of.
+        expect(opened, greaterThanOrEqualTo(1));
+        expect(letGo.toSet(), {
+          for (var i = 1; i <= opened; i++) ...['mic$i', 's$i'],
+        });
+        expect(sent.where((s) => s.$2['t'] == 'state').last.$2['mic'], isFalse);
+        _holds(call);
+      },
+    );
+
+    // The call ends while a mute's close still hangs: the voice engine stops only once
+    // that microphone is let go of, as for every track of the call.
+    test('the end of the call waits for a close that hangs', () async {
+      letGoLimit = const Duration(milliseconds: 50);
+      try {
+        final connection = _Connection();
+        final engine = _Connection();
+        final (call, _) = inCall(connection, mic: true);
+        final first = _Stream();
+        final hold = first.hold = Completer<void>();
+        call.holdForTests(streams: [first], engine: engine);
+        await call.setMic(false);
+        await pumpEventQueue();
+        expect(call.micClosing, isTrue);
+        await call.stop().timeout(soon);
+        expect(engine.closed, isFalse);
+        hold.complete();
+        await until(() => engine.closed);
+        expect(first.disposed, isTrue);
+      } finally {
+        letGoLimit = const Duration(seconds: 5);
+      }
     });
   });
 }

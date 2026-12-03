@@ -618,19 +618,34 @@ extension _LocalMedia on Call {
     // Nothing is opened for a call that ended, or a microphone turned off, meanwhile: one
     // opened then would be let go of after the voice engine, maybe (see [_stop]).
     if (_closed || !mic) return;
+    // The change this open is for. The plugin may answer late (the system asking first,
+    // say): what it brings is then judged by the last change asked, never by this one.
+    final asked = _micAsked;
     final MediaStream stream;
     try {
       stream = await _getMic();
     } catch (e) {
       _trace('microphone: $e');
+      // Turned off meanwhile: nothing to say about an unmute taken back.
+      if (_closed || !mic) return;
       mic = false;
       _report(l10n.callMicFailed(_system));
       return;
     }
-    // The call ended or the microphone went off while the system answered (it may have
-    // asked first), or another one opened meanwhile.
-    if (_closed || !mic || _micStream != null) {
+    if (asked != _micAsked) {
+      _trace('microphone opened for change $asked, by now $_micAsked');
+    }
+    // The call ended while the system answered: let go of here, which the voice engine
+    // waits for ([_whileOpening]).
+    if (_closed) {
       await Call._free(stream);
+      return;
+    }
+    // The microphone went off meanwhile, or another one opened: let go of at once, apart,
+    // so that a close the plugin is slow with holds up no change after it. On again
+    // since (mute and unmute while it opened), it is kept: that is the last change.
+    if (!mic || _micStream != null) {
+      _letMicGo(() => Call._free(stream));
       return;
     }
     _micStream = stream;
@@ -660,16 +675,20 @@ extension _LocalMedia on Call {
     localCamera.srcObject = stream;
   });
 
-  Future<void> _closeMic() async {
+  /// Takes the microphone out of the call at once, and has the plugin close it apart
+  /// ([_letMicGo]): from here on nothing sends its track, and an unmute opens another
+  /// without waiting for this close. The two may be there together for a moment; each
+  /// is a track of its own over the one input WebRTC records from.
+  void _releaseMic() {
     final stream = _micStream;
     _micStream = null;
     if (stream == null) return;
-    // The own level's loop sends this track: it goes first.
-    await _alone.close();
-    for (final track in stream.getTracks()) {
-      await track.stop();
-    }
-    await stream.dispose();
+    _letMicGo(() async {
+      // The own level's loop sends this track: it goes first. Started at once, before
+      // another microphone can open, it can only be this one's loop.
+      await _alone.close();
+      await Call._free(stream);
+    });
   }
 
   Future<void> _closeCamera() async {
