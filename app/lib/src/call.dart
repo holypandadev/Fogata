@@ -1964,14 +1964,15 @@ class Call extends ChangeNotifier {
   }
 
   Future<void> stopSharing({bool resend = true}) async {
+    // The share is over from here on, before the capture is let go of below: the
+    // platform may take seconds to stop a capturer (a loaded computer, its thread busy
+    // with a renegotiation meanwhile), and until then the call would still say it shares,
+    // and an offer answered meanwhile would put the capture back on its senders
+    // ([_track]). A call that ends meanwhile keeps the voice engine until it is let go
+    // of ([_whileOpening]).
+    final stream = _screenStream;
+    _screenStream = null;
     screenOut.value = const {};
-    if (_screenStream != null) {
-      for (final track in _screenStream!.getTracks()) {
-        await track.stop();
-      }
-      await _screenStream!.dispose();
-      _screenStream = null;
-    }
     _source = null;
     _capturedAt = 0;
     _screenTooLarge = null;
@@ -1980,6 +1981,7 @@ class Call extends ChangeNotifier {
     final was = sharing;
     sharing = false;
     ownScreen = false;
+    if (stream != null) await _whileOpening(() => _free(stream));
     if (resend && was) {
       await _resend(_screen);
       await _soundChannel();

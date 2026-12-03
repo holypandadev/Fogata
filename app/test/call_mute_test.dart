@@ -1779,10 +1779,15 @@ void main() {
 
     /// Linux's silent input, made when asked.
     var silence = false;
+
+    /// A track being let go of, held until completed: the platform thread busy (a
+    /// capturer that takes seconds to stop on a loaded computer).
+    Completer<void>? letGo;
     setUp(() {
       captures = 0;
       dialog = null;
       silence = false;
+      letGo = null;
       messenger.setMockStreamHandler(
         const EventChannel('FlutterWebRTC.Event'),
         MockStreamHandler.inline(onListen: (_, _) {}),
@@ -1823,6 +1828,9 @@ void main() {
               ],
             };
           case 'selectAudioInput':
+            return null;
+          case 'trackDispose':
+            await letGo?.future;
             return null;
           case 'getDisplayMedia':
             captures++;
@@ -2005,6 +2013,48 @@ void main() {
       expect(_records(peer, 3), isFalse);
       _holds(call);
     });
+
+    // The share stopped while the platform is slow to let go of the capture, and Ana's
+    // offer (a renegotiation of hers) comes meanwhile: the call is not sharing from the
+    // moment the stop is asked, and the answer puts nothing of the capture being let go
+    // of back on a sender.
+    test(
+      'a stop the platform is slow to carry out is over at once, and an offer '
+      'answered meanwhile sends nothing of the share',
+      () async {
+        pinnedHost = HostSystem.windows;
+        final connection = _Connection();
+        final (call, peer) = inCall(connection, mic: true);
+        peer.watchesForTests = _answering;
+        await call.localScreen.initialize();
+        await call.localCamera.initialize();
+        await call.shareScreen(null);
+        await settle(call);
+        await offerFromAna(call);
+        await settle(call);
+        final screen = connection.channels[2]._sender;
+        expect(screen.sent?.id, 'picture1');
+        expect(connection.soundSender.sent?.id, 'sound1');
+
+        letGo = Completer();
+        final stop = call.stopSharing();
+        await pumpEventQueue();
+        expect(call.sharing, isFalse);
+        await offerFromAna(call);
+        expect(screen.sent, isNull);
+        expect(connection.soundSender.sent, isNull);
+
+        letGo!.complete();
+        await stop;
+        await settle(call);
+        expect(call.sharing, isFalse);
+        expect(screen.sent, isNull);
+        expect(
+          sent.where((s) => s.$2['t'] == 'state').last.$2['screen'],
+          isFalse,
+        );
+      },
+    );
   });
 
   group('the microphone opened through the plugin', () {
