@@ -134,6 +134,8 @@ class Call:
         self.nocap = []       # (from s, to s)
         self.goal = {}
         self.info = {}
+        self.room_noise = 0.0   # A4: room noise's RMS (16-bit units), 0 = none
+        self.speaker = None     # A4: the speaker's nonlinearity, applied before the path
 
     def far_speech(self, a=0.0, b=None, **kw):
         b = self.n / RATE if b is None else b
@@ -182,12 +184,21 @@ class Call:
         far = q16(self.far)
         echo = np.zeros(self.n)
         bounds = [int(t * RATE) for t, _ in self.echo_paths] + [self.n]
+        src = far.astype(float) if self.speaker is None else self.speaker(far.astype(float))
         for (t, ir), b in zip(self.echo_paths, bounds[1:]):
             a = int(t * RATE)
             if ir is not None and b > a:
-                echo[a:b] = conv(far.astype(float), ir)[a:b]
+                echo[a:b] = conv(src, ir)[a:b]
         nrng = rng_for(self.key, self.seed, 'noise', self.replica)
-        noise = q16(8.0 * shaped_noise(nrng, self.n, -3.0, 40, 20000))
+        noise = 8.0 * shaped_noise(nrng, self.n, -3.0, 40, 20000)
+        if self.room_noise:
+            # A4: a room's noise (pink-ish, slowly swelling by a few dB), drawn anew per
+            # replica as the microphone's own noise.
+            rr = rng_for(self.key, self.seed, 'room', self.replica)
+            sw = smooth(rr.standard_normal(self.n), 0.5)
+            swell = 10 ** (1.5 * sw / (sw.std() + 1e-12) / 20)
+            noise = noise + self.room_noise * swell * shaped_noise(rr, self.n, -4.5, 50, 12000)
+        noise = q16(noise)
         voice, echo = q16(self.voice), q16(echo)
         mic = voice + echo + noise
         if np.abs(mic).max() > 32767:
@@ -494,12 +505,199 @@ def a10c_reopen(seed, rep):
     return c
 
 
+# ------------------------------------------------------------------ A4: a headset's call start
+
+def far_spurts(c, start, end=None):
+    """A far end that talks in sentences: spurts of 1.5-3.5 s of speech and gaps of
+    0.9-1.8 s of silence (the room's noise only), from `start` s."""
+    end = c.n / RATE if end is None else end
+    r = rng_for(c.key, c.seed, 'spurts')
+    t = start
+    while t < end:
+        d = float(r.uniform(1.5, 3.5))
+        c.far_speech(t, min(end, t + d))
+        t += d + float(r.uniform(0.9, 1.8))
+
+
+A4_FAR_START = [0.0, 0.0, 0.0, 0.0, 0.5, 1.0, 1.5, 2.0]
+
+
+def a4_headset_start(seed, rep):
+    """A4: a headset (no echo path) at a call's start, the far end talking in sentences
+    from 0-2 s (by seed) with gaps of room noise, and the near end talking from 0.3 s: a
+    0.6 s word every second for 20 s, in the far end's speech and in its gaps. Main holds
+    the first words until the legacy transparent mode switches. Goal: the words."""
+    c = Call('a4_headset_start', seed, 20, rep)
+    c.room_noise = 60.0
+    far_spurts(c, A4_FAR_START[seed - 1])
+    c.path(0, None)
+    c.marks.append((0.0, 'start'))
+    for k in range(19):
+        c.word(0.3 + k, 0.6, f'w{0.3 + k:.1f}')
+    c.goal = {'words_mean': 'higher'}
+    return c
+
+
+def spk_clipped_ir(c):
+    """A speaker's path with reflections: a direct sound at 15-25 ms (by seed), three
+    reflections 12, 27 and 55 ms later (-4, -8, -12 dB) and a room's tail."""
+    d = 15 + 10 * ((c.seed - 1) % 3) / 2
+    h = np.zeros(int(0.2 * RATE))
+    i0 = int(d * RATE / 1000)
+    h[i0] = 1.0
+    for dt, g in ((12, -4), (27, -8), (55, -12)):
+        h[i0 + int(dt * RATE / 1000)] += 10 ** (g / 20) * (1 if dt != 27 else -1)
+    tail = room_ir(rng_for(c.key, c.seed, 'ir', 'tail'), 0.05, -12.0, d)
+    h[:len(tail)] += tail
+    return h
+
+
+def a4_spk_clipped(seed, rep):
+    """A4 safety: speakers whose path clips (the render driven 10 dB into a hard limit)
+    and has reflections, the far end talking in sentences with gaps of room noise, near
+    words in double talk every 2 s. No evidence of 'no echo' may ever be found here."""
+    c = Call('a4_spk_clipped', seed, 20, rep)
+    c.room_noise = 60.0
+    far_spurts(c, A4_FAR_START[seed - 1])
+    c.speaker = lambda x: np.clip(3.2 * x, -5000.0, 5000.0) / 3.2
+    c.path(0, 0.5 * spk_clipped_ir(c))
+    c.marks.append((0.0, 'start'))
+    for k in range(9):
+        c.word(1.0 + 2 * k, 0.6, f'w{1.0 + 2 * k:.1f}')
+    c.goal = {'words_mean': 'higher'}
+    return c
+
+
+def a4_spk_quiet(seed, rep):
+    """A4 safety margin: speakers with a weak coupling (-26 dB, as some laptops), the far
+    end in sentences with gaps of room noise, near words every 2 s. The evidence's bound
+    is an echo gain below about 0.007 (-43 dB): none may be found here."""
+    c = Call('a4_spk_quiet', seed, 20, rep)
+    c.room_noise = 60.0
+    far_spurts(c, A4_FAR_START[seed - 1])
+    c.path(0, ir(c, 'spk', 25, gain_db=-26.0))
+    c.marks.append((0.0, 'start'))
+    for k in range(9):
+        c.word(1.0 + 2 * k, 0.6, f'w{1.0 + 2 * k:.1f}')
+    c.goal = {'words_mean': 'higher'}
+    return c
+
+
+def a4_spk_steady(seed, rep):
+    """A4 safety: speakers (-6 dB, 40 ms) with the far end talking from the first frame
+    to the end, the near end silent, the room's noise. No evidence may be found."""
+    c = Call('a4_spk_steady', seed, 20, rep)
+    c.room_noise = 60.0
+    c.far_speech(0.0)
+    c.path(0, ir(c, 'spk', 40))
+    c.marks.append((0.0, 'start'))
+    c.goal = {}
+    return c
+
+
+def _a4_spk_weak(name, seed, rep, gain_db, room):
+    """A4 safety at the evidence's bound: speakers coupled weakly (gain_db), the far end
+    in sentences with gaps, near words every 2 s, with or without a room's noise. The
+    transparent mode assumes an echo at -40 dB: a switch here lets more echo through."""
+    c = Call(name, seed, 20, rep)
+    c.room_noise = 60.0 if room else 0.0
+    far_spurts(c, A4_FAR_START[seed - 1])
+    c.path(0, ir(c, 'spk', 25, gain_db=gain_db))
+    c.marks.append((0.0, 'start'))
+    for k in range(9):
+        c.word(1.0 + 2 * k, 0.6, f'w{1.0 + 2 * k:.1f}')
+    c.goal = {'words_mean': 'higher'}
+    return c
+
+
+def a4_spk_33(seed, rep):
+    return _a4_spk_weak('a4_spk_33', seed, rep, -33.0, True)
+
+
+def a4_spk_36(seed, rep):
+    return _a4_spk_weak('a4_spk_36', seed, rep, -36.0, True)
+
+
+def a4_spk_38(seed, rep):
+    return _a4_spk_weak('a4_spk_38', seed, rep, -38.0, True)
+
+
+def a4_spk_33q(seed, rep):
+    return _a4_spk_weak('a4_spk_33q', seed, rep, -33.0, False)
+
+
+def a4_spk_36q(seed, rep):
+    return _a4_spk_weak('a4_spk_36q', seed, rep, -36.0, False)
+
+
+def a4_spk_38q(seed, rep):
+    return _a4_spk_weak('a4_spk_38q', seed, rep, -38.0, False)
+
+
+def band_limited_ir(c, gain_db, lo=1000.0, hi=3000.0):
+    """A small speaker's path: the room's response (25 ms) band-limited to lo..hi Hz, its
+    power gain gain_db inside that band (none outside)."""
+    h = ir(c, 'spk', 25, gain_db=0.0)
+    m = 1 << int(np.ceil(np.log2(len(h) * 4)))
+    H = np.fft.rfft(h, m)
+    f = np.fft.rfftfreq(m, 1 / RATE)
+    band = (f >= lo) & (f <= hi)
+    H[~band] = 0.0
+    H *= np.sqrt(10 ** (gain_db / 10) / np.mean(np.abs(H[band]) ** 2))
+    return np.fft.irfft(H, m)[: len(h)]
+
+
+def _a4_spk_band(name, seed, rep, gain_db, room):
+    """A4 safety: a small speaker whose echo is only in 1-3 kHz (gain_db there, nothing
+    elsewhere), the far end in sentences with gaps, near words every 2 s, with or without
+    a room's noise. Every band the far end excites must show; none may be found here."""
+    c = Call(name, seed, 20, rep)
+    c.room_noise = 60.0 if room else 0.0
+    far_spurts(c, A4_FAR_START[seed - 1])
+    c.path(0, band_limited_ir(c, gain_db))
+    c.marks.append((0.0, 'start'))
+    for k in range(9):
+        c.word(1.0 + 2 * k, 0.6, f'w{1.0 + 2 * k:.1f}')
+    c.goal = {'words_mean': 'higher'}
+    return c
+
+
+def a4_band_30(seed, rep):
+    return _a4_spk_band('a4_band_30', seed, rep, -30.0, True)
+
+
+def a4_band_36(seed, rep):
+    return _a4_spk_band('a4_band_36', seed, rep, -36.0, True)
+
+
+def a4_band_40(seed, rep):
+    return _a4_spk_band('a4_band_40', seed, rep, -40.0, True)
+
+
+def a4_band_30q(seed, rep):
+    return _a4_spk_band('a4_band_30q', seed, rep, -30.0, False)
+
+
+def a4_band_36q(seed, rep):
+    return _a4_spk_band('a4_band_36q', seed, rep, -36.0, False)
+
+
+def a4_band_40q(seed, rep):
+    return _a4_spk_band('a4_band_40q', seed, rep, -40.0, False)
+
+
 SCENARIOS = {f.__name__: f for f in (a1_unmute_silent, a2_music_start, a2_headset_start, a2_far_restart,
                                      a6_output_change, a6_output_return, a10b_loud_echo, a10b_loud_echo_ctl, a10b_headset_to_speakers, a7_srcmove, a7_srcmove_marked, a7_srcmove_same, a8_drop,
-                                     a8_drop_ref, a8_jitter, a10c_mid, a10c_reopen)}
+                                     a8_drop_ref, a8_jitter, a10c_mid, a10c_reopen,
+                                     a4_headset_start, a4_spk_clipped, a4_spk_quiet, a4_spk_steady,
+                                     a4_spk_33, a4_spk_36, a4_spk_38, a4_spk_33q, a4_spk_36q, a4_spk_38q,
+                                     a4_band_30, a4_band_36, a4_band_40, a4_band_30q, a4_band_36q, a4_band_40q)}
 ITEMS = {'A1': ['a1_unmute_silent'], 'A2': ['a2_music_start', 'a2_headset_start', 'a2_far_restart'],
          'A6': ['a6_output_change', 'a6_output_return'], 'A10b': ['a10b_headset_to_speakers', 'a10b_loud_echo', 'a10b_loud_echo_ctl'], 'A7': ['a7_srcmove', 'a7_srcmove_marked', 'a7_srcmove_same'],
-         'A8': ['a8_drop', 'a8_jitter'], 'A10c': ['a10c_mid', 'a10c_reopen']}
+         'A8': ['a8_drop', 'a8_jitter'], 'A10c': ['a10c_mid', 'a10c_reopen'],
+         'A4': ['a4_headset_start', 'a4_spk_clipped', 'a4_spk_quiet', 'a4_spk_steady',
+                'a4_spk_33', 'a4_spk_36', 'a4_spk_38', 'a4_spk_33q', 'a4_spk_36q', 'a4_spk_38q',
+                'a4_band_30', 'a4_band_36', 'a4_band_40', 'a4_band_30q', 'a4_band_36q', 'a4_band_40q']}
 
 
 # ------------------------------------------------------------------ writing

@@ -20,6 +20,8 @@ bench_scenarios() {
     b2) echo a6_output_change a10b_headset_to_speakers a7_srcmove a7_srcmove_marked a7_srcmove_same ;;
     b3) echo a8_drop a8_drop_ref a8_jitter a10c_mid a10c_reopen ;;
     b4) echo a6_output_return a10b_loud_echo a10b_loud_echo_ctl ;;
+    b5) echo a4_headset_start a4_spk_clipped a4_spk_quiet a4_spk_steady a4_spk_33 a4_spk_36 a4_spk_38 \
+      a4_spk_33q a4_spk_36q a4_spk_38q a4_band_30 a4_band_36 a4_band_40 a4_band_30q a4_band_36q a4_band_40q ;;
     bx) echo "${BENCH_SCENARIOS:?}" ;;
     *) echo "no bench group $1" >&2; return 1 ;;
   esac

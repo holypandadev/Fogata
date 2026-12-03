@@ -154,11 +154,11 @@ def main():
             top += [f'bench {chain}: {l.strip()}' for l in items + cov]
             groups = sorted(p.name for p in d.iterdir() if p.is_dir())
             gate[f'bench {chain}'] = ('WORSE' if worse else 'NOT MEASURED' if not measured else
-                                      'MISSING' if groups != ['b1', 'b2', 'b3', 'b4'] else 'NO WORSE')
+                                      'MISSING' if groups != ['b1', 'b2', 'b3', 'b4', 'b5'] else 'NO WORSE')
             if not measured:
                 gate_nm.append(f'bench {chain}: ' + cov[-1])
-            elif groups != ['b1', 'b2', 'b3', 'b4']:
-                gate_nm.append(f'bench {chain}: groups {",".join(groups)}, not b1-b4')
+            elif groups != ['b1', 'b2', 'b3', 'b4', 'b5']:
+                gate_nm.append(f'bench {chain}: groups {",".join(groups)}, not b1-b5')
     for name, f, title in (('simfeed', 'simfeed/simfeed.txt', 'simfeed (aec3sim MID/SHORT calls through the bench driver, both chains)'),
                            ('jpsim', 'jpsim/jpsim.txt', 'jpsim (echo jumps, A8)'),
                            ('aec3-tests', 'aec3-tests/aec3-tests.txt', "WebRTC's AEC3 unit tests (audio_processing_unittests)"), ('lib', 'lib/lib.txt', 'candidate fogata-libwebrtc (Linux lab build)')):

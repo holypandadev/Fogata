@@ -21,7 +21,7 @@
 #           go to the next jobs as the artifact drivers-<role> (and to the cache by commit).
 # measure:  one job per part (ci/sims/shard.sh): aec3sim v2 with the A10c judge's noise
 #           draws (cand; main-a, main-b = main's 6 draws), patchsim per seed set, the bench
-#           in three groups of scenarios (both chains, aec3 and ec3, on one corpus), simfeed,
+#           in five groups of scenarios (both chains, aec3 and ec3, on one corpus), simfeed,
 #           jpsim.
 # lib:      the candidate's fogata-libwebrtc as the series build it (tools/webrtc fetch.sh
 #           and build-linux.sh with ccache, the wrapper's tests included): the zip is the
@@ -35,7 +35,7 @@
 #           Coverage gate: the candidate's mechanism is named by its log lines
 #           (ci/sims/markers.py, or the input markers) and looked for in the bench's calls;
 #           bit-identical to main or never fired is NOT MEASURED. The last line, OVERALL, is
-#           PASS only for the full gate (aec3sim,patchsim,bench,aec3-tests, groups b1-b4, no
+#           PASS only for the full gate (aec3sim,patchsim,bench,aec3-tests, groups b1-b5, no
 #           bench_ref) with nothing worse and the mechanism measured in both chains: the PC's
 #           queue (queue/gate.sh) starts a series only on such a run of the exact commit.
 # Nothing here signs, publishes or writes to the repository; the token only reads it. Nothing
@@ -65,8 +65,8 @@ on:
         type: boolean
         default: false
       bench_groups:
-        description: "The bench's groups of scenarios (ci/sims/shard.sh): b1 A1/A2, b2 A6/A10b/A7, b3 A8/A10c, b4 A6 return and A10b loud echo"
-        default: b1,b2,b3,b4
+        description: "The bench's groups of scenarios (ci/sims/shard.sh): b1 A1/A2, b2 A6/A10b/A7, b3 A8/A10c, b4 A6 return and A10b loud echo, b5 A4 (a headset's and weak or small speakers' call start)"
+        default: b1,b2,b3,b4,b5
       bench_ref:
         description: "Take tools/offline-bench (corpus, metrics, driver) from this ref instead (e.g. the candidate's sims/ branch with new scenarios)"
         default: ""

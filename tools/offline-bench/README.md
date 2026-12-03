@@ -56,6 +56,10 @@ Fogata patch), `NAME=REF:N` (REF's first N patches, to bisect the stack), `NAME=
 | a8_jitter | A8 | the jitter alone at 60 ms | echo, words |
 | a10c_mid | A10c | aec3sim's MID: the echo path changes mid-call with no event | words, comfort noise |
 | a10c_reopen | A10c | short echo (2 ms), microphone reopened (buffer change) | echo 0-1 s, word at 0.35 s, comfort noise |
+| a4_headset_start | A4 | headset (no echo path), the far end in sentences from 0-2 s, a room's noise, a word every second | words |
+| a4_spk_clipped, a4_spk_quiet, a4_spk_steady | A4 | speakers that clip, couple at -26 dB, or with the far end talking all along | nothing worse (no early switch) |
+| a4_spk_33/36/38, a4_spk_33q/36q/38q | A4 | weak speakers at -33/-36/-38 dB, with and without a room's noise | nothing worse |
+| a4_band_30/36/40, a4_band_30q/36q/40q | A4 | a small speaker's echo only in 1-3 kHz at -30/-36/-40 dB there | nothing worse |
 
 ## Noise band and verdicts
 
