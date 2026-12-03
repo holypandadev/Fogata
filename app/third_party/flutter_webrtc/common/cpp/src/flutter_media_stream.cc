@@ -164,47 +164,89 @@ void FlutterMediaStream::GetUserMedia(
     const EncodableMap& constraints,
     std::unique_ptr<MethodResultProxy> result) {
   std::string uuid = base_->GenerateUUID();
-  scoped_refptr<RTCMediaStream> stream =
-      base_->factory_->CreateStream(uuid.c_str());
 
   EncodableMap params;
   params[EncodableValue("streamId")] = EncodableValue(uuid);
 
+  // Fogata: whether the microphone is opened, as the package decided: `audio` true or a
+  // map. Without a camera asked for, the stream is made on the audio worker too (making
+  // it waits for libwebrtc's signalling thread).
+  auto audio = constraints.find(EncodableValue("audio"));
+  const bool audio_asked =
+      audio != constraints.end() &&
+      ((TypeIs<bool>(audio->second) && GetValue<bool>(audio->second)) ||
+       TypeIs<EncodableMap>(audio->second));
+  auto it = constraints.find(EncodableValue("video"));
+  const bool video_asked =
+      it != constraints.end() &&
+      ((TypeIs<bool>(it->second) && GetValue<bool>(it->second)) ||
+       TypeIs<EncodableMap>(it->second));
+  scoped_refptr<RTCMediaStream> stream;
+  if (video_asked || !audio_asked) {
+    stream = base_->factory_->CreateStream(uuid.c_str());
+  }
+
   // Fogata: the camera first, so that a camera that cannot be used ends the
   // request before a microphone is opened for nothing.
-  auto it = constraints.find(EncodableValue("video"));
   params[EncodableValue("videoTracks")] = EncodableValue(EncodableList());
-  if (it != constraints.end()) {
-    EncodableValue video = it->second;
-    if ((TypeIs<bool>(video) && GetValue<bool>(video)) ||
-        TypeIs<EncodableMap>(video)) {
-      std::string error;
-      if (!GetUserVideo(constraints, stream, params, &error)) {
-        // As a browser names it, before the colon.
-        result->Error(error.substr(0, error.find(':')), error);
-        return;
-      }
+  if (video_asked) {
+    std::string error;
+    if (!GetUserVideo(constraints, stream, params, &error)) {
+      // As a browser names it, before the colon.
+      result->Error(error.substr(0, error.find(':')), error);
+      return;
     }
   }
 
-  it = constraints.find(EncodableValue("audio"));
-  if (it != constraints.end()) {
-    EncodableValue audio = it->second;
-    if (TypeIs<bool>(audio)) {
-      if (true == GetValue<bool>(audio)) {
-        GetUserAudio(constraints, stream, params);
-      }
-    } else if (TypeIs<EncodableMap>(audio)) {
-      GetUserAudio(constraints, stream, params);
-    } else {
-      params[EncodableValue("audioTracks")] = EncodableValue(EncodableList());
-    }
-  } else {
+  if (audio_asked) {
+    OpenAudioOnWorker(uuid, stream, ReadAudioAsk(audio->second), std::move(params),
+                      std::move(result));
+    return;
+  }
+  // `audio: false` leaves the list out, as the package did.
+  if (audio == constraints.end() || !TypeIs<bool>(audio->second)) {
     params[EncodableValue("audioTracks")] = EncodableValue(EncodableList());
   }
 
   base_->local_streams_[uuid] = stream;
   result->Success(EncodableValue(params));
+}
+
+void FlutterMediaStream::OpenAudioOnWorker(
+    const std::string& stream_id,
+    scoped_refptr<RTCMediaStream> stream,
+    AudioAsk ask,
+    EncodableMap params,
+    std::unique_ptr<MethodResultProxy> result) {
+  // What the worker makes, kept by it until the platform thread has put it in its maps
+  // (fogata_audio_worker.h). The stream is in no map until then, so nothing else on the
+  // platform thread can reach it, the camera's track in it included.
+  struct Opened {
+    scoped_refptr<RTCMediaStream> stream;
+    scoped_refptr<RTCAudioTrack> track;
+    EncodableMap params;
+  };
+  auto opened = std::make_shared<Opened>();
+  opened->stream = stream;
+  opened->params = std::move(params);
+  std::shared_ptr<MethodResultProxy> answer(std::move(result));
+  FlutterWebRTCBase* base = base_;
+  base->audio_worker_.Post("getUserMedia", [base, opened, ask, stream_id, answer]() {
+    if (!opened->stream) {
+      opened->stream = base->factory_->CreateStream(stream_id.c_str());
+    }
+    opened->track = GetUserAudio(base, ask, opened->stream, opened->params);
+    Opened* made = opened.get();
+    const uint64_t token = base->audio_worker_.Keep(opened);
+    base->OnPlatform([base, made, token, stream_id, answer]() {
+      if (made->track) {
+        base->local_tracks_[made->track->id().std_string()] = made->track;
+      }
+      base->local_streams_[stream_id] = made->stream;
+      answer->Success(EncodableValue(made->params));
+      base->audio_worker_.Release(token);
+    });
+  });
 }
 
 void addDefaultAudioConstraints(
@@ -296,134 +338,125 @@ std::string getDeviceIdConstraint(const EncodableMap& mediaConstraints) {
   return "";
 }
 
-void FlutterMediaStream::GetUserAudio(const EncodableMap& constraints,
-                                      scoped_refptr<RTCMediaStream> stream,
-                                      EncodableMap& params) {
-  bool enable_audio = false;
-  scoped_refptr<RTCMediaConstraints> audioConstraints;
-  RTCAudioOptions audio_options;
-  std::string sourceId;
-  std::string deviceId;
-  auto it = constraints.find(EncodableValue("audio"));
-  if (it != constraints.end()) {
-    EncodableValue audio = it->second;
-    if (TypeIs<bool>(audio)) {
-      audioConstraints = RTCMediaConstraints::Create();
-      addDefaultAudioConstraints(audioConstraints);
-      enable_audio = GetValue<bool>(audio);
-      sourceId = "";
-      deviceId = "";
-      // audio: true — keep software processing on (W3C/WebRTC default).
-      audio_options.echo_cancellation = true;
-      audio_options.noise_suppression = true;
-      audio_options.auto_gain_control = true;
-      audio_options.highpass_filter = false;
-    }
-    if (TypeIs<EncodableMap>(audio)) {
-      EncodableMap localMap = GetValue<EncodableMap>(audio);
-      sourceId = getSourceIdConstraint(localMap);
-      deviceId = getDeviceIdConstraint(localMap);
-      audioConstraints = base_->ParseMediaConstraints(localMap);
-      enable_audio = true;
-      // Map W3C/goog-prefixed constraint keys to RTCAudioOptions so the
-      // software AEC/NS/AGC can actually be toggled from the Dart side.
-      audio_options.echo_cancellation = getAudioProcessingFlag(
-          localMap, {"echoCancellation", "googEchoCancellation"}, true);
-      audio_options.noise_suppression = getAudioProcessingFlag(
-          localMap, {"noiseSuppression", "googNoiseSuppression"}, true);
-      audio_options.auto_gain_control = getAudioProcessingFlag(
-          localMap, {"autoGainControl", "googAutoGainControl"}, true);
-      audio_options.highpass_filter = getAudioProcessingFlag(
-          localMap, {"highpassFilter", "googHighpassFilter"}, false);
-    }
+FlutterMediaStream::AudioAsk FlutterMediaStream::ReadAudioAsk(
+    const EncodableValue& audio) {
+  AudioAsk ask;
+  if (TypeIs<bool>(audio)) {
+    // audio: true — keep software processing on (W3C/WebRTC default).
+    ask.options.echo_cancellation = true;
+    ask.options.noise_suppression = true;
+    ask.options.auto_gain_control = true;
+    ask.options.highpass_filter = false;
   }
+  if (TypeIs<EncodableMap>(audio)) {
+    EncodableMap localMap = GetValue<EncodableMap>(audio);
+    ask.source_id = getSourceIdConstraint(localMap);
+    ask.device_id = getDeviceIdConstraint(localMap);
+    // Fogata: parsed as before, here on the platform thread, for what it sets
+    // (configuration_'s DTLS choice); the constraints themselves reach nothing.
+    base_->ParseMediaConstraints(localMap);
+    // Map W3C/goog-prefixed constraint keys to RTCAudioOptions so the
+    // software AEC/NS/AGC can actually be toggled from the Dart side.
+    ask.options.echo_cancellation = getAudioProcessingFlag(
+        localMap, {"echoCancellation", "googEchoCancellation"}, true);
+    ask.options.noise_suppression = getAudioProcessingFlag(
+        localMap, {"noiseSuppression", "googNoiseSuppression"}, true);
+    ask.options.auto_gain_control = getAudioProcessingFlag(
+        localMap, {"autoGainControl", "googAutoGainControl"}, true);
+    ask.options.highpass_filter = getAudioProcessingFlag(
+        localMap, {"highpassFilter", "googHighpassFilter"}, false);
+  }
+  return ask;
+}
+
+scoped_refptr<RTCAudioTrack> FlutterMediaStream::GetUserAudio(
+    FlutterWebRTCBase* base,
+    AudioAsk ask,
+    scoped_refptr<RTCMediaStream> stream,
+    EncodableMap& params) {
+  std::string sourceId = ask.source_id;
+  const std::string& deviceId = ask.device_id;
+  const RTCAudioOptions& audio_options = ask.options;
 
   // Selecting audio input device by sourceId and audio output device by
   // deviceId
 
-  if (enable_audio) {
-    char strRecordingName[256];
-    char strRecordingGuid[256];
-    int playout_devices = base_->audio_device_->PlayoutDevices();
-    int recording_devices = base_->audio_device_->RecordingDevices();
+  char strRecordingName[256];
+  char strRecordingGuid[256];
+  int playout_devices = base->audio_device_->PlayoutDevices();
+  int recording_devices = base->audio_device_->RecordingDevices();
 
-    for (uint16_t i = 0; i < recording_devices; i++) {
-      base_->audio_device_->RecordingDeviceName(i, strRecordingName,
-                                                strRecordingGuid);
-      if (sourceId != "" &&
-          sourceId ==
-              SanitizeDeviceIdFromAudioBuffers(strRecordingName,
-                                               strRecordingGuid)) {
-        // Fogata: kept by id, so it stays chosen when the list changes. The first
-        // input of that id, as selectAudioInput takes: two of the same id (on Linux
-        // two microphones with the same description) were both selected, one after
-        // the other, ending on the other one.
-        base_->SelectRecordingDevice(i, sourceId);
-        break;
-      }
+  for (uint16_t i = 0; i < recording_devices; i++) {
+    base->audio_device_->RecordingDeviceName(i, strRecordingName,
+                                             strRecordingGuid);
+    if (sourceId != "" &&
+        sourceId == SanitizeDeviceIdFromAudioBuffers(strRecordingName,
+                                                     strRecordingGuid)) {
+      // Fogata: kept by id, so it stays chosen when the list changes. The first
+      // input of that id, as selectAudioInput takes: two of the same id (on Linux
+      // two microphones with the same description) were both selected, one after
+      // the other, ending on the other one.
+      base->SelectRecordingDevice(i, sourceId);
+      break;
     }
-
-    if (sourceId == "") {
-      // Fogata: the system's default, which on Windows need not be the first listed.
-      const uint16_t place = DefaultAudioPlace(base_->audio_device_.get(),
-                                               true, recording_devices);
-      base_->audio_device_->RecordingDeviceName(place, strRecordingName,
-                                                strRecordingGuid);
-      sourceId = SanitizeDeviceIdFromAudioBuffers(strRecordingName,
-                                                  strRecordingGuid);
-      base_->SelectRecordingDevice(place, sourceId);
-    }
-
-    char strPlayoutName[256];
-    char strPlayoutGuid[256];
-    for (uint16_t i = 0; i < playout_devices; i++) {
-      base_->audio_device_->PlayoutDeviceName(i, strPlayoutName,
-                                              strPlayoutGuid);
-      if (deviceId != "" &&
-          deviceId ==
-              SanitizeDeviceIdFromAudioBuffers(strPlayoutName,
-                                               strPlayoutGuid)) {
-        base_->audio_device_->SetPlayoutDevice(i);
-      }
-    }
-
-    scoped_refptr<RTCAudioSource> source = base_->factory_->CreateAudioSource(
-        "audio_input", RTCAudioSource::SourceType::kMicrophone, audio_options);
-    std::string uuid = base_->GenerateUUID();
-    scoped_refptr<RTCAudioTrack> track =
-        base_->factory_->CreateAudioTrack(source, uuid.c_str());
-
-    std::string track_id = track->id().std_string();
-
-    EncodableMap track_info;
-    track_info[EncodableValue("id")] = EncodableValue(track->id().std_string());
-    track_info[EncodableValue("label")] =
-        EncodableValue(track->id().std_string());
-    track_info[EncodableValue("kind")] =
-        EncodableValue(track->kind().std_string());
-    track_info[EncodableValue("enabled")] = EncodableValue(track->enabled());
-
-    EncodableMap settings;
-    settings[EncodableValue("deviceId")] =
-        EncodableValue(SanitizeUtf8ForFlutter(sourceId));
-    settings[EncodableValue("kind")] = EncodableValue("audioinput");
-    settings[EncodableValue("autoGainControl")] =
-        EncodableValue(audio_options.auto_gain_control);
-    settings[EncodableValue("echoCancellation")] =
-        EncodableValue(audio_options.echo_cancellation);
-    settings[EncodableValue("noiseSuppression")] =
-        EncodableValue(audio_options.noise_suppression);
-    settings[EncodableValue("channelCount")] = EncodableValue(1);
-    settings[EncodableValue("latency")] = EncodableValue(0);
-    track_info[EncodableValue("settings")] = EncodableValue(settings);
-
-    EncodableList audioTracks;
-    audioTracks.push_back(EncodableValue(track_info));
-    params[EncodableValue("audioTracks")] = EncodableValue(audioTracks);
-    stream->AddTrack(track);
-
-    base_->local_tracks_[track->id().std_string()] = track;
   }
+
+  if (sourceId == "") {
+    // Fogata: the system's default, which on Windows need not be the first listed.
+    const uint16_t place =
+        DefaultAudioPlace(base->audio_device_.get(), true, recording_devices);
+    base->audio_device_->RecordingDeviceName(place, strRecordingName,
+                                             strRecordingGuid);
+    sourceId =
+        SanitizeDeviceIdFromAudioBuffers(strRecordingName, strRecordingGuid);
+    base->SelectRecordingDevice(place, sourceId);
+  }
+
+  char strPlayoutName[256];
+  char strPlayoutGuid[256];
+  for (uint16_t i = 0; i < playout_devices; i++) {
+    base->audio_device_->PlayoutDeviceName(i, strPlayoutName, strPlayoutGuid);
+    if (deviceId != "" &&
+        deviceId ==
+            SanitizeDeviceIdFromAudioBuffers(strPlayoutName, strPlayoutGuid)) {
+      base->audio_device_->SetPlayoutDevice(i);
+    }
+  }
+
+  scoped_refptr<RTCAudioSource> source = base->factory_->CreateAudioSource(
+      "audio_input", RTCAudioSource::SourceType::kMicrophone, audio_options);
+  std::string uuid = base->GenerateUUID();
+  scoped_refptr<RTCAudioTrack> track =
+      base->factory_->CreateAudioTrack(source, uuid.c_str());
+
+  std::string track_id = track->id().std_string();
+
+  EncodableMap track_info;
+  track_info[EncodableValue("id")] = EncodableValue(track->id().std_string());
+  track_info[EncodableValue("label")] = EncodableValue(track->id().std_string());
+  track_info[EncodableValue("kind")] =
+      EncodableValue(track->kind().std_string());
+  track_info[EncodableValue("enabled")] = EncodableValue(track->enabled());
+
+  EncodableMap settings;
+  settings[EncodableValue("deviceId")] =
+      EncodableValue(SanitizeUtf8ForFlutter(sourceId));
+  settings[EncodableValue("kind")] = EncodableValue("audioinput");
+  settings[EncodableValue("autoGainControl")] =
+      EncodableValue(audio_options.auto_gain_control);
+  settings[EncodableValue("echoCancellation")] =
+      EncodableValue(audio_options.echo_cancellation);
+  settings[EncodableValue("noiseSuppression")] =
+      EncodableValue(audio_options.noise_suppression);
+  settings[EncodableValue("channelCount")] = EncodableValue(1);
+  settings[EncodableValue("latency")] = EncodableValue(0);
+  track_info[EncodableValue("settings")] = EncodableValue(settings);
+
+  EncodableList audioTracks;
+  audioTracks.push_back(EncodableValue(track_info));
+  params[EncodableValue("audioTracks")] = EncodableValue(audioTracks);
+  stream->AddTrack(track);
+  return track;
 }
 
 std::string getFacingMode(const EncodableMap& mediaConstraints) {
@@ -761,27 +794,35 @@ void FlutterMediaStream::SelectAudioOutput(
 void FlutterMediaStream::SelectAudioInput(
     const std::string& device_id,
     std::unique_ptr<MethodResultProxy> result) {
-  char deviceName[256];
-  char deviceGuid[256];
-  int playout_devices = base_->audio_device_->RecordingDevices();
-  bool found = false;
-  for (uint16_t i = 0; i < playout_devices; i++) {
-    base_->audio_device_->RecordingDeviceName(i, deviceName, deviceGuid);
-    std::string cur_device_id =
-        SanitizeDeviceIdFromAudioBuffers(deviceName, deviceGuid);
-    if (device_id != "" && device_id == cur_device_id) {
-      // Fogata: kept by id, so it stays chosen when the list changes.
-      base_->SelectRecordingDevice(i, device_id);
-      found = true;
-      break;
+  // Fogata: on the audio worker, in turn with the microphone's other calls: the
+  // device lists wait for WebRTC's network thread, where the audio device is driven.
+  std::shared_ptr<MethodResultProxy> answer(std::move(result));
+  FlutterWebRTCBase* base = base_;
+  base->audio_worker_.Post("selectAudioInput", [base, device_id, answer]() {
+    char deviceName[256];
+    char deviceGuid[256];
+    int playout_devices = base->audio_device_->RecordingDevices();
+    bool found = false;
+    for (uint16_t i = 0; i < playout_devices; i++) {
+      base->audio_device_->RecordingDeviceName(i, deviceName, deviceGuid);
+      std::string cur_device_id =
+          SanitizeDeviceIdFromAudioBuffers(deviceName, deviceGuid);
+      if (device_id != "" && device_id == cur_device_id) {
+        // Fogata: kept by id, so it stays chosen when the list changes.
+        base->SelectRecordingDevice(i, device_id);
+        found = true;
+        break;
+      }
     }
-  }
-  if (!found) {
-    result->Error("Bad Arguments",
-                  "Not found device id: " + SanitizeUtf8ForFlutter(device_id));
-    return;
-  }
-  result->Success();
+    base->OnPlatform([found, device_id, answer]() {
+      if (!found) {
+        answer->Error("Bad Arguments", "Not found device id: " +
+                                           SanitizeUtf8ForFlutter(device_id));
+        return;
+      }
+      answer->Success();
+    });
+  });
 }
 
 void FlutterMediaStream::MediaStreamGetTracks(
@@ -841,6 +882,14 @@ void FlutterMediaStream::MediaStreamDispose(
     return;
   }
 
+  // Fogata: a stream without pictures (the microphone's) is let go of on the audio
+  // worker. Its lists are read here safely: a call naming a stream the worker has
+  // waits (fogata_parked_calls.h).
+  if (stream->video_tracks().std_vector().empty()) {
+    DisposeAudioStream(stream_id, stream, std::move(result));
+    return;
+  }
+
   // Fogata: a stream made to show a received track holds that track, whose id can be one
   // of this device's own: that one (its camera, its shared screen) is not let go of with
   // the stream. Known by how the track was added (mediaStreamAddTrack with a connection
@@ -886,6 +935,140 @@ void FlutterMediaStream::MediaStreamDispose(
   result->Success();
 }
 
+void FlutterMediaStream::DisposeAudioStream(
+    const std::string& stream_id,
+    scoped_refptr<RTCMediaStream> stream,
+    std::unique_ptr<MethodResultProxy> result) {
+  // The stream and local_tracks_' entries it lets go of, as they were when asked: kept
+  // by the worker, so the platform thread's erasing is never the last hold (that one
+  // waits for libwebrtc's signalling thread), and erased only if still the same
+  // objects. Ids are erased as the package did, but an entry put there after this
+  // dispose was asked stays, as it would have with the work done at once.
+  struct Disposed {
+    scoped_refptr<RTCMediaStream> stream;
+    std::vector<std::pair<std::string, scoped_refptr<RTCMediaTrack>>> tracks;
+  };
+  auto disposed = std::make_shared<Disposed>();
+  disposed->stream = stream;
+  // Fogata: a received track the stream shows is not this device's own (see
+  // MediaStreamDispose below).
+  const ReceivedInStreams& received = base_->received_in_streams_;
+  for (auto track : stream->audio_tracks().std_vector()) {
+    const std::string id = track->id().std_string();
+    if (received.Holds(stream_id, id)) continue;
+    auto entry = base_->local_tracks_.find(id);
+    if (entry != base_->local_tracks_.end()) {
+      disposed->tracks.push_back({id, entry->second});
+    }
+  }
+  // The worker has the stream until its answer: calls naming it wait.
+  const std::string key = FlutterWebRTCBase::StreamKey(stream_id);
+  base_->parked_calls_.Busy(key);
+  std::shared_ptr<MethodResultProxy> answer(std::move(result));
+  FlutterWebRTCBase* base = base_;
+  base->audio_worker_.Post("streamDispose", [base, disposed, stream_id, key,
+                                             answer]() {
+    for (auto track : disposed->stream->audio_tracks().std_vector()) {
+      disposed->stream->RemoveTrack(track);
+    }
+    Disposed* done = disposed.get();
+    const uint64_t token = base->audio_worker_.Keep(disposed);
+    base->OnPlatform([base, done, token, stream_id, key, answer]() {
+      for (const auto& gone : done->tracks) {
+        auto entry = base->local_tracks_.find(gone.first);
+        if (entry != base->local_tracks_.end() &&
+            entry->second.get() == gone.second.get()) {
+          base->local_tracks_.erase(entry);
+        }
+      }
+      base->received_in_streams_.Forget(stream_id);
+      auto entry = base->local_streams_.find(stream_id);
+      if (entry != base->local_streams_.end() &&
+          entry->second.get() == done->stream.get()) {
+        base->local_streams_.erase(entry);
+      }
+      base->parked_calls_.Settle(key);
+      answer->Success();
+      base->audio_worker_.Release(token);
+      base->RunParkedCalls();
+    });
+  });
+}
+
+void FlutterMediaStream::DisposeAudioTrack(
+    const std::string& track_id,
+    scoped_refptr<RTCMediaTrack> track,
+    std::unique_ptr<MethodResultProxy> result) {
+  // local_tracks_' entry when asked, and the streams it is taken out of on the worker.
+  struct Disposed {
+    scoped_refptr<RTCMediaTrack> track;
+    std::vector<scoped_refptr<RTCMediaStream>> streams;
+  };
+  auto disposed = std::make_shared<Disposed>();
+  disposed->track = track;
+  std::vector<std::string> keys;
+  for (auto it : base_->local_streams_) {
+    // Fogata: a stream showing a received track of the same id keeps it.
+    if (base_->received_in_streams_.Holds(it.first, track_id))
+      continue;
+    const std::string key = FlutterWebRTCBase::StreamKey(it.first);
+    auto stream = it.second;
+    if (base_->parked_calls_.IsBusy(key)) {
+      // With the worker already (only streams without pictures are): its lists are
+      // not read here; the worker looks in it after the job that has it.
+      disposed->streams.push_back(stream);
+      keys.push_back(key);
+      continue;
+    }
+    bool holds = false;
+    for (auto audio : stream->audio_tracks().std_vector()) {
+      if (audio->id().std_string() == track_id) holds = true;
+    }
+    if (!holds) continue;
+    if (!stream->video_tracks().std_vector().empty()) {
+      // A stream with pictures (a shared screen's, with its sound) stays the
+      // platform thread's, as video does: the track is taken out of it here.
+      for (auto audio : stream->audio_tracks().std_vector()) {
+        if (audio->id().std_string() == track_id) stream->RemoveTrack(audio);
+      }
+      continue;
+    }
+    disposed->streams.push_back(stream);
+    keys.push_back(key);
+  }
+  for (const auto& key : keys) base_->parked_calls_.Busy(key);
+  std::shared_ptr<MethodResultProxy> answer(std::move(result));
+  FlutterWebRTCBase* base = base_;
+  base->audio_worker_.Post("trackDispose", [base, disposed, track_id, keys,
+                                            answer]() {
+    for (auto stream : disposed->streams) {
+      for (auto audio : stream->audio_tracks().std_vector()) {
+        if (audio->id().std_string() == track_id) stream->RemoveTrack(audio);
+      }
+    }
+    Disposed* done = disposed.get();
+    const uint64_t token = base->audio_worker_.Keep(disposed);
+    base->OnPlatform([base, done, token, track_id, keys, answer]() {
+      auto stopper = base->track_stoppers_.find(track_id);
+      if (stopper != base->track_stoppers_.end()) {
+        stopper->second();
+        base->track_stoppers_.erase(stopper);
+      }
+      base->track_rates_.erase(track_id);
+      base->track_refreshers_.erase(track_id);
+      auto entry = base->local_tracks_.find(track_id);
+      if (entry != base->local_tracks_.end() &&
+          entry->second.get() == done->track.get()) {
+        base->local_tracks_.erase(entry);
+      }
+      for (const auto& key : keys) base->parked_calls_.Settle(key);
+      answer->Success();
+      base->audio_worker_.Release(token);
+      base->RunParkedCalls();
+    });
+  });
+}
+
 void FlutterMediaStream::CreateLocalMediaStream(
     std::unique_ptr<MethodResultProxy> result) {
   std::string uuid = base_->GenerateUUID();
@@ -914,9 +1097,19 @@ void FlutterMediaStream::MediaStreamTrackSwitchCamera(
 void FlutterMediaStream::MediaStreamTrackDispose(
     const std::string& track_id,
     std::unique_ptr<MethodResultProxy> result) {
+  // Fogata: an audio track (the microphone's) is let go of on the audio worker.
+  auto local = base_->local_tracks_.find(track_id);
+  if (local != base_->local_tracks_.end() &&
+      local->second->kind().std_string() == "audio") {
+    DisposeAudioTrack(track_id, local->second, std::move(result));
+    return;
+  }
   for (auto it : base_->local_streams_) {
     // Fogata: a stream showing a received track of the same id keeps it.
     if (base_->received_in_streams_.Holds(it.first, track_id))
+      continue;
+    // Fogata: a stream the audio worker has is not read here; it has no pictures.
+    if (base_->parked_calls_.IsBusy(FlutterWebRTCBase::StreamKey(it.first)))
       continue;
     auto stream = it.second;
     auto audio_tracks = stream->audio_tracks();

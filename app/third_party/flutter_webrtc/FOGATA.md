@@ -783,6 +783,74 @@ window as a share with sound started or stopped.
   the queue let go of; it ran under the queue's lock, so a task that queued another (a
   capture's end, which sends an event) locked it again.
 
+## The microphone off the platform thread (Linux, Windows)
+
+The package made the microphone's calls on the platform thread, and libwebrtc's wrapper
+waits in each for its signalling thread, which waits for its worker and network threads,
+where the audio device is driven: `getUserMedia` with the microphone (the device lists,
+the source, the track, the stream), `selectAudioInput`, an audio track's or stream's
+dispose (taking the track out of its streams, and the last hold of a track or stream,
+whose wrapper is let go of on the signalling thread) and a connection's close. One of
+them stalled froze the window, a mute included, and every later microphone call waited
+behind it.
+
+- `common/cpp/include/fogata_audio_worker.h` (new): `AudioWorker`, one thread of the
+  plugin's own running these calls one after the other in the order asked, so a dispose
+  never overtakes the open it follows. A job changes no map of the plugin's: it posts
+  what it made to the platform thread (`FlutterWebRTCBase::OnPlatform`, through the
+  answer gate), which changes the maps there, answers, and gives back what it borrowed;
+  the worker keeps it until then (`Keep`, `Release`), so the last hold of a track, stream
+  or connection is let go of on the worker, never on the platform thread, and a result
+  that never runs (the plugin gone) lets go of nothing. As the plugin goes, after the
+  answer gate and before libwebrtc ends, `Close` takes no later job, drops those not
+  started, waits for the running one with no limit and lets go of everything it kept, on
+  the worker. For tests, `FOGATA_TEST_STALL=<method>[,<method>...]` holds the named calls
+  (`getUserMedia`, `selectAudioInput`, `trackDispose`, `streamDispose`,
+  `peerConnectionClose`) on the worker, before their call, until the file
+  `FOGATA_TEST_STALL_RELEASE` names exists (looked for every 20 ms, no deadline), with
+  every later job behind them; off unless set.
+- `common/cpp/include/fogata_parked_calls.h` (new): while the worker has a stream (an
+  audio dispose) or a connection (its close), a method call naming it (`streamId`,
+  `streamIds`, `peerConnectionId`) waits on the platform thread, and so does every later
+  call naming what a waiting call names; each runs, in the order asked, once the worker
+  gave all it names back. The wrapper's stream keeps its track lists unguarded, and its
+  close changes the connection's own lists: nothing else reads them meanwhile. A
+  connection's dispose waits for its close this way. `mediaStreamTrackSetEnable` never
+  waits.
+- `common/cpp/src/flutter_media_stream.cc`: `getUserMedia` reads the microphone's
+  constraints on the platform thread (`ReadAudioAsk`) and opens it on the worker
+  (`GetUserAudio`), with the stream too when no camera is asked for (the camera, with its
+  stream, is opened on the platform thread first, as before); the stream and track are
+  listed once made. `selectAudioInput` runs on the worker. A stream without pictures is
+  disposed of there (`DisposeAudioStream`), and an audio track (`DisposeAudioTrack`): its
+  streams without pictures are the worker's until the answer; a stream with pictures
+  holding it (a shared screen's sound) has it taken out on the platform thread, as video
+  stays. `local_tracks_`, `local_streams_` entries are erased when the answer is given,
+  only if still the objects asked about: an id listed again meanwhile stays. A video
+  track's dispose skips the streams the worker has (none of them has pictures).
+- `common/cpp/src/flutter_peerconnection.cc`: `peerConnectionClose` closes on the worker;
+  the connection stays listed until closed. The wrapper's close tells the observer of
+  the streams it received from the worker (an event, which the event channel takes from
+  any thread).
+- `common/cpp/src/flutter_webrtc.cc`: `HandleMethodCall` parks what must wait
+  (`KeptCall` keeps a call's name and arguments) and runs the rest
+  (`DispatchMethodCall`). `~FlutterWebRTC` closes the worker after the answer gate.
+
+A mute (`mediaStreamTrackSetEnable`) stays on the platform thread and no longer waits
+behind these calls. It still waits inside libwebrtc: the track's `set_enabled` is a
+call on the signalling thread (AudioTrack's proxy), and for a track a connection sends,
+`AudioRtpSender::OnChanged` waits there for WebRTC's worker thread (`SetAudioSend`, which
+mutes the stream and may pause or start the audio device's recording, patch 0018). So a
+mute still waits for a stall of the signalling thread (a close or the microphone's source
+being made, both in it; or anything else holding it), and, for a sent track, of WebRTC's
+worker thread and the audio device's recording call it makes. A stall in the device
+lists alone (the network thread, asked from the plugin's worker) leaves the mute
+answered. Still on the platform thread and waiting for the network thread: the chosen
+input followed after a device change (`KeepRecordingDevice`), `getSources`,
+`selectAudioOutput`, and a connection's dispose (its close, a no-op once closed, and the
+release of its observer). Tested with ThreadSanitizer by
+`common/cpp/test/audio_worker_test.cc` (in `run_tests.sh`).
+
 ## Window sharing (macOS)
 
 The package shared a window with WebRTC's own capturer, which takes one still picture

@@ -3,7 +3,9 @@
 
 #include "flutter_common.h"
 #include "fogata_answer_gate.h"
+#include "fogata_audio_worker.h"
 #include "fogata_denoise.h"
+#include "fogata_parked_calls.h"
 #include "fogata_track_owner.h"
 #include "fogata_worker_fence.h"
 
@@ -263,6 +265,29 @@ class FlutterWebRTCBase {
   // additions on Windows), which FlutterWebRTC's destructor waits for before libwebrtc
   // ends (fogata_worker_fence.h).
   std::shared_ptr<WorkerFence> worker_fence_ = std::make_shared<WorkerFence>();
+  // Fogata: the microphone's calls into libwebrtc, run off the platform thread one after
+  // the other (fogata_audio_worker.h); FlutterWebRTC's destructor closes it, after the
+  // answer gate and before libwebrtc ends.
+  AudioWorker audio_worker_;
+  // Fogata: the streams and connections the audio worker has, and the method calls
+  // waiting for them (fogata_parked_calls.h). Platform thread only.
+  ParkedCalls<std::function<void()>> parked_calls_;
+
+
+ public:
+  // Fogata: how parked_calls_ names a stream and a connection.
+  static std::string StreamKey(const std::string& id) { return "stream:" + id; }
+  static std::string ConnectionKey(const std::string& id) {
+    return "connection:" + id;
+  }
+
+ protected:
+  // Fogata: runs [task] on the platform thread, later, unless the plugin went
+  // meanwhile; from any thread (the audio worker's results).
+  void OnPlatform(std::function<void()> task);
+
+  // Fogata: runs the method calls that waited for what the audio worker gave back.
+  void RunParkedCalls();
 };
 
 }  // namespace flutter_webrtc_plugin
