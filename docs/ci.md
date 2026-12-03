@@ -183,8 +183,14 @@ portal transfer holds another number of files than its list, a link to the key a
 document of the portal named by a list. Each drop's line says what the copy took, the
 folder it shows, its notice, the targets it asked for, whether the copy's plugin called
 `RetrieveFiles` (by its own log) and, after the drops of the key, whether the portal holds
-a document of it for the copy (`flatpak documents`). The container's image is pinned by its
-digest; what apt and Flathub install in it is the newest.
+a document of it for the copy (`flatpak documents`). The commit's copy runs twice, the
+second time with GTK's OpenGL off (`GDK_GL=disable`, as where Mesa in software gives GTK no
+configuration for its window): the application must then start again with Flutter's
+software renderer, and say so. The container's image is pinned by its digest, and what apt
+and Flathub install in it to what the last run that passed had: Ubuntu as it was at a
+moment (`CI_APT_SNAPSHOT`, snapshot.ubuntu.com) and each 26.08 runtime at a commit
+(`RUNTIMES`); `-f newest_runtimes=true` takes Flathub's newest runtimes instead, to try an
+update of them before pinning it.
 The run fails when a drop of the commit's copy did not do what it should, or the earlier
 copy did not do what that commit did; the run's summary has every line, and the session's
 folders and logs are the run's artifact, kept 14 days. `drop.sh` needs what it names at its

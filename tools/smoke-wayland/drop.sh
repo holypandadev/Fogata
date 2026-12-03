@@ -45,7 +45,9 @@
 # Usage: tools/smoke-wayland/drop.sh <out> <copy>...
 #   <copy>  <name>=<Fogata.flatpak>; a copy named "before" is judged against what the
 #           application did before it took the FileTransfer portal, any other against what it
-#           does now
+#           does now; a copy whose name ends in "-nogl" runs with GTK's OpenGL turned off
+#           (GDK_GL=disable), as where Mesa gives GTK no configuration for its window, and
+#           must say it draws with Flutter's software renderer
 # Needs what session.sh needs, flatpak with the org.freedesktop.Platform 26.08 runtime, the
 # document portal (xdg-document-portal, 1.19 or later for GetHostPaths), /dev/fuse, a C
 # compiler, GTK 3's headers, wayland-scanner and plasma-wayland-protocols' fake-input.xml.
@@ -276,8 +278,11 @@ if [[ ${DROP_INSIDE:-} == 1 ]]; then
     mkdir -p "$res"
     flatpak install --user --noninteractive -y --reinstall --bundle "$bundle" > "$res/install.log" 2>&1 ||
       { cat "$res/install.log" >&2; exit 1; }
+    nogl=()
+    [[ $name == *-nogl ]] && nogl=(--env=GDK_GL=disable)
     flatpak run --user --filesystem="$res" --env=FOGATA_TEST_OUT="$res" \
-      --env=FOGATA_TEST_SLOW_JUDGE="15 16" --env=LP_NUM_THREADS=2 "$APP_ID" > "$res/app.log" 2>&1 &
+      --env=FOGATA_TEST_SLOW_JUDGE="15 16" --env=LP_NUM_THREADS=2 "${nogl[@]}" "$APP_ID" \
+      > "$res/app.log" 2>&1 &
     app=$!
     for _ in $(seq 900); do
       [[ -e $res/drop-ready ]] && break
@@ -289,6 +294,13 @@ if [[ ${DROP_INSIDE:-} == 1 ]]; then
       tail -n 40 "$res/app.log" >&2
       failed=1
       continue
+    fi
+    # Which of Flutter's renderers draws the window (my_application.cc).
+    if grep -q "Flutter's software renderer draws it" "$res/app.log"; then
+      say "$name: drawn by Flutter's software renderer"
+    else
+      [[ ${#nogl[@]} -eq 0 ]] || { say "$name: WRONG: GL is off, yet no software renderer"; failed=1; }
+      say "$name: drawn with OpenGL"
     fi
     place
     h=$HOME
