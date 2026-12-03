@@ -117,10 +117,11 @@ function Join-Names($names) { if ($names.Count -eq 0) { 'none' } else { $names -
 $env:FOGATA_TRACE = $null
 & cargo nextest run -p fogata-core --test transfer --cargo-quiet --no-run
 function Proof([string]$label, [string]$filter, [int]$times, [string]$wait) {
+  $ErrorActionPreference = "Continue"
   $pass = 0; $fail = 0
   for ($i = 1; $i -le $times; $i++) {
     $env:FOGATA_PROOF_WAIT = $wait
-    & cargo nextest run -p fogata-core --test transfer --cargo-quiet --no-fail-fast --status-level fail --final-status-level fail -E $filter 2>&1 | Select-String -Pattern 'panicked|timed out|did not get through|FAIL' | ForEach-Object { Write-Host "  $label #$i $_" }
+    & cargo nextest run -p fogata-core --test transfer --cargo-quiet --no-fail-fast --status-level fail --final-status-level fail -E $filter 2>&1 | ForEach-Object { "$_" } | Select-String -Pattern 'panicked|timed out|did not get through|FAIL' | ForEach-Object { Write-Host "  $label #$i $_" }
     if ($LASTEXITCODE -eq 0) { $pass++ } else { $fail++ }
   }
   Write-Host "PROOF $label passed $pass failed $fail of $times"
