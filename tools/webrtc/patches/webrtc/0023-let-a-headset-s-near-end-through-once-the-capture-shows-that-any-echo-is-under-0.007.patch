@@ -20,8 +20,8 @@ render energy since the last reset at least 1/100 of the strongest band's, at
 least 4 such bands), evaluated every 100 ms over the blocks since the last
 reset, the legacy transparent mode is active without waiting. A small
 speaker's echo in a few bands keeps it waiting: no band that can tell may show
-an echo. Every second block is summed (successive blocks share half their
-samples), which halves the cost.
+an echo. The reference echo removal's AecState takes the same evidence
+instead of computing it again.
 
 Delays are counted from the echo remover's read position, which moves one
 block per capture block (the write position jumps with the render's 10 ms
@@ -33,7 +33,7 @@ digital silence is left out. The route only runs with one capture and one
 render channel, while the transparent mode is not active.
 
 diff --git a/modules/audio_processing/aec3/aec_state.cc b/modules/audio_processing/aec3/aec_state.cc
-index 12af813..de18898 100644
+index 12af813..bf31538 100644
 --- a/modules/audio_processing/aec3/aec_state.cc
 +++ b/modules/audio_processing/aec3/aec_state.cc
 @@ -38,6 +38,10 @@
@@ -58,7 +58,7 @@ index 12af813..de18898 100644
      erle_estimator_.Reset(true);
      erl_estimator_.Reset();
      // Fogata: the first delay found after recording started again resets the
-@@ -280,7 +288,35 @@ void AecState::Update(
+@@ -280,7 +288,43 @@ void AecState::Update(
    initial_state_.Update(active_render, SaturatedCapture());
  
    // Detect whether the transparent mode should be activated.
@@ -71,15 +71,22 @@ index 12af813..de18898 100644
 +  // blocks since the last reset (the legacy check's finite ERL) turn the
 +  // route off until the next reset. While the transparent mode is active
 +  // there is nothing left to show.
++  // A state that shares another's evidence (ShareNoEchoEvidence) does not
++  // compute its own; a converged filter of its own clears what it takes from
++  // it until the next evaluation.
    if (transparent_state_) {
++    const NoEchoEvidence& evidence =
++        no_echo_source_ ? *no_echo_source_ : no_echo_evidence_;
 +    if (any_filter_converged) {
 +      no_echo_evidence_.ClearEvidence();
++      no_echo_cleared_at_ = evidence.Evaluations();
 +      if (++no_echo_converged_blocks_ > kNoEchoRouteConvergedBlocks) {
 +        no_echo_route_off_ = true;
 +        no_echo_evidence_.Reset();
 +      }
 +    }
-+    if (!no_echo_route_off_ && num_capture_channels_ == 1 &&
++    if (!no_echo_source_ && !no_echo_route_off_ &&
++        num_capture_channels_ == 1 &&
 +        render_buffer.GetFftBuffer()[0].size() == 1 &&
 +        !transparent_state_->Active()) {
 +      std::array<float, kBlockSize> y;
@@ -89,16 +96,31 @@ index 12af813..de18898 100644
 +      }
 +      no_echo_evidence_.Update(render_buffer, y);
 +    }
-+    transparent_state_->SetNoEchoEvidence(!no_echo_route_off_ &&
-+                                          no_echo_evidence_.Evidence());
++    transparent_state_->SetNoEchoEvidence(
++        !no_echo_route_off_ && evidence.Evidence() &&
++        (!no_echo_source_ || evidence.Evaluations() != no_echo_cleared_at_));
      transparent_state_->Update(
          delay_state_.MinDirectPathFilterDelay(), any_filter_consistent,
          any_filter_converged, any_coarse_filter_converged, all_filters_diverged,
 diff --git a/modules/audio_processing/aec3/aec_state.h b/modules/audio_processing/aec3/aec_state.h
-index 0c9407a..7f0f49f 100644
+index 0c9407a..3f01d71 100644
 --- a/modules/audio_processing/aec3/aec_state.h
 +++ b/modules/audio_processing/aec3/aec_state.h
-@@ -321,6 +321,10 @@ class AecState {
+@@ -126,6 +126,13 @@ class AecState {
+     return transparent_state_ && transparent_state_->Active();
+   }
+ 
++  // Fogata (A4): takes the no-echo evidence `source` computes (the same
++  // render and capture) instead of computing it again; `source` must outlive
++  // this state and be updated before it.
++  void ShareNoEchoEvidence(const AecState& source) {
++    no_echo_source_ = &source.no_echo_evidence_;
++  }
++
+   // Takes appropriate action at an echo path change.
+   void HandleEchoPathChange(const EchoPathVariability& echo_path_variability);
+ 
+@@ -321,6 +328,12 @@ class AecState {
    ReverbModelEstimator reverb_model_estimator_;
    ReverbModel avg_render_reverb_;
    SubtractorOutputAnalyzer subtractor_output_analyzer_;
@@ -106,11 +128,26 @@ index 0c9407a..7f0f49f 100644
 +  NoEchoEvidence no_echo_evidence_;
 +  bool no_echo_route_off_ = false;
 +  int no_echo_converged_blocks_ = 0;
++  const NoEchoEvidence* no_echo_source_ = nullptr;
++  int no_echo_cleared_at_ = -1;
  };
  
  }  // namespace webrtc
+diff --git a/modules/audio_processing/aec3/echo_remover.cc b/modules/audio_processing/aec3/echo_remover.cc
+index 05f0293..e200be5 100644
+--- a/modules/audio_processing/aec3/echo_remover.cc
++++ b/modules/audio_processing/aec3/echo_remover.cc
+@@ -343,6 +343,8 @@ EchoRemoverImpl::EchoRemoverImpl(
+         data_dumper_.get(), optimization_);
+     reference_aec_state_ =
+         std::make_unique<AecState>(env, config_, num_capture_channels_);
++    // Fogata (A4): the same render and capture, the no-echo evidence once.
++    reference_aec_state_->ShareNoEchoEvidence(aec_state_);
+     reference_render_signal_analyzer_ =
+         std::make_unique<RenderSignalAnalyzer>(config_);
+     reference_residual_echo_estimator_ =
 diff --git a/modules/audio_processing/aec3/transparent_mode.cc b/modules/audio_processing/aec3/transparent_mode.cc
-index 84316ac..a943704 100644
+index 84316ac..be81c70 100644
 --- a/modules/audio_processing/aec3/transparent_mode.cc
 +++ b/modules/audio_processing/aec3/transparent_mode.cc
 @@ -10,13 +10,22 @@
@@ -259,11 +296,9 @@ index 84316ac..a943704 100644
 +  }
 +  last_write_ = write;
 +
-+  // Every second block is summed (successive blocks share half their
-+  // samples, so they tell little more), evaluated every 100 ms.
++  // Evaluated every 100 ms.
 +  ++calls_;
 +  const bool evaluate = calls_ % kNoEchoEvaluationBlocks == 0;
-+  const bool summed = calls_ % 2 == 0;
 +
 +  // The capture's Hann-windowed spectrum. A capture of digital silence (a
 +  // microphone that gives zeros) tells nothing and is left out.
@@ -273,7 +308,7 @@ index 84316ac..a943704 100644
 +                         std::inner_product(y_old_.begin(), y_old_.end(),
 +                                            y_old_.begin(), 0.f);
 +  std::copy(y.begin(), y.end(), y_old_.begin());
-+  if (!summed || y_energy < kFftLength) {
++  if (y_energy < kFftLength) {
 +    if (evaluate) {
 +      Evaluate();
 +    }
@@ -366,6 +401,7 @@ index 84316ac..a943704 100644
 +  // V^2 + 2 |h|^2 V); a delay where a bin has no render yet tells nothing.
 +  const int size = size_;
 +  if (size < kNoEchoDelaysPerWindow) {
++    ++evaluations_;
 +    bands_under_bar_ = 0;
 +    evidence_ = false;
 +    return;
@@ -426,6 +462,7 @@ index 84316ac..a943704 100644
 +    }
 +    under += below ? 1 : 0;
 +  }
++  ++evaluations_;
 +  bands_under_bar_ = under;
 +  testable_bands_ = testable;
 +  evidence_ = testable >= kNoEchoMinTestableBands && under == testable;
@@ -435,7 +472,7 @@ index 84316ac..a943704 100644
      const Environment& env,
      const EchoCanceller3Config& config) {
 diff --git a/modules/audio_processing/aec3/transparent_mode.h b/modules/audio_processing/aec3/transparent_mode.h
-index 1caa16a..e402ea5 100644
+index 1caa16a..9b96bdf 100644
 --- a/modules/audio_processing/aec3/transparent_mode.h
 +++ b/modules/audio_processing/aec3/transparent_mode.h
 @@ -11,10 +11,16 @@
@@ -455,7 +492,7 @@ index 1caa16a..e402ea5 100644
  
  namespace webrtc {
  
-@@ -42,6 +48,91 @@ class TransparentMode {
+@@ -42,6 +48,95 @@ class TransparentMode {
                        bool all_filters_diverged,
                        bool active_render,
                        bool saturated_capture) = 0;
@@ -486,10 +523,10 @@ index 1caa16a..e402ea5 100644
 +// energy), the sum over the window of the band's mean |h|^2 - V, plus 3
 +// standard errors, bounds the echo's power gain; the evidence is that bound
 +// under 5e-5 (-43 dB, an amplitude of 0.007, a quarter of the power gain the
-+// transparent mode assumes as AEC3 measures it) at every window of delays, in every band the
-+// far end excites (its render energy at least 1/100 of the strongest band's;
-+// at least 4 such bands). Every second block is summed; evaluated every
-+// 100 ms over the blocks since the last Reset.
++// transparent mode assumes as AEC3 measures it) at every window of delays, in
++// every band the far end excites (its render energy at least 1/100 of the
++// strongest band's; at least 4 such bands). Evaluated every 100 ms over the
++// blocks since the last Reset.
 +class NoEchoEvidence {
 + public:
 +  NoEchoEvidence();
@@ -506,6 +543,9 @@ index 1caa16a..e402ea5 100644
 +  // that counted (excited enough by the far end).
 +  int BandsUnderBar() const { return bands_under_bar_; }
 +  int TestableBands() const { return testable_bands_; }
++
++  // How many evaluations were made since construction.
++  int Evaluations() const { return evaluations_; }
 +
 +  // Forgets the last evaluation's evidence (a filter converged); the sums are
 +  // kept.
@@ -539,8 +579,9 @@ index 1caa16a..e402ea5 100644
 +  std::vector<std::array<bool, kBands>> informed_;
 +  int blocks_ = 0;
 +  int calls_ = 0;
++  int evaluations_ = 0;
 +  int testable_bands_ = 0;
-+  // The render's energy per band since the last reset (summed blocks).
++  // The render's energy per band since the last reset .
 +  std::array<double, kBands> render_energy_{};
 +  bool evidence_ = false;
 +  int bands_under_bar_ = 0;

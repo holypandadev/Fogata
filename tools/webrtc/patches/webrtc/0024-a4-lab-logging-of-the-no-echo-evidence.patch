@@ -6,7 +6,7 @@ the first converged filter and each change of the transparent mode and of the
 initial state, for the offline bench's A4 report. Changes no output.
 
 diff --git a/modules/audio_processing/aec3/aec_state.cc b/modules/audio_processing/aec3/aec_state.cc
-index de18898..9ff01c5 100644
+index bf31538..82bb1bd 100644
 --- a/modules/audio_processing/aec3/aec_state.cc
 +++ b/modules/audio_processing/aec3/aec_state.cc
 @@ -215,6 +215,7 @@ void AecState::Update(
@@ -17,25 +17,26 @@ index de18898..9ff01c5 100644
  
    bool any_filter_consistent;
    float max_echo_path_gain;
-@@ -315,8 +316,10 @@ void AecState::Update(
+@@ -322,9 +323,10 @@ void AecState::Update(
        }
        no_echo_evidence_.Update(render_buffer, y);
      }
--    transparent_state_->SetNoEchoEvidence(!no_echo_route_off_ &&
--                                          no_echo_evidence_.Evidence());
+-    transparent_state_->SetNoEchoEvidence(
+-        !no_echo_route_off_ && evidence.Evidence() &&
+-        (!no_echo_source_ || evidence.Evaluations() != no_echo_cleared_at_));
 +    // A4 lab logging: the evidence is logged, the route does not act.
 +    no_echo_evidence_for_log_ =
-+        !no_echo_route_off_ && no_echo_evidence_.Evidence();
++        !no_echo_route_off_ && evidence.Evidence();
 +    transparent_state_->SetNoEchoEvidence(false);
      transparent_state_->Update(
          delay_state_.MinDirectPathFilterDelay(), any_filter_consistent,
          any_filter_converged, any_coarse_filter_converged, all_filters_diverged,
 diff --git a/modules/audio_processing/aec3/aec_state.h b/modules/audio_processing/aec3/aec_state.h
-index 7f0f49f..3b104f8 100644
+index 3f01d71..dc19944 100644
 --- a/modules/audio_processing/aec3/aec_state.h
 +++ b/modules/audio_processing/aec3/aec_state.h
-@@ -126,6 +126,20 @@ class AecState {
-     return transparent_state_ && transparent_state_->Active();
+@@ -133,6 +133,20 @@ class AecState {
+     no_echo_source_ = &source.no_echo_evidence_;
    }
  
 +  // A4 lab logging: the no-echo evidence (not acted on), its bands under the
@@ -55,17 +56,17 @@ index 7f0f49f..3b104f8 100644
    // Takes appropriate action at an echo path change.
    void HandleEchoPathChange(const EchoPathVariability& echo_path_variability);
  
-@@ -325,6 +339,8 @@ class AecState {
-   NoEchoEvidence no_echo_evidence_;
-   bool no_echo_route_off_ = false;
+@@ -334,6 +348,8 @@ class AecState {
    int no_echo_converged_blocks_ = 0;
+   const NoEchoEvidence* no_echo_source_ = nullptr;
+   int no_echo_cleared_at_ = -1;
 +  bool no_echo_evidence_for_log_ = false;
 +  bool any_filter_converged_for_log_ = false;
  };
  
  }  // namespace webrtc
 diff --git a/modules/audio_processing/aec3/echo_remover.cc b/modules/audio_processing/aec3/echo_remover.cc
-index 05f0293..4adfbce 100644
+index e200be5..103f565 100644
 --- a/modules/audio_processing/aec3/echo_remover.cc
 +++ b/modules/audio_processing/aec3/echo_remover.cc
 @@ -184,6 +184,79 @@ void FormLinearFilterOutput(bool refined_filter_output_last_selected,
@@ -156,7 +157,7 @@ index 05f0293..4adfbce 100644
    EchoRemoverMetrics metrics_;
    std::vector<std::array<float, kFftLengthBy2>> e_old_;
    std::vector<std::array<float, kFftLengthBy2>> y_old_;
-@@ -626,6 +700,7 @@ void EchoRemoverImpl::ProcessCapture(
+@@ -628,6 +702,7 @@ void EchoRemoverImpl::ProcessCapture(
    aec_state_.Update(external_delay, subtractor_.FilterFrequencyResponses(),
                      subtractor_.FilterImpulseResponses(), *render_buffer, E2,
                      Y2, subtractor_output);
