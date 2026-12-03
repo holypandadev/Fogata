@@ -1972,6 +1972,9 @@ class Call extends ChangeNotifier {
     // of ([_whileOpening]).
     final stream = _screenStream;
     _screenStream = null;
+    // The capture let go of may still end by itself meanwhile (its track stopped last):
+    // that end would stop a share begun after this one.
+    stream?.getVideoTracks().firstOrNull?.onEnded = null;
     screenOut.value = const {};
     _source = null;
     _capturedAt = 0;
@@ -1981,12 +1984,38 @@ class Call extends ChangeNotifier {
     final was = sharing;
     sharing = false;
     ownScreen = false;
-    if (stream != null) await _whileOpening(() => _free(stream));
+    // Shown and told at once too: the button would go on reading "stop" over a call
+    // that no longer shares (a second press of it would start a share), and the others
+    // would go on showing it shared.
+    if (resend && was) {
+      _sendState();
+      notifyListeners();
+    }
+    // Every track and the stream are let go of whatever one of them does: a failure
+    // left the senders with the capture and the others told it is shared.
+    if (stream != null) {
+      await _whileOpening(() async {
+        for (final track in stream.getTracks()) {
+          await _letGoOfScreen(track.stop);
+        }
+        await _letGoOfScreen(stream.dispose);
+      });
+    }
     if (resend && was) {
       await _resend(_screen);
       await _soundChannel();
     }
     if (was) onSound?.call(UiSound.shareStop);
+  }
+
+  /// A step of letting go of a shared screen's capture, waited for however long it takes
+  /// (the voice engine must outlive it); one that fails is noted and the rest goes on.
+  static Future<void> _letGoOfScreen(Future<void> Function() step) async {
+    try {
+      await step();
+    } catch (e) {
+      _trace('letting go of the shared screen: $e');
+    }
   }
 
   /// Sets how this device's shared screen goes out. It applies at once: the encoder is
