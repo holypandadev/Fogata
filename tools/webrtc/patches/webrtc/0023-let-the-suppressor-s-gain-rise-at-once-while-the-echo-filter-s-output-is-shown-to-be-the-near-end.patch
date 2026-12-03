@@ -18,8 +18,10 @@ through 14 to 27 dB louder in the first 250 ms.
 
 So the gain rises at once only while each echo removal (AEC3's and the reference one)
 shows its filter output E to be the near end, by three things an echo would show and a
-near end does not, over 0 to 4 kHz: the filter takes the capture down (smoothed |E|^2
-under half of |Y|^2; a filter that no longer models the echo adds its estimate to it),
+near end does not, over 0 to 4 kHz: the filter takes the capture down by 6 dB (smoothed
+|E|^2 under a quarter of |Y|^2, 0.2 with a near end 6 dB under the echo; a filter that no
+longer models the echo adds its estimate to it, and one that cancels poorly, as where
+capture gaps make the echo path jump, leaves |E|^2 near |Y|^2),
 E is no scaled copy of the filter's echo estimate S = Y - E (its coherence with S under
 0.15, about 0.05 with a near end; a louder or quieter echo leaves (a - 1) S, coherence
 near 1), and E is not the render at the echo's delay (its coherence summed over the
@@ -31,8 +33,10 @@ gain bound stay as they were: the gain is never lower than before, and differs o
 the nearend state, where it reaches the gain AEC3 computes sooner.
 
 Model (A10b call, 6 seeds, first 0.2 s of each sub-word against no echo, median per seed,
-mean): words 6 dB under the echo -4.6 -> -1.9 dB, 10 dB under -6.4 -> -2.2 dB (starts
-more than 6 dB down: 42% -> 9%, 53% -> 10%). Echo alone after a change with no path change
+mean): words 6 dB under the echo -4.6 -> -2.8 dB, 10 dB under -6.4 -> -2.8 dB (starts
+more than 6 dB down: 42% -> 20%, 53% -> 20%). With half of |Y|^2 as the bound (-1.9 and
+-2.2 dB), aec3sim's SHORT calls (2 ms echo, capture gaps) let more echo through in a
+false nearend state (one check 1.9 dB over main); with a quarter, as main. Echo alone after a change with no path change
 signalled (echo 6 and 2 dB louder, 6 dB quieter, 2, 5 and 40 ms later, 20 ms sooner, and
 with a 60 ms tail 6 dB louder and 5 ms later; 4 seeds): every 250 ms of the first second
 and the 2-10 s after the change as loud as before (largest difference +0.0 dB).
@@ -259,10 +263,10 @@ index 902ba34..0cdf83f 100644
  
  TEST(EchoCanceller3InputCheckDeathTest, WrongCaptureNumBandsCheckVerification) {
 diff --git a/modules/audio_processing/aec3/echo_remover.cc b/modules/audio_processing/aec3/echo_remover.cc
-index 05f0293..7e7ae90 100644
+index 05f0293..e620257 100644
 --- a/modules/audio_processing/aec3/echo_remover.cc
 +++ b/modules/audio_processing/aec3/echo_remover.cc
-@@ -184,6 +184,130 @@ void FormLinearFilterOutput(bool refined_filter_output_last_selected,
+@@ -184,6 +184,132 @@ void FormLinearFilterOutput(bool refined_filter_output_last_selected,
                     output);
  }
  
@@ -275,9 +279,11 @@ index 05f0293..7e7ae90 100644
 +// Fogata: whether a linear filter's output E is near end and not echo, from
 +// three things the echo would show and a near end does not, over bins 1 to 32
 +// (0 to 4 kHz):
-+// - the filter takes the capture Y down (smoothed |E|^2 / |Y|^2 under 0.5): a
-+//   filter that no longer models the echo (a change of path) adds its estimate
-+//   to the echo instead (|E|^2 near |Y|^2 + |S|^2);
++// - the filter takes the capture Y down by 6 dB (smoothed |E|^2 / |Y|^2 under
++//   0.25; with a near end 6 dB under the echo it is 0.2): a filter that no
++//   longer models the echo (a change of path) adds its estimate to the echo
++//   instead (|E|^2 near |Y|^2 + |S|^2), and one that cancels poorly (an echo
++//   path that jumps with capture gaps) leaves the echo near |Y|^2;
 +// - E is not a scaled copy of the filter's echo estimate S = Y - E (coherence
 +//   of E with S under 0.15, its floor with a near end 0.05): an echo louder or
 +//   quieter than the estimate with no change of path signalled leaves
@@ -373,7 +379,7 @@ index 05f0293..7e7ae90 100644
 +  static constexpr float kLevelSmoothing = 0.3f;
 +  static constexpr float kEstimateSmoothing = 0.1f;
 +  static constexpr float kRenderSmoothing = 0.05f;
-+  static constexpr float kMaxOutputOverCapture = 0.5f;
++  static constexpr float kMaxOutputOverCapture = 0.25f;
 +  static constexpr float kMaxEchoEstimateShare = 0.15f;
 +  static constexpr float kMaxRenderShare = 0.3f;
 +  float e2_ = 0.f;
@@ -393,7 +399,7 @@ index 05f0293..7e7ae90 100644
  // Class for removing the echo from the capture signal.
  class EchoRemoverImpl final : public EchoRemover {
   public:
-@@ -266,6 +390,11 @@ class EchoRemoverImpl final : public EchoRemover {
+@@ -266,6 +392,11 @@ class EchoRemoverImpl final : public EchoRemover {
    int gain_change_hangover_ = 0;
    bool refined_filter_output_last_selected_ = true;
    bool ml_ree_was_active_ = false;
@@ -405,7 +411,7 @@ index 05f0293..7e7ae90 100644
  
    std::vector<std::array<float, kFftLengthBy2>> e_heap_;
    std::vector<std::array<float, kFftLengthBy2Plus1>> Y2_heap_;
-@@ -325,6 +454,7 @@ EchoRemoverImpl::EchoRemoverImpl(
+@@ -325,6 +456,7 @@ EchoRemoverImpl::EchoRemoverImpl(
        aec_state_(env, config_, num_capture_channels_),
        e_old_(num_capture_channels_, {0.f}),
        y_old_(num_capture_channels_, {0.f}),
@@ -413,7 +419,7 @@ index 05f0293..7e7ae90 100644
        e_heap_(NumChannelsOnHeap(num_capture_channels_), {0.f}),
        Y2_heap_(NumChannelsOnHeap(num_capture_channels_)),
        E2_heap_(NumChannelsOnHeap(num_capture_channels_)),
-@@ -476,6 +606,8 @@ void EchoRemoverImpl::ProcessCapture(
+@@ -476,6 +608,8 @@ void EchoRemoverImpl::ProcessCapture(
  
      subtractor_.HandleEchoPathChange(echo_path_variability);
      aec_state_.HandleEchoPathChange(echo_path_variability);
@@ -422,7 +428,7 @@ index 05f0293..7e7ae90 100644
      if (reference_subtractor_) {
        reference_subtractor_->HandleEchoPathChange(echo_path_variability);
        reference_aec_state_->HandleEchoPathChange(echo_path_variability);
-@@ -695,6 +827,15 @@ void EchoRemoverImpl::ProcessCapture(
+@@ -695,6 +829,15 @@ void EchoRemoverImpl::ProcessCapture(
      const bool config_changed = (ml_ree_is_active != ml_ree_was_active_);
      ml_ree_was_active_ = ml_ree_is_active;
  
@@ -438,7 +444,7 @@ index 05f0293..7e7ae90 100644
      // Compute preferred gains.
      float high_bands_gain;
      suppression_gain_.GetGain(active_suppressor_config, config_changed,
-@@ -727,6 +868,12 @@ void EchoRemoverImpl::ProcessCapture(
+@@ -727,6 +870,12 @@ void EchoRemoverImpl::ProcessCapture(
              : reference_usable ? std::min(reference_E2[0][k], Y2[0][k])
                                 : reference_E2[0][k];
        }
@@ -451,7 +457,7 @@ index 05f0293..7e7ae90 100644
        float reference_high_bands_gain;
        std::array<float, kFftLengthBy2Plus1> reference_G;
        reference_suppression_gain_->GetGain(
-@@ -836,6 +983,10 @@ void EchoRemoverImpl::ProcessCapture(
+@@ -836,6 +985,10 @@ void EchoRemoverImpl::ProcessCapture(
  
  }  // namespace
  
