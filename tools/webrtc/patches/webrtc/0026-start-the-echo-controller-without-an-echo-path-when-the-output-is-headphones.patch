@@ -1,0 +1,1354 @@
+Start the echo controller without an echo path when the output is headphones
+
+With a headset at a call's start, AEC3 assumes an echo path until its transparent mode
+finds none, after about 6 s of the other side's sound: meanwhile it held the user's first
+words down (2 to 8 s, median 3.25 s in the replayed headset calls). Whether the output is
+headphones is known to the system, not to AEC3.
+
+webrtc::SetPlayoutIsHeadphones (api/audio/audio_device.h, as the counts of patches 0011 and
+0014) holds the system's report: headphones, not, or cannot tell. The audio device modules
+set it for each output they play to: PulseAudio (and PipeWire's) from the playout sink's
+active port (headphones or headset, or speaker, HDMI, S/PDIF, line out) or else its
+device.form_factor, asked when the playout stream is ready or moved and followed at every
+change of that sink (a jack plugged in), no device name logged (a Bluetooth sink's carries
+its address); Windows from the output endpoint's PKEY_AudioEndpoint_FormFactor (Headphones
+and Headset, or Speakers, line level, S/PDIF, HDMI) once InitPlayout succeeded. A Bluetooth
+headset (hands-free: device.bus bluetooth with a headset port or form factor; on Windows
+any Headset whose endpoint does not name a bus other than BTHENUM/BTHHFENUM) is reported as
+not known: Bluetooth speakerphones
+with an echo canceller of their own announce themselves as headsets, and Bluetooth's latency
+can put an echo beyond the delay estimator's reach, where no evidence would ever disprove the
+report. Bluetooth headphones (no microphone of theirs) are kept. Nothing playing: cannot
+tell. The audio processing reads it at each recorded frame and tells its echo controller
+of each change, and every echo controller it makes (EchoControl::SetPlayoutIsHeadphones);
+EchoCanceller3 passes it to the block processor (and to one made anew), which tells it again
+at each restart for other devices, to the echo remover.
+
+Told headphones, the echo remover first gives the delay estimator the render it needs to
+find an echo: 125 blocks (0.5 s) of render it can learn from (over its excitation limit and
+not narrowband: far-end noise under that limit counts for nothing); on every loudspeaker
+call of the replay corpus it found one in 65 such blocks or fewer, so a report that was wrong is
+proven so before anything changes, and the output is then the same, sample for sample, as without a report. With no
+echo found by then, both AEC3 states (the main one and patch 0021's reference) assume no
+echo path: the transparent mode, for the echo estimated without a usable linear filter
+(GetEchoPathGain), the linear filter's usability and patch 0021's choice of filters staying
+with AEC3's own transparent mode (when the report turned the filter off too, speakers coming
+after a headset let 0.5 s more echo through). The first echo
+evidence ends the assumption at once: a delay found, or a linear filter converged in 10
+blocks since the report (an echo that was under the room's noise and is turned up: within
+tens of milliseconds; no headset call of the corpus gave 10 before 8 s). Recording started
+again (a microphone turned on again, a device restarted or moved by itself) gives the delay
+estimator its time again before none is assumed; reported not headphones, or cannot tell,
+AEC3 is as before.
+
+What a wrong report still costs: speakers reported as headphones whose echo stayed under the
+room's noise through the delay estimator's whole time and then rose (the echo goes through
+until the evidence, 0.16 s in the test), and an echo later than the delay estimator reaches
+(0.6 s: never disproven; the Bluetooth devices that have such latency are no longer reported
+as headphones).
+
+Tests: EchoCanceller3Headphones.* (speakers reported as headphones at the start, in the
+middle or as not: output identical; a headset's near end kept; speakers, headset,
+speakers with each report; a recording restarted; echo coming after none was assumed) and
+AudioProcessingImplHeadphones.ReportReachesTheEchoController.
+
+diff --git a/api/audio/audio_device.h b/api/audio/audio_device.h
+index c39f6d9..7887bc6 100644
+--- a/api/audio/audio_device.h
++++ b/api/audio/audio_device.h
+@@ -76,6 +76,23 @@ inline std::atomic<uint64_t>& AudioDevicesHandledCount() {
+   return count;
+ }
+ 
++// Fogata (A4): whether the output device playing the call is headphones or a
++// headset, as the system reports it (its form factor, port or Bluetooth
++// profile): 1 yes, 0 no, -1 cannot tell (the echo controller as before).
++// Whatever learns of it (the audio device module at each output device it
++// plays to, or the app) sets it, from any thread; the audio processing reads it
++// at each recorded block and tells its echo controller of each change, and
++// every echo controller it makes (EchoControl::SetPlayoutIsHeadphones). One
++// value for the library, as the counts above.
++inline std::atomic<int>& PlayoutIsHeadphonesState() {
++  static std::atomic<int> state{-1};
++  return state;
++}
++inline void SetPlayoutIsHeadphones(std::optional<bool> headphones) {
++  PlayoutIsHeadphonesState().store(headphones ? (*headphones ? 1 : 0) : -1,
++                                   std::memory_order_relaxed);
++}
++
+ class AudioDeviceModule : public RefCountInterface {
+  public:
+   enum AudioLayer {
+diff --git a/api/audio/echo_control.h b/api/audio/echo_control.h
+index 1dcb2af..7570933 100644
+--- a/api/audio/echo_control.h
++++ b/api/audio/echo_control.h
+@@ -81,6 +81,16 @@ class EchoControl {
+   // as RestartForRecording does.
+   virtual bool RestartForMovedStream() { return RestartForRecording(); }
+ 
++  // Fogata (A4): whether the system reports the output as headphones or a
++  // headset (true), or not or cannot tell (false). With headphones there is no
++  // echo path, and AEC3, which assumes one until it has seen 6 s of the other
++  // side's sound without echo, held the user's first words down meanwhile.
++  // Told true, AEC3 assumes none from the start and ends that at the first
++  // echo evidence (a delay found, a linear filter converged), so a report that
++  // was wrong costs only the time to that evidence. Told again at every change
++  // of the report and to every echo controller made.
++  virtual void SetPlayoutIsHeadphones(bool /* headphones */) {}
++
+   virtual ~EchoControl() {}
+ };
+ 
+diff --git a/modules/audio_device/linux/audio_device_pulse_linux.cc b/modules/audio_device/linux/audio_device_pulse_linux.cc
+index 23f5198..94e8b28 100644
+--- a/modules/audio_device/linux/audio_device_pulse_linux.cc
++++ b/modules/audio_device/linux/audio_device_pulse_linux.cc
+@@ -1401,6 +1401,10 @@ int32_t AudioDeviceLinuxPulse::StopPlayout() {
+ 
+   LATE(pa_stream_unref)(_playStream);
+   _playStream = nullptr;
++  // Fogata (A4): nothing plays: no report.
++  play_sink_index_ = PA_INVALID_INDEX;
++  play_sink_headphones_ = -2;
++  SetPlayoutIsHeadphones(std::nullopt);
+ 
+   PaUnLock();
+ 
+@@ -1866,8 +1870,100 @@ void AudioDeviceLinuxPulse::PaPortSinkCallback(pa_context* /*c*/,
+                                                int eol,
+                                                void* pThis) {
+   if (eol == 0 && i != nullptr) {
+-    static_cast<AudioDeviceLinuxPulse*>(pThis)->NotePort(
+-        false, i->index, i->active_port ? i->active_port->name : nullptr);
++    auto* self = static_cast<AudioDeviceLinuxPulse*>(pThis);
++    self->NotePort(false, i->index,
++                   i->active_port ? i->active_port->name : nullptr);
++    self->NotePlayoutSink(i);
++  }
++}
++
++std::optional<bool> PulseSinkIsHeadphones(const char* active_port,
++                                          const char* form_factor,
++                                          const char* bus) {
++  auto has = [](const char* s, const char* what) {
++    if (s == nullptr) {
++      return false;
++    }
++    std::string lower(s);
++    for (char& c : lower) {
++      c = (c >= 'A' && c <= 'Z') ? c - 'A' + 'a' : c;
++    }
++    return lower.find(what) != std::string::npos;
++  };
++  const bool bluetooth = bus != nullptr && std::string(bus) == "bluetooth";
++  if (bluetooth && (has(active_port, "headset") ||
++                    (form_factor != nullptr &&
++                     std::string(form_factor) == "headset"))) {
++    return std::nullopt;
++  }
++  // The port first: the built-in card's sink is "internal" whether its
++  // speakers or a headphone jack plays.
++  if (has(active_port, "headphone") || has(active_port, "headset")) {
++    return true;
++  }
++  if (has(active_port, "speaker") || has(active_port, "hdmi") ||
++      has(active_port, "iec958") || has(active_port, "spdif") ||
++      has(active_port, "lineout") || has(active_port, "line-out")) {
++    return false;
++  }
++  if (form_factor != nullptr) {
++    const std::string f(form_factor);
++    if (f == "headphone" || f == "headset") {
++      return true;
++    }
++    if (f == "speaker" || f == "internal" || f == "tv" || f == "hifi" ||
++        f == "computer" || f == "portable") {
++      return false;
++    }
++  }
++  return std::nullopt;
++}
++
++void AudioDeviceLinuxPulse::NotePlayoutSink(const pa_sink_info* i) {
++  // On the mainloop thread (or under its lock).
++  if (i->index != play_sink_index_.load() || i->index == PA_INVALID_INDEX) {
++    return;
++  }
++  const char* port = i->active_port ? i->active_port->name : nullptr;
++  const char* form_factor =
++      i->proplist ? LATE(pa_proplist_gets)(i->proplist, "device.form_factor")
++                  : nullptr;
++  const char* bus =
++      i->proplist ? LATE(pa_proplist_gets)(i->proplist, "device.bus") : nullptr;
++  const std::optional<bool> headphones =
++      PulseSinkIsHeadphones(port, form_factor, bus);
++  const int kind = headphones ? (*headphones ? 1 : 0) : -1;
++  if (kind == play_sink_headphones_) {
++    return;
++  }
++  play_sink_headphones_ = kind;
++  // No device name: a Bluetooth sink's carries the device's address.
++  RTC_LOG(LS_INFO) << "PulseAudio: the playout sink (port "
++                   << (port ? port : "none") << ", form factor "
++                   << (form_factor ? form_factor : "none") << ", bus "
++                   << (bus ? bus : "none") << ") is "
++                   << (kind == 1   ? "headphones"
++                       : kind == 0 ? "not headphones"
++                                   : "of a kind not known");
++  SetPlayoutIsHeadphones(headphones);
++}
++
++void AudioDeviceLinuxPulse::AskPlayoutSinkKind() {
++  // Under the mainloop lock.
++  if (_playStream == nullptr) {
++    return;
++  }
++  const uint32_t index = LATE(pa_stream_get_device_index)(_playStream);
++  play_sink_index_ = index;
++  play_sink_headphones_ = -2;
++  if (index == PA_INVALID_INDEX) {
++    SetPlayoutIsHeadphones(std::nullopt);
++    return;
++  }
++  pa_operation* op = LATE(pa_context_get_sink_info_by_index)(
++      _paContext, index, PaPortSinkCallback, this);
++  if (op != nullptr) {
++    LATE(pa_operation_unref)(op);
+   }
+ }
+ 
+@@ -1918,6 +2014,11 @@ void AudioDeviceLinuxPulse::PaStreamMovedCallback(pa_stream* p, void* pThis) {
+   if (p && p == static_cast<AudioDeviceLinuxPulse*>(pThis)->_recStream) {
+     MarkAudioStreamMoved();
+   }
++  // Fogata (A4): the playout stream moved: the sink it now plays to may be
++  // headphones, or no longer.
++  if (p && p == static_cast<AudioDeviceLinuxPulse*>(pThis)->_playStream) {
++    static_cast<AudioDeviceLinuxPulse*>(pThis)->AskPlayoutSinkKind();
++  }
+   MarkAudioDeviceRestarted();
+ }
+ 
+@@ -2764,6 +2865,9 @@ bool AudioDeviceLinuxPulse::PlayThreadProcess() {
+ 
+     RTC_LOG(LS_VERBOSE) << "play stream ready";
+ 
++    // Fogata (A4): whether the sink it plays to is headphones.
++    AskPlayoutSinkKind();
++
+     // We can now handle write callbacks
+     EnableWriteCallback();
+ 
+diff --git a/modules/audio_device/linux/audio_device_pulse_linux.h b/modules/audio_device/linux/audio_device_pulse_linux.h
+index 4fe0c52..794daca 100644
+--- a/modules/audio_device/linux/audio_device_pulse_linux.h
++++ b/modules/audio_device/linux/audio_device_pulse_linux.h
+@@ -17,6 +17,7 @@
+ #include <cstddef>
+ #include <cstdint>
+ #include <map>
++#include <optional>
+ #include <string>
+ 
+ #include "absl/functional/any_invocable.h"
+@@ -111,6 +112,20 @@ WebRTCPulseSymbolTable* GetPulseSymbolTable();
+ 
+ namespace webrtc {
+ 
++// Fogata (A4): whether a PulseAudio (or PipeWire) sink is headphones or a
++// headset, from its active port's name (a jack's "analog-output-headphones", or
++// a speaker, HDMI, S/PDIF or line out) or else its device.form_factor property
++// ("headphone", "headset", or a speaker-like one). nullopt when neither tells
++// (a car kit or "hands-free" too: it may be a speakerphone), and for a
++// Bluetooth headset (device.bus "bluetooth" with a headset port or form
++// factor): Bluetooth speakerphones with an echo canceller of their own announce
++// themselves as headsets, and Bluetooth's latency can put their echo beyond
++// what AEC3's delay estimator finds, so the report could never be disproven.
++// Bluetooth headphones ("headphone": no microphone of theirs) are kept.
++std::optional<bool> PulseSinkIsHeadphones(const char* active_port,
++                                          const char* form_factor,
++                                          const char* bus);
++
+ class AudioDeviceLinuxPulse : public AudioDeviceGeneric {
+  public:
+   AudioDeviceLinuxPulse();
+@@ -242,6 +257,12 @@ class AudioDeviceLinuxPulse : public AudioDeviceGeneric {
+   static void PaDefaultsCallback(pa_context* c,
+                                  const pa_server_info* i,
+                                  void* pThis);
++  // Fogata (A4): asks the server what the sink playing is (on its mainloop
++  // lock); the answer (PaPortSinkCallback) tells the audio processing whether it
++  // is headphones (SetPlayoutIsHeadphones), as every later change of that sink
++  // (a port changed: a jack plugged in) does too.
++  void AskPlayoutSinkKind();
++  void NotePlayoutSink(const pa_sink_info* i);
+   void PostToWorker(absl::AnyInvocable<void() &&> task,
+                     TimeDelta delay = TimeDelta::Zero());
+   // The sound server's own name of the device at `index` of the list (empty for
+@@ -423,6 +444,11 @@ class AudioDeviceLinuxPulse : public AudioDeviceGeneric {
+   // Fogata, patch 0011: each sink's and source's active port, and the server's
+   // defaults, as last seen; on the mainloop thread (or under its lock).
+   std::map<uint32_t, std::string> sink_ports_;
++  // Fogata (A4): the sink the playout stream plays to (PA_INVALID_INDEX while
++  // none), and what was last reported of it (-1: cannot tell, 0 no, 1
++  // headphones, -2 nothing reported yet).
++  std::atomic<uint32_t> play_sink_index_{PA_INVALID_INDEX};
++  int play_sink_headphones_ = -2;
+   std::map<uint32_t, std::string> source_ports_;
+   std::string default_sink_;
+   std::string default_source_;
+diff --git a/modules/audio_device/linux/pulseaudiosymboltable_linux.h b/modules/audio_device/linux/pulseaudiosymboltable_linux.h
+index 62840c9..985664b 100644
+--- a/modules/audio_device/linux/pulseaudiosymboltable_linux.h
++++ b/modules/audio_device/linux/pulseaudiosymboltable_linux.h
+@@ -64,6 +64,7 @@ namespace adm_linux_pulse {
+   X(pa_operation_cancel)                   \
+   X(pa_operation_get_state)                \
+   X(pa_operation_unref)                    \
++  X(pa_proplist_gets)                      \
+   X(pa_stream_connect_playback)            \
+   X(pa_stream_connect_record)              \
+   X(pa_stream_disconnect)                  \
+diff --git a/modules/audio_device/win/audio_device_core_win.cc b/modules/audio_device/win/audio_device_core_win.cc
+index 2cd79ee..bdff32c 100644
+--- a/modules/audio_device/win/audio_device_core_win.cc
++++ b/modules/audio_device/win/audio_device_core_win.cc
+@@ -26,7 +26,9 @@
+ #include <windows.h>
+ 
+ #include <iomanip>
++#include <optional>
+ 
++#include "api/audio/audio_device.h"
+ #include "api/make_ref_counted.h"
+ #include "rtc_base/checks.h"
+ #include "rtc_base/logging.h"
+@@ -161,8 +163,83 @@ class MediaBufferImpl final : public IMediaBuffer {
+   const DWORD _maxLength;
+   LONG _refCount;
+ };
++
++// Fogata (A4): PKEY_AudioEndpoint_FormFactor (mmdeviceapi.h), defined here so
++// that no GUID storage has to be linked.
++constexpr PROPERTYKEY kAudioEndpointFormFactor = {
++    {0x1da5d803,
++     0xd492,
++     0x4edd,
++     {0x8c, 0x23, 0xe0, 0xc0, 0xff, 0xee, 0x7f, 0x0e}},
++    0};
++// Fogata (A4): PKEY_Device_EnumeratorName (devpkey.h): the bus that
++// enumerated the device ("BTHENUM", "BTHHFENUM" for Bluetooth).
++constexpr PROPERTYKEY kDeviceEnumeratorName = {
++    {0xa45c254e,
++     0xdf1c,
++     0x4efd,
++     {0x80, 0x20, 0x67, 0xd1, 0x46, 0xa8, 0x50, 0xe0}},
++    24};
++
+ }  // namespace
+ 
++// Fogata (A4): whether an output endpoint is headphones or a headset, from its
++// form factor: true for Headphones, and for Headset on a bus known not to be
++// Bluetooth (an enumerator name there and not BTHENUM/BTHHFENUM); false for
++// Speakers, line level, S/PDIF and HDMI/DisplayPort; nullopt otherwise (a
++// handset, unknown, the property not there, or a Headset of a bus not known):
++// Bluetooth speakerphones with an echo canceller of their own announce
++// themselves as hands-free headsets, and Bluetooth's latency can put their
++// echo beyond what AEC3's delay estimator finds, so the report could never be
++// disproven. Bluetooth headphones (no microphone of theirs) are kept.
++std::optional<bool> EndpointIsHeadphones(IMMDevice* device) {
++  if (device == nullptr) {
++    return std::nullopt;
++  }
++  IPropertyStore* props = nullptr;
++  if (FAILED(device->OpenPropertyStore(STGM_READ, &props)) ||
++      props == nullptr) {
++    return std::nullopt;
++  }
++  PROPVARIANT value;
++  PropVariantInit(&value);
++  std::optional<bool> headphones;
++  if (SUCCEEDED(props->GetValue(kAudioEndpointFormFactor, &value)) &&
++      value.vt == VT_UI4) {
++    switch (value.ulVal) {
++      case Headphones:
++        headphones = true;
++        break;
++      case Headset: {
++        // Trusted only on a bus known not to be Bluetooth: an enumerator name
++        // there and not BTHENUM/BTHHFENUM. No name: not known.
++        PROPVARIANT bus;
++        PropVariantInit(&bus);
++        const bool known_not_bluetooth =
++            SUCCEEDED(props->GetValue(kDeviceEnumeratorName, &bus)) &&
++            bus.vt == VT_LPWSTR && bus.pwszVal != nullptr &&
++            bus.pwszVal[0] != L'\0' && wcsncmp(bus.pwszVal, L"BTH", 3) != 0;
++        PropVariantClear(&bus);
++        if (known_not_bluetooth) {
++          headphones = true;
++        }
++        break;
++      }
++      case Speakers:
++      case LineLevel:
++      case SPDIF:
++      case DigitalAudioDisplayDevice:
++        headphones = false;
++        break;
++      default:
++        break;
++    }
++  }
++  PropVariantClear(&value);
++  props->Release();
++  return headphones;
++}
++
+ // ============================================================================
+ //                              Static Methods
+ // ============================================================================
+@@ -2022,6 +2099,17 @@ int32_t AudioDeviceWindowsCore::InitPlayout() {
+   // Mark playout side as initialized
+   _playIsInitialized = true;
+ 
++  // Fogata (A4): tell the audio processing whether this output is headphones,
++  // once it is the one playing.
++  {
++    const std::optional<bool> headphones = EndpointIsHeadphones(_ptrDeviceOut);
++    RTC_LOG(LS_INFO) << "Windows: the output endpoint is "
++                     << (!headphones   ? "of a form factor not known"
++                         : *headphones ? "headphones"
++                                       : "not headphones");
++    SetPlayoutIsHeadphones(headphones);
++  }
++
+   CoTaskMemFree(pWfxOut);
+   CoTaskMemFree(pWfxClosestMatch);
+ 
+@@ -2563,6 +2651,9 @@ int32_t AudioDeviceWindowsCore::StopPlayout() {
+     return 0;
+   }
+ 
++  // Fogata (A4): nothing plays: no report.
++  SetPlayoutIsHeadphones(std::nullopt);
++
+   {
+     MutexLock lockScoped(&mutex_);
+ 
+diff --git a/modules/audio_device/win/audio_device_core_win.h b/modules/audio_device/win/audio_device_core_win.h
+index 8692215..ca9f8fa 100644
+--- a/modules/audio_device/win/audio_device_core_win.h
++++ b/modules/audio_device/win/audio_device_core_win.h
+@@ -23,6 +23,8 @@
+ #include <comdef.h>
+ #include <objbase.h>
+ 
++#include <optional>
++
+ #include "api/scoped_refptr.h"
+ #include "modules/audio_device/audio_device_generic.h"
+ #include "rtc_base/synchronization/mutex.h"
+@@ -45,6 +47,10 @@ const float MIN_CORE_MICROPHONE_VOLUME = 0.0f;
+ const uint16_t CORE_SPEAKER_VOLUME_STEP_SIZE = 1;
+ const uint16_t CORE_MICROPHONE_VOLUME_STEP_SIZE = 1;
+ 
++// Fogata (A4): whether an output endpoint is headphones or a headset, from its
++// form factor (PKEY_AudioEndpoint_FormFactor); nullopt when it does not tell.
++std::optional<bool> EndpointIsHeadphones(IMMDevice* device);
++
+ class AudioDeviceWindowsCore : public AudioDeviceGeneric {
+  public:
+   AudioDeviceWindowsCore();
+diff --git a/modules/audio_processing/aec3/aec_state.cc b/modules/audio_processing/aec3/aec_state.cc
+index 12af813..2230ac9 100644
+--- a/modules/audio_processing/aec3/aec_state.cc
++++ b/modules/audio_processing/aec3/aec_state.cc
+@@ -279,6 +279,24 @@ void AecState::Update(
+   // Update the decision on whether to use the initial state parameter set.
+   initial_state_.Update(active_render, SaturatedCapture());
+ 
++  // Fogata (A4): for an output reported as headphones.
++  delay_found_ = external_delay.has_value();
++  filter_converged_ = any_filter_converged;
++  active_render_block_ = active_render;
++  learnable_render_block_ = false;
++  for (int ch = 0; ch < aligned_render_block.NumChannels(); ++ch) {
++    const float render_energy =
++        std::inner_product(aligned_render_block.begin(/*block=*/0, ch),
++                           aligned_render_block.end(/*block=*/0, ch),
++                           aligned_render_block.begin(/*block=*/0, ch), 0.f);
++    if (render_energy > (config_.render_levels.poor_excitation_render_limit *
++                         config_.render_levels.poor_excitation_render_limit) *
++                            kFftLengthBy2) {
++      learnable_render_block_ = true;
++      break;
++    }
++  }
++
+   // Detect whether the transparent mode should be activated.
+   if (transparent_state_) {
+     transparent_state_->Update(
+@@ -299,7 +317,13 @@ void AecState::Update(
+                             (output.e2_refined < 0.1f * output.y2 &&
+                              output.y2 > kLevel);
+   }
+-  filter_quality_state_.Update(active_render, TransparentModeActive(),
++  // Fogata (A4): the linear filter's usability as without a report of
++  // headphones: only AEC3's own transparent mode turns it off. The report's
++  // assumption changes only the estimate of the echo left without a usable
++  // linear filter (ResidualEchoEstimator, through TransparentModeActive); when
++  // it also turned the filter off, the echo of speakers that came after a
++  // headset went through for 0.5 s more than without a report.
++  filter_quality_state_.Update(active_render, OwnTransparentModeActive(),
+                                SaturatedCapture(), external_delay,
+                                any_filter_converged, any_filter_cancelling);
+ 
+diff --git a/modules/audio_processing/aec3/aec_state.h b/modules/audio_processing/aec3/aec_state.h
+index 0c9407a..9533444 100644
+--- a/modules/audio_processing/aec3/aec_state.h
++++ b/modules/audio_processing/aec3/aec_state.h
+@@ -123,9 +123,36 @@ class AecState {
+ 
+   // Returns whether the transparent mode is active
+   bool TransparentModeActive() const {
++    return transparent_state_ &&
++           (no_echo_path_assumed_ || transparent_state_->Active());
++  }
++
++  // Fogata (A4): AEC3's own transparent mode, without the assumption of an
++  // output reported as headphones (AssumeNoEchoPath).
++  bool OwnTransparentModeActive() const {
+     return transparent_state_ && transparent_state_->Active();
+   }
+ 
++  // Fogata (A4): the output is headphones or a headset, as the system reports
++  // it, and no echo was found since: the transparent mode is active as if AEC3
++  // had found by itself that there is no echo path (which takes it 6 s of the
++  // other side's sound), for the echo left without a usable linear filter (the
++  // linear filter's usability stays AEC3's own). The echo remover sets and ends it (see
++  // EchoRemover::SetPlayoutIsHeadphones). Without a transparent mode (a bounded
++  // echo path), nothing changes.
++  void AssumeNoEchoPath(bool assumed) { no_echo_path_assumed_ = assumed; }
++
++  // Fogata (A4): of the last Update: whether the delay estimator had found a
++  // delay, whether a linear filter converged (AEC3's own sign of an echo path,
++  // as its transparent mode counts it), and whether the render was active.
++  bool DelayFound() const { return delay_found_; }
++  bool FilterConverged() const { return filter_converged_; }
++  bool ActiveRenderBlock() const { return active_render_block_; }
++  // Fogata (A4): of the last Update: whether the render was loud enough for the
++  // delay estimator to learn from it (its matched filters update only over
++  // render above the poor excitation limit, 150).
++  bool LearnableRenderBlock() const { return learnable_render_block_; }
++
+   // Takes appropriate action at an echo path change.
+   void HandleEchoPathChange(const EchoPathVariability& echo_path_variability);
+ 
+@@ -244,6 +271,13 @@ class AecState {
+   // Classifier for toggling transparent mode when there is no echo.
+   std::unique_ptr<TransparentMode> transparent_state_;
+ 
++  // Fogata (A4): see AssumeNoEchoPath and EchoEvidence.
++  bool no_echo_path_assumed_ = false;
++  bool delay_found_ = false;
++  bool filter_converged_ = false;
++  bool active_render_block_ = false;
++  bool learnable_render_block_ = false;
++
+   // Class for analyzing how well the linear filter is, and can be expected to,
+   // perform on the current signals. The purpose of this is for using to
+   // select the echo suppression functionality as well as the input to the echo
+diff --git a/modules/audio_processing/aec3/block_processor.cc b/modules/audio_processing/aec3/block_processor.cc
+index 4bd8448..38a3f4a 100644
+--- a/modules/audio_processing/aec3/block_processor.cc
++++ b/modules/audio_processing/aec3/block_processor.cc
+@@ -88,6 +88,7 @@ class BlockProcessorImpl final : public BlockProcessor {
+ 
+   void RestartForRecording() override;
+   void RestartForOtherDevices() override;
++  void SetPlayoutIsHeadphones(bool headphones) override;
+   void RestartForMovedRecording(size_t lost_blocks) override;
+   bool CanReadPastLostCaptureBlocks(size_t lost_blocks) const override;
+ 
+@@ -102,6 +103,8 @@ class BlockProcessorImpl final : public BlockProcessor {
+   // Fogata: recording started again and no delay has been found since.
+   bool awaiting_first_delay_after_restart_ = false;
+   bool other_devices_ = false;
++  // Fogata (A4): see BlockProcessor::SetPlayoutIsHeadphones.
++  bool playout_headphones_ = false;
+   // Fogata: the capture blocks lost while the recording stream moved, to read
+   // past at the next capture block.
+   std::optional<size_t> moved_recording_lost_blocks_;
+@@ -262,6 +265,11 @@ void BlockProcessorImpl::ProcessCapture(bool echo_path_gain_change,
+                      << capture_call_counter_
+                      << ", render buffer aligned anew"
+                      << (other_devices_ ? ", transparent mode reset" : "");
++    // Fogata (A4): other devices with the output reported as headphones: no
++    // echo path assumed again until echo is found on these.
++    if (other_devices_ && playout_headphones_) {
++      echo_remover_->SetPlayoutIsHeadphones(true);
++    }
+     other_devices_ = false;
+   }
+ 
+@@ -465,6 +473,11 @@ void BlockProcessorImpl::RestartForMovedRecording(size_t lost_blocks) {
+   moved_recording_lost_blocks_ = lost_blocks;
+ }
+ 
++void BlockProcessorImpl::SetPlayoutIsHeadphones(bool headphones) {
++  playout_headphones_ = headphones;
++  echo_remover_->SetPlayoutIsHeadphones(headphones);
++}
++
+ void BlockProcessorImpl::RestartForOtherDevices() {
+   RestartForRecording();
+   other_devices_ = true;
+diff --git a/modules/audio_processing/aec3/block_processor.h b/modules/audio_processing/aec3/block_processor.h
+index 1cc9c87..64f9ae7 100644
+--- a/modules/audio_processing/aec3/block_processor.h
++++ b/modules/audio_processing/aec3/block_processor.h
+@@ -90,6 +90,11 @@ class BlockProcessor {
+   virtual void RestartForMovedRecording(size_t /* lost_blocks */) {
+     RestartForRecording();
+   }
++  // Fogata (A4): whether the system reports the output as headphones; see
++  // EchoRemover::SetPlayoutIsHeadphones. Reported again to the echo remover at
++  // each restart for other devices (another output, the report to be proven
++  // again).
++  virtual void SetPlayoutIsHeadphones(bool /* headphones */) {}
+   // Fogata: whether `lost_blocks` capture blocks lost to a recording stream
+   // moved can be read past keeping the alignment and the filters to judge:
+   // the capture aligned, no restart pending or just made (the filters would be
+diff --git a/modules/audio_processing/aec3/echo_canceller3.cc b/modules/audio_processing/aec3/echo_canceller3.cc
+index 849eb52..1bec11e 100644
+--- a/modules/audio_processing/aec3/echo_canceller3.cc
++++ b/modules/audio_processing/aec3/echo_canceller3.cc
+@@ -837,6 +837,11 @@ void EchoCanceller3::Initialize() {
+       env_, config_selector_.active_config(), sample_rate_hz_,
+       num_render_channels_to_aec_, num_capture_channels_,
+       neural_residual_echo_estimator_);
++  // Fogata (A4): a block processor made anew is told the output reported as
++  // headphones too.
++  if (playout_headphones_) {
++    block_processor_->SetPlayoutIsHeadphones(true);
++  }
+ 
+   render_sub_frame_view_ = std::vector<std::vector<std::span<float>>>(
+       num_bands_, std::vector<std::span<float>>(num_render_channels_to_aec_));
+@@ -1054,6 +1059,15 @@ bool EchoCanceller3::RestartForRecording() {
+   return true;
+ }
+ 
++// Fogata (A4): the system's report of whether the output is headphones, passed
++// on to the block processor (and to the ones made anew). Called with both of
++// AudioProcessingImpl's locks held.
++void EchoCanceller3::SetPlayoutIsHeadphones(bool headphones) {
++  RTC_DCHECK_RUNS_SERIALIZED(&capture_race_checker_);
++  playout_headphones_ = headphones;
++  block_processor_->SetPlayoutIsHeadphones(headphones);
++}
++
+ // Fogata, patch 0016: as RestartForRecording, after a change of audio devices: the
+ // block processor forgets the transparent mode too.
+ bool EchoCanceller3::RestartForOtherDevices() {
+diff --git a/modules/audio_processing/aec3/echo_canceller3.h b/modules/audio_processing/aec3/echo_canceller3.h
+index 45cb563..9079565 100644
+--- a/modules/audio_processing/aec3/echo_canceller3.h
++++ b/modules/audio_processing/aec3/echo_canceller3.h
+@@ -141,6 +141,8 @@ class EchoCanceller3 : public EchoControl {
+   bool RestartForOtherDevices() override;
+   // Fogata: see EchoControl::RestartForMovedStream.
+   bool RestartForMovedStream() override;
++  // Fogata (A4): see EchoControl::SetPlayoutIsHeadphones.
++  void SetPlayoutIsHeadphones(bool headphones) override;
+ 
+   // Signals whether an external detector has detected echo leakage from the
+   // echo canceller.
+@@ -251,6 +253,9 @@ class EchoCanceller3 : public EchoControl {
+       RTC_GUARDED_BY(capture_race_checker_) = {};
+   size_t num_render_leads_ RTC_GUARDED_BY(capture_race_checker_) = 0;
+   bool recording_moved_ RTC_GUARDED_BY(capture_race_checker_) = false;
++  // Fogata (A4): the output reported as headphones, for a block processor made
++  // anew (proper stereo detected).
++  bool playout_headphones_ = false;
+   // Fogata: the capture delayed by half a block since a recording stream moved
+   // lost a whole number of frames and a half block over the blocks read past;
+   // the last half block of each band and channel, put first in the next frame.
+diff --git a/modules/audio_processing/aec3/echo_canceller3_unittest.cc b/modules/audio_processing/aec3/echo_canceller3_unittest.cc
+index 3ffdc56..646f95e 100644
+--- a/modules/audio_processing/aec3/echo_canceller3_unittest.cc
++++ b/modules/audio_processing/aec3/echo_canceller3_unittest.cc
+@@ -16,6 +16,7 @@
+ #include <cstddef>
+ #include <cstdint>
+ #include <deque>
++#include <functional>
+ #include <memory>
+ #include <optional>
+ #include <span>
+@@ -40,6 +41,7 @@
+ #include "modules/audio_processing/high_pass_filter.h"
+ #include "modules/audio_processing/logging/apm_data_dumper.h"
+ #include "rtc_base/checks.h"
++#include "rtc_base/logging.h"
+ #include "rtc_base/strings/string_builder.h"
+ #include "test/create_test_environment.h"
+ #include "test/create_test_field_trials.h"
+@@ -1531,6 +1533,267 @@ TEST(EchoCanceller3, SecondRecordingMovedRightAfterTheFirstIsARestart) {
+   }
+ }
+ 
++namespace {
++
++// Fogata (A4): the output reported as headphones (SetPlayoutIsHeadphones). A
++// call through one EchoCanceller3, segment by segment: played sound always
++// (noise), its echo at `echo_gain` of it 40 ms later (0: a headset), the near end
++// talking at `near_gain` (its own noise), and what is done before the segment.
++struct HeadphonesSegment {
++  int frames = 100;
++  float echo_gain = 0.5f;
++  float near_gain = 0.f;
++  std::function<void(EchoCanceller3&)> before;
++};
++struct HeadphonesSegmentResult {
++  // What AEC3 left of the echo (output over echo recorded) and kept of the near
++  // end (output over near end recorded), in dB, over the segment's frames
++  // [from, to); the output itself for comparisons.
++  float echo_left_db = 0.f;
++  float near_kept_db = 0.f;
++  std::vector<float> out;
++  std::vector<float> echo;
++  std::vector<float> near;
++};
++
++std::vector<HeadphonesSegmentResult> RunHeadphonesCall(
++    const std::vector<HeadphonesSegment>& segments) {
++  constexpr int kRateHz = 16000;
++  constexpr size_t kFrameLength = 160;
++  constexpr size_t kEchoDelaySamples = 640;
++  const Environment env = CreateTestEnvironment();
++  EchoCanceller3 aec3(env, EchoCanceller3Config(),
++                      /*multichannel_config=*/std::nullopt,
++                      /*neural_residual_echo_estimator=*/nullptr, kRateHz, 1,
++                      1);
++  AudioBuffer render(kRateHz, 1, kRateHz, 1, kRateHz, 1);
++  AudioBuffer capture(kRateHz, 1, kRateHz, 1, kRateHz, 1);
++  auto make_noise = [](uint32_t seed) {
++    return [seed]() mutable {
++      seed = seed * 1664525u + 1013904223u;
++      return (static_cast<float>(seed >> 8) / (1 << 24) - 0.5f) * 8000.f;
++    };
++  };
++  auto noise = make_noise(12345);
++  auto near_noise = make_noise(777);
++  std::vector<float> played;
++  std::vector<HeadphonesSegmentResult> results;
++  for (const HeadphonesSegment& segment : segments) {
++    if (segment.before) {
++      segment.before(aec3);
++    }
++    HeadphonesSegmentResult r;
++    for (int n = 0; n < segment.frames; ++n) {
++      const size_t start = played.size();
++      for (size_t k = 0; k < kFrameLength; ++k) {
++        played.push_back(noise());
++        render.channels()[0][k] = played.back();
++      }
++      aec3.AnalyzeRender(&render);
++      float echo = 0.f, near = 0.f;
++      for (size_t k = 0; k < kFrameLength; ++k) {
++        const size_t t = start + k;
++        const float y = t >= kEchoDelaySamples
++                            ? segment.echo_gain * played[t - kEchoDelaySamples]
++                            : 0.f;
++        const float s = segment.near_gain * 0.5f * near_noise();
++        capture.channels()[0][k] = y + s;
++        echo += y * y;
++        near += s * s;
++      }
++      aec3.AnalyzeCapture(&capture);
++      aec3.ProcessCapture(&capture, false);
++      float out = 0.f;
++      for (size_t k = 0; k < kFrameLength; ++k) {
++        out += capture.channels()[0][k] * capture.channels()[0][k];
++      }
++      r.out.push_back(out);
++      r.echo.push_back(echo);
++      r.near.push_back(near);
++    }
++    results.push_back(std::move(r));
++  }
++  return results;
++}
++
++// The energies of a segment's frames [from, to) as dB of output over echo
++// (echo left) or over near end (near end kept).
++float HeadphonesDb(const HeadphonesSegmentResult& r,
++                   int from,
++                   int to,
++                   bool over_near) {
++  float out = 0.f, ref = 0.f;
++  for (int n = from; n < to && n < static_cast<int>(r.out.size()); ++n) {
++    out += r.out[n];
++    ref += over_near ? r.near[n] : r.echo[n];
++  }
++  return 10.f * std::log10((out + 1e-3f) / (ref + 1e-3f));
++}
++
++// The echo remover's own lines about the report, to see that it acted.
++class HeadphonesLog : public LogSink {
++ public:
++  HeadphonesLog() { LogMessage::AddLogToStream(this, LS_INFO); }
++  ~HeadphonesLog() override { LogMessage::RemoveLogToStream(this); }
++  void OnLogMessage(const std::string& message) override {
++    if (message.find("AEC3: output reported as headphones") !=
++        std::string::npos) {
++      lines_.push_back(message);
++    }
++  }
++  int Count(const char* what) const {
++    int n = 0;
++    for (const std::string& line : lines_) {
++      n += line.find(what) != std::string::npos ? 1 : 0;
++    }
++    return n;
++  }
++
++ private:
++  std::vector<std::string> lines_;
++};
++
++auto ReportHeadphones(bool headphones) {
++  return [headphones](EchoCanceller3& aec3) {
++    aec3.SetPlayoutIsHeadphones(headphones);
++  };
++}
++
++// Speakers reported as headphones (the dangerous misreport): the delay estimator
++// finds their echo before AEC3 would assume none, and AEC3 then does what it does
++// with no report: the output is the same, sample for sample, whether the report
++// comes at the call's start, in the middle of the call, or says "not headphones".
++TEST(EchoCanceller3Headphones, SpeakersReportedAsHeadphonesChangeNothing) {
++  const auto stock = RunHeadphonesCall({{600, 0.5f, 0.f}, {300, 0.5f, 2.f}});
++  HeadphonesLog log;
++  for (const auto& report :
++       {std::vector<HeadphonesSegment>{{600, 0.5f, 0.f, ReportHeadphones(true)},
++                                       {300, 0.5f, 2.f}},
++        std::vector<HeadphonesSegment>{{600, 0.5f, 0.f},
++                                       {300, 0.5f, 2.f, ReportHeadphones(true)}},
++        std::vector<HeadphonesSegment>{{600, 0.5f, 0.f, ReportHeadphones(false)},
++                                       {300, 0.5f, 2.f}}}) {
++    const auto reported = RunHeadphonesCall(report);
++    ASSERT_EQ(reported.size(), stock.size());
++    for (size_t s = 0; s < stock.size(); ++s) {
++      SCOPED_TRACE(s);
++      EXPECT_EQ(reported[s].out, stock[s].out);
++    }
++  }
++  // The two reports of headphones were each proven wrong by the delay found
++  // before any echo path was assumed absent; "not headphones" did nothing.
++  EXPECT_EQ(log.Count("echo found (a delay found)"), 2);
++  EXPECT_EQ(log.Count("before any was assumed absent"), 2);
++  EXPECT_EQ(log.Count("no echo path assumed, at block"), 0);
++}
++
++// A headset reported as headphones: no echo found in the delay estimator's
++// time, the near end talking over the other side is kept from then on, where
++// AEC3 alone held it down until it had seen 6 s of the other side's sound.
++TEST(EchoCanceller3Headphones, HeadsetKeepsTheNearEndFromTheStart) {
++  const auto stock = RunHeadphonesCall({{500, 0.f, 1.f}});
++  const auto reported =
++      RunHeadphonesCall({{500, 0.f, 1.f, ReportHeadphones(true)}});
++  // From 1 s to 5 s into the call.
++  const float stock_kept = HeadphonesDb(stock[0], 100, 500, true);
++  const float reported_kept = HeadphonesDb(reported[0], 100, 500, true);
++  EXPECT_LT(stock_kept, -6.f);
++  EXPECT_GT(reported_kept, -1.f);
++}
++
++// Speakers, then a headset (another device, reported as headphones), then the
++// speakers again (reported as not headphones, or still as headphones: the
++// misreport). Back on the speakers, no more echo is left than AEC3 alone leaves
++// (the report is proven again at each change of devices, and the linear
++// filter's usability was never the report's).
++TEST(EchoCanceller3Headphones, SpeakersHeadsetSpeakers) {
++  auto other_devices = [](bool headphones) {
++    return [headphones](EchoCanceller3& aec3) {
++      EXPECT_TRUE(aec3.RestartForOtherDevices());
++      aec3.SetPlayoutIsHeadphones(headphones);
++    };
++  };
++  auto other_devices_no_report = [](EchoCanceller3& aec3) {
++    EXPECT_TRUE(aec3.RestartForOtherDevices());
++  };
++  const auto stock = RunHeadphonesCall({{400, 0.5f, 0.f},
++                                        {500, 0.f, 1.f, other_devices_no_report},
++                                        {400, 0.5f, 0.f, other_devices_no_report}});
++  for (bool last_report : {false, true}) {
++    SCOPED_TRACE(last_report);
++    HeadphonesLog log;
++    const auto reported =
++        RunHeadphonesCall({{400, 0.5f, 0.f, ReportHeadphones(false)},
++                           {500, 0.f, 1.f, other_devices(true)},
++                           {400, 0.5f, 0.f, other_devices(last_report)}});
++    EXPECT_EQ(reported[0].out, stock[0].out);
++    // The headset after speakers: the linear filter, usable since the
++    // speakers, is AEC3's own business; the near end is kept no worse.
++    EXPECT_GE(HeadphonesDb(reported[1], 100, 500, true),
++              HeadphonesDb(stock[1], 100, 500, true) - 0.5f);
++    // On the headset, no echo path was assumed.
++    EXPECT_EQ(log.Count("no echo path assumed, at block"), 1);
++    // Back on the speakers: the first 0.3 s, the first second, all of it.
++    for (int to : {30, 100, 400}) {
++      SCOPED_TRACE(to);
++      EXPECT_LE(HeadphonesDb(reported[2], 0, to, false),
++                HeadphonesDb(stock[2], 0, to, false) + 1.f);
++    }
++  }
++}
++
++// A headset reported as headphones, unplugged: the speakers play while the
++// report has not changed (the microphone restarted, same devices as far as the
++// audio processing knows). Recording started again: the delay estimator gets
++// its time to find an echo again before none is assumed, and finds this one.
++TEST(EchoCanceller3Headphones, RecordingRestartedLooksForTheEchoAgain) {
++  auto restart = [](EchoCanceller3& aec3) {
++    EXPECT_TRUE(aec3.RestartForRecording());
++  };
++  const auto stock =
++      RunHeadphonesCall({{300, 0.f, 0.f}, {300, 0.5f, 0.f, restart}});
++  HeadphonesLog log;
++  const auto reported = RunHeadphonesCall(
++      {{300, 0.f, 0.f, ReportHeadphones(true)}, {300, 0.5f, 0.f, restart}});
++  EXPECT_EQ(log.Count("no echo path assumed, at block"), 1);
++  EXPECT_EQ(log.Count("echo looked for again"), 1);
++  EXPECT_EQ(log.Count("before any was assumed absent"), 1);
++  for (int to : {30, 100, 300}) {
++    SCOPED_TRACE(to);
++    EXPECT_LE(HeadphonesDb(reported[1], 0, to, false),
++              HeadphonesDb(stock[1], 0, to, false) + 1.f);
++  }
++}
++
++// The one case a misreport costs: speakers reported as headphones whose echo
++// was not there (or under the room's noise) for the delay estimator's whole
++// time, then comes (the volume turned up). No echo path was assumed; the echo
++// goes through until the delay is found (0.16 s here), and AEC3 then leaves no
++// more echo than it alone does.
++TEST(EchoCanceller3Headphones, EchoComingAfterNoneWasAssumedEndsTheAssumption) {
++  const auto stock = RunHeadphonesCall({{300, 0.f, 0.f}, {400, 0.5f, 0.f}});
++  HeadphonesLog log;
++  const auto reported = RunHeadphonesCall(
++      {{300, 0.f, 0.f, ReportHeadphones(true)}, {400, 0.5f, 0.f}});
++  EXPECT_EQ(log.Count("the echo path is no longer assumed absent"), 1);
++  // The cost: the echo goes through until the delay is found (0.16 s here)...
++  EXPECT_GT(HeadphonesDb(reported[1], 0, 10, false),
++            HeadphonesDb(stock[1], 0, 10, false) + 20.f);
++  // ...and no longer from 0.25 s after the echo came on.
++  EXPECT_LE(HeadphonesDb(reported[1], 25, 400, false),
++            HeadphonesDb(stock[1], 25, 400, false) + 1.f);
++  RTC_LOG(LS_INFO) << "AEC3 test: echo left in the first 0.1/0.3/0.5 s, "
++                      "reported "
++                   << HeadphonesDb(reported[1], 0, 10, false) << "/"
++                   << HeadphonesDb(reported[1], 0, 30, false) << "/"
++                   << HeadphonesDb(reported[1], 0, 50, false)
++                   << " dB, AEC3 alone " << HeadphonesDb(stock[1], 0, 10, false)
++                   << "/" << HeadphonesDb(stock[1], 0, 30, false) << "/"
++                   << HeadphonesDb(stock[1], 0, 50, false) << " dB";
++}
++
++}  // namespace
++
+ #if RTC_DCHECK_IS_ON && GTEST_HAS_DEATH_TEST && !defined(WEBRTC_ANDROID)
+ 
+ TEST(EchoCanceller3InputCheckDeathTest, WrongCaptureNumBandsCheckVerification) {
+diff --git a/modules/audio_processing/aec3/echo_remover.cc b/modules/audio_processing/aec3/echo_remover.cc
+index ed1278f..9e6f8d7 100644
+--- a/modules/audio_processing/aec3/echo_remover.cc
++++ b/modules/audio_processing/aec3/echo_remover.cc
+@@ -18,6 +18,7 @@
+ #include <numeric>
+ #include <optional>
+ #include <span>
++#include <string>
+ #include <vector>
+ 
+ #include "api/audio/echo_canceller3_config.h"
+@@ -76,6 +77,22 @@ constexpr float kMaxPowerOverReference = 4.f;
+ // in a few blocks in a hundred, music in about half: with speech the output is
+ // the reference's, as AEC3 has it.
+ constexpr float kPoorExcitationShareSmoothing = 1.f / 500.f;
++
++// Fogata (A4): for an output reported as headphones, the blocks of render the
++// delay estimator can learn from (over its excitation limit, not narrowband)
++// it is given to find an echo before none is assumed (0.5 s): on every
++// loudspeaker call of the replay corpus it found one in 65 such blocks or
++// fewer, so a report that was wrong is proven so before it changes anything
++// there.
++constexpr int kHeadphonesWaitBlocks = 125;
++
++// Fogata (A4): the blocks with a linear filter converged (taking the capture
++// down 3 dB, or 13 dB for the coarse one) that are an echo path too, for an
++// output reported as headphones: an echo the delay estimator has not found yet
++// (one that was under the room's noise, then turned up) makes them within tens
++// of milliseconds; a headset's capture of the near end alone gave 10 since the
++// report on none of the corpus's headset calls before 8 s.
++constexpr int kHeadphonesConvergedBlocksForEcho = 10;
+ constexpr float kPoorExcitationShareForMusic = 0.2f;
+ constexpr float kPoorExcitationShareForNoMusic = 0.1f;
+ constexpr int kPoorExcitationShareMinBlocks = 50;
+@@ -219,6 +236,9 @@ class EchoRemoverImpl final : public EchoRemover {
+     capture_output_used_ = capture_output_used;
+   }
+ 
++  void SetPlayoutIsHeadphones(bool headphones) override;
++  void SetNoEchoPathAssumed(bool assumed);
++
+   void GetLinearFilterEnergies(float* capture_energy,
+                                float* error_energy,
+                                float* echo_estimate_energy) const override {
+@@ -263,6 +283,14 @@ class EchoRemoverImpl final : public EchoRemover {
+   bool render_is_music_ = false;
+   // Fogata (A2 v4c): blocks processed since the echo removal was made.
+   size_t blocks_processed_ = 0;
++  // Fogata (A4): see SetPlayoutIsHeadphones. kWaiting: reported as headphones,
++  // the delay estimator given its time to find an echo first; kAssumed: no
++  // echo path assumed (the transparent mode active).
++  enum class Headphones { kNo, kWaiting, kAssumed };
++  Headphones headphones_ = Headphones::kNo;
++  size_t headphones_reported_at_ = 0;
++  int headphones_active_render_blocks_ = 0;
++  int headphones_converged_blocks_ = 0;
+   SuppressionGain suppression_gain_;
+   ComfortNoiseGenerator cng_;
+   SuppressionFilter suppression_filter_;
+@@ -369,6 +397,30 @@ EchoRemoverImpl::EchoRemoverImpl(
+ 
+ EchoRemoverImpl::~EchoRemoverImpl() = default;
+ 
++void EchoRemoverImpl::SetPlayoutIsHeadphones(bool headphones) {
++  if (headphones) {
++    RTC_LOG(LS_INFO) << "AEC3: output reported as headphones at block "
++                     << block_counter_
++                     << ": no echo path assumed unless echo is found first";
++  } else if (headphones_ != Headphones::kNo) {
++    RTC_LOG(LS_INFO) << "AEC3: output no longer reported as headphones at "
++                        "block "
++                     << block_counter_;
++  }
++  SetNoEchoPathAssumed(false);
++  headphones_ = headphones ? Headphones::kWaiting : Headphones::kNo;
++  headphones_reported_at_ = block_counter_;
++  headphones_active_render_blocks_ = 0;
++  headphones_converged_blocks_ = 0;
++}
++
++void EchoRemoverImpl::SetNoEchoPathAssumed(bool assumed) {
++  aec_state_.AssumeNoEchoPath(assumed);
++  if (reference_aec_state_) {
++    reference_aec_state_->AssumeNoEchoPath(assumed);
++  }
++}
++
+ void EchoRemoverImpl::GetMetrics(EchoControl::Metrics* metrics) const {
+   // Echo return loss (ERL) is inverted to go from gain to attenuation.
+   metrics->echo_return_loss = -10.0 * std::log10(aec_state_.ErlTimeDomain());
+@@ -470,6 +522,25 @@ void EchoRemoverImpl::ProcessCapture(
+     reference_aec_state_->UpdateCaptureSaturation(capture_signal_saturation);
+   }
+ 
++  // Fogata (A4): recording started again (a microphone turned on again, or a
++  // device restarted or moved by itself, maybe for another device): the delay
++  // estimator starts over, and gets its time to find an echo again before none
++  // is assumed, from the next block on.
++  if (headphones_ != Headphones::kNo &&
++      echo_path_variability.recording_restarted &&
++      echo_path_variability.delay_change !=
++          EchoPathVariability::DelayAdjustment::kNone) {
++    RTC_LOG(LS_INFO) << "AEC3: output reported as headphones, recording "
++                        "started again at block "
++                     << block_counter_
++                     << ": echo looked for again before none is assumed";
++    SetNoEchoPathAssumed(false);
++    headphones_ = Headphones::kWaiting;
++    headphones_reported_at_ = block_counter_;
++    headphones_active_render_blocks_ = 0;
++    headphones_converged_blocks_ = 0;
++  }
++
+   if (echo_path_variability.AudioPathChanged()) {
+     // Ensure that the gain change is only acted on once per frame.
+     if (echo_path_variability.gain_change) {
+@@ -543,7 +614,7 @@ void EchoRemoverImpl::ProcessCapture(
+   }
+   const bool improved_filters_wanted =
+       reference_subtractor_ && blocks_processed_ < kImprovedFiltersBlocks &&
+-      render_is_music_ && !reference_aec_state_->TransparentModeActive();
++      render_is_music_ && !reference_aec_state_->OwnTransparentModeActive();
+ 
+   // State transition.
+   if (aec_state_.TransitionTriggered()) {
+@@ -657,6 +728,54 @@ void EchoRemoverImpl::ProcessCapture(
+         reference_E2, Y2, reference_subtractor_output_);
+   }
+ 
++  // Fogata (A4): the output reported as headphones. The first echo evidence
++  // (of either echo removal) ends it at once, and AEC3 decides as it always
++  // does: a delay found by the delay estimator, or a linear filter converged
++  // in kHeadphonesConvergedBlocksForEcho blocks since the report. Without
++  // evidence after the render the delay estimator needs to find an echo, no
++  // echo path is assumed (the transparent mode).
++  if (headphones_ != Headphones::kNo) {
++    const bool delay_found =
++        aec_state_.DelayFound() ||
++        (reference_aec_state_ && reference_aec_state_->DelayFound());
++    if (aec_state_.FilterConverged() ||
++        (reference_aec_state_ && reference_aec_state_->FilterConverged())) {
++      ++headphones_converged_blocks_;
++    }
++    // Only the blocks the delay estimator can learn from: render above its
++    // excitation limit, not narrowband (far-end noise or music under it would
++    // fill the wait with blocks where no echo can be found).
++    if (aec_state_.LearnableRenderBlock() &&
++        !render_signal_analyzer_.PoorSignalExcitation()) {
++      ++headphones_active_render_blocks_;
++    }
++    if (delay_found ||
++        headphones_converged_blocks_ >= kHeadphonesConvergedBlocksForEcho) {
++      RTC_LOG(LS_INFO) << "AEC3: output reported as headphones, echo found ("
++                       << (delay_found ? "a delay found"
++                                       : "the linear filters converged")
++                       << ") after " << block_counter_ - headphones_reported_at_
++                       << " blocks (" << headphones_active_render_blocks_
++                       << " of render to learn from)"
++                       << (headphones_ == Headphones::kAssumed
++                               ? ": the echo path is no longer assumed absent"
++                               : ", before any was assumed absent");
++      SetNoEchoPathAssumed(false);
++      headphones_ = Headphones::kNo;
++    } else if (headphones_ == Headphones::kWaiting &&
++               headphones_active_render_blocks_ >= kHeadphonesWaitBlocks) {
++      RTC_LOG(LS_INFO) << "AEC3: output reported as headphones, no echo found "
++                          "in "
++                       << headphones_active_render_blocks_
++                       << " blocks of render to learn from: no echo path "
++                          "assumed, "
++                          "at block "
++                       << block_counter_;
++      SetNoEchoPathAssumed(true);
++      headphones_ = Headphones::kAssumed;
++    }
++  }
++
+   // Choose the linear output.
+   const auto& Y_fft = aec_state_.UseLinearFilterOutput() ? E : Y;
+ 
+diff --git a/modules/audio_processing/aec3/echo_remover.h b/modules/audio_processing/aec3/echo_remover.h
+index d923dfd..163373c 100644
+--- a/modules/audio_processing/aec3/echo_remover.h
++++ b/modules/audio_processing/aec3/echo_remover.h
+@@ -62,6 +62,15 @@ class EchoRemover {
+   // muted.
+   virtual void SetCaptureOutputUsage(bool capture_output_used) = 0;
+ 
++  // Fogata (A4): the system reports the output as headphones or a headset
++  // (true) or not, or cannot tell (false). Reported true, the echo remover
++  // assumes no echo path (AEC3's transparent mode) from the next block on,
++  // until the first echo evidence: a delay found or a linear filter that
++  // converged. Then, or reported false, AEC3 decides by itself as it always
++  // does. Each call reported true starts the assumption again (the output
++  // device changed).
++  virtual void SetPlayoutIsHeadphones(bool /* headphones */) {}
++
+   // Fogata: the energies of the last capture block (lower band, first
+   // channel) before and after the linear filter, and of the linear filter's
+   // echo estimate, to judge the filter kept through a recording stream moved by
+diff --git a/modules/audio_processing/audio_processing_impl.cc b/modules/audio_processing/audio_processing_impl.cc
+index c0e40e5..c5f5012 100644
+--- a/modules/audio_processing/audio_processing_impl.cc
++++ b/modules/audio_processing/audio_processing_impl.cc
+@@ -972,10 +972,35 @@ void AudioProcessingImpl::FollowAudioDeviceRestarts() {
+   InitializeEchoController();
+ }
+ 
++void AudioProcessingImpl::FollowPlayoutIsHeadphones() {
++  if (PlayoutIsHeadphonesState().load(std::memory_order_relaxed) ==
++      playout_headphones_seen_.load()) {
++    return;
++  }
++  MutexLock lock_render(&mutex_render_);
++  MutexLock lock_capture(&mutex_capture_);
++  const int state = PlayoutIsHeadphonesState().load(std::memory_order_relaxed);
++  if (state == playout_headphones_seen_.load()) {
++    return;
++  }
++  playout_headphones_seen_ = state;
++  RTC_LOG(LS_INFO) << "AudioProcessing: the output is "
++                   << (state == 1   ? "headphones"
++                       : state == 0 ? "not headphones"
++                                    : "of a kind not known")
++                   << ", as the system reports it";
++  if (submodules_.echo_controller) {
++    submodules_.echo_controller->SetPlayoutIsHeadphones(state == 1);
++  }
++}
++
+ void AudioProcessingImpl::MaybeInitializeCapture(
+     const StreamConfig& input_config,
+     const StreamConfig& output_config) {
+   FollowAudioDeviceRestarts();
++  // Fogata (A4): after a restart the report applies to the echo controller as
++  // aligned anew.
++  FollowPlayoutIsHeadphones();
+   ProcessingConfig processing_config;
+   bool reinitialization_required = false;
+   {
+@@ -2030,6 +2055,11 @@ void AudioProcessingImpl::InitializeEchoController() {
+           submodules_.neural_residual_echo_estimator.get(),
+           proc_sample_rate_hz(), num_reverse_channels(), num_proc_channels());
+     }
++    // Fogata (A4): an echo controller made anew is told whether the output is
++    // headphones, as last reported.
++    if (playout_headphones_seen_.load() == 1) {
++      submodules_.echo_controller->SetPlayoutIsHeadphones(true);
++    }
+ 
+     // Setup the storage for returning the linear AEC output.
+     if (config_.echo_canceller.export_linear_aec_output) {
+diff --git a/modules/audio_processing/audio_processing_impl.h b/modules/audio_processing/audio_processing_impl.h
+index 0d5ea62..4aeb2e4 100644
+--- a/modules/audio_processing/audio_processing_impl.h
++++ b/modules/audio_processing/audio_processing_impl.h
+@@ -175,6 +175,13 @@ class AudioProcessingImpl : public AudioProcessing {
+   // Fogata: the count of recording streams moved (AudioStreamsMovedCount) as
+   // of the same.
+   std::atomic<uint64_t> recording_moves_seen_{AudioStreamsMovedCount().load()};
++  // Fogata (A4): tells the echo controller when the system's report of
++  // whether the output is headphones (PlayoutIsHeadphonesState) changed since
++  // the last recorded block; looks without a lock, as above.
++  void FollowPlayoutIsHeadphones() RTC_LOCKS_EXCLUDED(mutex_render_,
++                                                      mutex_capture_);
++  // The report as last told to the echo controller (-1: none).
++  std::atomic<int> playout_headphones_seen_{-1};
+ 
+   // TODO(peah): These friend classes should be removed as soon as the new
+   // parameter setting scheme allows.
+diff --git a/modules/audio_processing/audio_processing_impl_unittest.cc b/modules/audio_processing/audio_processing_impl_unittest.cc
+index 51f31f2..e6d2143 100644
+--- a/modules/audio_processing/audio_processing_impl_unittest.cc
++++ b/modules/audio_processing/audio_processing_impl_unittest.cc
+@@ -15,6 +15,7 @@
+ #include <cstddef>
+ #include <cstdint>
+ #include <memory>
++#include <optional>
+ #include <span>
+ #include <string>
+ #include <tuple>
+@@ -1121,4 +1122,104 @@ TEST(AudioProcessingImplTest, DoesNotFailProcessReverseStreamAfterApplyConfig) {
+                                       stream_config, frame.data()));
+ }
+ 
++namespace {
++
++// Fogata (A4): the system's report (SetPlayoutIsHeadphones, from any thread)
++// reaches the echo controller at the next recorded frame, each change once, and
++// every echo controller made anew is told it too.
++class HeadphonesRecordingEchoControl : public EchoControl {
++ public:
++  explicit HeadphonesRecordingEchoControl(std::vector<bool>* told)
++      : told_(told) {}
++  void AnalyzeRender(AudioBuffer* /* render */) override {}
++  void AnalyzeCapture(AudioBuffer* /* capture */) override {}
++  void ProcessCapture(AudioBuffer* /* capture */, bool /* level_change */) override {}
++  void ProcessCapture(AudioBuffer* /* capture */,
++                      AudioBuffer* /* linear_output */,
++                      bool /* level_change */) override {}
++  Metrics GetMetrics() const override { return Metrics(); }
++  void SetAudioBufferDelay(int /* delay_ms */) override {}
++  bool ActiveProcessing() const override { return true; }
++  void SetPlayoutIsHeadphones(bool headphones) override {
++    told_->push_back(headphones);
++  }
++
++ private:
++  std::vector<bool>* const told_;
++};
++
++class HeadphonesRecordingEchoControlFactory : public EchoControlFactory {
++ public:
++  explicit HeadphonesRecordingEchoControlFactory(std::vector<bool>* told,
++                                                 int* made)
++      : told_(told), made_(made) {}
++  std::unique_ptr<EchoControl> Create(const Environment& /* env */,
++                                      int /* sample_rate_hz */,
++                                      int /* num_render_channels */,
++                                      int /* num_capture_channels */) override {
++    ++*made_;
++    return std::make_unique<HeadphonesRecordingEchoControl>(told_);
++  }
++
++ private:
++  std::vector<bool>* const told_;
++  int* const made_;
++};
++
++// The report is the library's; each test leaves it as it found it (cannot tell),
++// whatever fails.
++struct ScopedHeadphonesReport {
++  ScopedHeadphonesReport() { SetPlayoutIsHeadphones(std::nullopt); }
++  ~ScopedHeadphonesReport() { SetPlayoutIsHeadphones(std::nullopt); }
++};
++
++TEST(AudioProcessingImplHeadphones, ReportReachesTheEchoController) {
++  ScopedHeadphonesReport report;
++  std::vector<bool> told;
++  int made = 0;
++  AudioProcessing::Config config;
++  config.echo_canceller.enabled = true;
++  scoped_refptr<AudioProcessing> apm =
++      BuiltinAudioProcessingBuilder(config)
++          .SetEchoControlFactory(
++              std::make_unique<HeadphonesRecordingEchoControlFactory>(&told,
++                                                                      &made))
++          .Build(CreateTestEnvironment());
++  std::vector<float> frame(480, 0.f);
++  float* channels[1] = {frame.data()};
++  auto process = [&](int rate) {
++    const StreamConfig sc(rate, 1);
++    apm->ProcessStream(channels, sc, sc, channels);
++  };
++  // No report: nothing told.
++  process(48000);
++  process(48000);
++  EXPECT_TRUE(told.empty());
++  // A report: told once, at the next frame.
++  SetPlayoutIsHeadphones(true);
++  EXPECT_TRUE(told.empty());
++  process(48000);
++  process(48000);
++  ASSERT_EQ(told.size(), 1u);
++  EXPECT_TRUE(told[0]);
++  // An echo controller made anew (another format) is told too.
++  const int made_before = made;
++  process(16000);
++  EXPECT_GT(made, made_before);
++  ASSERT_EQ(told.size(), 2u);
++  EXPECT_TRUE(told[1]);
++  // Not headphones, then cannot tell: both told as false (AEC3 as without a
++  // report), each once.
++  SetPlayoutIsHeadphones(false);
++  process(16000);
++  SetPlayoutIsHeadphones(std::nullopt);
++  process(16000);
++  process(16000);
++  ASSERT_EQ(told.size(), 4u);
++  EXPECT_FALSE(told[2]);
++  EXPECT_FALSE(told[3]);
++}
++
++}  // namespace
++
+ }  // namespace webrtc

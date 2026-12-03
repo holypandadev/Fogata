@@ -1,0 +1,176 @@
+Tell whether the output is headphones in the macOS audio engine device
+
+WebRTC patch 0026 has the echo controller start without an echo path when the system
+reports the output as headphones (webrtc::SetPlayoutIsHeadphones). WebRTC-SDK's
+AudioEngineDevice, the audio device module of the macOS framework, reports it each time it
+configures its output (another output chosen, the default changed), and follows that
+device's data source (MacBook headphones plugged in or out while the engine runs, on the
+one device that shows the jack and the speakers), told at once from CoreAudio's thread: the
+built-in output's data source says it ('hdpn' headphones, 'ispk' the internal speakers);
+HDMI, DisplayPort and AirPlay outputs are not headphones; USB and Bluetooth outputs (AirPods
+among them) do not tell CoreAudio their form factor and are reported as not known (the echo
+controller as before; a USB headset's stream says "speaker" too). Playout stopped or the
+module terminated: the listener removed, not known.
+
+diff --git a/modules/audio_device/audio_engine_device.h b/modules/audio_device/audio_engine_device.h
+index 8e71552..23617be 100644
+--- a/modules/audio_device/audio_engine_device.h
++++ b/modules/audio_device/audio_engine_device.h
+@@ -517,6 +517,12 @@ class AudioEngineDevice : public AudioDeviceModule, public AudioSessionObserver
+                                      void* clientData);
+   void HandleDeviceListenerEvent(AudioObjectPropertySelector selector);
+   void UpdateAllDeviceIDs();
++  // Fogata (A4): tells whether the output played to is headphones
++  // (webrtc::SetPlayoutIsHeadphones) and follows that device's data source
++  // (the headphone jack of a device that shows it and the speakers as one), or
++  // with kAudioObjectUnknown stops following and reports nothing playing.
++  void ReportOutputKind(AudioObjectID device_id);
++  AudioObjectID reported_output_device_ = kAudioObjectUnknown;
+ 
+   // Debounce flags for device updates
+   webrtc::scoped_refptr<PendingTaskSafetyFlag> default_device_update_safety_ =
+diff --git a/modules/audio_device/audio_engine_device.mm b/modules/audio_device/audio_engine_device.mm
+index 4bb3fc2..64ff995 100644
+--- a/modules/audio_device/audio_engine_device.mm
++++ b/modules/audio_device/audio_engine_device.mm
+@@ -161,6 +161,53 @@ AudioProcessingOptionsValidationContext AudioProcessingValidationContextForEngin
+   return state;
+ }
+ 
++#if TARGET_OS_OSX
++// Fogata (A4): whether a CoreAudio output device is headphones, for the echo
++// controller (webrtc::SetPlayoutIsHeadphones): the built-in output's data source
++// says it ('hdpn' headphones, 'ispk' the internal speakers); HDMI, DisplayPort
++// and AirPlay are not headphones. USB and Bluetooth devices (AirPods among
++// them) do not tell CoreAudio their form factor: nullopt, the echo controller
++// as before.
++std::optional<bool> OutputDeviceIsHeadphones(AudioObjectID device_id) {
++  if (device_id == kAudioObjectUnknown) {
++    return std::nullopt;
++  }
++  AudioObjectPropertyAddress address = {kAudioDevicePropertyTransportType,
++                                        kAudioObjectPropertyScopeGlobal,
++                                        kAudioObjectPropertyElementMain};
++  UInt32 transport = 0;
++  UInt32 size = sizeof(transport);
++  if (AudioObjectGetPropertyData(device_id, &address, 0, nullptr, &size, &transport) != noErr) {
++    return std::nullopt;
++  }
++  if (transport == kAudioDeviceTransportTypeHDMI ||
++      transport == kAudioDeviceTransportTypeDisplayPort ||
++      transport == kAudioDeviceTransportTypeAirPlay) {
++    return false;
++  }
++  if (transport != kAudioDeviceTransportTypeBuiltIn) {
++    return std::nullopt;
++  }
++  address = {kAudioDevicePropertyDataSource, kAudioDevicePropertyScopeOutput,
++             kAudioObjectPropertyElementMain};
++  if (!AudioObjectHasProperty(device_id, &address)) {
++    return std::nullopt;
++  }
++  UInt32 source = 0;
++  size = sizeof(source);
++  if (AudioObjectGetPropertyData(device_id, &address, 0, nullptr, &size, &source) != noErr) {
++    return std::nullopt;
++  }
++  if (source == 'hdpn') {
++    return true;
++  }
++  if (source == 'ispk') {
++    return false;
++  }
++  return std::nullopt;
++}
++#endif
++
+ }  // namespace
+ 
+ // Maps AudioDuckingLevel to AVAudioVoiceProcessingOtherAudioDuckingLevel.
+@@ -254,12 +301,51 @@ AVAudioVoiceProcessingOtherAudioDuckingLevel ToAVDuckingLevel(
+         address.mSelector == kAudioHardwarePropertyDefaultInputDevice) {
+       MarkAudioDevicesChanged();
+     }
++    // Fogata (A4): the data source of the output played to changed (the
++    // headphones plugged in or out): told at once, from CoreAudio's thread (the
++    // report is an atomic).
++    if (address.mSelector == kAudioDevicePropertyDataSource) {
++      const std::optional<bool> headphones = OutputDeviceIsHeadphones(objectId);
++      RTC_LOG(LS_INFO) << "AudioEngineDevice::Output data source changed: "
++                       << (!headphones ? "of a kind not known"
++                           : *headphones ? "headphones"
++                                         : "not headphones");
++      SetPlayoutIsHeadphones(headphones);
++      continue;
++    }
+     ptrThis->HandleDeviceListenerEvent(address.mSelector);
+   }
+ 
+   return 0;
+ }
+ 
++void AudioEngineDevice::ReportOutputKind(AudioObjectID device_id) {
++  RTC_DCHECK_RUN_ON(thread_);
++  AudioObjectPropertyAddress address = {kAudioDevicePropertyDataSource,
++                                        kAudioDevicePropertyScopeOutput,
++                                        kAudioObjectPropertyElementMain};
++  if (device_id != reported_output_device_) {
++    if (reported_output_device_ != kAudioObjectUnknown) {
++      AudioObjectRemovePropertyListener(reported_output_device_, &address, &objectListenerProc,
++                                        this);
++    }
++    reported_output_device_ = kAudioObjectUnknown;
++    if (device_id != kAudioObjectUnknown && AudioObjectHasProperty(device_id, &address) &&
++        AudioObjectAddPropertyListener(device_id, &address, &objectListenerProc, this) ==
++            noErr) {
++      reported_output_device_ = device_id;
++    }
++  }
++  if (device_id == kAudioObjectUnknown) {
++    SetPlayoutIsHeadphones(std::nullopt);
++    return;
++  }
++  const std::optional<bool> headphones = OutputDeviceIsHeadphones(device_id);
++  LOGI() << "Output device " << device_id << " is "
++         << (!headphones ? "of a kind not known" : *headphones ? "headphones" : "not headphones");
++  SetPlayoutIsHeadphones(headphones);
++}
++
+ void AudioEngineDevice::HandleDeviceListenerEvent(AudioObjectPropertySelector selector) {
+   thread_->PostTask(SafeTask(safety_, [this, selector] {
+     RTC_DCHECK_RUN_ON(thread_);
+@@ -436,6 +522,9 @@ AVAudioVoiceProcessingOtherAudioDuckingLevel ToAVDuckingLevel(
+   }
+ 
+ #if TARGET_OS_OSX
++  // Fogata (A4): no longer follows the output's data source.
++  ReportOutputKind(kAudioObjectUnknown);
++
+   // Remove listeners for global scope.
+   AudioObjectPropertyAddress propertyAddress = {
+       kAudioHardwarePropertyDevices,    // selector
+@@ -2244,6 +2333,10 @@ AVAudioVoiceProcessingOtherAudioDuckingLevel ToAVDuckingLevel(
+       RTC_DCHECK(!engine_device_.running);
+     }
+     audio_device_buffer_->StopPlayout();
++    // Fogata (A4): nothing plays: no report.
++    if (!state.next.IsOutputEnabled()) {
++      ReportOutputKind(kAudioObjectUnknown);
++    }
+   }
+ 
+   // --------------------------------------------------------------------------------------------
+@@ -2917,6 +3010,13 @@ AVAudioVoiceProcessingOtherAudioDuckingLevel ToAVDuckingLevel(
+ 
+     if (state.next.IsOutputEnabled()) {
+       uint32_t output_deviceId = state.next.output_device_id;
++      // Fogata (A4): whether the output (the one chosen, or the system's default)
++      // is headphones, for the echo controller; told again at each reconfiguration
++      // (another output chosen, the default changed).
++      ReportOutputKind(output_deviceId != kAudioObjectUnknown
++                           ? output_deviceId
++                           : mac_audio_utils::GetDefaultOutputDeviceID().value_or(
++                                 kAudioObjectUnknown));
+       if (output_deviceId != kAudioObjectUnknown) {
+         auto output_device_name = mac_audio_utils::GetDeviceName(output_deviceId);
+         LOGI() << "Setting output device: " << output_device_name.value_or("Unknown") << " ("

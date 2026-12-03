@@ -70,6 +70,12 @@ device module, desktop capture, audio processing...), not the C++ wrapper.
    factory takes, made from the field trials given to `configureFieldTrials:`, not one with
    none; so Fogata's trials (the echo canceller's transparent mode) reach it. The plugin
    gives them before it makes its `AudioManager`.
+12. `0012-tell-whether-the-output-is-headphones`: `AudioEngineDevice` reports whether the
+   output it plays to is headphones (`webrtc::SetPlayoutIsHeadphones`, WebRTC patch 0026)
+   at each configuration of its output, and follows that device's data source: the
+   built-in output's 'hdpn' (headphones) or 'ispk' (speakers); HDMI, DisplayPort and
+   AirPlay are not headphones; USB and Bluetooth outputs are not known (CoreAudio does not
+   tell their form factor).
 
 The macOS framework is all these patches are for: the iOS framework and WebRTC's own
 Objective-C tests, which still name the VideoToolbox codecs, are not built from them.
