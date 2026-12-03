@@ -136,6 +136,7 @@ class Call:
         self.info = {}
         self.room_noise = 0.0   # A4: room noise's RMS (16-bit units), 0 = none
         self.speaker = None     # A4: the speaker's nonlinearity, applied before the path
+        self.lab_room = False   # A4: the call lab's room (lab_room below) instead of room_noise
 
     def far_speech(self, a=0.0, b=None, **kw):
         b = self.n / RATE if b is None else b
@@ -198,6 +199,8 @@ class Call:
             sw = smooth(rr.standard_normal(self.n), 0.5)
             swell = 10 ** (1.5 * sw / (sw.std() + 1e-12) / 20)
             noise = noise + self.room_noise * swell * shaped_noise(rr, self.n, -4.5, 50, 12000)
+        if self.lab_room:
+            noise = noise + lab_room(rng_for(self.key, self.seed, 'labroom', self.replica), self.n)
         noise = q16(noise)
         voice, echo = q16(self.voice), q16(echo)
         mic = voice + echo + noise
@@ -507,6 +510,49 @@ def a10c_reopen(seed, rep):
 
 # ------------------------------------------------------------------ A4: a headset's call start
 
+LAB_ROOM_DBFS = -52.0   # mic.sh's UNMUTE_NOISE_DB
+LAB_FAR_DBFS = -22.5    # what a plays of b's speech in the series (out-a, measured)
+
+
+def _butter_mag(f, fc, order, high):
+    r = (f / fc) if high else (fc / np.maximum(f, 1e-9))
+    with np.errstate(divide='ignore'):
+        return 1.0 / np.sqrt(1.0 + r ** (-2 * order))
+
+
+def lab_room(rng, n):
+    """The call lab's room (unmute-sound.sh's room.sh, ffmpeg): a fan (brown noise, 40-800
+    Hz), mains hum (100, 200, 300 Hz and 29 Hz, amplitudes 0.05/0.025/0.012/0.006) and hiss
+    (white above 3 kHz), mixed as ffmpeg does and set to LAB_ROOM_DBFS RMS: almost all its
+    power under 1 kHz, where speech through the call has little (16-bit units)."""
+    m = 1 << int(np.ceil(np.log2(n + 1)))
+    f = np.fft.rfftfreq(m, 1 / RATE)
+    def shaped(g):
+        y = np.fft.irfft(np.fft.rfft(rng.standard_normal(m)) * g, m)[:n]
+        return y / (np.sqrt(np.mean(y * y)) + 1e-12)
+    fan = shaped(np.where(f > 0, 1.0 / np.maximum(f, 1.0), 0.0) * _butter_mag(f, 40.0, 2, True) * _butter_mag(f, 800.0, 2, False))
+    hiss = shaped(_butter_mag(f, 3000.0, 2, True))
+    t = np.arange(n) / RATE
+    hum = (0.05 * np.sin(2 * np.pi * 100 * t) + 0.025 * np.sin(2 * np.pi * 200 * t + 1)
+           + 0.012 * np.sin(2 * np.pi * 300 * t + 2) + 0.006 * np.sin(2 * np.pi * 29 * t))
+    # ffmpeg's levels: hum RMS 0.0407, hiss 0.0162 (white of amplitude 0.03 above 3 kHz),
+    # the fan the rest of the room's 0.1096 (= -52 dBFS before its -32.8 dB of volume).
+    y = 0.1005 * fan + 0.0162 * hiss + hum
+    return y * (10 ** (LAB_ROOM_DBFS / 20) * 32768.0) / np.sqrt(np.mean(y * y))
+
+
+def call_voice(c):
+    """The far end as the series' copy a plays it: speech through the other copy's
+    processing and Opus has almost nothing under 250 Hz and little over 4 kHz (out-a of series
+    34: -47 dB at 62-125 Hz, -28 at 187-250, -9 at 500-1000, -37 at 6-8 kHz against its
+    total; fitted within 3 dB), at LAB_FAR_DBFS while it talks."""
+    m = 1 << int(np.ceil(np.log2(c.n + 1)))
+    f = np.fft.rfftfreq(m, 1 / RATE)
+    g = _butter_mag(f, 400.0, 4, True) * _butter_mag(f, 3000.0, 2, False)  # fitted to out-a
+    y = np.fft.irfft(np.fft.rfft(c.far, m) * g, m)[:c.n]
+    c.far = y * (10 ** (LAB_FAR_DBFS / 20) * 32768.0) / rms_active(y)
+
+
 def far_spurts(c, start, end=None):
     """A far end that talks in sentences: spurts of 1.5-3.5 s of speech and gaps of
     0.9-1.8 s of silence (the room's noise only), from `start` s."""
@@ -526,14 +572,38 @@ def a4_headset_start(seed, rep):
     """A4: a headset (no echo path) at a call's start, the far end talking in sentences
     from 0-2 s (by seed) with gaps of room noise, and the near end talking from 0.3 s: a
     0.6 s word every second for 20 s, in the far end's speech and in its gaps. Main holds
-    the first words until the legacy transparent mode switches. Goal: the words."""
+    the first words until the legacy transparent mode switches. As the call lab has it
+    (series 34): its room (lab_room: fan, hum and hiss at -52 dBFS), the far end as a plays
+    it (call_voice: nothing under 250 Hz, -22.5 dBFS) and words at -28 dBFS (5.5 dB under
+    the far end). Goal: the words."""
     c = Call('a4_headset_start', seed, 20, rep)
-    c.room_noise = 60.0
+    c.lab_room = True
     far_spurts(c, A4_FAR_START[seed - 1])
+    call_voice(c)
     c.path(0, None)
     c.marks.append((0.0, 'start'))
     for k in range(19):
-        c.word(0.3 + k, 0.6, f'w{0.3 + k:.1f}')
+        c.word(0.3 + k, 0.6, f'w{0.3 + k:.1f}', level_db=-5.5)
+    c.goal = {'words_mean': 'higher'}
+    return c
+
+
+def a4_headset_lab(seed, rep):
+    """A4 as series 34 measured it (mic.sh unmute, UNMUTE_OFFS=2, UNMUTE_SETTLE=20): a
+    headset (no echo path), the far end talking from the start without sentences' gaps (the
+    lab's speech file), the lab's room in the microphone; after 20 s the microphone is
+    muted 2 s (recording stops, patch 0018) and comes back (restart for recording); words at
+    -28 dBFS 0.5, 3.5 and 6.5 s after. Goal: the words after the unmute."""
+    c = Call('a4_headset_lab', seed, 30, rep)
+    c.lab_room = True
+    c.far_speech(0.0, pause=0.05)
+    call_voice(c)
+    c.path(0, None)
+    c.stop_capture(20.0, 22.0)
+    c.ev(22.0, 'restart_recording')
+    c.marks.append((22.0, 'unmute'))
+    for k, t in enumerate((0.5, 3.5, 6.5)):
+        c.word(22.0 + t, 0.6, f'w{t}', level_db=-5.5)
     c.goal = {'words_mean': 'higher'}
     return c
 
@@ -689,13 +759,13 @@ def a4_band_40q(seed, rep):
 SCENARIOS = {f.__name__: f for f in (a1_unmute_silent, a2_music_start, a2_headset_start, a2_far_restart,
                                      a6_output_change, a6_output_return, a10b_loud_echo, a10b_loud_echo_ctl, a10b_headset_to_speakers, a7_srcmove, a7_srcmove_marked, a7_srcmove_same, a8_drop,
                                      a8_drop_ref, a8_jitter, a10c_mid, a10c_reopen,
-                                     a4_headset_start, a4_spk_clipped, a4_spk_quiet, a4_spk_steady,
+                                     a4_headset_start, a4_headset_lab, a4_spk_clipped, a4_spk_quiet, a4_spk_steady,
                                      a4_spk_33, a4_spk_36, a4_spk_38, a4_spk_33q, a4_spk_36q, a4_spk_38q,
                                      a4_band_30, a4_band_36, a4_band_40, a4_band_30q, a4_band_36q, a4_band_40q)}
 ITEMS = {'A1': ['a1_unmute_silent'], 'A2': ['a2_music_start', 'a2_headset_start', 'a2_far_restart'],
          'A6': ['a6_output_change', 'a6_output_return'], 'A10b': ['a10b_headset_to_speakers', 'a10b_loud_echo', 'a10b_loud_echo_ctl'], 'A7': ['a7_srcmove', 'a7_srcmove_marked', 'a7_srcmove_same'],
          'A8': ['a8_drop', 'a8_jitter'], 'A10c': ['a10c_mid', 'a10c_reopen'],
-         'A4': ['a4_headset_start', 'a4_spk_clipped', 'a4_spk_quiet', 'a4_spk_steady',
+         'A4': ['a4_headset_start', 'a4_headset_lab', 'a4_spk_clipped', 'a4_spk_quiet', 'a4_spk_steady',
                 'a4_spk_33', 'a4_spk_36', 'a4_spk_38', 'a4_spk_33q', 'a4_spk_36q', 'a4_spk_38q',
                 'a4_band_30', 'a4_band_36', 'a4_band_40', 'a4_band_30q', 'a4_band_36q', 'a4_band_40q']}
 

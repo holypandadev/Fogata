@@ -145,7 +145,11 @@ int main(int argc, char** argv) {
     cfg.gain_controller1.enabled = true;
     cfg.gain_controller1.mode = webrtc::AudioProcessing::Config::GainController1::kAdaptiveAnalog;
   }
-  auto env = webrtc::CreateEnvironment(webrtc::FieldTrials::Create(""));
+  // BENCH_FIELD_TRIALS: WebRTC field trials for this run (a candidate that is only a
+  // trial string, as lab/aec3-hmm's WebRTC-Aec3TransparentModeHmm/Enabled/); unset = none.
+  const char* trials = getenv("BENCH_FIELD_TRIALS");
+  auto env = webrtc::CreateEnvironment(webrtc::FieldTrials::Create(trials ? trials : ""));
+  if (trials && g_log) fprintf(g_log, "0.000 bench: field trials %s\n", trials);
   webrtc::BuiltinAudioProcessingBuilder b(cfg);
   b.SetEchoCancellerConfig(Fogata(webrtc::EchoCanceller3Config()),
                            Fogata(webrtc::EchoCanceller3Config::CreateDefaultMultichannelConfig()));
