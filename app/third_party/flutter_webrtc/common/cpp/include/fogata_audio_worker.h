@@ -6,8 +6,11 @@
 // connection's close wait in libwebrtc for its signalling, worker and network threads
 // (the audio device is driven on the network thread); one of them stalled froze the
 // platform thread, a mute included (mediaStreamTrackSetEnable), and every later
-// microphone call with it. They run here instead, on one thread of the plugin's own, one
-// after the other in the order asked: a dispose never overtakes the open it follows.
+// microphone call with it. They run here instead, on threads of the plugin's own, one
+// after the other in the order asked on each: the plugin has two (flutter_webrtc_base.h),
+// one that opens (getUserMedia, selectAudioInput) and one that lets go (the disposes, a
+// connection's close), so that a close that stalls holds up no microphone opened after
+// it. A dispose never overtakes the open it follows: it names what that open answered.
 //
 // A job never changes the plugin's maps: it posts what it made to the platform thread,
 // which owns them. What a job holds of libwebrtc's is let go of here, never on the
