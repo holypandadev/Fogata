@@ -368,8 +368,9 @@ On a Mac, with the Objective-C SDK of webrtc-sdk moved to M158 (`patches/apple`)
 23. `0023-let-the-suppressor-s-gain-rise-at-once-while-the-echo-filter-s-output-is-shown-to-be-the-near-end`
    (A10b): in the dominant nearend state, while the linear filter's output takes the
    capture down and is coherent with neither the filter's echo estimate nor the render at
-   the echo's delay, the suppressor's gain reaches the gain it computes at once instead of
-   climbing 3 dB per block from where the echo before the word put it.
+   the echo's delay, the suppressor's gain reaches the gain it computes at once (in the
+   bins where the residual echo estimate is 10 dB under the near end) instead of climbing
+   3 dB per block from where the echo before the word put it.
 
 `patches/apple` (macOS only, after `patches/webrtc`): see `MACOS.md`.
 
