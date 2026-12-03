@@ -1211,11 +1211,17 @@ async fn receiving(
     };
     runs.stop_all();
     old_runs.stop_all();
+    // The code is no longer announced from here on, whatever is still waited for.
+    let _ = node.seek(None, None).await;
     // The node goes with its connections, and a no still on its way goes with them: the
     // computer that brought the last wrong proof would hear the connection was lost rather
-    // than that its code was wrong.
-    let _ = tokio::time::timeout(START_WAIT, told.join_all()).await;
-    let _ = node.seek(None, None).await;
+    // than that its code was wrong. Only that last no is waited for: a code that ended or
+    // was let go of for another reason ends at once.
+    if matches!(end, TransferEvent::Failed(Failure::TooManyTries)) {
+        let _ = tokio::time::timeout(START_WAIT, told.join_all()).await;
+    } else {
+        told.abort_all();
+    }
     let _ = node.shutdown().await;
     Ok(end)
 }
@@ -3317,6 +3323,84 @@ mod tests {
             }
         });
         address
+    }
+
+    /// A code that ends while a computer told no to its wrong proof still holds the run open
+    /// ends at once: only the no to the last wrong proof is waited for.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_code_that_ends_waits_for_no_wrong_proof_but_the_last() {
+        let port = std::net::UdpSocket::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let net = |port: u16, peers: Vec<fogata_net::Multiaddr>| NetOptions {
+            listen_port: port,
+            use_dht: false,
+            use_mdns: false,
+            peers,
+            ..Default::default()
+        };
+        let code = TransferCode::generate().unwrap();
+        let guess = same_place(&code);
+        let dir = folder("ends-at-once");
+        let lifetime = Duration::from_secs(10);
+        let mut options = TransferOptions::new(net(port, Vec::new()), "new");
+        options.keychain = Some(Keychain::Off);
+        options.code = Some(code.to_string());
+        options.code_lifetime_ms = lifetime.as_millis() as u64;
+        let started = tokio::time::Instant::now();
+        let mut shown = receive(dir.clone(), options).unwrap();
+        let at: fogata_net::Multiaddr = format!("/ip4/127.0.0.1/udp/{port}/quic-v1")
+            .parse()
+            .unwrap();
+        let old = start_node(&TransferOptions::new(net(0, vec![at]), "old"), None).unwrap();
+        let new = tokio::time::timeout(lifetime, async {
+            loop {
+                if let Some(peer) = old.peers_taking(&PROTOCOL).first() {
+                    return *peer;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .expect("the new computer takes the move");
+        let (local, remote) = (old.local_peer().to_bytes(), new.to_bytes());
+        // One wrong proof, whose run this computer keeps open after its no, brought a moment
+        // before the code ends: the no's own wait (START_WAIT) would outlast the code's end.
+        let mut stream = old.streams().open_stream(new, PROTOCOL).await.unwrap();
+        let (run, start) = fogata_friends::run_start(&guess, &local, &remote);
+        wire::send_start(&mut stream, &start).await.unwrap();
+        let reply = wire::read_reply(&mut stream).await.unwrap().unwrap();
+        let (_, proof) = run.prove(&reply).unwrap();
+        tokio::time::sleep_until(started + lifetime - Duration::from_secs(1)).await;
+        wire::send_confirm(&mut stream, &proof).await.unwrap();
+        let answer = tokio::time::timeout(RUN_WAIT, wire::read_answer(&mut stream)).await;
+        assert!(matches!(answer, Ok(Ok(None))), "{answer:?}");
+        assert!(
+            started.elapsed() < lifetime,
+            "the wrong proof came before the code's end"
+        );
+        let end = tokio::time::timeout(lifetime * 2, async {
+            loop {
+                match shown.events.recv().await {
+                    Some(TransferEvent::Failed(failure)) => return failure,
+                    Some(_) => {}
+                    None => panic!("no end"),
+                }
+            }
+        })
+        .await
+        .expect("the move ended");
+        assert_eq!(end, Failure::Expired);
+        let late = started.elapsed().saturating_sub(lifetime);
+        assert!(
+            late < Duration::from_secs(2),
+            "the end came {late:?} after the code's"
+        );
+        drop(stream);
+        let _ = old.shutdown().await;
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     /// The wrong proof that stops the code shown is still told to the computer that
