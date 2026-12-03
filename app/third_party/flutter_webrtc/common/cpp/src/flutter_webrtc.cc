@@ -48,11 +48,12 @@ FlutterWebRTC::~FlutterWebRTC() {
   // A sound server check still running answers no more: its result's task
   // runner and channel go with the plugin.
   CloseGate(*answer_gate_);
-  // Fogata: the microphone's calls on the audio worker: the one running is waited for
-  // to its end, with no limit, and what the worker holds of libwebrtc's is let go of
-  // there before libwebrtc ends (fogata_audio_worker.h). Its answers, given through the
-  // gate closed above, are dropped.
+  // Fogata: the microphone's calls on the audio and release workers: the one running on
+  // each is waited for to its end, with no limit, and what each holds of libwebrtc's is
+  // let go of there before libwebrtc ends (fogata_audio_worker.h). Their answers, given
+  // through the gate closed above, are dropped.
   audio_worker_.Close();
+  release_worker_.Close();
   // Fogata: a connection's addition still running on a thread of its own (Windows)
   // holds the connection and its track; libwebrtc ends after this
   // (~FlutterWebRTCBase), so it is waited for here. One still in its call after the

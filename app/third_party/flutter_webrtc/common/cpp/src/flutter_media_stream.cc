@@ -966,13 +966,13 @@ void FlutterMediaStream::DisposeAudioStream(
   base_->parked_calls_.Busy(key);
   std::shared_ptr<MethodResultProxy> answer(std::move(result));
   FlutterWebRTCBase* base = base_;
-  base->audio_worker_.Post("streamDispose", [base, disposed, stream_id, key,
+  base->release_worker_.Post("streamDispose", [base, disposed, stream_id, key,
                                              answer]() {
     for (auto track : disposed->stream->audio_tracks().std_vector()) {
       disposed->stream->RemoveTrack(track);
     }
     Disposed* done = disposed.get();
-    const uint64_t token = base->audio_worker_.Keep(disposed);
+    const uint64_t token = base->release_worker_.Keep(disposed);
     base->OnPlatform([base, done, token, stream_id, key, answer]() {
       for (const auto& gone : done->tracks) {
         auto entry = base->local_tracks_.find(gone.first);
@@ -989,7 +989,7 @@ void FlutterMediaStream::DisposeAudioStream(
       }
       base->parked_calls_.Settle(key);
       answer->Success();
-      base->audio_worker_.Release(token);
+      base->release_worker_.Release(token);
       base->RunParkedCalls();
     });
   });
@@ -999,7 +999,8 @@ void FlutterMediaStream::DisposeAudioTrack(
     const std::string& track_id,
     scoped_refptr<RTCMediaTrack> track,
     std::unique_ptr<MethodResultProxy> result) {
-  // local_tracks_' entry when asked, and the streams it is taken out of on the worker.
+  // local_tracks_' entry when asked, and the streams it is taken out of on the release
+  // worker.
   struct Disposed {
     scoped_refptr<RTCMediaTrack> track;
     std::vector<scoped_refptr<RTCMediaStream>> streams;
@@ -1014,8 +1015,8 @@ void FlutterMediaStream::DisposeAudioTrack(
     const std::string key = FlutterWebRTCBase::StreamKey(it.first);
     auto stream = it.second;
     if (base_->parked_calls_.IsBusy(key)) {
-      // With the worker already (only streams without pictures are): its lists are
-      // not read here; the worker looks in it after the job that has it.
+      // With the release worker already (only streams without pictures are): its
+      // lists are not read here; that worker looks in it after the job that has it.
       disposed->streams.push_back(stream);
       keys.push_back(key);
       continue;
@@ -1039,7 +1040,7 @@ void FlutterMediaStream::DisposeAudioTrack(
   for (const auto& key : keys) base_->parked_calls_.Busy(key);
   std::shared_ptr<MethodResultProxy> answer(std::move(result));
   FlutterWebRTCBase* base = base_;
-  base->audio_worker_.Post("trackDispose", [base, disposed, track_id, keys,
+  base->release_worker_.Post("trackDispose", [base, disposed, track_id, keys,
                                             answer]() {
     for (auto stream : disposed->streams) {
       for (auto audio : stream->audio_tracks().std_vector()) {
@@ -1047,7 +1048,7 @@ void FlutterMediaStream::DisposeAudioTrack(
       }
     }
     Disposed* done = disposed.get();
-    const uint64_t token = base->audio_worker_.Keep(disposed);
+    const uint64_t token = base->release_worker_.Keep(disposed);
     base->OnPlatform([base, done, token, track_id, keys, answer]() {
       auto stopper = base->track_stoppers_.find(track_id);
       if (stopper != base->track_stoppers_.end()) {
@@ -1063,7 +1064,7 @@ void FlutterMediaStream::DisposeAudioTrack(
       }
       for (const auto& key : keys) base->parked_calls_.Settle(key);
       answer->Success();
-      base->audio_worker_.Release(token);
+      base->release_worker_.Release(token);
       base->RunParkedCalls();
     });
   });

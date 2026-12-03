@@ -266,9 +266,13 @@ class FlutterWebRTCBase {
   // ends (fogata_worker_fence.h).
   std::shared_ptr<WorkerFence> worker_fence_ = std::make_shared<WorkerFence>();
   // Fogata: the microphone's calls into libwebrtc, run off the platform thread one after
-  // the other (fogata_audio_worker.h); FlutterWebRTC's destructor closes it, after the
-  // answer gate and before libwebrtc ends.
+  // the other (fogata_audio_worker.h), in two lanes: audio_worker_ opens (getUserMedia's
+  // microphone, selectAudioInput) and release_worker_ lets go (an audio track's or
+  // stream's dispose, a connection's close), so that a close that stalls holds up no
+  // microphone opened after it. FlutterWebRTC's destructor closes both, after the answer
+  // gate and before libwebrtc ends.
   AudioWorker audio_worker_;
+  AudioWorker release_worker_;
   // Fogata: the streams and connections the audio worker has, and the method calls
   // waiting for them (fogata_parked_calls.h). Platform thread only.
   ParkedCalls<std::function<void()>> parked_calls_;
