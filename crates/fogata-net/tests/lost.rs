@@ -28,7 +28,7 @@ async fn forwarder(back: SocketAddr, cut: Arc<AtomicBool>) -> SocketAddr {
             (front.clone(), behind.clone(), cut.clone(), client.clone());
         tokio::spawn(async move {
             let mut buf = vec![0u8; 65536];
-            while let Ok((n, from)) = front.recv_from(&mut buf).await {
+            while let Some((n, from)) = next_datagram(&front, &mut buf).await {
                 *client.lock().unwrap() = Some(from);
                 if !cut.load(Ordering::SeqCst) {
                     let _ = behind.send_to(&buf[..n], back).await;
@@ -38,7 +38,7 @@ async fn forwarder(back: SocketAddr, cut: Arc<AtomicBool>) -> SocketAddr {
     }
     tokio::spawn(async move {
         let mut buf = vec![0u8; 65536];
-        while let Ok((n, _)) = behind.recv_from(&mut buf).await {
+        while let Some((n, _)) = next_datagram(&behind, &mut buf).await {
             let to = *client.lock().unwrap();
             if let Some(to) = to.filter(|_| !cut.load(Ordering::SeqCst)) {
                 let _ = front.send_to(&buf[..n], to).await;
@@ -46,6 +46,22 @@ async fn forwarder(back: SocketAddr, cut: Arc<AtomicBool>) -> SocketAddr {
         }
     });
     address
+}
+
+/// The next datagram on `socket`, or none once the socket fails. Windows reports on a read
+/// that a datagram sent earlier met a closed port, as one answering a device that went away
+/// does: that says nothing of this socket, which goes on reading.
+async fn next_datagram(
+    socket: &UdpSocket,
+    buf: &mut [u8],
+) -> Option<(usize, std::net::SocketAddr)> {
+    loop {
+        match socket.recv_from(buf).await {
+            Ok(got) => return Some(got),
+            Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => {}
+            Err(_) => return None,
+        }
+    }
 }
 
 fn free_port() -> u16 {

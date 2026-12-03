@@ -1202,7 +1202,7 @@ async fn forwarder(port: u16, cut: Arc<AtomicBool>) -> u16 {
             (front.clone(), behind.clone(), cut.clone(), client.clone());
         tokio::spawn(async move {
             let mut buf = vec![0u8; 65536];
-            while let Ok((n, from)) = front.recv_from(&mut buf).await {
+            while let Some((n, from)) = next_datagram(&front, &mut buf).await {
                 *client.lock().unwrap() = Some(from);
                 if !cut.load(Ordering::SeqCst) {
                     let _ = behind.send_to(&buf[..n], back).await;
@@ -1212,7 +1212,7 @@ async fn forwarder(port: u16, cut: Arc<AtomicBool>) -> u16 {
     }
     tokio::spawn(async move {
         let mut buf = vec![0u8; 65536];
-        while let Ok((n, _)) = behind.recv_from(&mut buf).await {
+        while let Some((n, _)) = next_datagram(&behind, &mut buf).await {
             let to = *client.lock().unwrap();
             if let Some(to) = to
                 && !cut.load(Ordering::SeqCst)
@@ -1222,6 +1222,22 @@ async fn forwarder(port: u16, cut: Arc<AtomicBool>) -> u16 {
         }
     });
     address
+}
+
+/// The next datagram on `socket`, or none once the socket fails. Windows reports on a read
+/// that a datagram sent earlier met a closed port, as one answering a device that went away
+/// does: that says nothing of this socket, which goes on reading.
+async fn next_datagram(
+    socket: &UdpSocket,
+    buf: &mut [u8],
+) -> Option<(usize, std::net::SocketAddr)> {
+    loop {
+        match socket.recv_from(buf).await {
+            Ok(got) => return Some(got),
+            Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => {}
+            Err(_) => return None,
+        }
+    }
 }
 
 /// Every file under `dir` whose name starts as the file of room lines kept does, in any
@@ -1291,6 +1307,33 @@ async fn say_out_of_reach(
     assert!(
         !room.chat.iter().any(|l| l.text == text),
         "Bea got {text:?}"
+    );
+}
+
+/// The forwarder goes on forwarding after the device it last forwarded to went away. An
+/// answer to that device meets a closed port, which Windows reports on the forwarder's next
+/// read; the next device to send through it (the account started again, on another port)
+/// still gets through.
+#[tokio::test]
+async fn the_forwarder_outlives_a_device_that_went_away() {
+    let device = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let via = forwarder(device.local_addr().unwrap().port(), Default::default()).await;
+    let mut buf = [0u8; 16];
+    let gone = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    gone.send_to(b"one", ("127.0.0.1", via)).await.unwrap();
+    let (_, behind) = timeout(Duration::from_secs(5), device.recv_from(&mut buf))
+        .await
+        .expect("the first device got through")
+        .unwrap();
+    drop(gone);
+    device.send_to(b"late", behind).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let again = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    again.send_to(b"two", ("127.0.0.1", via)).await.unwrap();
+    let got = timeout(Duration::from_secs(5), device.recv_from(&mut buf)).await;
+    assert!(
+        matches!(got, Ok(Ok((3, _)))) && &buf[..3] == b"two",
+        "the next device did not get through: {got:?}"
     );
 }
 
