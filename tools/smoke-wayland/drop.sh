@@ -278,6 +278,15 @@ if [[ ${DROP_INSIDE:-} == 1 ]]; then
     mkdir -p "$res"
     flatpak install --user --noninteractive -y --reinstall --bundle "$bundle" > "$res/install.log" 2>&1 ||
       { cat "$res/install.log" >&2; exit 1; }
+    # Each copy starts with no document of the portal: what an earlier copy was given (the
+    # same application) would stay given and be counted as this one's.
+    while read -r doc; do
+      [[ -n $doc ]] && flatpak document-unexport --doc-id "$doc" >> "$res/install.log" 2>&1
+    done < <(flatpak documents --columns=id "$APP_ID" 2> /dev/null)
+    if [[ -n $(flatpak documents --columns=id "$APP_ID" 2> /dev/null) ]]; then
+      say "$name: WRONG: the portal still holds documents of an earlier copy"
+      failed=1
+    fi
     nogl=()
     [[ $name == *-nogl ]] && nogl=(--env=GDK_GL=disable)
     flatpak run --user --filesystem="$res" --env=FOGATA_TEST_OUT="$res" \
