@@ -1294,6 +1294,33 @@ async fn say_out_of_reach(
     );
 }
 
+/// The forwarder goes on forwarding after the device it last forwarded to went away. An
+/// answer to that device meets a closed port, which Windows reports on the forwarder's next
+/// read; the next device to send through it (the account started again, on another port)
+/// still gets through.
+#[tokio::test]
+async fn the_forwarder_outlives_a_device_that_went_away() {
+    let device = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let via = forwarder(device.local_addr().unwrap().port(), Default::default()).await;
+    let mut buf = [0u8; 16];
+    let gone = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    gone.send_to(b"one", ("127.0.0.1", via)).await.unwrap();
+    let (_, behind) = timeout(Duration::from_secs(5), device.recv_from(&mut buf))
+        .await
+        .expect("the first device got through")
+        .unwrap();
+    drop(gone);
+    device.send_to(b"late", behind).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let again = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    again.send_to(b"two", ("127.0.0.1", via)).await.unwrap();
+    let got = timeout(Duration::from_secs(5), device.recv_from(&mut buf)).await;
+    assert!(
+        matches!(got, Ok(Ok((3, _)))) && &buf[..3] == b"two",
+        "the next device did not get through: {got:?}"
+    );
+}
+
 /// A room line kept on the old computer's disk (said while the only other member was out of
 /// reach) stays behind when the account moves: the new computer gets none, the old one has
 /// none once it stopped for good, and no folder of the move holds one. Started on the new
