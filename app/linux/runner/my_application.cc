@@ -22,6 +22,25 @@ static void first_frame_cb(MyApplication* self, FlView* view) {
   gtk_widget_show(gtk_widget_get_toplevel(GTK_WIDGET(view)));
 }
 
+// Whether GTK can draw into `window` with OpenGL, as the view does with Flutter's
+// default renderer. Where it cannot (Mesa in software with no GPU, as in a virtual
+// machine, with the 26.08 runtime of 30 November 2026: "No available configurations for
+// the given pixel format"), the view gets no frame compositor: it never has a first
+// frame, so the window is never shown, and nothing can be dragged onto it. Flutter's
+// software renderer draws through cairo instead.
+static bool window_takes_opengl(GtkWidget* window) {
+  gtk_widget_realize(window);
+  g_autoptr(GError) error = nullptr;
+  g_autoptr(GdkGLContext) context =
+      gdk_window_create_gl_context(gtk_widget_get_window(window), &error);
+  if (context == nullptr || !gdk_gl_context_realize(context, &error)) {
+    g_message("OpenGL cannot draw the window (%s): Flutter's software renderer draws it",
+              error != nullptr ? error->message : "no context");
+    return false;
+  }
+  return true;
+}
+
 // The view's widgets, kept from the window's destruction until the engine has shut down.
 struct KeptWidgets {
   GPtrArray* widgets;
@@ -112,6 +131,13 @@ static void my_application_activate(GApplication* application) {
     g_autofree gchar* icon =
         g_build_filename(folder, "data", "app_icon.png", nullptr);
     gtk_window_set_icon_from_file(window, icon, nullptr);
+  }
+
+  // Flutter reads its renderer from the environment as the view is made; one set by the
+  // person stays as it is.
+  if (g_getenv("FLUTTER_LINUX_RENDERER") == nullptr &&
+      !window_takes_opengl(GTK_WIDGET(window))) {
+    g_setenv("FLUTTER_LINUX_RENDERER", "software", TRUE);
   }
 
   g_autoptr(FlDartProject) project = fl_dart_project_new();
