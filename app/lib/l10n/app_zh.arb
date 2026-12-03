@@ -485,6 +485,8 @@
   "roomGoesBoth": "{messages, plural, other{{messages}条消息}}和{files, plural, other{{files}个文件}}将消失",
   "roomMuteMicrophone": "麦克风静音",
   "roomUnmuteMicrophone": "取消麦克风静音",
+  "roomMuteMicrophoneClosing": "麦克风静音（仍在关闭之前的麦克风）",
+  "roomUnmuteMicrophoneClosing": "取消麦克风静音（仍在关闭之前的麦克风）",
   "roomStopSharingScreen": "停止共享屏幕",
   "roomShareScreen": "共享屏幕",
   "roomUndeafen": "重新听到其他人",

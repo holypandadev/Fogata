@@ -3021,6 +3021,18 @@ abstract class L10n {
   /// **'Unmute microphone'**
   String get roomUnmuteMicrophone;
 
+  /// Tooltip of the microphone button in a room's controls: turn it off, while the system is still closing the microphone a mute before turned off (a slow audio driver); another one is open meanwhile.
+  ///
+  /// In en, this message translates to:
+  /// **'Mute microphone (the one from before is still closing)'**
+  String get roomMuteMicrophoneClosing;
+
+  /// Tooltip of the microphone button in a room's controls: turn it on, while the system is still closing the microphone the last mute turned off (a slow audio driver). Turning it on works at once all the same.
+  ///
+  /// In en, this message translates to:
+  /// **'Unmute microphone (the one from before is still closing)'**
+  String get roomUnmuteMicrophoneClosing;
+
   /// Tooltip of the screen button in a room's controls while sharing.
   ///
   /// In en, this message translates to:
