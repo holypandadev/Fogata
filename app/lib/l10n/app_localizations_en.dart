@@ -2165,6 +2165,14 @@ class L10nEn extends L10n {
   String get roomUnmuteMicrophone => 'Unmute microphone';
 
   @override
+  String get roomMuteMicrophoneClosing =>
+      'Mute microphone (the one from before is still closing)';
+
+  @override
+  String get roomUnmuteMicrophoneClosing =>
+      'Unmute microphone (the one from before is still closing)';
+
+  @override
   String get roomStopSharingScreen => 'Stop sharing the screen';
 
   @override

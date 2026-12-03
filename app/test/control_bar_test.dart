@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:fogata/src/app_state.dart';
 import 'package:fogata/src/screens/shell.dart';
 import 'package:fogata/src/theme.dart';
@@ -134,4 +135,119 @@ void main() {
       },
     );
   }
+
+  // The system is slow to close the microphone a mute turned off: the button says so
+  // while it closes, muted and unmuted again (another microphone opened meanwhile), and
+  // no longer once it is closed.
+  testWidgets('the microphone button says while the microphone still closes', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1920, 1080);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final state = fakeRoom(people: 3);
+    final call = state.callState.call!;
+    final hold = Completer<void>();
+    call.holdForTests(streams: [_HeldMic(hold)]);
+    await tester.pumpWidget(
+      AppScope(
+        state: state,
+        child: MaterialApp(
+          theme: Fg.darkTokens.themeData,
+          home: const Material(child: Shell()),
+        ),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.byTooltip('Mute microphone'), findsOneWidget);
+    await call.setMic(false);
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(call.micClosing, isTrue);
+    expect(
+      find.byTooltip(
+        'Unmute microphone (the one from before is still closing)',
+      ),
+      findsOneWidget,
+    );
+    expect(find.byTooltip('Unmute microphone'), findsNothing);
+    // Another opens at once, while the first still closes.
+    final plugin =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    const webrtc = MethodChannel('FlutterWebRTC.Method');
+    plugin.setMockMethodCallHandler(webrtc, (asked) async {
+      if (asked.method != 'getUserMedia') return null;
+      return {
+        'streamId': 'second',
+        'audioTracks': [
+          {
+            'id': 'second-mic',
+            'label': 'mic',
+            'kind': 'audio',
+            'enabled': true,
+            'remote': false,
+            'readyState': 'live',
+          },
+        ],
+        'videoTracks': <Object>[],
+      };
+    });
+    addTearDown(() => plugin.setMockMethodCallHandler(webrtc, null));
+    await call.setMic(true);
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(call.mic, isTrue);
+    expect(
+      find.byTooltip('Mute microphone (the one from before is still closing)'),
+      findsOneWidget,
+    );
+    hold.complete();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(call.micClosing, isFalse);
+    expect(find.byTooltip('Mute microphone'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(minutes: 2));
+  });
+}
+
+/// A microphone whose track the plugin does not stop until [hold] completes.
+class _HeldMic implements MediaStream {
+  _HeldMic(Completer<void> hold) : track = _HeldTrack(hold);
+  final _HeldTrack track;
+
+  @override
+  String get id => 'held';
+
+  @override
+  List<MediaStreamTrack> getTracks() => [track];
+
+  @override
+  List<MediaStreamTrack> getAudioTracks() => [track];
+
+  @override
+  List<MediaStreamTrack> getVideoTracks() => [];
+
+  @override
+  Future<void> dispose() async {}
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _HeldTrack implements MediaStreamTrack {
+  _HeldTrack(this.hold);
+  final Completer<void> hold;
+
+  @override
+  bool enabled = true;
+
+  @override
+  String get id => 'held-mic';
+
+  @override
+  String get kind => 'audio';
+
+  @override
+  Future<void> stop() => hold.future;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

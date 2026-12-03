@@ -2033,6 +2033,12 @@ class L10nZh extends L10n {
   String get roomUnmuteMicrophone => '取消麦克风静音';
 
   @override
+  String get roomMuteMicrophoneClosing => '麦克风静音（仍在关闭之前的麦克风）';
+
+  @override
+  String get roomUnmuteMicrophoneClosing => '取消麦克风静音（仍在关闭之前的麦克风）';
+
+  @override
   String get roomStopSharingScreen => '停止共享屏幕';
 
   @override

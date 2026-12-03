@@ -2194,6 +2194,14 @@ class L10nPt extends L10n {
   String get roomUnmuteMicrophone => 'Ativar microfone';
 
   @override
+  String get roomMuteMicrophoneClosing =>
+      'Silenciar microfone (o anterior ainda está sendo fechado)';
+
+  @override
+  String get roomUnmuteMicrophoneClosing =>
+      'Ativar microfone (o anterior ainda está sendo fechado)';
+
+  @override
   String get roomStopSharingScreen => 'Parar de compartilhar a tela';
 
   @override

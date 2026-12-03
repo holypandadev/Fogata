@@ -485,6 +485,8 @@
   "roomGoesBoth": "{messages, plural, one{{messages} message} other{{messages} messages}} et {files, plural, one{{files} fichier} other{{files} fichiers}} disparaissent",
   "roomMuteMicrophone": "Couper le micro",
   "roomUnmuteMicrophone": "Réactiver le micro",
+  "roomMuteMicrophoneClosing": "Couper le micro (le précédent est encore en cours de fermeture)",
+  "roomUnmuteMicrophoneClosing": "Réactiver le micro (le précédent est encore en cours de fermeture)",
   "roomStopSharingScreen": "Arrêter de partager l’écran",
   "roomShareScreen": "Partager l’écran",
   "roomUndeafen": "Réentendre les autres",

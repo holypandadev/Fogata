@@ -2064,6 +2064,12 @@ class L10nJa extends L10n {
   String get roomUnmuteMicrophone => 'マイクのミュートを解除';
 
   @override
+  String get roomMuteMicrophoneClosing => 'マイクをミュート（前のマイクをまだ閉じています）';
+
+  @override
+  String get roomUnmuteMicrophoneClosing => 'マイクのミュートを解除（前のマイクをまだ閉じています）';
+
+  @override
   String get roomStopSharingScreen => '画面共有を停止';
 
   @override

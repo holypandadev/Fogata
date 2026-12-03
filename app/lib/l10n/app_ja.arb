@@ -485,6 +485,8 @@
   "roomGoesBoth": "{messages, plural, other{{messages}件のメッセージ}}と{files, plural, other{{files}個のファイル}}が消えます",
   "roomMuteMicrophone": "マイクをミュート",
   "roomUnmuteMicrophone": "マイクのミュートを解除",
+  "roomMuteMicrophoneClosing": "マイクをミュート（前のマイクをまだ閉じています）",
+  "roomUnmuteMicrophoneClosing": "マイクのミュートを解除（前のマイクをまだ閉じています）",
   "roomStopSharingScreen": "画面共有を停止",
   "roomShareScreen": "画面を共有",
   "roomUndeafen": "スピーカーミュートを解除",
