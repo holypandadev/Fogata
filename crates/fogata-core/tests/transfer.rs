@@ -1258,6 +1258,12 @@ async fn say_out_of_reach(
     text: &str,
 ) {
     cut.store(false, Ordering::SeqCst);
+    if let Some(s) = std::env::var("FOGATA_PROOF_WAIT")
+        .ok()
+        .and_then(|s| s.parse().ok())
+    {
+        tokio::time::sleep(Duration::from_secs(s)).await;
+    }
     let (ana, mut events_a) = start_again(dir, net(free_port(), &[via])).await;
     ana.join_room(group).await.unwrap();
     bea.join_room(group).await.unwrap();

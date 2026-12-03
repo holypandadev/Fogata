@@ -112,6 +112,26 @@ function Step([string]$name, [scriptblock]$run) {
   $steps.Add($name)
 }
 function Join-Names($names) { if ($names.Count -eq 0) { 'none' } else { $names -join ',' } }
+
+# PROOF ONLY (sims branch): the transfer proof, then stop.
+Assert-Nextest
+$env:FOGATA_TRACE = $null
+& cargo nextest run -p fogata-core --test transfer --cargo-quiet --no-run
+function Proof([string]$label, [string]$filter, [int]$times, [string]$wait) {
+  $pass = 0; $fail = 0
+  for ($i = 1; $i -le $times; $i++) {
+    $env:FOGATA_PROOF_WAIT = $wait
+    & cargo nextest run -p fogata-core --test transfer --cargo-quiet --no-fail-fast --status-level fail --final-status-level fail -E $filter 2>&1 | Select-String -Pattern 'panicked|timed out|did not get through|FAIL' | ForEach-Object { Write-Host "  $label #$i $_" }
+    if ($LASTEXITCODE -eq 0) { $pass++ } else { $fail++ }
+  }
+  Write-Host "PROOF $label passed $pass failed $fail of $times"
+}
+Proof 'check' 'test(=the_forwarder_outlives_a_device_that_went_away)' 20 ''
+Proof 'room-lines-wait12' 'test(=room_lines_kept_stay_behind_when_the_account_moves)' 8 '12'
+Proof 'room-lines' 'test(=room_lines_kept_stay_behind_when_the_account_moves)' 30 ''
+Write-Host 'PROOF DONE (the job stops here on purpose)'
+exit 1
+
 Step 'fmt' { Invoke-Native 'cargo' @('fmt', '--all', '--check') }
 Step 'clippy' {
   Invoke-Native 'cargo' @('clippy', '--workspace', '--all-targets', '--', '-D', 'warnings')
