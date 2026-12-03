@@ -46,6 +46,9 @@ signalled (echo 6 and 2 dB louder, 6 dB quieter, 2, 5 and 40 ms later, 20 ms soo
 with a 60 ms tail 6 dB louder and 5 ms later; 4 seeds): every 250 ms of the first second
 and the 2-10 s after the change as loud as before (largest difference +0.0 dB).
 
+Logs "AEC3 gain rises at once: the linear filter's output shows the near end" (INFO) at
+the first block of a nearend state where it lets a gain rise past the climb.
+
 Tests: EchoCanceller3.LouderEchoIsNotLetThroughByTheNearEndShown and
 ChangedEchoIsNotLetThroughByTheNearEndShown (an echo 6 dB louder, 6 dB quieter, 5 ms later
 and 20 ms sooner from 6 s on, no change of path signalled: per 250 ms over 2 s the output
@@ -491,10 +494,18 @@ index afacbdb..50e1678 100644
  
  #endif  // MODULES_AUDIO_PROCESSING_AEC3_ECHO_REMOVER_H_
 diff --git a/modules/audio_processing/aec3/suppression_gain.cc b/modules/audio_processing/aec3/suppression_gain.cc
-index fe9c46e..d37d2a5 100644
+index fe9c46e..c5efca6 100644
 --- a/modules/audio_processing/aec3/suppression_gain.cc
 +++ b/modules/audio_processing/aec3/suppression_gain.cc
-@@ -318,6 +318,26 @@ void SuppressionGain::LowerBandGain(
+@@ -31,6 +31,7 @@
+ #include "modules/audio_processing/aec3/vector_math.h"
+ #include "modules/audio_processing/logging/apm_data_dumper.h"
+ #include "rtc_base/checks.h"
++#include "rtc_base/logging.h"
+ 
+ namespace webrtc {
+ namespace {
+@@ -318,6 +319,37 @@ void SuppressionGain::LowerBandGain(
  
      GainToNoAudibleEcho(nearend, weighted_residual_echo, comfort_noise[0], &G);
  
@@ -510,19 +521,30 @@ index fe9c46e..d37d2a5 100644
 +    if (nearend_shown_by_linear_output_ &&
 +        dominant_nearend_detector_->IsNearendState()) {
 +      constexpr float kEchoUnderNearendForAtOnce = 0.1f;
++      bool rose_at_once = false;
 +      for (size_t k = 0; k < gain->size(); ++k) {
 +        if (weighted_residual_echo[k] <
 +            kEchoUnderNearendForAtOnce * nearend[k]) {
++          rose_at_once =
++              rose_at_once || (max_gain[k] < 1.f && G[k] > max_gain[k]);
 +          max_gain[k] = 1.f;
 +        }
 +      }
++      if (rose_at_once && !rose_at_once_logged_) {
++        rose_at_once_logged_ = true;
++        RTC_LOG(LS_INFO) << "AEC3 gain rises at once: the linear filter's "
++                            "output shows the near end";
++      }
++    }
++    if (!dominant_nearend_detector_->IsNearendState()) {
++      rose_at_once_logged_ = false;
 +    }
 +
      // Clamp gains.
      for (size_t k = 0; k < gain->size(); ++k) {
        G[k] = std::max(std::min(G[k], max_gain[k]), min_gain[k]);
 diff --git a/modules/audio_processing/aec3/suppression_gain.h b/modules/audio_processing/aec3/suppression_gain.h
-index 6d09207..d264563 100644
+index 6d09207..e4a2529 100644
 --- a/modules/audio_processing/aec3/suppression_gain.h
 +++ b/modules/audio_processing/aec3/suppression_gain.h
 @@ -67,6 +67,15 @@ class SuppressionGain {
@@ -541,11 +563,12 @@ index 6d09207..d264563 100644
   private:
    FRIEND_TEST_ALL_PREFIXES(SuppressionGainTest, UpdateStateDependingOnConfig);
  
-@@ -144,6 +153,7 @@ class SuppressionGain {
+@@ -144,6 +153,8 @@ class SuppressionGain {
    std::vector<std::array<float, kFftLengthBy2Plus1>> last_echo_;
    LowNoiseRenderDetector low_render_detector_;
    bool initial_state_ = true;
 +  bool nearend_shown_by_linear_output_ = false;
++  bool rose_at_once_logged_ = false;
    std::vector<MovingAverageSpectrum> nearend_smoothers_;
    GainParameters nearend_params_;
    GainParameters normal_params_;
