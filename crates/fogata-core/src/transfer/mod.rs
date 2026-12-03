@@ -1140,6 +1140,8 @@ async fn receiving(
     // after the other.
     let mut runs = Runs::default();
     let mut old_runs = Runs::default();
+    // Runs told no, each held until its computer has the no (see `until_heard`).
+    let mut told = tokio::task::JoinSet::new();
     let end = loop {
         tokio::select! {
             _ = &mut expiry => break TransferEvent::Failed(Failure::Expired),
@@ -1178,7 +1180,7 @@ async fn receiving(
                 let answered = match started {
                     Ok(Some((run, proof, stream))) => answer_proof(run, &proof, stream).await,
                     Ok(None) => continue,
-                    Err(e) => Err(e),
+                    Err(e) => Err((e, None)),
                 };
                 match answered {
                     Ok(channel) => {
@@ -1192,7 +1194,10 @@ async fn receiving(
                             Err(e) => TransferEvent::Failed(failure_of(e)),
                         };
                     }
-                    Err(RunError::WrongCode) => {
+                    Err((RunError::WrongCode, stream)) => {
+                        if let Some(stream) = stream {
+                            told.spawn(until_heard(stream));
+                        }
                         failed += 1;
                         let _ = events.send(TransferEvent::WrongCodeTried);
                         if failed >= MAX_FAILED_TRANSFER_RUNS {
@@ -1206,9 +1211,24 @@ async fn receiving(
     };
     runs.stop_all();
     old_runs.stop_all();
+    // The node goes with its connections, and a no still on its way goes with them: the
+    // computer that brought the last wrong proof would hear the connection was lost rather
+    // than that its code was wrong.
+    let _ = tokio::time::timeout(START_WAIT, told.join_all()).await;
     let _ = node.seek(None, None).await;
     let _ = node.shutdown().await;
     Ok(end)
+}
+
+/// Holds a run told no until the other computer closes it, which it does once it read the
+/// no (or went), at most [`START_WAIT`]: a no written is only on its way.
+async fn until_heard<S: Link>(mut stream: S) {
+    use futures::AsyncReadExt as _;
+    let mut rest = [0u8; 64];
+    let _ = tokio::time::timeout(START_WAIT, async {
+        while matches!(stream.read(&mut rest).await, Ok(n) if n > 0) {}
+    })
+    .await;
 }
 
 /// A name the other computer gave, as the screens may show it: tidied as names are, no
@@ -1270,7 +1290,10 @@ async fn answer_run<S: Link>(
     stream: S,
 ) -> Result<Option<Channel<S>>, RunError> {
     match answer_start(code, local, remote, stream).await? {
-        Some((run, proof, stream)) => answer_proof(run, &proof, stream).await.map(Some),
+        Some((run, proof, stream)) => answer_proof(run, &proof, stream)
+            .await
+            .map(Some)
+            .map_err(|(e, _)| e),
         None => Ok(None),
     }
 }
@@ -1305,22 +1328,24 @@ async fn answer_start<S: Link>(
 }
 
 /// [`answer_run`] from the proof the other computer sent: the channel if it proves the
-/// code. Its answer is one short message, given [`START_WAIT`] to go.
+/// code. Its answer is one short message, given [`START_WAIT`] to go. A wrong proof gives
+/// the stream back with the no written to it, for the caller to hold until the other
+/// computer has it ([`until_heard`]).
 async fn answer_proof<S: Link>(
     run: ReceiverRun,
     proof: &[u8],
     mut stream: S,
-) -> Result<Channel<S>, RunError> {
+) -> Result<Channel<S>, (RunError, Option<S>)> {
     let (keys, answer) = match run.finish(proof) {
         Ok(done) => done,
         Err(e) => {
-            let _ = within(START_WAIT, wire::send_answer(&mut stream, None)).await;
-            return Err(e);
+            let told = within(START_WAIT, wire::send_answer(&mut stream, None)).await;
+            return Err((e, told.is_ok().then_some(stream)));
         }
     };
     within(START_WAIT, wire::send_answer(&mut stream, Some(&answer)))
         .await
-        .map_err(|_| RunError::Malformed)?;
+        .map_err(|_| (RunError::Malformed, None))?;
     Ok(Channel::new(stream, &keys, false))
 }
 
@@ -3257,6 +3282,118 @@ mod tests {
         .await
         .expect("the move ended");
         assert_eq!(end, Failure::OldVersion);
+        let _ = old.shutdown().await;
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A UDP forwarder to the computer listening on `port`, for the latest computer to send
+    /// to the port it returns, both ways; what comes back is lost while `cut` is set.
+    async fn forwarder(port: u16, cut: Arc<std::sync::atomic::AtomicBool>) -> u16 {
+        use std::sync::atomic::Ordering;
+        let front = Arc::new(tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let behind = Arc::new(tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let address = front.local_addr().unwrap().port();
+        let client: Arc<std::sync::Mutex<Option<std::net::SocketAddr>>> = Default::default();
+        let back = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+        {
+            let (front, behind, client) = (front.clone(), behind.clone(), client.clone());
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 65536];
+                while let Ok((n, from)) = front.recv_from(&mut buf).await {
+                    *client.lock().unwrap() = Some(from);
+                    let _ = behind.send_to(&buf[..n], back).await;
+                }
+            });
+        }
+        tokio::spawn(async move {
+            let mut buf = vec![0u8; 65536];
+            while let Ok((n, _)) = behind.recv_from(&mut buf).await {
+                let to = *client.lock().unwrap();
+                if let Some(to) = to
+                    && !cut.load(Ordering::SeqCst)
+                {
+                    let _ = front.send_to(&buf[..n], to).await;
+                }
+            }
+        });
+        address
+    }
+
+    /// The wrong proof that stops the code shown is still told to the computer that
+    /// brought it, though the no is lost on the way and only comes again a moment later:
+    /// the code stops once that computer has it, not with the no still on its way (it
+    /// would hear the connection was lost, not that the code it typed was wrong).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_wrong_proof_that_stops_the_code_is_told_before_it_stops() {
+        let free_port = || {
+            std::net::UdpSocket::bind("127.0.0.1:0")
+                .unwrap()
+                .local_addr()
+                .unwrap()
+                .port()
+        };
+        let net = |port: u16, peers: Vec<fogata_net::Multiaddr>| NetOptions {
+            listen_port: port,
+            use_dht: false,
+            use_mdns: false,
+            peers,
+            ..Default::default()
+        };
+        let code = TransferCode::generate().unwrap();
+        let guess = same_place(&code);
+        let dir = folder("last-no");
+        let port = free_port();
+        let mut options = TransferOptions::new(net(port, Vec::new()), "new");
+        options.keychain = Some(Keychain::Off);
+        options.code = Some(code.to_string());
+        let mut shown = receive(dir.clone(), options).unwrap();
+        let cut = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let via = forwarder(port, cut.clone()).await;
+        let at: fogata_net::Multiaddr =
+            format!("/ip4/127.0.0.1/udp/{via}/quic-v1").parse().unwrap();
+        let old = start_node(&TransferOptions::new(net(0, vec![at]), "old"), None).unwrap();
+        let new = tokio::time::timeout(Duration::from_secs(30), async {
+            loop {
+                if let Some(peer) = old.peers_taking(&PROTOCOL).first() {
+                    return *peer;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .expect("the new computer takes the move");
+        let (local, remote) = (old.local_peer().to_bytes(), new.to_bytes());
+        let proofs = Proofs::default();
+        for _ in 1..MAX_FAILED_TRANSFER_RUNS {
+            let stream = old.streams().open_stream(new, PROTOCOL).await.unwrap();
+            let ran = run_code(&guess, &local, &remote, stream, &proofs).await;
+            assert!(matches!(ran, Ran::Wrong));
+        }
+        // The last one, whose no is lost on the way.
+        let mut stream = old.streams().open_stream(new, PROTOCOL).await.unwrap();
+        let (run, start) = fogata_friends::run_start(&guess, &local, &remote);
+        wire::send_start(&mut stream, &start).await.unwrap();
+        let reply = wire::read_reply(&mut stream).await.unwrap().unwrap();
+        let (_, proof) = run.prove(&reply).unwrap();
+        cut.store(true, std::sync::atomic::Ordering::SeqCst);
+        wire::send_confirm(&mut stream, &proof).await.unwrap();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        cut.store(false, std::sync::atomic::Ordering::SeqCst);
+        let answer = tokio::time::timeout(RUN_WAIT, wire::read_answer(&mut stream)).await;
+        assert!(matches!(answer, Ok(Ok(None))), "{answer:?}");
+        drop(stream);
+        let end = tokio::time::timeout(Duration::from_secs(30), async {
+            loop {
+                match shown.events.recv().await {
+                    Some(TransferEvent::Failed(failure)) => return failure,
+                    Some(_) => {}
+                    None => panic!("no end"),
+                }
+            }
+        })
+        .await
+        .expect("the move ended");
+        assert_eq!(end, Failure::TooManyTries);
         let _ = old.shutdown().await;
         fs::remove_dir_all(&dir).unwrap();
     }
