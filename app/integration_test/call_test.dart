@@ -62,8 +62,8 @@
 // and, with FOGATA_TEST_CAMERA=1, its camera, and with FOGATA_TEST_SCREEN on one copy, its
 // screen watched by all the others, at the quality FOGATA_TEST_SCREEN_QUALITY names if set
 // (<lines>, 540 too, or source, maybe with @<fps>); see _measureCall. FOGATA_TEST_MIC_CASE
-// checks instead one thing of the microphone (muted, switch, quiet-switch, unplug, late,
-// alone, broken, quit, devices, noise, unmute)
+// checks instead one thing of the microphone (muted, switch, quiet-switch, quiet-stall,
+// unplug, late, alone, broken, quit, devices, noise, unmute)
 // or of the call (rejoin, echo, restart);
 // see _micCase. Both are run by tools/call-lab. FOGATA_TEST_MIC_LATE=<seconds> has the
 // microphone open only that long after the room does, so the others connect first.
@@ -4835,6 +4835,7 @@ Future<void> _rig(WidgetTester tester, String name, {int seconds = 120}) =>
 /// - switch: copy a changes its input to the silent one and back while b listens (mic.sh:
 ///   a's recording follows).
 /// - quiet-switch: see [_quietSwitch].
+/// - quiet-stall: see [_quietStall].
 /// - unplug: copy a's microphone goes away in the middle of the call and comes back
 ///   (mic.sh unloads and loads it); b must hear a again once it is back. What a shows
 ///   meanwhile is logged.
@@ -4979,6 +4980,8 @@ Future<void> _micCase(WidgetTester tester, AppState state, String name) async {
       await _voiceSteps(tester, state, unplug: false);
     case 'quiet-switch':
       await _quietSwitch(tester, state);
+    case 'quiet-stall':
+      await _quietStall(tester, state);
     case 'unplug':
       await _voiceSteps(tester, state, unplug: true);
     case 'denied':
@@ -6016,6 +6019,243 @@ Future<void> _quietSwitch(WidgetTester tester, AppState state) async {
     await _say(state, 'heard $name');
   }
   await _hearFrom(tester, state, other, 'quiet done');
+}
+
+/// tools/call-lab/mic.sh quiet-stall (Linux): the microphone's close stalls in the plugin
+/// and an unmute must not wait for it. Copy a runs with FOGATA_TEST_STALL naming the
+/// plugin's releases (trackDispose, streamDispose, peerConnectionClose: its audio
+/// worker's test gate) and FOGATA_TEST_STALL_RELEASE naming a file mic.sh made before it
+/// started, so the gate lets everything through until mic.sh takes the file away.
+///
+/// a shares its display with the other applications' sound (the lab's, from pw-cat)
+/// while b watches it, mutes and unmutes once with the gate open, and notes what the
+/// video library holds while muted ([_held], the baseline). It then asks mic.sh to arm
+/// the gate (mark `stall-arm`, rig `stall-armed`), mutes (`mute-1`): the close is held
+/// ([Call.micClosing] stays true); unmutes (`unmute-1`): b must hear its tone within 2 s
+/// of that mark, the close still held; mutes again (`mute-2`): b must hear nothing of its
+/// voice. a then asks mic.sh to release the gate (`stall-release`): both closes end, a
+/// stays muted, and the video library holds no more than the baseline, its streams and
+/// tracks as many. b checks the screen's sound keeps coming while a is muted. mic_check.py
+/// judges what the sound server saw a record.
+Future<void> _quietStall(WidgetTester tester, AppState state) async {
+  final call = state.callState.call!;
+  if (_role == 'a') {
+    if (!call.mic) throw StateError('the quiet-stall check needs a unmuted');
+    final gate = _env['FOGATA_TEST_STALL'] ?? '';
+    if (!gate.contains('trackDispose')) {
+      throw StateError(
+        'the quiet-stall check needs FOGATA_TEST_STALL: "$gate"',
+      );
+    }
+    await _hear(tester, state, ['heard'], seconds: 120);
+    final sources = await call.screens();
+    await call.shareScreen(
+      sources.firstWhere(
+        (s) => s.type == SourceType.Screen,
+        orElse: () => throw StateError('no screen to share'),
+      ),
+    );
+    if (!call.sharingSound) {
+      throw StateError(
+        "the screen is shared without the applications' sound: ${call.problem}",
+      );
+    }
+    await _say(state, 'stall shared');
+    await _hear(tester, state, ['stall watching']);
+    // A mute and unmute with the gate open: what the video library holds muted, once
+    // the microphone is closed, is the baseline.
+    _mark('mute-0');
+    await state.setMic(false);
+    await _until(tester, 'closed with the gate open', () => !call.micClosing);
+    await _wait(tester, const Duration(seconds: 3));
+    final baseline = await _held();
+    _log('held while muted, the gate open: $baseline');
+    if (baseline.isEmpty) throw StateError('the video library tells no counts');
+    _mark('unmute-0');
+    await state.setMic(true);
+    await _say(state, 'stall unmuted 0');
+    await _hear(tester, state, ['stall heard 0'], seconds: 60);
+    await _wait(tester, const Duration(seconds: 3));
+    // The gate armed: the plugin's releases are held from here on.
+    _mark('stall-arm');
+    await _rig(tester, 'stall-armed');
+    _mark('mute-1');
+    await state.setMic(false);
+    await _until(tester, 'the close held', () => call.micClosing, seconds: 10);
+    // Muted long enough for b to hear nothing and the screen's sound to be counted.
+    await _wait(tester, const Duration(seconds: 8));
+    if (!call.micClosing) {
+      throw StateError(
+        'the close ended with the gate held: nothing was stalled',
+      );
+    }
+    _mark('unmute-1');
+    await state.setMic(true);
+    await _say(state, 'stall unmuted');
+    final heard = await _hear(tester, state, [
+      'stall heard',
+      'stall not heard',
+    ], seconds: 60);
+    if (heard.values.single != 'stall heard') {
+      throw StateError('b did not hear the unmute in time (its log says)');
+    }
+    // Still held as b heard it (mic.sh releases it only when asked below).
+    if (!call.micClosing) {
+      throw StateError('the close ended before b heard the unmute: not judged');
+    }
+    if (!call.mic) throw StateError('the unmute did not hold: ${call.problem}');
+    await _wait(tester, const Duration(seconds: 4));
+    _mark('mute-2');
+    await state.setMic(false);
+    await _say(state, 'stall muted');
+    final quiet = await _hear(tester, state, [
+      'stall quiet',
+      'stall not quiet',
+    ], seconds: 60);
+    if (quiet.values.single != 'stall quiet') {
+      throw StateError('b heard a muted again (its log says)');
+    }
+    if (!call.micClosing) {
+      throw StateError('the closes ended with the gate held');
+    }
+    _mark('stall-release');
+    await _until(
+      tester,
+      'both closes ended once released',
+      () => !call.micClosing,
+      seconds: 60,
+    );
+    _mark('closed');
+    await _wait(tester, const Duration(seconds: 3));
+    if (call.mic) throw StateError('unmuted at the end');
+    final after = await _held();
+    _log('held at the end, muted: $after (baseline $baseline)');
+    final off = <String>[
+      for (final e in after.entries)
+        if (e.value > (baseline[e.key] ?? 0) ||
+            ((e.key == 'streams' || e.key == 'tracks') &&
+                e.value != baseline[e.key]))
+          '${e.key} ${baseline[e.key] ?? 0} to ${e.value}',
+    ];
+    _log('at the end: mic ${call.mic}, problem ${call.problem}');
+    _mark('end');
+    await _say(state, 'stall done');
+    if (off.isNotEmpty) {
+      throw StateError(
+        'the video library holds other than before the stall: ${off.join(', ')}',
+      );
+    }
+    return;
+  }
+  final _Other other = (id: call.peers.keys.single, name: _names['a']!);
+  final peer = _peer(state, other);
+  await _until(tester, 'a heard speaking', () => peer.speaking, seconds: 60);
+  await _say(state, 'heard');
+  await _hearFrom(tester, state, other, 'stall shared');
+  await _until(
+    tester,
+    "a's screen with sound offered",
+    () => peer.sharing && peer.sound,
+    seconds: 60,
+  );
+  call.watch(other.id);
+  await _until(
+    tester,
+    "a's screen shown",
+    () => peer.screen.videoWidth > 0,
+    seconds: 60,
+  );
+  final shown = DateTime.now().add(const Duration(seconds: 30));
+  while (await _screenSoundIn(peer) < 100) {
+    if (DateTime.now().isAfter(shown)) {
+      throw StateError("no sound with a's screen");
+    }
+    await _wait(tester, const Duration(milliseconds: 300));
+  }
+  await _say(state, 'stall watching');
+  // The round with the gate open.
+  await _until(tester, 'a muted (0)', () => !peer.mic, seconds: 60);
+  await _hearFrom(tester, state, other, 'stall unmuted 0');
+  await _until(tester, 'a heard again (0)', () => peer.speaking, seconds: 15);
+  await _say(state, 'stall heard 0');
+  // The gate held from here on.
+  await _until(tester, 'a muted (1)', () => !peer.mic, seconds: 120);
+  await _until(
+    tester,
+    'a silent after its mute (1)',
+    () => !peer.speaking,
+    seconds: 5,
+  );
+  final before = await _screenSoundIn(peer);
+  await _until(tester, 'a unmuted (1)', () => peer.mic, seconds: 60);
+  final packets = await _screenSoundIn(peer) - before;
+  _log("a's screen sound while a was muted, its close held: $packets packets");
+  // Its tone, within 2 s of a's own mark of the unmute (the same computer's clock).
+  final marked = int.parse(
+    File('$_dir/mark-a-unmute-1').readAsStringSync().trim(),
+  );
+  final within = DateTime.fromMillisecondsSinceEpoch(marked)
+      .add(const Duration(seconds: 2));
+  final gaveUp = DateTime.now().add(const Duration(seconds: 15));
+  while (!peer.speaking && DateTime.now().isBefore(gaveUp)) {
+    await _wait(tester, const Duration(milliseconds: 50));
+  }
+  final heardAt = DateTime.now();
+  final late = heardAt.millisecondsSinceEpoch - marked;
+  _log(
+    peer.speaking
+        ? 'a heard $late ms after its unmute, its close held'
+        : 'a not heard within 15 s of its unmute, its close held',
+  );
+  final heard = peer.speaking && !heardAt.isAfter(within);
+  await _say(state, heard ? 'stall heard' : 'stall not heard');
+  if (packets < 50) {
+    throw StateError(
+      "a's screen sound stopped while a was muted, its close held: $packets "
+      'packets',
+    );
+  }
+  if (!heard) {
+    throw StateError(
+      peer.speaking
+          ? 'a heard $late ms after its unmute, over 2 s, its close held'
+          : 'a not heard within 15 s of its unmute, its close held',
+    );
+  }
+  // Muted again: nothing of its voice, over 2 s windows, from the first quiet one
+  // (within the first 3) on, one stray packet allowed in all; and not speaking.
+  await _hearFrom(tester, state, other, 'stall muted');
+  await _until(tester, 'a muted (2)', () => !peer.mic, seconds: 10);
+  Future<int?> window() async {
+    final on = peer.connection;
+    final start = await _voicePacketsFrom(peer);
+    await _wait(tester, const Duration(seconds: 2));
+    final end = await _voicePacketsFrom(peer);
+    if (peer.connection != on || end < start) return null;
+    return end - start;
+  }
+
+  final off = <int?>[];
+  int? quiet;
+  for (var i = 0; i < 5; i++) {
+    final n = await window();
+    off.add(n);
+    if (quiet == null && n != null && n <= 1) quiet = i;
+  }
+  _log('voice from a, muted again with its closes held: ${off.join(', ')}');
+  final stray = quiet == null
+      ? null
+      : off.skip(quiet + 1).nonNulls.fold(0, (a, n) => a + n);
+  final silent = quiet != null && quiet < 3 && stray! <= 1 && !peer.speaking;
+  await _say(state, silent ? 'stall quiet' : 'stall not quiet');
+  if (!silent) {
+    throw StateError(
+      'a muted again, its closes held, b got ${off.join(', ')} voice packets '
+      'from it per 2 s${peer.speaking ? ', speaking' : ''}',
+    );
+  }
+  await _hearFrom(tester, state, other, 'stall done');
+  if (peer.mic) throw StateError('a shows unmuted at the end');
 }
 
 /// Copy a talks (the tone) while b listens; a then changes to the silent input and back

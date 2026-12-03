@@ -2,7 +2,7 @@
 (recordings.log), the moments the copies and mic.sh wrote to meet/, and the copies'
 results. Prints PASS or FAIL with the reasons; exits 1 on a failure.
 
-Usage: mic_check.py <run folder> <muted|switch|quiet-switch|unplug|late|alone|devices|media|rejoin|echo|noise|broken|alsa|hang|quit|term|restart>
+Usage: mic_check.py <run folder> <muted|switch|quiet-switch|quiet-stall|unplug|late|alone|devices|media|rejoin|echo|noise|broken|alsa|hang|quit|term|restart>
 """
 
 import json
@@ -196,6 +196,52 @@ elif check == "quiet-switch":
         if on != {want}:
             problems.append(f"3 s after unmuting in round {name} a records from {sorted(on) or 'nothing'}, not {want}")
     notes += re.findall(r"a's screen sound while a was muted[^\n]*", log("b"))
+elif check == "quiet-stall":
+    # As quiet-switch: the microphones a could record from, and its own silent input.
+    real = {"laba_mic", "laba_mic2", "laba_quiet_mic", "lab_default_mic"}
+    silence = f"fogata-silence-{pid('a')}"
+    allow = float(re.search(r"STALL_ALLOW=(\S+)", (run / "settings.txt").read_text()).group(1))
+    marks = {m: moment(f"mark-a-{m}") for m in ("mute-0", "unmute-0", "mute-1", "unmute-1", "mute-2", "closed")}
+    armed, released = moment("stall-armed"), moment("stall-released")
+    if None in marks.values() or None in (armed, released):
+        missing = sorted([m for m, t in marks.items() if t is None] + [m for m, t in (("stall-armed", armed), ("stall-released", released)) if t is None])
+        problems.append(f"a did not get through the steps (no {', '.join(missing)}): {result('a')}")
+    else:
+        # The gate held a call: a's output says so as it holds one.
+        held = re.findall(r"Fogata: (\w+) held on the audio worker", (run / "a.out").read_text(errors="replace"))
+        if not held:
+            problems.append("the gate held no call: nothing stalled, the check proves nothing")
+        else:
+            notes.append(f"held by the gate: {', '.join(sorted(set(held)))}")
+        notes.append(f"gate armed {1000 * (marks['mute-1'] - armed):.0f} ms before the mute, held {released - marks['mute-1']:.1f} s")
+        if released < marks["mute-2"]:
+            problems.append("the gate was released before the second mute: not judged with it held")
+        end = moment("mark-a-end") or released + 10
+        for name, (start, stop) in {
+            "muted with the gate open": (marks["mute-0"], marks["unmute-0"]),
+            "muted, its close held": (marks["mute-1"], marks["unmute-1"]),
+            "muted again, its closes held": (marks["mute-2"], released),
+        }.items():
+            heard = sources_between("a", start + allow, stop) - {"none"}
+            mics = sorted(heard & real)
+            if mics:
+                problems.append(f"a recorded from {mics} {name} (from {allow:g} s after muting): a muted microphone recorded")
+            if silence not in heard:
+                problems.append(f"a never recorded from its silent input {name}: {sorted(heard) or 'nothing'}")
+        # Unmuted with the close held: its microphone within 2 s.
+        on = sources_at("a", marks["unmute-1"] + 2) - {"none"}
+        if on != {"laba_mic"}:
+            problems.append(f"2 s after unmuting with its close held a records from {sorted(on) or 'nothing'}, not laba_mic")
+        first = next((t for t, s in recordings("a") if t >= marks["unmute-1"] and "laba_mic" in s), None)
+        if first is not None:
+            notes.append(f"on its microphone {1000 * (first - marks['unmute-1']):.0f} ms after the unmute, its close held")
+        # Released: the closes end, and a stays muted.
+        after = sorted(sources_between("a", released + allow, end) & real)
+        if after:
+            problems.append(f"a recorded from {after} after the gate was released, muted")
+        notes.append(f"closes ended {1000 * (marks['closed'] - released):.0f} ms after the release")
+    notes += re.findall(r"a (?:heard|not heard)[^\n]*its close held", log("b"))
+    notes += re.findall(r"held (?:while muted|at the end)[^\n]*", log("a"))
 elif check == "unplug":
     unplugged, replugged = moment("unplugged"), moment("replugged")
     if None in (unplugged, replugged):
