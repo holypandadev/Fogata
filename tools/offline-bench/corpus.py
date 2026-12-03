@@ -634,16 +634,70 @@ def a4_spk_38q(seed, rep):
     return _a4_spk_weak('a4_spk_38q', seed, rep, -38.0, False)
 
 
+def band_limited_ir(c, gain_db, lo=1000.0, hi=3000.0):
+    """A small speaker's path: the room's response (25 ms) band-limited to lo..hi Hz, its
+    power gain gain_db inside that band (none outside)."""
+    h = ir(c, 'spk', 25, gain_db=0.0)
+    m = 1 << int(np.ceil(np.log2(len(h) * 4)))
+    H = np.fft.rfft(h, m)
+    f = np.fft.rfftfreq(m, 1 / RATE)
+    band = (f >= lo) & (f <= hi)
+    H[~band] = 0.0
+    H *= np.sqrt(10 ** (gain_db / 10) / np.mean(np.abs(H[band]) ** 2))
+    return np.fft.irfft(H, m)[: len(h)]
+
+
+def _a4_spk_band(name, seed, rep, gain_db, room):
+    """A4 safety: a small speaker whose echo is only in 1-3 kHz (gain_db there, nothing
+    elsewhere), the far end in sentences with gaps, near words every 2 s, with or without
+    a room's noise. Every band the far end excites must show; none may be found here."""
+    c = Call(name, seed, 20, rep)
+    c.room_noise = 60.0 if room else 0.0
+    far_spurts(c, A4_FAR_START[seed - 1])
+    c.path(0, band_limited_ir(c, gain_db))
+    c.marks.append((0.0, 'start'))
+    for k in range(9):
+        c.word(1.0 + 2 * k, 0.6, f'w{1.0 + 2 * k:.1f}')
+    c.goal = {'words_mean': 'higher'}
+    return c
+
+
+def a4_band_30(seed, rep):
+    return _a4_spk_band('a4_band_30', seed, rep, -30.0, True)
+
+
+def a4_band_36(seed, rep):
+    return _a4_spk_band('a4_band_36', seed, rep, -36.0, True)
+
+
+def a4_band_40(seed, rep):
+    return _a4_spk_band('a4_band_40', seed, rep, -40.0, True)
+
+
+def a4_band_30q(seed, rep):
+    return _a4_spk_band('a4_band_30q', seed, rep, -30.0, False)
+
+
+def a4_band_36q(seed, rep):
+    return _a4_spk_band('a4_band_36q', seed, rep, -36.0, False)
+
+
+def a4_band_40q(seed, rep):
+    return _a4_spk_band('a4_band_40q', seed, rep, -40.0, False)
+
+
 SCENARIOS = {f.__name__: f for f in (a1_unmute_silent, a2_music_start, a2_headset_start, a2_far_restart,
                                      a6_output_change, a6_output_return, a10b_loud_echo, a10b_loud_echo_ctl, a10b_headset_to_speakers, a7_srcmove, a7_srcmove_marked, a7_srcmove_same, a8_drop,
                                      a8_drop_ref, a8_jitter, a10c_mid, a10c_reopen,
                                      a4_headset_start, a4_spk_clipped, a4_spk_quiet, a4_spk_steady,
-                                     a4_spk_33, a4_spk_36, a4_spk_38, a4_spk_33q, a4_spk_36q, a4_spk_38q)}
+                                     a4_spk_33, a4_spk_36, a4_spk_38, a4_spk_33q, a4_spk_36q, a4_spk_38q,
+                                     a4_band_30, a4_band_36, a4_band_40, a4_band_30q, a4_band_36q, a4_band_40q)}
 ITEMS = {'A1': ['a1_unmute_silent'], 'A2': ['a2_music_start', 'a2_headset_start', 'a2_far_restart'],
          'A6': ['a6_output_change', 'a6_output_return'], 'A10b': ['a10b_headset_to_speakers', 'a10b_loud_echo', 'a10b_loud_echo_ctl'], 'A7': ['a7_srcmove', 'a7_srcmove_marked', 'a7_srcmove_same'],
          'A8': ['a8_drop', 'a8_jitter'], 'A10c': ['a10c_mid', 'a10c_reopen'],
          'A4': ['a4_headset_start', 'a4_spk_clipped', 'a4_spk_quiet', 'a4_spk_steady',
-                'a4_spk_33', 'a4_spk_36', 'a4_spk_38', 'a4_spk_33q', 'a4_spk_36q', 'a4_spk_38q']}
+                'a4_spk_33', 'a4_spk_36', 'a4_spk_38', 'a4_spk_33q', 'a4_spk_36q', 'a4_spk_38q',
+                'a4_band_30', 'a4_band_36', 'a4_band_40', 'a4_band_30q', 'a4_band_36q', 'a4_band_40q']}
 
 
 # ------------------------------------------------------------------ writing
