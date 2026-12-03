@@ -406,12 +406,44 @@ void FlutterPeerConnection::RTCPeerConnectionClose(
     const std::string& uuid,
     std::unique_ptr<MethodResultProxy> result) {
   auto it2 = base_->peerconnections_.find(uuid);
-  if (it2 != base_->peerconnections_.end()) {
-    it2->second->Close();
-    base_->peerconnections_.erase(it2);
+  if (it2 == base_->peerconnections_.end()) {
+    result->Success();
+    return;
   }
-
-  result->Success();
+  // Fogata: closed on the audio worker (fogata_audio_worker.h), in turn with the
+  // microphone's calls: libwebrtc's close waits for its signalling thread, which waits
+  // for its worker and network threads, where the audio device is driven. The
+  // connection stays listed until it is closed, and the calls naming it wait meanwhile
+  // (fogata_parked_calls.h), its dispose among them; the worker keeps its hold until the
+  // platform thread is done with it. The wrapper's close tells the observer of the
+  // streams it received (OnRemoveStream) from the worker: that only sends an event,
+  // which the event channel takes from any thread.
+  struct Closing {
+    scoped_refptr<RTCPeerConnection> pc;
+  };
+  auto closing = std::make_shared<Closing>();
+  closing->pc = it2->second;
+  const std::string key = FlutterWebRTCBase::ConnectionKey(uuid);
+  base_->parked_calls_.Busy(key);
+  std::shared_ptr<MethodResultProxy> answer(std::move(result));
+  FlutterWebRTCBase* base = base_;
+  base->audio_worker_.Post("peerConnectionClose", [base, closing, uuid, key,
+                                                   answer]() {
+    closing->pc->Close();
+    Closing* done = closing.get();
+    const uint64_t token = base->audio_worker_.Keep(closing);
+    base->OnPlatform([base, done, token, uuid, key, answer]() {
+      auto entry = base->peerconnections_.find(uuid);
+      if (entry != base->peerconnections_.end() &&
+          entry->second.get() == done->pc.get()) {
+        base->peerconnections_.erase(entry);
+      }
+      base->parked_calls_.Settle(key);
+      answer->Success();
+      base->audio_worker_.Release(token);
+      base->RunParkedCalls();
+    });
+  });
 }
 
 void FlutterPeerConnection::RTCPeerConnectionDispose(

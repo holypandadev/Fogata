@@ -8,6 +8,8 @@
 
 #include <chrono>
 #include <iostream>
+#include <optional>
+#include <vector>
 #ifdef __linux__
 #include <future>
 #include <thread>
@@ -46,6 +48,11 @@ FlutterWebRTC::~FlutterWebRTC() {
   // A sound server check still running answers no more: its result's task
   // runner and channel go with the plugin.
   CloseGate(*answer_gate_);
+  // Fogata: the microphone's calls on the audio worker: the one running is waited for
+  // to its end, with no limit, and what the worker holds of libwebrtc's is let go of
+  // there before libwebrtc ends (fogata_audio_worker.h). Its answers, given through the
+  // gate closed above, are dropped.
+  audio_worker_.Close();
   // Fogata: a connection's addition still running on a thread of its own (Windows)
   // holds the connection and its track; libwebrtc ends after this
   // (~FlutterWebRTCBase), so it is waited for here. One still in its call after the
@@ -99,7 +106,80 @@ bool FlutterWebRTC::CameraToAskFor(const EncodableMap& constraints) {
   }
 }
 
+namespace {
+
+// Fogata: a method call kept to run later (fogata_parked_calls.h): its name and a copy
+// of its arguments.
+class KeptCall : public MethodCallProxy {
+ public:
+  explicit KeptCall(const MethodCallProxy& call) : name_(call.method_name()) {
+    if (call.arguments() != nullptr) arguments_ = *call.arguments();
+  }
+  const std::string& method_name() const override { return name_; }
+  const EncodableValue* arguments() const override {
+    return arguments_ ? &*arguments_ : nullptr;
+  }
+
+ private:
+  std::string name_;
+  std::optional<EncodableValue> arguments_;
+};
+
+// Fogata: what a call names that the audio worker may have: its stream (streamId, each
+// of streamIds) and its connection (peerConnectionId).
+std::vector<std::string> NamedObjects(const MethodCallProxy& call) {
+  std::vector<std::string> keys;
+  const EncodableValue* arguments = call.arguments();
+  if (arguments == nullptr || !TypeIs<EncodableMap>(*arguments)) return keys;
+  const EncodableMap& params = GetValue<EncodableMap>(*arguments);
+  auto text = [&](const char* name) {
+    auto it = params.find(EncodableValue(name));
+    if (it == params.end() || !TypeIs<std::string>(it->second)) return std::string();
+    return GetValue<std::string>(it->second);
+  };
+  const std::string stream = text("streamId");
+  if (!stream.empty()) keys.push_back(FlutterWebRTCBase::StreamKey(stream));
+  auto streams = params.find(EncodableValue("streamIds"));
+  if (streams != params.end() && TypeIs<EncodableList>(streams->second)) {
+    for (const auto& id : GetValue<EncodableList>(streams->second)) {
+      if (TypeIs<std::string>(id) && !GetValue<std::string>(id).empty()) {
+        keys.push_back(FlutterWebRTCBase::StreamKey(GetValue<std::string>(id)));
+      }
+    }
+  }
+  // "local" names this device's own tracks, never a connection.
+  const std::string connection = text("peerConnectionId");
+  if (!connection.empty() && connection != "local") {
+    keys.push_back(FlutterWebRTCBase::ConnectionKey(connection));
+  }
+  return keys;
+}
+
+}  // namespace
+
 void FlutterWebRTC::HandleMethodCall(
+    const MethodCallProxy& method_call,
+    std::unique_ptr<MethodResultProxy> result) {
+  // Fogata: a call naming a stream or connection the audio worker has waits for it
+  // (fogata_parked_calls.h). A mute never waits: it reaches only the track, which the
+  // worker never changes (FOGATA.md, "The microphone off the platform thread", says
+  // what it can still wait for inside libwebrtc).
+  if (method_call.method_name() != "mediaStreamTrackSetEnable") {
+    std::vector<std::string> keys = NamedObjects(method_call);
+    if (!keys.empty() && parked_calls_.MustWait(keys)) {
+      auto call = std::make_shared<KeptCall>(method_call);
+      auto answer = std::make_shared<std::unique_ptr<MethodResultProxy>>(
+          std::move(result));
+      parked_calls_.Park(std::move(keys), [this, call, answer]() {
+        DispatchMethodCall(*call, std::move(*answer));
+      });
+      return;
+    }
+  }
+  DispatchMethodCall(method_call, std::move(result));
+}
+
+void FlutterWebRTC::DispatchMethodCall(
     const MethodCallProxy& method_call,
     std::unique_ptr<MethodResultProxy> result) {
   if (method_call.method_name().compare("initialize") == 0) {

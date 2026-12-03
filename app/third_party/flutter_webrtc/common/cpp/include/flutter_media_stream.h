@@ -13,9 +13,20 @@ class FlutterMediaStream {
   void GetUserMedia(const EncodableMap& constraints,
                     std::unique_ptr<MethodResultProxy> result);
 
-  void GetUserAudio(const EncodableMap& constraints,
-                    scoped_refptr<RTCMediaStream> stream,
-                    EncodableMap& params);
+  // Fogata: what getUserMedia asks of the microphone, read on the platform thread
+  // (ReadAudioAsk), and the microphone opened with it on the audio worker (GetUserAudio:
+  // libwebrtc's calls only, no map of the plugin's; its track, also described in
+  // [params]).
+  struct AudioAsk {
+    std::string source_id;
+    std::string device_id;
+    RTCAudioOptions options;
+  };
+  AudioAsk ReadAudioAsk(const EncodableValue& audio);
+  static scoped_refptr<RTCAudioTrack> GetUserAudio(FlutterWebRTCBase* base,
+                                                   AudioAsk ask,
+                                                   scoped_refptr<RTCMediaStream> stream,
+                                                   EncodableMap& params);
 
   // Fogata: false, with what to tell in [error], when a camera there is could
   // not be used (refused, or it did not start); a computer without a camera
@@ -53,6 +64,21 @@ class FlutterMediaStream {
   void OnDeviceChange();
 
  private:
+  // Fogata: getUserMedia's microphone, an audio stream's dispose and an audio track's
+  // dispose, on the audio worker (fogata_audio_worker.h); the maps change on the
+  // platform thread once each is done.
+  void OpenAudioOnWorker(const std::string& stream_id,
+                         scoped_refptr<RTCMediaStream> stream,
+                         AudioAsk ask,
+                         EncodableMap params,
+                         std::unique_ptr<MethodResultProxy> result);
+  void DisposeAudioStream(const std::string& stream_id,
+                          scoped_refptr<RTCMediaStream> stream,
+                          std::unique_ptr<MethodResultProxy> result);
+  void DisposeAudioTrack(const std::string& track_id,
+                         scoped_refptr<RTCMediaTrack> track,
+                         std::unique_ptr<MethodResultProxy> result);
+
   FlutterWebRTCBase* base_;
 };
 

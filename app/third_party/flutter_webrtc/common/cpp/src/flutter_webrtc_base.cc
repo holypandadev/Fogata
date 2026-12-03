@@ -243,6 +243,28 @@ void FlutterWebRTCBase::EnsureWebRTCInitialized(bool enable_warp,
 #endif
 }
 
+void FlutterWebRTCBase::OnPlatform(std::function<void()> task) {
+  std::shared_ptr<AnswerGate> gate = answer_gate_;
+  TaskRunner* runner = task_runner_;
+  // Queued under the gate's lock, so never after the plugin closed it; run only while
+  // it is open, which on the platform thread means the plugin is there. [task] borrows
+  // what the audio worker keeps, and holds nothing of libwebrtc's itself: dropped
+  // unrun, it lets go of nothing.
+  AnswerIfOpen(*gate, [&] {
+    runner->EnqueueTask([gate, task = std::move(task)]() {
+      {
+        std::lock_guard<std::mutex> guard(gate->lock);
+        if (!gate->open) return;
+      }
+      task();
+    });
+  });
+}
+
+void FlutterWebRTCBase::RunParkedCalls() {
+  parked_calls_.RunReady([](std::function<void()> call) { call(); });
+}
+
 void FlutterWebRTCBase::SelectRecordingDevice(uint16_t index,
                                               const std::string& id) {
   std::lock_guard<std::mutex> guard(recording_device_mutex_);
