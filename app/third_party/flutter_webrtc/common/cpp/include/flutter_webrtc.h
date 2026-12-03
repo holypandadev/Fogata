@@ -43,6 +43,10 @@ class FlutterWebRTC : public FlutterWebRTCBase,
                         std::unique_ptr<MethodResultProxy> result);
 
  private:
+  // The calls themselves, once none waits for the audio worker (HandleMethodCall).
+  void DispatchMethodCall(const MethodCallProxy& method_call,
+                          std::unique_ptr<MethodResultProxy> result);
+
   // Fogata: asks for the cameras where they come through a portal (see
   // RTCVideoDevice::RequestCameraAccess), then runs [then] on the platform
   // thread, unless the plugin went meanwhile.
