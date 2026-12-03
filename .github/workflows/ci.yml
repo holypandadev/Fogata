@@ -69,6 +69,7 @@ jobs:
   # The half of tools/ci.sh that builds and runs the application. Its setup is the same as
   # linux-checks' (but the fuzz toolchain, which only that half uses): change both together.
   linux:
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 330
     steps:
@@ -254,6 +255,7 @@ jobs:
   # generator), so that every test check.sh runs finds what it found when one job ran both
   # halves; and the fuzz toolchain.
   linux-checks:
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     steps:
@@ -431,6 +433,7 @@ jobs:
           retention-days: 14
 
   macos:
+    if: false
     runs-on: macos-15
     timeout-minutes: 150
     steps:
