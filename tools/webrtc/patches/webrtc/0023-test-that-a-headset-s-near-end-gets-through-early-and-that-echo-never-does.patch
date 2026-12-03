@@ -6,7 +6,12 @@ through within 2 s of the far end's first words, in double talk and in a room's
 noise, where the legacy transparent mode needs 6 s of loud render; a converged
 filter takes it back; weak speakers (-38 dB), a clipping speaker, a silent
 microphone and loud speakers right after a delay change never switch before the
-legacy check. Without the next patch the first three fail.
+legacy check. Without the next patch the first three fail, and so does the
+last (the legacy check alone never switches there either way).
+
+The residual echo estimator's metrics tests ran AecState on a capture with no
+echo of the render at all, where the early route rightly switches; their
+capture now holds the echo their filters' responses describe.
 
 diff --git a/modules/audio_processing/aec3/aec_state_unittest.cc b/modules/audio_processing/aec3/aec_state_unittest.cc
 index 8902075..1c68d7a 100644
@@ -258,3 +263,24 @@ index 8902075..1c68d7a 100644
  // Verifies the delay for a converged filter is correctly identified.
  TEST(AecState, ConvergedFilterDelay) {
    constexpr int kFilterLengthBlocks = 10;
+diff --git a/modules/audio_processing/aec3/residual_echo_estimator_unittest.cc b/modules/audio_processing/aec3/residual_echo_estimator_unittest.cc
+index 69702c0..29160d3 100644
+--- a/modules/audio_processing/aec3/residual_echo_estimator_unittest.cc
++++ b/modules/audio_processing/aec3/residual_echo_estimator_unittest.cc
+@@ -112,6 +112,16 @@ class ResidualEchoEstimatorTest {
+     }
+     render_delay_buffer_->PrepareCaptureProcessing();
+ 
++    // Fogata (A4): the capture (the filter's output plus its error) holds an
++    // echo of the render, as the filters' frequency responses say: a capture
++    // with no echo of it at all lets the transparent mode's early route
++    // switch.
++    for (auto& subtractor_output : output_) {
++      std::copy(x_.begin(/*band=*/0, /*channel=*/0),
++                x_.end(/*band=*/0, /*channel=*/0),
++                subtractor_output.s_refined.begin());
++    }
++
+     for (size_t ch = 0; ch < num_capture_channels_; ++ch) {
+       std::copy(output_[ch].e_refined.begin(), output_[ch].e_refined.end(),
+                 e_[ch].begin());
