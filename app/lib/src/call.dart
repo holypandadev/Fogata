@@ -784,8 +784,11 @@ class Call extends ChangeNotifier {
       // All together, so that leaving waits for one at most however many there are. The
       // steps of each take up to [letGoLimit] ([CallPeer.disposeSteps] of them): each is
       // let go of whole before the voice engine stops, or after those that hang. Those
-      // that left and are still being let go of too.
+      // that left and are still being let go of too, and microphones a mute is still
+      // closing ([_releaseMic]): their tracks as this device's own above.
       await Future.wait([
+        for (final releasing in _micReleasing.toList())
+          _letGo('a microphone being closed', () => releasing, late: hung.add),
         for (final peer in peers.values.toList())
           _letGo(
             peer.id,
@@ -1243,17 +1246,20 @@ class Call extends ChangeNotifier {
   ///
   /// A mute first disables the microphone's track, as it is asked: every sender holding
   /// it sends silence at once (WebRTC's AudioRtpSender mutes its stream as its track is
-  /// disabled), whatever each connection is busy with. Then the microphone is closed or
-  /// opened: changes one after the other, a change not started yet when a later one is
-  /// asked being left to the later one. The future completes there, the state signal
-  /// sent and listeners told. Each participant's voice channel is then brought to what
-  /// [mic] asks in that participant's own turn ([_voiceTo]), apart from the others, so
-  /// one whose turn is busy holds up neither them nor the caller.
+  /// disabled), whatever each connection is busy with. Then the microphone is brought to
+  /// the last change asked ([_micFollow]): each step reads what is wanted when it runs,
+  /// so of the changes asked meanwhile only the last is carried out. The future
+  /// completes there, the state signal sent and listeners told. Each participant's voice
+  /// channel is then brought to what [mic] asks in that participant's own turn
+  /// ([_voiceTo]), apart from the others, so one whose turn is busy holds up neither them
+  /// nor the caller.
   ///
   /// A mute waits for nothing: the state signal and every participant's step go out at
-  /// once, before the microphone is closed, and the future completes then. An open still
-  /// going on (the system asking first, say) finds the microphone off when it ends and
-  /// lets go of what it opened ([_openMic]).
+  /// once, before the microphone is closed, and the future completes then. Its closing
+  /// goes on apart ([_releaseMic]): an unmute after it opens another microphone at once,
+  /// however long the plugin takes to close the one before. An open still going on (the
+  /// system asking first, say) finds the microphone off when it ends and lets go of what
+  /// it opened ([_openMic]).
   Future<void> setMic(bool on) {
     mic = on;
     _micCheck.reset();
@@ -1271,9 +1277,8 @@ class Call extends ChangeNotifier {
       _micToPeers();
       _micToldOn = asked;
     }
-    final turn = _micTurn.then((_) => _micDevice(asked));
-    _micTurn = turn.catchError((Object e) => _trace('microphone: $e'));
-    return on ? _micTurn : Future.value();
+    final following = _micFollow();
+    return on ? following : Future.value();
   }
 
   /// Silences every voice sender at once, as a mute is asked, whatever each connection
@@ -1337,20 +1342,62 @@ class Call extends ChangeNotifier {
     }
   }
 
-  /// The changes of the microphone asked so far, and the last one's turn to open or close
-  /// it ([setMic]).
+  /// The changes of the microphone asked so far ([setMic]). Each step that waits for the
+  /// plugin reads it again once back: what it finds late never undoes a later change.
   int _micAsked = 0;
 
   /// The unmute last told to everyone at once, before its turn ([setMic]).
   int _micToldOn = 0;
-  Future<void> _micTurn = Future.value();
 
-  /// Opens or closes the microphone for change [asked], unless a later change was asked
-  /// before it started or the call ended; then has every participant's voice channel
-  /// brought to it. A step that fails is noted and the next ones still go: whatever the
-  /// device does, the connections follow [mic].
-  Future<void> _micDevice(int asked) async {
-    if (_closed || asked != _micAsked) return;
+  /// The microphone being brought to the last change asked ([_micFollow]), while it is.
+  Future<void>? _micFollowing;
+
+  /// Microphones still being closed ([_letMicGo]), each until the plugin is done with
+  /// it: apart from the changes after them, which they never hold up, but [stop] waits
+  /// for them before the voice engine stops, as for every track.
+  final _micReleasing = <Future<void>>{};
+
+  /// A microphone is still being closed (the plugin slow to let it go); another may be
+  /// open meanwhile, for an unmute asked since. Listeners are told as it starts and as
+  /// the last one ends.
+  bool get micClosing => _micReleasing.isNotEmpty;
+
+  /// Brings the microphone to the last change asked, from wherever the one before left
+  /// it. One run at a time, which reads [mic] and [_micAsked] anew at each round and goes
+  /// round again while a later change was asked meanwhile: a change still waiting when a
+  /// later one is asked is left to the later one, so the newest always wins. Only an open
+  /// is waited for, as an unmute needs what it opens; a close goes on apart
+  /// ([_releaseMic]), so one the plugin never finishes holds up no change after it.
+  /// Nothing here is given up on a timer: an open that never ends holds up the unmutes
+  /// after it, which need the microphone it is opening, but never a mute, which goes
+  /// out at once ([setMic]). Completes once the microphone is where the last change
+  /// asked, or the call ended.
+  Future<void> _micFollow() => _micFollowing ??= _micFollowNow();
+
+  Future<void> _micFollowNow() async {
+    try {
+      // Changes asked together (a mute and an unmute at once) are read together, and
+      // only the last one carried out.
+      await Future<void>.value();
+      while (!_closed) {
+        final asked = _micAsked;
+        await _micStep(asked);
+        if (asked == _micAsked) return;
+      }
+    } catch (e) {
+      _trace('microphone: $e');
+    } finally {
+      // In the same step as the last check above, before the future completes: a change
+      // asked from here on starts a run of its own.
+      _micFollowing = null;
+    }
+  }
+
+  /// Opens or closes the microphone as [mic] asks now, for change [asked]; stops where
+  /// a later change was asked meanwhile, which the next round carries out. A step that
+  /// fails is noted and the next ones still go: whatever the device does, the
+  /// connections follow [mic].
+  Future<void> _micStep(int asked) async {
     Future<void> step(String what, Future<void> Function() run) async {
       if (_closed) return;
       try {
@@ -1361,25 +1408,45 @@ class Call extends ChangeNotifier {
     }
 
     if (mic) {
+      // With a microphone still being closed or not: another opens at once.
       if (_micStream == null) await step('opening', _openMic);
+      if (asked != _micAsked) return;
       // Disabled by a mute left to this change before it closed the microphone.
       await step('enabling', () async => _enableMic());
       await step('input', _loudInput);
+      if (asked != _micAsked) return;
       // Told at once already ([setMic]): the voice channels only, back on the microphone.
       _micToPeers(tell: _micToldOn != asked);
     } else {
       // To the silent input first, if the screen's sound keeps going out, so the
-      // microphone is not held open by it.
+      // microphone is not held open by it. Only then: a change of input the sound server
+      // is slow with holds up no other mute's close.
       final silence = _silenceComing;
-      await step('silent input', _quietInput);
-      // An unmute asked meanwhile keeps the microphone open: its own change comes next.
+      if (silence) await step('silent input', _quietInput);
+      // An unmute asked meanwhile keeps the microphone open: the next round sees to it.
       if (asked != _micAsked) return;
       _silenceComing = false;
-      await step('closing', _closeMic);
+      _releaseMic();
       // The mute went out already ([setMic]); again only where the screen's sound waited
       // for the silent input, which may not have been made.
       if (silence) _micToPeers();
     }
+  }
+
+  /// Lets the plugin close a microphone ([closing]) apart, kept in [_micReleasing] until
+  /// done: a close that hangs holds up nothing but the voice engine's own close at the
+  /// end of the call ([stop]). For a call that ended, [stop] has collected what it waits
+  /// for already: the caller waits itself instead (see [_openMic]).
+  void _letMicGo(Future<void> Function() closing) {
+    late final Future<void> tracked;
+    tracked = Future.sync(closing)
+        .catchError((Object e) => _trace('microphone, closing: $e'))
+        .whenComplete(() {
+          _micReleasing.remove(tracked);
+          if (_micReleasing.isEmpty && !_closed) notifyListeners();
+        });
+    _micReleasing.add(tracked);
+    if (_micReleasing.length == 1 && !_closed) notifyListeners();
   }
 
   /// Has [_voiceTo] run in [peer]'s turn, once however many ask before it starts: it reads
@@ -1398,10 +1465,12 @@ class Call extends ChangeNotifier {
   }
 
   /// The microphone's changes asked so far, and every participant's turn after them,
-  /// done, for tests.
+  /// done, for tests. Not the microphones still being closed ([micClosing]).
   @visibleForTesting
   Future<void> voiceSettledForTests() async {
-    await _micTurn;
+    for (var run = _micFollowing; run != null; run = _micFollowing) {
+      await run;
+    }
     await Future.wait([
       for (final peer in peers.values.toList())
         peer._inTurn(() async {}).catchError((Object _) {}),
