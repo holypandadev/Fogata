@@ -827,12 +827,11 @@ behind it.
   (`GetUserAudio`), with the stream too when no camera is asked for (the camera, with its
   stream, is opened on the platform thread first, as before); the stream and track are
   listed once made. `selectAudioInput` runs on the same worker. A stream without pictures
-  is disposed of on the release worker (`DisposeAudioStream`), and an audio track
-  (`DisposeAudioTrack`): its streams without pictures are that worker's until the answer; a stream with pictures
-  holding it (a shared screen's sound) has it taken out on the platform thread, as video
-  stays. `local_tracks_`, `local_streams_` entries are erased when the answer is given,
-  only if still the objects asked about: an id listed again meanwhile stays. A video
-  track's dispose skips the streams the release worker has (none of them has pictures).
+  is disposed of on the release worker (`DisposeStream`), and an audio track
+  (`DisposeTrack`): its streams are that worker's until the answer (a video track's and a
+  stream with pictures too since: see "A camera's or a shared screen's capture stopped off
+  the platform thread"). `local_tracks_`, `local_streams_` entries are erased when the answer is given,
+  only if still the objects asked about: an id listed again meanwhile stays.
 - `common/cpp/src/flutter_peerconnection.cc`: `peerConnectionClose` closes on the release worker;
   the connection stays listed until closed. The wrapper's close tells the observer of
   the streams it received from that worker (an event, which the event channel takes from
@@ -857,6 +856,56 @@ input followed after a device change (`KeepRecordingDevice`), `getSources`,
 `selectAudioOutput`, and a connection's dispose (its close, a no-op once closed, and the
 release of its observer). Tested with ThreadSanitizer by
 `common/cpp/test/audio_worker_test.cc` (in `run_tests.sh`).
+
+## A camera's or a shared screen's capture stopped off the platform thread (Linux, Windows, macOS)
+
+A share stopped held the platform thread about 2.5 s on a loaded computer (the Windows VM,
+Dec 3), every call queued behind it: `mediaStreamTrackDispose` and `mediaStreamDispose` let go
+of a video track and its stream there, and stopping a capturer waits for its capture thread.
+On Linux and Windows `StopCapture` of a camera waits for its capture thread, a portal share's
+stop for PipeWire's thread (`pw_thread_loop_stop`) and the screen's sound's the same way, and
+libwebrtc's desktop capturer (Windows, X11) is ended by the last hold of its track
+(`~ScreenCapturerTrackSource` stops it and `~RTCDesktopCapturerImpl` waits for its thread),
+through a call on the signalling thread that the platform thread waited for. On macOS the
+desktop capturer of macOS 12 (and of windows before macOS 13) stopped on the main thread.
+
+- `common/cpp/src/flutter_media_stream.cc`: every local track and stream is disposed of on
+  the release worker as the microphone's are (`DisposeTrack`, `DisposeStream`, with the same
+  test gate names, `trackDispose`, `streamDispose`): the streams holding it are that worker's
+  until the answer, and the maps change on the platform thread then. Its capture is stopped
+  when the dispose is asked (`StopCaptureOf`): its stopper runs on the platform thread
+  (`track_stoppers_`, never waiting), and its closer (`track_closers_`) and camera capturer
+  (`StopCapture`) run on `capture_worker_`, a lane of their own (test gate name
+  `captureStop`), so that a capture stops at once even while the releases wait behind a
+  microphone's close that stalls. A stream with no track left (a camera's that found none,
+  one whose tracks were let go of first) is answered at once, its last hold let go of on
+  the capture worker: nothing waits for it behind a microphone's close.
+- `common/cpp/include/fogata_default_device.h`: `DefaultAudioEndpoint` starts COM for its
+  call where the thread has none (the audio worker), rather than counting on an apartment
+  libwebrtc left behind.
+- `common/cpp/include/flutter_webrtc_base.h`: `track_closers_` and `capture_worker_`, closed
+  with the other workers by `~FlutterWebRTC`.
+- `common/cpp/src/flutter_screen_capture.cc`: a desktop capture's closer is its capturer's
+  `Stop()`; the hold of the capturer that its end and failure (`OnStop`, `OnError`) give the
+  platform thread is let go of on `capture_worker_` (`LetGoOf`), as it can be the last. A
+  portal share's stopper is `PortalScreenCapturer::Quiet` and its closer `Close`; the screen's
+  sound is stopped the same way (`Quiet` on the platform thread, `Close` on the capture
+  worker; on Windows on a thread of its own, as before).
+- `linux/portal_screen_capturer.{h,cc}`, `linux/pipewire_apps_capturer.{h,cc}`: `Stop` in two
+  parts: `Quiet` (GLib main thread, never waits: no frame or sound is fed from then on, and
+  the portal's session is closed) and `Close` (any thread: the PipeWire stream let go of).
+- `common/darwin/Classes/FlutterRTCDesktopCapturer.m` (both copies, identical): WebRTC's
+  desktop capturer is stopped and let go of on a serial queue that only stops captures, its
+  stop told on the main thread after.
+- `app/lib/src/call.dart` (`stopSharing`): the senders let go of the share's picture and
+  sound before the capture is let go of, so nothing of a share shown stopped goes out while
+  the plugin answers late; every track's release is asked at once, the picture's first, so
+  one answered late keeps no other capture going.
+
+Tested with ThreadSanitizer by `common/cpp/test/capture_stop_test.cc` (in `run_tests.sh`):
+each dispose returns at once while a capturer's stop, a closer and a track's last hold each
+take 800 ms; with the releases held the capture still stops, and the answer comes once they
+are let through.
 
 ## Window sharing (macOS)
 

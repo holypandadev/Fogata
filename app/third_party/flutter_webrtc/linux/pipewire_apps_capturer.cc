@@ -8,12 +8,14 @@
 #include <spa/param/audio/format-utils.h>
 #include <unistd.h>
 
+#include <atomic>
 #include <climits>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <utility>
 #include <vector>
@@ -152,6 +154,10 @@ struct PipeWireAppsCapturer::State {
   std::map<std::pair<uint32_t, uint32_t>, pw_proxy*> links;
 
   std::vector<int16_t> pending;
+  // Fogata: set by Quiet, read on PipeWire's thread: no sound is fed from then on.
+  std::atomic<bool> quiet{false};
+  // Teardown's, which Close and the destructor may run on two threads.
+  std::mutex close_lock;
 };
 
 namespace {
@@ -405,7 +411,7 @@ void OnProcess(void* data) {
   const bool inside = d->chunk->offset <= d->maxsize &&
                       d->chunk->size <= d->maxsize - d->chunk->offset &&
                       d->chunk->offset % sizeof(int16_t) == 0;
-  if (d->data != nullptr && d->chunk->size > 0 && inside) {
+  if (d->data != nullptr && d->chunk->size > 0 && inside && !s->quiet) {
     auto samples = reinterpret_cast<const int16_t*>(
         static_cast<const uint8_t*>(d->data) + d->chunk->offset);
     const size_t count = d->chunk->size / sizeof(int16_t);
@@ -528,6 +534,16 @@ bool PipeWireAppsCapturer::Start(scoped_refptr<RTCAudioSource> source) {
 }
 
 void PipeWireAppsCapturer::Stop() {
+  Quiet();
+  Close();
+}
+
+void PipeWireAppsCapturer::Quiet() {
+  state_->quiet = true;
+}
+
+void PipeWireAppsCapturer::Close() {
+  std::lock_guard<std::mutex> once(state_->close_lock);
   Teardown(state_.get());
 }
 

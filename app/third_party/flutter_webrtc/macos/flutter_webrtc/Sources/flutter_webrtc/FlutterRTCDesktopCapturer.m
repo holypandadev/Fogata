@@ -196,11 +196,28 @@ NSMutableDictionary<NSString*, FlutterScreenCaptureKitCapturer*>* _refreshable =
     NSLog(@"start desktop capture: sourceId: %@, type: %@, fps: %lu", sourceId,
           source.sourceType == RTCDesktopSourceTypeScreen ? @"screen" : @"window", fps);
 
+    // Fogata: the stop's own hold, let go of on the queue that stops it (below).
+    __block RTCDesktopCapturer* stopping = desktopCapturer;
     self.videoCapturerStopHandlers[trackUUID] = ^(CompletionHandler handler) {
       NSLog(@"stop desktop capture: sourceId: %@, type: %@, trackID %@", sourceId,
             source.sourceType == RTCDesktopSourceTypeScreen ? @"screen" : @"window", trackUUID);
-      [desktopCapturer stopCapture];
-      handler();
+      // Fogata: stopped off the main thread, on a queue that only stops captures, so it
+      // stops at once: stopping WebRTC's desktop capturer waits for its capture thread
+      // (seconds on a loaded computer), and the window froze meanwhile. The capturer is
+      // let go of there too, as its end waits for that thread as well. Told on the main
+      // thread once stopped, as ScreenCaptureKit's and the camera's stops are told late.
+      static dispatch_queue_t stops;
+      static dispatch_once_t once;
+      dispatch_once(&once, ^{
+        stops = dispatch_queue_create("fogata.capture-stop", DISPATCH_QUEUE_SERIAL);
+      });
+      dispatch_async(stops, ^{
+        [stopping stopCapture];
+        stopping = nil;
+        dispatch_async(dispatch_get_main_queue(), ^{
+          handler();
+        });
+      });
     };
   } else {
     self.videoCapturerStopHandlers[trackUUID] = ^(CompletionHandler handler) {

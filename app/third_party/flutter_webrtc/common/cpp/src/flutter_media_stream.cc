@@ -882,63 +882,64 @@ void FlutterMediaStream::MediaStreamDispose(
     return;
   }
 
-  // Fogata: a stream without pictures (the microphone's) is let go of on the audio
-  // worker. Its lists are read here safely: a call naming a stream the worker has
-  // waits (fogata_parked_calls.h).
-  if (stream->video_tracks().std_vector().empty()) {
-    DisposeAudioStream(stream_id, stream, std::move(result));
-    return;
-  }
-
-  // Fogata: a stream made to show a received track holds that track, whose id can be one
-  // of this device's own: that one (its camera, its shared screen) is not let go of with
-  // the stream. Known by how the track was added (mediaStreamAddTrack with a connection
-  // as its owner), not by its wrapper's pointer, which is a new one each time the
-  // stream's tracks change (ReceivedInStreams, fogata_track_owner.h). Every other track
-  // is let go of by id, as the package always did.
-  const ReceivedInStreams& received = base_->received_in_streams_;
-
-  vector<scoped_refptr<RTCAudioTrack>> audio_tracks = stream->audio_tracks();
-
-  for (auto track : audio_tracks.std_vector()) {
-    stream->RemoveTrack(track);
-    if (received.Holds(stream_id, track->id().std_string()))
-      continue;
-    base_->local_tracks_.erase(track->id().std_string());
-  }
-
-  vector<scoped_refptr<RTCVideoTrack>> video_tracks = stream->video_tracks();
-  for (auto track : video_tracks.std_vector()) {
-    stream->RemoveTrack(track);
-    if (received.Holds(stream_id, track->id().std_string()))
-      continue;
-    base_->local_tracks_.erase(track->id().std_string());
-    auto stopper = base_->track_stoppers_.find(track->id().std_string());
-    if (stopper != base_->track_stoppers_.end()) {
-      stopper->second();
-      base_->track_stoppers_.erase(stopper);
-    }
-    base_->track_rates_.erase(track->id().std_string());
-    base_->track_refreshers_.erase(track->id().std_string());
-    if (base_->video_capturers_.find(track->id().std_string()) !=
-        base_->video_capturers_.end()) {
-      auto video_capture = base_->video_capturers_[track->id().std_string()];
-      if (video_capture->CaptureStarted()) {
-        video_capture->StopCapture();
-      }
-      base_->video_capturers_.erase(track->id().std_string());
-    }
-  }
-
-  base_->received_in_streams_.Forget(stream_id);
-  base_->RemoveStreamForId(stream_id);
-  result->Success();
+  // Fogata: let go of on the release worker, the microphone's as a camera's or a shared
+  // screen's: the last hold of a track or a stream waits for libwebrtc's signalling
+  // thread, and a desktop capturer's ends there, waiting for its own thread (a share
+  // stopped held the window 2.5 s on a loaded computer). Its lists are read here safely:
+  // a call naming a stream the worker has waits (fogata_parked_calls.h).
+  DisposeStream(stream_id, std::move(stream), std::move(result));
 }
 
-void FlutterMediaStream::DisposeAudioStream(
+void FlutterMediaStream::StopCaptureOf(const std::string& track_id) {
+  auto stopper = base_->track_stoppers_.find(track_id);
+  if (stopper != base_->track_stoppers_.end()) {
+    std::function<void()> stop = std::move(stopper->second);
+    base_->track_stoppers_.erase(stopper);
+    stop();
+  }
+  base_->track_rates_.erase(track_id);
+  base_->track_refreshers_.erase(track_id);
+  std::function<void()> close;
+  auto closer = base_->track_closers_.find(track_id);
+  if (closer != base_->track_closers_.end()) {
+    close = std::move(closer->second);
+    base_->track_closers_.erase(closer);
+  }
+  scoped_refptr<RTCVideoCapturer> camera;
+  auto capturer = base_->video_capturers_.find(track_id);
+  if (capturer != base_->video_capturers_.end()) {
+    camera = capturer->second;
+    base_->video_capturers_.erase(capturer);
+  }
+  if (!close && !camera.get()) return;
+  // Asked now, before the track is let go of on the release worker: the capture stops
+  // at once, whatever that worker is held by. Moved into the job, so that what it holds
+  // is let go of on the capture worker, never here.
+  base_->capture_worker_.Post(
+      "captureStop", [close = std::move(close), camera = std::move(camera)]() {
+        if (close) close();
+        if (camera.get() && camera->CaptureStarted()) camera->StopCapture();
+      });
+}
+
+void FlutterMediaStream::DisposeStream(
     const std::string& stream_id,
     scoped_refptr<RTCMediaStream> stream,
     std::unique_ptr<MethodResultProxy> result) {
+  // Fogata: a stream with no track left (a camera's that found none, a camera's or a
+  // share's whose tracks were let go of before it) has nothing for the release worker,
+  // where a microphone's close that hangs would hold its answer, and what waits for it
+  // (opening a camera), for as long: it goes at once, its last hold let go of on the
+  // capture worker. Nothing names it after this, so no list of it is read meanwhile.
+  if (stream->audio_tracks().std_vector().empty() &&
+      stream->video_tracks().std_vector().empty()) {
+    base_->received_in_streams_.Forget(stream_id);
+    base_->RemoveStreamForId(stream_id);
+    base_->capture_worker_.Post(std::string(),
+                                [gone = std::move(stream)]() { (void)gone; });
+    result->Success();
+    return;
+  }
   // The stream and local_tracks_' entries it lets go of, as they were when asked: kept
   // by the worker, so the platform thread's erasing is never the last hold (that one
   // waits for libwebrtc's signalling thread), and erased only if still the same
@@ -950,16 +951,30 @@ void FlutterMediaStream::DisposeAudioStream(
   };
   auto disposed = std::make_shared<Disposed>();
   disposed->stream = stream;
-  // Fogata: a received track the stream shows is not this device's own (see
-  // MediaStreamDispose below).
+  // Fogata: a stream made to show a received track holds that track, whose id can be one
+  // of this device's own: that one (its camera, its shared screen) is not let go of with
+  // the stream. Known by how the track was added (mediaStreamAddTrack with a connection
+  // as its owner), not by its wrapper's pointer, which is a new one each time the
+  // stream's tracks change (ReceivedInStreams, fogata_track_owner.h). Every other track
+  // is let go of by id, as the package always did.
   const ReceivedInStreams& received = base_->received_in_streams_;
-  for (auto track : stream->audio_tracks().std_vector()) {
-    const std::string id = track->id().std_string();
-    if (received.Holds(stream_id, id)) continue;
+  auto own = [&](const std::string& id) {
     auto entry = base_->local_tracks_.find(id);
     if (entry != base_->local_tracks_.end()) {
       disposed->tracks.push_back({id, entry->second});
     }
+  };
+  for (auto track : stream->audio_tracks().std_vector()) {
+    const std::string id = track->id().std_string();
+    if (received.Holds(stream_id, id)) continue;
+    own(id);
+  }
+  for (auto track : stream->video_tracks().std_vector()) {
+    const std::string id = track->id().std_string();
+    if (received.Holds(stream_id, id)) continue;
+    own(id);
+    // Its capture stops now, not once the worker has let go of the stream.
+    StopCaptureOf(id);
   }
   // The worker has the stream until its answer: calls naming it wait.
   const std::string key = FlutterWebRTCBase::StreamKey(stream_id);
@@ -969,6 +984,9 @@ void FlutterMediaStream::DisposeAudioStream(
   base->release_worker_.Post("streamDispose", [base, disposed, stream_id, key,
                                              answer]() {
     for (auto track : disposed->stream->audio_tracks().std_vector()) {
+      disposed->stream->RemoveTrack(track);
+    }
+    for (auto track : disposed->stream->video_tracks().std_vector()) {
       disposed->stream->RemoveTrack(track);
     }
     Disposed* done = disposed.get();
@@ -995,7 +1013,7 @@ void FlutterMediaStream::DisposeAudioStream(
   });
 }
 
-void FlutterMediaStream::DisposeAudioTrack(
+void FlutterMediaStream::DisposeTrack(
     const std::string& track_id,
     scoped_refptr<RTCMediaTrack> track,
     std::unique_ptr<MethodResultProxy> result) {
@@ -1015,8 +1033,8 @@ void FlutterMediaStream::DisposeAudioTrack(
     const std::string key = FlutterWebRTCBase::StreamKey(it.first);
     auto stream = it.second;
     if (base_->parked_calls_.IsBusy(key)) {
-      // With the release worker already (only streams without pictures are): its
-      // lists are not read here; that worker looks in it after the job that has it.
+      // With the release worker already: its lists are not read here; that worker
+      // looks in it after the job that has it.
       disposed->streams.push_back(stream);
       keys.push_back(key);
       continue;
@@ -1025,18 +1043,16 @@ void FlutterMediaStream::DisposeAudioTrack(
     for (auto audio : stream->audio_tracks().std_vector()) {
       if (audio->id().std_string() == track_id) holds = true;
     }
-    if (!holds) continue;
-    if (!stream->video_tracks().std_vector().empty()) {
-      // A stream with pictures (a shared screen's, with its sound) stays the
-      // platform thread's, as video does: the track is taken out of it here.
-      for (auto audio : stream->audio_tracks().std_vector()) {
-        if (audio->id().std_string() == track_id) stream->RemoveTrack(audio);
-      }
-      continue;
+    for (auto video : stream->video_tracks().std_vector()) {
+      if (video->id().std_string() == track_id) holds = true;
     }
+    if (!holds) continue;
     disposed->streams.push_back(stream);
     keys.push_back(key);
   }
+  // Its capture stops now (a camera's, a shared screen's, a screen's sound), not once
+  // the worker has let go of the track.
+  StopCaptureOf(track_id);
   for (const auto& key : keys) base_->parked_calls_.Busy(key);
   std::shared_ptr<MethodResultProxy> answer(std::move(result));
   FlutterWebRTCBase* base = base_;
@@ -1046,17 +1062,13 @@ void FlutterMediaStream::DisposeAudioTrack(
       for (auto audio : stream->audio_tracks().std_vector()) {
         if (audio->id().std_string() == track_id) stream->RemoveTrack(audio);
       }
+      for (auto video : stream->video_tracks().std_vector()) {
+        if (video->id().std_string() == track_id) stream->RemoveTrack(video);
+      }
     }
     Disposed* done = disposed.get();
     const uint64_t token = base->release_worker_.Keep(disposed);
     base->OnPlatform([base, done, token, track_id, keys, answer]() {
-      auto stopper = base->track_stoppers_.find(track_id);
-      if (stopper != base->track_stoppers_.end()) {
-        stopper->second();
-        base->track_stoppers_.erase(stopper);
-      }
-      base->track_rates_.erase(track_id);
-      base->track_refreshers_.erase(track_id);
       auto entry = base->local_tracks_.find(track_id);
       if (entry != base->local_tracks_.end() &&
           entry->second.get() == done->track.get()) {
@@ -1098,50 +1110,31 @@ void FlutterMediaStream::MediaStreamTrackSwitchCamera(
 void FlutterMediaStream::MediaStreamTrackDispose(
     const std::string& track_id,
     std::unique_ptr<MethodResultProxy> result) {
-  // Fogata: an audio track (the microphone's) is let go of on the audio worker.
+  // Fogata: a local track (the microphone's, a camera's, a shared screen's) is let go
+  // of on the release worker, its capture stopped on the capture worker (DisposeTrack).
   auto local = base_->local_tracks_.find(track_id);
-  if (local != base_->local_tracks_.end() &&
-      local->second->kind().std_string() == "audio") {
-    DisposeAudioTrack(track_id, local->second, std::move(result));
+  if (local != base_->local_tracks_.end()) {
+    DisposeTrack(track_id, local->second, std::move(result));
     return;
   }
+  // Not one of this device's own: taken out of the local streams by id, as the package
+  // did.
   for (auto it : base_->local_streams_) {
     // Fogata: a stream showing a received track of the same id keeps it.
     if (base_->received_in_streams_.Holds(it.first, track_id))
       continue;
-    // Fogata: a stream the audio worker has is not read here; it has no pictures.
+    // Fogata: a stream the release worker has is not read here.
     if (base_->parked_calls_.IsBusy(FlutterWebRTCBase::StreamKey(it.first)))
       continue;
     auto stream = it.second;
-    auto audio_tracks = stream->audio_tracks();
-    for (auto track : audio_tracks.std_vector()) {
-      if (track->id().std_string() == track_id) {
-        stream->RemoveTrack(track);
-      }
+    for (auto track : stream->audio_tracks().std_vector()) {
+      if (track->id().std_string() == track_id) stream->RemoveTrack(track);
     }
-    auto video_tracks = stream->video_tracks();
-    for (auto track : video_tracks.std_vector()) {
-      if (track->id().std_string() == track_id) {
-        stream->RemoveTrack(track);
-
-        if (base_->video_capturers_.find(track_id) !=
-            base_->video_capturers_.end()) {
-          auto video_capture = base_->video_capturers_[track_id];
-          if (video_capture->CaptureStarted()) {
-            video_capture->StopCapture();
-          }
-          base_->video_capturers_.erase(track_id);
-        }
-      }
+    for (auto track : stream->video_tracks().std_vector()) {
+      if (track->id().std_string() == track_id) stream->RemoveTrack(track);
     }
   }
-  auto stopper = base_->track_stoppers_.find(track_id);
-  if (stopper != base_->track_stoppers_.end()) {
-    stopper->second();
-    base_->track_stoppers_.erase(stopper);
-  }
-  base_->track_rates_.erase(track_id);
-  base_->track_refreshers_.erase(track_id);
+  StopCaptureOf(track_id);
   base_->RemoveMediaTrackForId(track_id);
   result->Success();
 }

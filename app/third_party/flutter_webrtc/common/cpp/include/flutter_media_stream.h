@@ -64,20 +64,25 @@ class FlutterMediaStream {
   void OnDeviceChange();
 
  private:
-  // Fogata: getUserMedia's microphone, an audio stream's dispose and an audio track's
-  // dispose, on the audio worker (fogata_audio_worker.h); the maps change on the
-  // platform thread once each is done.
+  // Fogata: getUserMedia's microphone on the audio worker, and a local stream's or
+  // track's dispose (the microphone's, a camera's, a shared screen's) on the release
+  // worker (fogata_audio_worker.h); the maps change on the platform thread once each is
+  // done.
   void OpenAudioOnWorker(const std::string& stream_id,
                          scoped_refptr<RTCMediaStream> stream,
                          AudioAsk ask,
                          EncodableMap params,
                          std::unique_ptr<MethodResultProxy> result);
-  void DisposeAudioStream(const std::string& stream_id,
-                          scoped_refptr<RTCMediaStream> stream,
-                          std::unique_ptr<MethodResultProxy> result);
-  void DisposeAudioTrack(const std::string& track_id,
-                         scoped_refptr<RTCMediaTrack> track,
-                         std::unique_ptr<MethodResultProxy> result);
+  void DisposeStream(const std::string& stream_id,
+                     scoped_refptr<RTCMediaStream> stream,
+                     std::unique_ptr<MethodResultProxy> result);
+  void DisposeTrack(const std::string& track_id,
+                    scoped_refptr<RTCMediaTrack> track,
+                    std::unique_ptr<MethodResultProxy> result);
+  // Fogata: stops what feeds a local track, on the platform thread without waiting: its
+  // stopper runs here, and its closer and camera capturer stop on the capture worker
+  // (FlutterWebRTCBase::capture_worker_), where what they hold is let go of.
+  void StopCaptureOf(const std::string& track_id);
 
   FlutterWebRTCBase* base_;
 };

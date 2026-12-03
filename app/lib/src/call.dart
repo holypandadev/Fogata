@@ -2059,20 +2059,29 @@ class Call extends ChangeNotifier {
     if (resend && was) {
       _sendState();
       notifyListeners();
+      // The senders let go of the capture before it is let go of below, which the
+      // plugin does off the platform thread and may answer late (a capturer stopping on
+      // a loaded computer, or a release held behind a microphone's close): nothing of a
+      // share shown stopped goes out meanwhile.
+      await _resend(_screen);
+      await _soundChannel();
     }
     // Every track and the stream are let go of whatever one of them does: a failure
     // left the senders with the capture and the others told it is shared.
     if (stream != null) {
       await _whileOpening(() async {
-        for (final track in stream.getTracks()) {
-          await _letGoOfScreen(track.stop);
-        }
+        // Every track's release asked at once, the picture's first: one the plugin
+        // answers late (the sound's, behind a microphone's close that hangs) must not
+        // keep the others, the capture above all, from being asked to stop.
+        await Future.wait([
+          for (final track in [
+            ...stream.getVideoTracks(),
+            ...stream.getAudioTracks(),
+          ])
+            _letGoOfScreen(track.stop),
+        ]);
         await _letGoOfScreen(stream.dispose);
       });
-    }
-    if (resend && was) {
-      await _resend(_screen);
-      await _soundChannel();
     }
     if (was) onSound?.call(UiSound.shareStop);
   }

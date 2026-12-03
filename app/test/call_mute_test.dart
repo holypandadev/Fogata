@@ -1801,12 +1801,16 @@ void main() {
     /// Letting go of a track fails.
     var letGoFails = false;
 
+    /// The tracks asked to be let go of, in order.
+    final letGoAsked = <String>[];
+
     setUp(() {
       captures = 0;
       dialog = null;
       silence = false;
       letGo = null;
       letGoFails = false;
+      letGoAsked.clear();
       messenger.setMockStreamHandler(
         const EventChannel('FlutterWebRTC.Event'),
         MockStreamHandler.inline(onListen: (_, _) {}),
@@ -1849,6 +1853,7 @@ void main() {
           case 'selectAudioInput':
             return null;
           case 'trackDispose':
+            letGoAsked.add('${(call.arguments as Map?)?['trackId']}');
             await letGo?.future;
             if (letGoFails) {
               throw PlatformException(code: 'trackDispose', message: 'no');
@@ -2100,6 +2105,29 @@ void main() {
       expect(connection.channels[2]._sender.sent?.id, 'picture1');
       return (call, connection);
     }
+
+    // The plugin lets go of a capture off the platform thread and may answer late (a
+    // capturer slow to stop, a release held behind a microphone's close): the senders
+    // let go of the share's picture and sound before it is asked to, so nothing of a
+    // share shown stopped goes out meanwhile.
+    test('a stop takes the share off the senders before its capture is let go of', () async {
+      final (call, connection) = await sharingWithAna();
+      expect(connection.soundSender.sent?.id, 'sound1');
+      letGo = Completer();
+      final stop = call.stopSharing();
+      await pumpEventQueue();
+      expect(call.sharing, isFalse);
+      expect(connection.channels[2]._sender.sent, isNull);
+      expect(connection.soundSender.sent, isNull);
+      // Both the picture's and the sound's release asked, the picture's first,
+      // though neither is answered: one held keeps no other capture going.
+      expect(letGoAsked, ['picture1', 'sound1']);
+      letGo!.complete();
+      await stop;
+      await settle(call);
+      expect(connection.channels[2]._sender.sent, isNull);
+      expect(connection.soundSender.sent, isNull);
+    });
 
     // The platform fails to let go of the capture: the share still stops for the others,
     // and nothing of it stays on a sender.

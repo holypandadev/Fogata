@@ -64,7 +64,16 @@ class PortalScreenCapturer {
   bool SharesScreen() const;
 
   // Ends the capture and the portal's session. Safe to call more than once.
+  // Quiet then Close, on the GLib main thread.
   void Stop();
+  // The part of Stop that never waits, on the GLib main thread: no frame goes to
+  // [on_frame] from now (one being given as it is called is the last), and the portal's
+  // session is closed. Safe to call more than once.
+  void Quiet();
+  // The rest, after Quiet, from any thread: lets go of the PipeWire stream, which waits
+  // for PipeWire's thread (its frame being converted, then its end). Safe to call more
+  // than once, and with Stop on another thread.
+  void Close();
 
   struct State;
 
