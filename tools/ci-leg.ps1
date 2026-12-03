@@ -114,7 +114,6 @@ function Step([string]$name, [scriptblock]$run) {
 function Join-Names($names) { if ($names.Count -eq 0) { 'none' } else { $names -join ',' } }
 
 # PROOF ONLY (sims branch): the transfer proof, then stop.
-Assert-Nextest
 $env:FOGATA_TRACE = $null
 & cargo nextest run -p fogata-core --test transfer --cargo-quiet --no-run
 function Proof([string]$label, [string]$filter, [int]$times, [string]$wait) {
