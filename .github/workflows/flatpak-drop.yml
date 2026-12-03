@@ -1,7 +1,7 @@
 # Files dragged onto Fogata running as a Flatpak, on KDE Plasma Wayland, by a real drag
 # (tools/smoke-wayland/drop.sh, docs/ci.md "Dropping files on the Flatpak"), started by hand:
 #
-#   gh workflow run flatpak-drop.yml --ref <branch or tag> [-f before=<commit>]
+#   gh workflow run flatpak-drop.yml --ref <branch or tag> [-f before=<commit>] [-f newest_runtimes=true]
 #
 # It builds the copy of the commit run, and, when `before` names a commit, one more with that
 # commit's drop plugin, check of private places and words (the last commit before the
@@ -22,6 +22,10 @@ on:
         description: The commit whose drop plugin and check of private places a second copy takes (empty, no second copy)
         required: false
         default: ""
+      newest_runtimes:
+        description: Take Flathub's newest 26.08 runtimes instead of those pinned below (to try an update of them before pinning it)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -148,9 +152,15 @@ jobs:
 
       - name: Drag files onto the copies on KDE Plasma Wayland
         timeout-minutes: 45
+        env:
+          NEWEST_RUNTIMES: ${{ inputs.newest_runtimes }}
         run: |
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           mkdir -p "$RUNNER_TEMP/lab"
+          if [[ $NEWEST_RUNTIMES == true ]]; then
+            echo "::notice::Flathub's newest 26.08 runtimes, not the pinned ones"
+            RUNTIMES=
+          fi
           # The image has no certificates yet to reach snapshot.ubuntu.com with: the runner's.
           # shellcheck disable=SC2016
           docker run --rm --privileged -e CI_APT_SNAPSHOT -e RUNTIMES \
@@ -182,7 +192,8 @@ jobs:
               [[ $(flatpak info --system --show-commit "${ref#runtime/}") == "$commit" ]] ||
                 { echo "${ref#runtime/} is not at $commit" >&2; exit 1; }
             done
-            [[ $(flatpak list --system --runtime --all --columns=ref | wc -l) -eq $(wc -w <<< "$RUNTIMES") ]] ||
+            [[ -z $RUNTIMES ]] ||
+              [[ $(flatpak list --system --runtime --all --columns=ref | wc -l) -eq $(wc -w <<< "$RUNTIMES") ]] ||
               { echo "a runtime not pinned above was installed" >&2; exit 1; }
             copies=()
             for name in before after; do
@@ -193,6 +204,9 @@ jobs:
               tools/beta/flatpak.sh "/lab/$name-bundle/bundle" "/lab/$name-flatpak" --unsigned --test-bundle
               copies+=("$name=/lab/$name-flatpak/Fogata.flatpak")
             done
+            # The copy of the commit once more with the OpenGL of GTK off, so that the
+            # software renderer of Flutter draws it (as where Mesa gives GTK no configuration).
+            copies+=("after-nogl=/lab/after-flatpak/Fogata.flatpak")
             export LANG=C.UTF-8
             # Where Xwayland makes its socket, as on any desktop (the image has none).
             mkdir -p -m 1777 /tmp/.X11-unix /tmp/.ICE-unix
