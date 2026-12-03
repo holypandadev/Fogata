@@ -16,6 +16,21 @@
 #            own silent input (fogata-silence-<pid>) and never from a microphone; 3 s after
 #            each unmute, from the input chosen last; b hears the screen's sound throughout
 #            each muted stretch and hears a after each unmute (its own checks)
+#   quiet-stall
+#            the microphone's close stalls in the plugin and an unmute must not wait for
+#            it: a runs with its audio worker's test gate (FOGATA_TEST_STALL, STALL_CALLS:
+#            trackDispose,streamDispose,peerConnectionClose unless set), open until a asks
+#            mic.sh to arm it (the release file taken away). a shares its display with the
+#            other applications' sound and b watches it; a mutes and unmutes once with the
+#            gate open (what the video library holds muted is the baseline), then, armed,
+#            mutes (its close held), unmutes (b must hear its tone within 2 s, the close
+#            still held), and mutes again (b must hear nothing of its voice); mic.sh then
+#            releases the gate: both closes end, a stays muted and holds no more than the
+#            baseline (call_test.dart's own checks). Judged (mic_check.py) from what the
+#            sound server saw a record: while muted, past STALL_ALLOW s after each mute
+#            (default 4), its own silent input and never a microphone; 2 s after the
+#            unmute, its microphone, with the close held; after the release, still no
+#            microphone; and a's output must show the gate held a call
 #   unplug   a's microphone goes away in the middle of the call and comes back; a is told
 #            both, records from it again, and b hears it
 #   broken   a reaches no sound server at all, so its microphone can never open (and WebRTC's
@@ -260,6 +275,16 @@ if [ "${1:-}" = --inside ]; then
       lab_copy a 2 1 "${quiet[@]}" FOGATA_SCREEN_SOUND_FROM=pw-cat
       lab_copy b 2 off "${quiet[@]}"
       ;;
+    quiet-stall)
+      # The other applications' sound, for a's shared display to take; and the gate's
+      # release file there from the start, so the gate holds nothing until a asks.
+      lab_apps_tone
+      touch "$M/stall-release"
+      lab_copy a 2 1 FOGATA_TEST_MIC_CASE=quiet-stall FOGATA_SCREEN_SOUND_FROM=pw-cat \
+        FOGATA_TEST_STALL="${STALL_CALLS:-trackDispose,streamDispose,peerConnectionClose}" \
+        FOGATA_TEST_STALL_RELEASE="$M/stall-release"
+      lab_copy b 2 off FOGATA_TEST_MIC_CASE=quiet-stall
+      ;;
     *) lab_copy a 2 1 FOGATA_TEST_MIC_CASE="$CHECK"; lab_copy b 2 off FOGATA_TEST_MIC_CASE="$CHECK" ;;
   esac
   now() { lab_ms; }
@@ -354,6 +379,20 @@ if [ "${1:-}" = --inside ]; then
         for _ in $(seq 60); do tail -n 1 "$M/b-sees.log" 2>/dev/null | grep -q ' gone ' && break; sleep 0.1; done
       fi
       ;;
+    quiet-stall)
+      # Armed when a asks (its baseline taken), released when it asks again (both its
+      # mutes and its unmute between them judged by b meanwhile); released in any case
+      # once a ends or never asks, so that nothing waits for it for good.
+      if wait_mark mark-a-stall-arm 900; then
+        rm -f "$M/stall-release"
+        now > "$M/stall-armed"
+        if wait_mark mark-a-stall-release 300; then
+          now > "$M/stall-released"
+        fi
+      fi
+      touch "$M/stall-release"
+      lab_wait "a b" 300
+      ;;
     unmute)
       if [ "$copies" = 3 ]; then lab_wait "a b c" 1800; else lab_wait "a b" 1800; fi
       lab_unmute_stop
@@ -366,7 +405,7 @@ if [ "${1:-}" = --inside ]; then
 fi
 
 checks=("$@")
-[ ${#checks[@]} -gt 0 ] || checks=(muted switch quiet-switch unplug late alone devices media rejoin echo noise broken alsa hang quit:0 quit:300 quit:1500 term:1500 restart:pulse restart:all restart:down20 restart:gone)
+[ ${#checks[@]} -gt 0 ] || checks=(muted switch quiet-switch quiet-stall unplug late alone devices media rejoin echo noise broken alsa hang quit:0 quit:300 quit:1500 term:1500 restart:pulse restart:all restart:down20 restart:gone)
 REPO=$(cd "$HERE/../.." && pwd)
 export BUNDLE=${BUNDLE:-$REPO/app/build/linux/x64/debug/bundle/fogata}
 [ -x "$BUNDLE" ] || { echo "no build at $BUNDLE" >&2; exit 1; }
@@ -406,6 +445,7 @@ for check in "${checks[@]}"; do
   [ "$name" = restart ] && echo "RESTART_HOW=${RESTART_HOW:-pulse} RESTART_LATE=${RESTART_LATE-b:8}" >> "$RUN/settings.txt"
   [ "$name" = unmute ] && echo "UNMUTE_JUDGE=${UNMUTE_JUDGE:-} UNMUTE_OFFS=${UNMUTE_OFFS:-2 10 60} UNMUTE_ON=${UNMUTE_ON:-10} UNMUTE_SETTLE=${UNMUTE_SETTLE:-10} UNMUTE_NOISE_DB=${UNMUTE_NOISE_DB:--52} UNMUTE_WORDS_DB=${UNMUTE_WORDS_DB:--28} UNMUTE_MIC_VOLUME=${UNMUTE_MIC_VOLUME:-} UNMUTE_TRIALS=${UNMUTE_TRIALS:-} UNMUTE_NS=${UNMUTE_NS:-} UNMUTE_WORDS_AT=${UNMUTE_WORDS_AT:-500 3500 6500} UNMUTE_ECHO=${UNMUTE_ECHO:-} UNMUTE_FAR=${UNMUTE_FAR:-} UNMUTE_FAR_FILE=${UNMUTE_FAR_FILE:+given} UNMUTE_ROOM=${UNMUTE_ROOM:-} UNMUTE_ROOM_AFTER=${UNMUTE_ROOM_AFTER:-} UNMUTE_ROOM_PATH=${UNMUTE_ROOM_PATH:-} UNMUTE_ROOM_AT=${UNMUTE_ROOM_AT:-} UNMUTE_UNPLUG=${UNMUTE_UNPLUG:-} UNMUTE_COPIES=${UNMUTE_COPIES:-} UNMUTE_REJOIN=${UNMUTE_REJOIN:-} UNMUTE_WORDS_START=${UNMUTE_WORDS_START:-} BUNDLE=$BUNDLE" >> "$RUN/settings.txt"
   [ "$name" = unmute ] && echo "${UNMUTE_OFFS:-2 10 60}" > "$RUN/offs.txt"
+  [ "$name" = quiet-stall ] && echo "STALL_CALLS=${STALL_CALLS:-trackDispose,streamDispose,peerConnectionClose} STALL_ALLOW=${STALL_ALLOW:-4} BUNDLE=$BUNDLE" >> "$RUN/settings.txt"
   [ "$name" = quiet-switch ] && echo "QUIET_ROUNDS=${QUIET_ROUNDS:-5} QUIET_MUTED=${QUIET_MUTED:-10} QUIET_ALLOW=${QUIET_ALLOW:-4} BUNDLE=$BUNDLE" >> "$RUN/settings.txt"
   [ "$name" = echo ] && echo "ECHO_FROM=${ECHO_FROM-pw-cat (unset)} CALL_LAB_LOOPBACK=${CALL_LAB_LOOPBACK:-} ECHO_PROOF=${ECHO_PROOF:-} ECHO_MONO=${ECHO_MONO:-} ECHO_PAUSES=${ECHO_PAUSES:-1 10} ECHO_ROOM=${ECHO_ROOM:-1} WEBRTC_LOG=${WEBRTC_LOG:-info} ECHO_TIMING=${ECHO_TIMING:-1} ECHO_STALL=${ECHO_STALL:-} BUNDLE=$BUNDLE" >> "$RUN/settings.txt"
   alsa=""
