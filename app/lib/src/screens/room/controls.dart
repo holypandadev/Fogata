@@ -133,12 +133,18 @@ class _ControlsState extends State<_Controls> {
       ),
     );
     final muted = call != null && !call.mic;
+    // The system still closing the microphone a mute turned off: said in the tooltip,
+    // as the button works all the same (an unmute opens another at once).
+    final closing = call != null && call.micClosing;
     final mic = withDevice(
       tool(
         call == null || call.mic ? Ic.mic : Ic.micOff,
-        call == null || call.mic
-            ? l10n.roomMuteMicrophone
-            : l10n.roomUnmuteMicrophone,
+        switch ((muted, closing)) {
+          (false, false) => l10n.roomMuteMicrophone,
+          (false, true) => l10n.roomMuteMicrophoneClosing,
+          (true, false) => l10n.roomUnmuteMicrophone,
+          (true, true) => l10n.roomUnmuteMicrophoneClosing,
+        },
         call == null ? null : () => state.setMic(!call.mic),
         color: muted ? c.red : c.fg,
         fill: Colors.transparent,

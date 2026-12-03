@@ -2245,6 +2245,14 @@ class L10nRu extends L10n {
   String get roomUnmuteMicrophone => 'Включить микрофон';
 
   @override
+  String get roomMuteMicrophoneClosing =>
+      'Выключить микрофон (предыдущий ещё закрывается)';
+
+  @override
+  String get roomUnmuteMicrophoneClosing =>
+      'Включить микрофон (предыдущий ещё закрывается)';
+
+  @override
   String get roomStopSharingScreen => 'Остановить показ экрана';
 
   @override

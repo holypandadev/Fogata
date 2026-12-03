@@ -485,6 +485,8 @@
   "roomGoesBoth": "{messages, plural, one{{messages} сообщение} few{{messages} сообщения} many{{messages} сообщений} other{{messages} сообщения}} и {files, plural, one{{files} файл} few{{files} файла} many{{files} файлов} other{{files} файла}} исчезнут",
   "roomMuteMicrophone": "Выключить микрофон",
   "roomUnmuteMicrophone": "Включить микрофон",
+  "roomMuteMicrophoneClosing": "Выключить микрофон (предыдущий ещё закрывается)",
+  "roomUnmuteMicrophoneClosing": "Включить микрофон (предыдущий ещё закрывается)",
   "roomStopSharingScreen": "Остановить показ экрана",
   "roomShareScreen": "Показать экран",
   "roomUndeafen": "Снова слышать других",

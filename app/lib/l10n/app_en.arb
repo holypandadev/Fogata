@@ -3033,6 +3033,14 @@
   "@roomUnmuteMicrophone": {
     "description": "Tooltip of the microphone button in a room's controls: turn it on."
   },
+  "roomMuteMicrophoneClosing": "Mute microphone (the one from before is still closing)",
+  "@roomMuteMicrophoneClosing": {
+    "description": "Tooltip of the microphone button in a room's controls: turn it off, while the system is still closing the microphone a mute before turned off (a slow audio driver); another one is open meanwhile."
+  },
+  "roomUnmuteMicrophoneClosing": "Unmute microphone (the one from before is still closing)",
+  "@roomUnmuteMicrophoneClosing": {
+    "description": "Tooltip of the microphone button in a room's controls: turn it on, while the system is still closing the microphone the last mute turned off (a slow audio driver). Turning it on works at once all the same."
+  },
   "roomStopSharingScreen": "Stop sharing the screen",
   "@roomStopSharingScreen": {
     "description": "Tooltip of the screen button in a room's controls while sharing."

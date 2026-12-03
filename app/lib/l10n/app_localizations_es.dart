@@ -2172,6 +2172,14 @@ class L10nEs extends L10n {
   String get roomUnmuteMicrophone => 'Activar micrófono';
 
   @override
+  String get roomMuteMicrophoneClosing =>
+      'Silenciar micrófono (el anterior aún se está cerrando)';
+
+  @override
+  String get roomUnmuteMicrophoneClosing =>
+      'Activar micrófono (el anterior aún se está cerrando)';
+
+  @override
   String get roomStopSharingScreen => 'Dejar de compartir la pantalla';
 
   @override
