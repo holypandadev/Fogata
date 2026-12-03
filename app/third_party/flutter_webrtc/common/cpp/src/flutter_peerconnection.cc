@@ -410,8 +410,8 @@ void FlutterPeerConnection::RTCPeerConnectionClose(
     result->Success();
     return;
   }
-  // Fogata: closed on the audio worker (fogata_audio_worker.h), in turn with the
-  // microphone's calls: libwebrtc's close waits for its signalling thread, which waits
+  // Fogata: closed on the release worker (fogata_audio_worker.h), in turn with the
+  // microphone's disposes: libwebrtc's close waits for its signalling thread, which waits
   // for its worker and network threads, where the audio device is driven. The
   // connection stays listed until it is closed, and the calls naming it wait meanwhile
   // (fogata_parked_calls.h), its dispose among them; the worker keeps its hold until the
@@ -427,11 +427,11 @@ void FlutterPeerConnection::RTCPeerConnectionClose(
   base_->parked_calls_.Busy(key);
   std::shared_ptr<MethodResultProxy> answer(std::move(result));
   FlutterWebRTCBase* base = base_;
-  base->audio_worker_.Post("peerConnectionClose", [base, closing, uuid, key,
+  base->release_worker_.Post("peerConnectionClose", [base, closing, uuid, key,
                                                    answer]() {
     closing->pc->Close();
     Closing* done = closing.get();
-    const uint64_t token = base->audio_worker_.Keep(closing);
+    const uint64_t token = base->release_worker_.Keep(closing);
     base->OnPlatform([base, done, token, uuid, key, answer]() {
       auto entry = base->peerconnections_.find(uuid);
       if (entry != base->peerconnections_.end() &&
@@ -440,7 +440,7 @@ void FlutterPeerConnection::RTCPeerConnectionClose(
       }
       base->parked_calls_.Settle(key);
       answer->Success();
-      base->audio_worker_.Release(token);
+      base->release_worker_.Release(token);
       base->RunParkedCalls();
     });
   });

@@ -8,10 +8,12 @@
 // it borrowed. The test stall gate (FOGATA_TEST_STALL) holds a call as libwebrtc stalls
 // one:
 // - a held trackDispose leaves a mute (mediaStreamTrackSetEnable) answered, at once, and
-//   holds every later microphone call and every call naming its stream behind it, which
-//   all run, in the order asked, once released;
-// - calls are answered in the order asked whatever each takes (FIFO), every map change
-//   and answer on the platform thread, every libwebrtc object let go of on the worker;
+//   a microphone opened after it (the opens' lane is apart from the releases'), whose
+//   own mute is answered too; it holds every later release and every call naming its
+//   stream behind it, which all run, in the order asked, once released;
+// - the calls of each lane are answered in the order asked whatever each takes (FIFO),
+//   every map change and answer on the platform thread, every libwebrtc object let go
+//   of on the worker that kept it;
 // - the plugin going while a call is held or running ends the worker without a limit,
 //   lets go of everything before libwebrtc ends, and answers nothing after.
 // Plain C++, no libwebrtc.
@@ -133,7 +135,7 @@ class Plugin {
     const std::string stream_id = "stream-" + tag;
     Plugin* plugin = this;
     worker_.Post("getUserMedia", [plugin, opened, stream_id, tag, work_ms]() {
-      plugin->check_worker("getUserMedia");
+      plugin->check_worker(plugin->worker_, "getUserMedia");
       std::this_thread::sleep_for(milliseconds(work_ms));
       opened->stream = std::make_shared<Object>(plugin->library_, stream_id);
       opened->track = std::make_shared<Object>(plugin->library_, "track-" + tag);
@@ -149,7 +151,8 @@ class Plugin {
     });
   }
 
-  // trackDispose of an audio track: its stream is the worker's until the answer.
+  // trackDispose of an audio track, on the release worker: its stream is that worker's
+  // until the answer.
   void TrackDispose(const std::string& track_id, int work_ms) {
     struct Disposed {
       Ref track;
@@ -163,11 +166,11 @@ class Plugin {
     }
     for (const auto& key : keys) parked_.Busy(key);
     Plugin* plugin = this;
-    worker_.Post("trackDispose", [plugin, disposed, track_id, keys, work_ms]() {
-      plugin->check_worker("trackDispose");
+    release_worker_.Post("trackDispose", [plugin, disposed, track_id, keys, work_ms]() {
+      plugin->check_worker(plugin->release_worker_, "trackDispose");
       std::this_thread::sleep_for(milliseconds(work_ms));
       Disposed* done = disposed.get();
-      const uint64_t token = plugin->worker_.Keep(disposed);
+      const uint64_t token = plugin->release_worker_.Keep(disposed);
       plugin->OnPlatform([plugin, done, token, track_id, keys]() {
         auto entry = plugin->tracks_.find(track_id);
         // Erased only if still the object the dispose was asked for.
@@ -176,7 +179,7 @@ class Plugin {
         }
         for (const auto& key : keys) plugin->parked_.Settle(key);
         plugin->Answered("dispose:" + track_id);
-        plugin->worker_.Release(token);
+        plugin->release_worker_.Release(token);
         plugin->parked_.RunReady([](std::function<void()> call) { call(); });
       });
     });
@@ -186,7 +189,7 @@ class Plugin {
   void SelectAudioInput(const std::string& id, int work_ms) {
     Plugin* plugin = this;
     worker_.Post("selectAudioInput", [plugin, id, work_ms]() {
-      plugin->check_worker("selectAudioInput");
+      plugin->check_worker(plugin->worker_, "selectAudioInput");
       std::this_thread::sleep_for(milliseconds(work_ms));
       plugin->OnPlatform([plugin, id]() { plugin->Answered("select:" + id); });
     });
@@ -211,10 +214,11 @@ class Plugin {
     run();
   }
 
-  // As ~FlutterWebRTC: the gate closed, then the worker.
+  // As ~FlutterWebRTC: the gate closed, then the workers.
   void Go() {
     CloseGate(*gate_);
     worker_.Close();
+    release_worker_.Close();
   }
 
   const std::vector<std::string>& answers() const { return answers_; }
@@ -225,8 +229,8 @@ class Plugin {
   size_t waiting() const { return parked_.waiting(); }
 
  private:
-  void check_worker(const std::string& what) {
-    ::check(worker_.OnWorker() && !OnPlatformThread(), what + " ran off the worker");
+  void check_worker(const AudioWorker& worker, const std::string& what) {
+    ::check(worker.OnWorker() && !OnPlatformThread(), what + " ran off its worker");
   }
 
   // As FlutterWebRTCBase::OnPlatform.
@@ -257,8 +261,10 @@ class Plugin {
   std::map<std::string, Ref> streams_;
   std::vector<std::string> answers_;
   ParkedCalls<std::function<void()>> parked_;
-  // Last, so that it goes first (it also closes in Go).
+  // Last, so that they go first (they also close in Go): the opens' lane and the
+  // releases' (flutter_webrtc_base.h's audio_worker_ and release_worker_).
   AudioWorker worker_;
+  AudioWorker release_worker_;
 };
 
 // Runs the platform thread's tasks until [done], or fails after a test-only guard so a
@@ -298,7 +304,8 @@ void Release() {
   if (file != nullptr) std::fclose(file);
 }
 
-// A held trackDispose leaves the mute answered; what comes after waits, in order.
+// A held trackDispose leaves the mute answered, and a microphone opened after it; the
+// releases after it wait, in order.
 void HeldDisposeLeavesMuteAnswered() {
   Library library;
   Runner runner;
@@ -309,28 +316,39 @@ void HeldDisposeLeavesMuteAnswered() {
     check(PumpUntil(runner, [&] { return plugin.answers().size() == 1; }),
           "held: the microphone opened");
     std::weak_ptr<Object> track = plugin.Track("track-a");
-    plugin.TrackDispose("track-a", 0);
-    plugin.GetUserMedia("b", 0);
-    PumpFor(runner, 200);
-    check(plugin.answers().size() == 1, "held: nothing after the held dispose answered");
     // The mute: answered at once, on the platform thread, the track still the plugin's.
     plugin.SetEnable("track-a", false);
     check(plugin.answers().size() == 2 && plugin.answers()[1] == "mute:track-a",
-          "held: the mute answered while the dispose is held");
+          "held: the mute answered");
     check(!plugin.Track("track-a")->enabled, "held: the mute reached the track");
+    plugin.TrackDispose("track-a", 0);
+    // The unmute: another microphone opens, and its input is chosen, while the dispose
+    // is held.
+    plugin.GetUserMedia("b", 0);
+    plugin.SelectAudioInput("mic", 0);
+    check(PumpUntil(runner, [&] { return plugin.answers().size() == 4; }),
+          "held: the next microphone opened while the dispose is held");
+    check(plugin.answers()[2] == "open:track-b" && plugin.answers()[3] == "select:mic",
+          "held: the opens answered in the order asked");
+    // The mute after it, and its close, held behind the first.
+    plugin.SetEnable("track-b", false);
+    check(plugin.answers().size() == 5 && plugin.answers()[4] == "mute:track-b",
+          "held: the second mute answered while the first dispose is held");
+    plugin.TrackDispose("track-b", 0);
     // A call naming the held dispose's stream waits.
     plugin.StreamCall("stream-a");
-    PumpFor(runner, 100);
-    check(plugin.answers().size() == 2 && plugin.waiting() == 1,
-          "held: the call naming the stream waits");
+    PumpFor(runner, 200);
+    check(plugin.answers().size() == 5 && plugin.waiting() == 1,
+          "held: the releases and the call naming the stream wait");
     Release();
-    check(PumpUntil(runner, [&] { return plugin.answers().size() == 5; }),
+    check(PumpUntil(runner, [&] { return plugin.answers().size() == 8; }),
           "held: all answered once released");
-    const std::vector<std::string> expected = {"open:track-a", "mute:track-a",
-                                               "dispose:track-a", "tracks:stream-a",
-                                               "open:track-b"};
+    const std::vector<std::string> expected = {
+        "open:track-a",    "mute:track-a",    "open:track-b",    "select:mic",
+        "mute:track-b",    "dispose:track-a", "tracks:stream-a", "dispose:track-b"};
     check(plugin.answers() == expected, "held: answered in the order asked");
-    check(plugin.Track("track-a") == nullptr, "held: the dispose applied");
+    check(plugin.Track("track-a") == nullptr && plugin.Track("track-b") == nullptr,
+          "held: the disposes applied");
     plugin.Go();
     check(track.expired(), "held: the disposed track let go of");
     library.watching = false;
@@ -343,7 +361,7 @@ void HeldDisposeLeavesMuteAnswered() {
   Stall(nullptr);
 }
 
-// Answers in the order asked, whatever each call takes.
+// Each lane answers in the order asked, whatever each call takes.
 void FirstInFirstOut() {
   std::mt19937 random(11);
   for (int round = 0; round < 20; round++) {
@@ -395,7 +413,18 @@ void FirstInFirstOut() {
       check(PumpUntil(runner,
                       [&] { return static_cast<int>(plugin.answers().size()) == asked; }),
             "fifo: everything answered");
-      check(plugin.answers() == expected, "fifo: answered in the order asked");
+      // The opens (and inputs chosen) in the order asked, and the releases.
+      auto lane = [](const std::vector<std::string>& all, bool releases) {
+        std::vector<std::string> some;
+        for (const auto& a : all) {
+          if ((a.rfind("dispose:", 0) == 0) == releases) some.push_back(a);
+        }
+        return some;
+      };
+      check(lane(plugin.answers(), false) == lane(expected, false),
+            "fifo: the opens answered in the order asked");
+      check(lane(plugin.answers(), true) == lane(expected, true),
+            "fifo: the releases answered in the order asked");
       plugin.Go();
       library.watching = false;
     }
