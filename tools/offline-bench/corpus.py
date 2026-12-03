@@ -250,6 +250,7 @@ def a2_headset_start(seed, rep):
     talking from the first second. Goal (a constraint): the near words in 0.3-8 s."""
     c = Call('a2_headset_start', seed, 12, rep)
     c.far_speech(0.0)
+    lab_call(c)
     c.path(0, None)
     c.marks.append((0.0, 'start'))
     for k in range(8):
@@ -300,6 +301,7 @@ def a6_output_change(seed, rep):
 def _loud_echo(name, seed, rep, echo):
     c = Call(name, seed, 50, rep)
     c.far_speech(0.0)
+    lab_call(c)
     c.path(0, ir(c, 'spk', 40, gain_db=-6.0 if echo else -150.0))
     for k in range(16):
         t = 6.0 + 2.5 * k
@@ -353,6 +355,7 @@ def a10b_headset_to_speakers(seed, rep):
     device change (60 ms stop, restart for other devices); words 0.5 s and 3.5 s after."""
     c = Call('a10b_headset_to_speakers', seed, 22, rep)
     c.far_speech(0.0)
+    lab_call(c)
     c.path(0, None)
     c.path(10.0, ir(c, 'spk', 30))
     c.stop_capture(10.0, 10.06)
@@ -551,6 +554,15 @@ def call_voice(c):
     g = _butter_mag(f, 400.0, 4, True) * _butter_mag(f, 3000.0, 2, False)  # fitted to out-a
     y = np.fft.irfft(np.fft.rfft(c.far, m) * g, m)[:c.n]
     c.far = y * (10 ** (LAB_FAR_DBFS / 20) * 32768.0) / rms_active(y)
+
+
+def lab_call(c):
+    """A call as the lab's series make it: its room (lab_room) and the far end as copy a
+    plays it (call_voice). Every scenario without an echo path for part of the call has
+    it (a headset is where the early no-echo routes act: in a quiet room they find what
+    the lab's never lets them)."""
+    c.lab_room = True
+    call_voice(c)
 
 
 def far_spurts(c, start, end=None):
