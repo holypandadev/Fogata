@@ -1783,11 +1783,16 @@ void main() {
     /// A track being let go of, held until completed: the platform thread busy (a
     /// capturer that takes seconds to stop on a loaded computer).
     Completer<void>? letGo;
+
+    /// Letting go of a track fails.
+    var letGoFails = false;
+
     setUp(() {
       captures = 0;
       dialog = null;
       silence = false;
       letGo = null;
+      letGoFails = false;
       messenger.setMockStreamHandler(
         const EventChannel('FlutterWebRTC.Event'),
         MockStreamHandler.inline(onListen: (_, _) {}),
@@ -1831,6 +1836,9 @@ void main() {
             return null;
           case 'trackDispose':
             await letGo?.future;
+            if (letGoFails) {
+              throw PlatformException(code: 'trackDispose', message: 'no');
+            }
             return null;
           case 'getDisplayMedia':
             captures++;
@@ -2018,41 +2026,116 @@ void main() {
     // offer (a renegotiation of hers) comes meanwhile: the call is not sharing from the
     // moment the stop is asked, and the answer puts nothing of the capture being let go
     // of back on a sender.
+    test('a stop the platform is slow to carry out is over at once, and an offer '
+        'answered meanwhile sends nothing of the share', () async {
+      pinnedHost = HostSystem.windows;
+      final connection = _Connection();
+      final (call, peer) = inCall(connection, mic: true);
+      peer.watchesForTests = _answering;
+      await call.localScreen.initialize();
+      await call.localCamera.initialize();
+      await call.shareScreen(null);
+      await settle(call);
+      await offerFromAna(call);
+      await settle(call);
+      final screen = connection.channels[2]._sender;
+      expect(screen.sent?.id, 'picture1');
+      expect(connection.soundSender.sent?.id, 'sound1');
+
+      letGo = Completer();
+      var told = 0;
+      call.addListener(() {
+        if (!call.sharing) told++;
+      });
+      final stop = call.stopSharing();
+      await pumpEventQueue();
+      expect(call.sharing, isFalse);
+      // The room is told, so its button no longer reads "stop", and so is Ana.
+      expect(told, greaterThan(0));
+      expect(
+        sent.where((s) => s.$2['t'] == 'state').last.$2['screen'],
+        isFalse,
+      );
+      await offerFromAna(call);
+      expect(screen.sent, isNull);
+      expect(connection.soundSender.sent, isNull);
+
+      letGo!.complete();
+      await stop;
+      await settle(call);
+      expect(call.sharing, isFalse);
+      expect(screen.sent, isNull);
+      expect(
+        sent.where((s) => s.$2['t'] == 'state').last.$2['screen'],
+        isFalse,
+      );
+    });
+
+    /// This device, which answers, sharing with sound with Ana watching, agreed.
+    Future<(Call, _Connection)> sharingWithAna() async {
+      pinnedHost = HostSystem.windows;
+      final connection = _Connection();
+      final (call, peer) = inCall(connection, mic: true);
+      peer.watchesForTests = _answering;
+      await call.localScreen.initialize();
+      await call.localCamera.initialize();
+      await call.shareScreen(null);
+      await settle(call);
+      await offerFromAna(call);
+      await settle(call);
+      expect(connection.channels[2]._sender.sent?.id, 'picture1');
+      return (call, connection);
+    }
+
+    // The platform fails to let go of the capture: the share still stops for the others,
+    // and nothing of it stays on a sender.
     test(
-      'a stop the platform is slow to carry out is over at once, and an offer '
-      'answered meanwhile sends nothing of the share',
+      'a stop whose capture fails to be let go of still stops the share',
       () async {
-        pinnedHost = HostSystem.windows;
-        final connection = _Connection();
-        final (call, peer) = inCall(connection, mic: true);
-        peer.watchesForTests = _answering;
-        await call.localScreen.initialize();
-        await call.localCamera.initialize();
-        await call.shareScreen(null);
+        final (call, connection) = await sharingWithAna();
+        letGoFails = true;
+        sent.clear();
+        await call.stopSharing();
         await settle(call);
-        await offerFromAna(call);
-        await settle(call);
-        final screen = connection.channels[2]._sender;
-        expect(screen.sent?.id, 'picture1');
-        expect(connection.soundSender.sent?.id, 'sound1');
-
-        letGo = Completer();
-        final stop = call.stopSharing();
-        await pumpEventQueue();
         expect(call.sharing, isFalse);
-        await offerFromAna(call);
-        expect(screen.sent, isNull);
+        expect(connection.channels[2]._sender.sent, isNull);
         expect(connection.soundSender.sent, isNull);
-
-        letGo!.complete();
-        await stop;
-        await settle(call);
-        expect(call.sharing, isFalse);
-        expect(screen.sent, isNull);
         expect(
           sent.where((s) => s.$2['t'] == 'state').last.$2['screen'],
           isFalse,
         );
+      },
+    );
+
+    // Another share begins while the platform still lets go of the last one, whose
+    // capture then ends by itself: the new share goes on.
+    test(
+      'the end of a capture being let go of does not stop the next share',
+      () async {
+        final (call, connection) = await sharingWithAna();
+        letGo = Completer();
+        final stop = call.stopSharing();
+        await pumpEventQueue();
+        expect(call.sharing, isFalse);
+        await call.shareScreen(null);
+        expect(call.sharing, isTrue);
+        // The plugin reports the capture ended (as on the system's own "stop
+        // sharing"), on the channel the library listens to from its first track on.
+        await messenger.handlePlatformMessage(
+          'FlutterWebRTC.Event',
+          const StandardMethodCodec().encodeSuccessEnvelope({
+            'event': 'mediaStreamTrackEnded',
+            'trackId': 'picture1',
+          }),
+          (_) {},
+        );
+        await pumpEventQueue();
+        expect(call.sharing, isTrue);
+        letGo!.complete();
+        await stop;
+        await settle(call);
+        expect(call.sharing, isTrue);
+        expect(connection.channels[2]._sender.sent?.id, 'picture2');
       },
     );
   });
