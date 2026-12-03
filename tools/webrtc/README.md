@@ -375,6 +375,16 @@ On a Mac, with the Objective-C SDK of webrtc-sdk moved to M158 (`patches/apple`)
    filters kept are tried on the first blocks of echo: where they fit, the echo remover
    starts afresh on the alignment kept (as at a restart, without the delay search), and a
    move to another path is aligned anew as before.
+26. `0026-start-the-echo-controller-without-an-echo-path-when-the-output-is-headphones`
+   (A4): the system's report of whether the output is headphones
+   (`webrtc::SetPlayoutIsHeadphones`: PulseAudio/PipeWire from the playout sink's port or
+   `device.form_factor`, Windows from the endpoint's form factor, Bluetooth headsets not
+   known) reaches AEC3 through the audio processing; told headphones, AEC3 lets the delay
+   estimator look for an echo over 0.5 s of render it can learn from, then assumes no echo
+   path (the transparent mode, for the echo estimated without a usable linear filter)
+   until the first evidence (a delay found, 10 blocks of a converged linear filter); a
+   restart of recording looks again. A headset's first words are no longer held down for
+   the 6 s AEC3 took to find no echo; speakers wrongly reported are found first.
 
 `patches/apple` (macOS only, after `patches/webrtc`): see `MACOS.md`.
 
