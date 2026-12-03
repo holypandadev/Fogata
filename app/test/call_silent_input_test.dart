@@ -383,6 +383,33 @@ void main() {
     await call.stop();
   });
 
+  // The sound server answers the choice of the silent input only after the person
+  // muted, unmuted, muted and unmuted again: what it chose then is not kept, and the
+  // microphone, never closed meanwhile, is recorded again.
+  test('a silent input chosen late is not kept while unmuted', () async {
+    engine.holdSelect = Completer();
+    final mic = _Mic();
+    final call = Call(group: 'g', me: 'me', mic: true)..sharing = true;
+    call.holdForTests(streams: [mic, null, _Screen()]);
+    await call.setShareSound(true);
+    unawaited(call.setMic(false));
+    await _until(() => engine.asked.contains('select silence'));
+    unawaited(call.setMic(true));
+    unawaited(call.setMic(false));
+    expect(mic.track.enabled, isFalse);
+    final on = call.setMic(true);
+    expect(mic.track.enabled, isTrue);
+    engine.holdSelect!.complete();
+    await on.timeout(const Duration(seconds: 5));
+    await call.voiceSettledForTests().timeout(const Duration(seconds: 5));
+    expect(call.mic, isTrue);
+    expect(mic.track.enabled, isTrue);
+    expect(call.micClosing, isFalse);
+    expect(engine.recording, 'mic-1');
+    expect(engine.silence, isFalse);
+    await call.stop();
+  });
+
   test(
     'of the inputs chosen while one is being chosen, only the last is carried '
     'out',
