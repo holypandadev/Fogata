@@ -3101,6 +3101,13 @@ class L10nEs extends L10n {
       'Algunos de tus ajustes no se pudieron leer y han vuelto a sus valores predeterminados: revísalos en Ajustes. El archivo anterior se guardó junto al nuevo, como app.json.bad.';
 
   @override
+  String get bellMicHeldTitle => 'Tu micrófono sigue en silencio';
+
+  @override
+  String get bellMicHeldText =>
+      'Una llamada que terminó aún está cerrando una conexión, así que tu micrófono sigue en silencio hasta que lo haga: mientras tanto nadie te oye, tampoco en una llamada. Si dura, reinicia Fogata.';
+
+  @override
   String get friendCardOnline => 'En línea';
 
   @override

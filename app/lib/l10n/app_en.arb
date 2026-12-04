@@ -4190,6 +4190,14 @@
   "@bellSettingsResetText": {
     "description": "The bell: text of that notice. app.json.bad is a file name: keep it as it is. Settings is the app's Settings screen."
   },
+  "bellMicHeldTitle": "Your microphone is held silent",
+  "@bellMicHeldTitle": {
+    "description": "The bell: title of the notice, while a call that ended is still closing a connection (stalled), that the microphone is kept silent meanwhile (macOS)."
+  },
+  "bellMicHeldText": "A call that ended is still closing a connection, so your microphone stays silent until it does: nobody hears you meanwhile, in a call too. If this lasts, restart Fogata.",
+  "@bellMicHeldText": {
+    "description": "The bell: text of that notice. Fogata is the app's name."
+  },
   "friendCardOnline": "Online",
   "@friendCardOnline": {
     "description": "Friend card (a friend's profile card, opened from Friends or a direct chat): tooltip of the status dot: the friend is online."

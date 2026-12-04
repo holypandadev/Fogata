@@ -905,8 +905,8 @@ call waited behind it, as on Linux and Windows before.
   the main thread once read, so a stalled close never has a reading freeze the window; a
   reading asked again while one of the same connection and track waits is answered with
   that one (at most four wait; more are answered at once that it is still being read),
-  and those still waiting when the connection is let go of are told it is gone, so a
-  stall piles up no readings.
+  and those still waiting when the connection is let go of, or 10 s into a close that
+  has not ended, are told it is gone, so a stall piles up no readings.
 - `macos/flutter_webrtc/Sources/flutter_webrtc/FogataMicSilence.{h,m}` (new) and its C
   function `FogataMicSilenceSet(silent, call)`, which `app/lib/src/call.dart` calls
   directly through dart:ffi (looked up in the process), on its own thread: macOS's engine
@@ -926,11 +926,17 @@ call waited behind it, as on Linux and Windows before.
   `stop` until nothing of it can still send the microphone: meanwhile no later call lifts
   it, as that call's connections may still send what the microphone records. `call.dart` sets it first at a mute (`setMic`), lets the sound through at the
   unmute, sets it to what the microphone asks once a start is told, and at a call's end
-  (`stop`) lets it through, and its hold go, only once nothing of the call can still send
-  the microphone: at once when nothing hung, else when every step that hung (a close
-  stalled in WebRTC) is done, its start told or not. `FogataMicSilenceIsSilent` reads it
+  (`stop`) lets it through, and its hold go, once the call can no longer send the
+  microphone: once every connection it made with the participants is closed, whatever its
+  tracks and microphones still being let go of do (`CallPeer.onClosing`,
+  `Call._connectionsClosing`), its start told or not. A close that has not ended 10 s on
+  (`stuckCloseAfter`) keeps the hold, and the person is told in the bell
+  (`micHeldByStuckCalls`, AppState's `micHeldChanged`: "Your microphone is held silent")
+  and it is logged, until it ends. `FogataMicSilenceIsSilent` reads it
   (`integration_test/call_test.dart`, `FOGATA_TEST_SILENCE=1`, checks in the built
-  application that a mute goes through the C function and is silent at once). So a mute
+  application that a mute goes through the C functions, Set and Hold, looked up together,
+  and is silent at once, that a hold keeps it silent, that an unmute lets it through with a
+  microphone (`FOGATA_TEST_MIC`), and that the end of the call lets it through). So a mute
   stops the voice at once even while taking the track off the senders waits for a stalled
   signalling thread. Not by disabling the track, which is a call on that same thread (the
   track's proxy) and on macOS would also mute Apple's voice processing input ("A mute

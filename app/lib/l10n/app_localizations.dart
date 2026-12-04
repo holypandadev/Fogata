@@ -3919,6 +3919,18 @@ abstract class L10n {
   /// **'Some of your settings could not be read and are back to their defaults: check them in Settings. The old file was kept beside the new one, as app.json.bad.'**
   String get bellSettingsResetText;
 
+  /// The bell: title of the notice, while a call that ended is still closing a connection (stalled), that the microphone is kept silent meanwhile (macOS).
+  ///
+  /// In en, this message translates to:
+  /// **'Your microphone is held silent'**
+  String get bellMicHeldTitle;
+
+  /// The bell: text of that notice. Fogata is the app's name.
+  ///
+  /// In en, this message translates to:
+  /// **'A call that ended is still closing a connection, so your microphone stays silent until it does: nobody hears you meanwhile, in a call too. If this lasts, restart Fogata.'**
+  String get bellMicHeldText;
+
   /// Friend card (a friend's profile card, opened from Friends or a direct chat): tooltip of the status dot: the friend is online.
   ///
   /// In en, this message translates to:

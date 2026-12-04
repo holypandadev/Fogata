@@ -137,6 +137,8 @@ void postEvent(FlutterEventSink _Nullable sink, id _Nullable event) {
   // Fogata: the statistics asked and not read yet, by connection and track: each answer
   // waiting for that reading (getStats). Main thread only.
   NSMutableDictionary<NSString*, NSMutableArray<FlutterResult>*>* _fogataStatsAsked;
+  // Fogata: the connections' closes not ended yet (fogataClose:). Main thread only.
+  NSMutableSet<NSObject*>* _fogataClosing;
 
   RTC_OBJC_TYPE(RTCCallbackLogger) * loggerCallback;
 }
@@ -3536,6 +3538,18 @@ static void FlutterWebRTCApplyFieldTrials(void) {
   peerConnection = nil;
   NSArray<NSString*>* names = @[ FogataConnectionName(peerConnectionId) ];
   [lanes hold:names];
+  // A close that has not ended 10 s on (stalled in WebRTC) leaves no statistics reading
+  // of it waiting without end: those waiting are told it is gone.
+  NSObject* closing = [NSObject new];
+  if (_fogataClosing == nil) _fogataClosing = [NSMutableSet new];
+  [_fogataClosing addObject:closing];
+  __weak NSObject* weakClosing = closing;
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+    NSObject* still = weakClosing;
+    if (still != nil && [self->_fogataClosing containsObject:still]) {
+      [self fogataStatsGone:peerConnectionId];
+    }
+  });
   [lanes release:@"peerConnectionClose"
              job:^{
                @autoreleasepool {
@@ -3573,6 +3587,7 @@ static void FlutterWebRTCApplyFieldTrials(void) {
                      }
                      [self fogataStatsGone:peerConnectionId];
                    }
+                   [self->_fogataClosing removeObject:closing];
                    [self deactiveRtcAudioSession];
                    result(nil);
                    [lanes giveBack:names];

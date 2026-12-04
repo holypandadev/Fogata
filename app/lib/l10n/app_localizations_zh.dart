@@ -2784,6 +2784,13 @@ class L10nZh extends L10n {
       '部分设置无法读取，已恢复为默认值：请在设置中检查。旧文件已保存在新文件旁边，名为app.json.bad。';
 
   @override
+  String get bellMicHeldTitle => '麦克风仍保持静音';
+
+  @override
+  String get bellMicHeldText =>
+      '已结束的通话仍在关闭一个连接，因此在完成之前麦克风会保持静音：在此期间，即使在通话中也没有人能听到你。如果持续，请重新启动 Fogata。';
+
+  @override
   String get friendCardOnline => '在线';
 
   @override

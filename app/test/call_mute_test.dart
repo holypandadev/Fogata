@@ -208,8 +208,14 @@ class _Connection implements RTCPeerConnection {
   Future<RTCSessionDescription?> getLocalDescription() async =>
       RTCSessionDescription(_described, _localType);
 
+  /// A close held until completed (one stalled in WebRTC).
+  Completer<void>? closeHold;
+
   @override
-  Future<void> close() async => closed = true;
+  Future<void> close() async {
+    await closeHold?.future;
+    closed = true;
+  }
 
   @override
   Future<void> dispose() async {}
@@ -2576,11 +2582,49 @@ void main() {
 
     // macOS: a muted call that ends while a close hangs keeps the microphone silent
     // until that close is done: the track it holds could still be sent meanwhile.
+    // macOS: a muted call whose microphone close hangs at the end: its connections are
+    // closed, so it can send nothing; its hold goes at once.
+    test('a hung microphone close does not keep the silence (macOS)', () async {
+      pinnedHost = HostSystem.macos;
+      letGoLimit = const Duration(milliseconds: 50);
+      final before = micSilence;
+      final beforeHold = micSilenceHold;
+      final silences = <bool>[];
+      final holds = <bool>[];
+      micSilence = (silent, _) => silences.add(silent);
+      micSilenceHold = (held, _) => holds.add(held);
+      try {
+        final connection = _Connection();
+        final engine = _Connection();
+        final (call, _) = inCall(connection, mic: true);
+        final first = _Stream();
+        final hold = first.hold = Completer<void>();
+        call.holdForTests(streams: [first], engine: engine);
+        await call.setMic(false);
+        await pumpEventQueue();
+        expect(silences, [true]);
+        await call.stop().timeout(soon);
+        await pumpEventQueue();
+        expect(connection.closed, isTrue);
+        expect(silences, [true, false]);
+        expect(holds, [true, false]);
+        hold.complete();
+      } finally {
+        letGoLimit = const Duration(seconds: 5);
+        micSilence = before;
+        micSilenceHold = beforeHold;
+      }
+    });
+
+    // macOS: a muted call whose connection close hangs at the end holds the silence from
+    // the start of its end until that close is done; past the bound the person is told.
     test(
-      'the silence outlasts a close that hangs at the end (macOS)',
+      'a hung connection close keeps the silence, then tells (macOS)',
       () async {
         pinnedHost = HostSystem.macos;
         letGoLimit = const Duration(milliseconds: 50);
+        final beforeStuck = stuckCloseAfter;
+        stuckCloseAfter = const Duration(milliseconds: 200);
         final before = micSilence;
         final beforeHold = micSilenceHold;
         final silences = <bool>[];
@@ -2589,27 +2633,27 @@ void main() {
         micSilenceHold = (held, _) => holds.add(held);
         try {
           final connection = _Connection();
-          final engine = _Connection();
+          final closing = connection.closeHold = Completer<void>();
           final (call, _) = inCall(connection, mic: true);
-          final first = _Stream();
-          final hold = first.hold = Completer<void>();
-          call.holdForTests(streams: [first], engine: engine);
           await call.setMic(false);
           await pumpEventQueue();
-          expect(silences, [true]);
           await call.stop().timeout(soon);
           await pumpEventQueue();
           expect(silences, [
             true,
           ], reason: 'not let through while the close hangs');
-          // Held from the start of the end: no later call lifts it meanwhile.
           expect(holds, [true]);
-          hold.complete();
-          await until(() => silences.length == 2 && holds.length == 2);
+          expect(micHeldByStuckCalls.value, 0);
+          await until(() => micHeldByStuckCalls.value == 1);
+          expect(holds, [true]);
+          closing.complete();
+          await until(() => holds.length == 2);
           expect(silences, [true, false]);
           expect(holds, [true, false]);
+          expect(micHeldByStuckCalls.value, 0);
         } finally {
           letGoLimit = const Duration(seconds: 5);
+          stuckCloseAfter = beforeStuck;
           micSilence = before;
           micSilenceHold = beforeHold;
         }

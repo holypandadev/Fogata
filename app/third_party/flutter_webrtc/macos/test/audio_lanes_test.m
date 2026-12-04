@@ -21,6 +21,8 @@
 //   wait, and run in order after it, as a stream's dispose waits for its track's; an id
 //   listed again meanwhile stays;
 // - the permission refused: getUserMedia answers NotAllowedError and lists nothing;
+// - statistics readings bounded: past four waiting answered at once during a stall, and
+//   one of a connection whose close hangs told it is gone 10 s on;
 // - an input chosen in one call and reached after the next began is not carried out.
 // Built with ThreadSanitizer by run_tests.sh, which fails on any data race it reports.
 #import <AVFoundation/AVFoundation.h>
@@ -637,6 +639,24 @@ static void StatsBounded(void) {
   Free(connection);
 }
 
+// A reading of a connection whose close hangs (stalled in WebRTC) is told it is gone
+// 10 s on, the close still waiting.
+static void StatsOfHungClose(void) {
+  OpenGate();
+  NSString* connection = Connection();
+  Stall();
+  Answer* reading = Call(@"getStats", @{@"peerConnectionId" : connection});
+  Answer* close = Call(@"peerConnectionClose", @{@"peerConnectionId" : connection});
+  Spin(9);
+  check(reading.count == 0 && close.count == 0, "a reading and a close wait while stalled");
+  check(Answered(reading, 3) && [reading.value isKindOfClass:[FlutterError class]] &&
+            close.count == 0,
+        "10 s on, the reading of a connection whose close hangs is told it is gone");
+  Unstall();
+  check(Answered(close, 5), "the close answers once the stall ends");
+  Answered(Call(@"peerConnectionDispose", @{@"peerConnectionId" : connection}), 5);
+}
+
 static void Stale(void) {
   OpenGate();
   Answer* now = Call(@"selectAudioInput", @{@"deviceId" : @"no such input"});
@@ -699,6 +719,7 @@ int main(void) {
     Refused();
     Calls();
     StatsBounded();
+    StatsOfHungClose();
     Stale();
     [staller close];
     OpenGate();

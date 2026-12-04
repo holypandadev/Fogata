@@ -3071,6 +3071,13 @@ class L10nFr extends L10n {
       'Certains de tes paramètres n’ont pas pu être lus et sont revenus à leurs valeurs par défaut : vérifie-les dans Paramètres. L’ancien fichier a été gardé à côté du nouveau, sous le nom app.json.bad.';
 
   @override
+  String get bellMicHeldTitle => 'Ton micro reste muet';
+
+  @override
+  String get bellMicHeldText =>
+      'Un appel terminé ferme encore une connexion, donc ton micro reste muet jusqu’à ce que ce soit fait : en attendant, personne ne t’entend, même en appel. Si cela dure, redémarre Fogata.';
+
+  @override
   String get friendCardOnline => 'En ligne';
 
   @override

@@ -2927,6 +2927,13 @@ class L10nEn extends L10n {
       'Some of your settings could not be read and are back to their defaults: check them in Settings. The old file was kept beside the new one, as app.json.bad.';
 
   @override
+  String get bellMicHeldTitle => 'Your microphone is held silent';
+
+  @override
+  String get bellMicHeldText =>
+      'A call that ended is still closing a connection, so your microphone stays silent until it does: nobody hears you meanwhile, in a call too. If this lasts, restart Fogata.';
+
+  @override
   String get friendCardOnline => 'Online';
 
   @override

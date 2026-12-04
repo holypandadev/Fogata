@@ -858,13 +858,20 @@ Future<void> _call(WidgetTester tester) async {
     await _directMore(tester, state);
     await _card(tester, state);
   }
+  if (_env['FOGATA_TEST_SILENCE'] == '1' && Platform.isMacOS && _role == 'a') {
+    await _silenceAfterCall(tester, state);
+  }
 }
 
 /// FOGATA_TEST_SILENCE=1 (macOS, copy a): a mute sets flutter_webrtc's FogataMicSilence in
-/// the application itself through the plugin's C function (dart:ffi, Call's micSilence),
-/// not through the plugin's channel, and the microphone is silent at once; the end of the
-/// call lets it through again.
+/// the application itself through the plugin's C functions (dart:ffi, Call's micSilence and
+/// micSilenceHold), not through the plugin's channel, and the microphone is silent at once;
+/// a hold through FogataMicSilenceHold keeps it silent through an unmute until let go of.
+/// With a microphone (FOGATA_TEST_MIC), a is unmuted again after it, and sound passes;
+/// without, a stays muted to the end, where [_silenceAfterCall] checks the end lets it
+/// through.
 Future<void> _silenceInApp(AppState state) async {
+  final call = state.callState.call!;
   await state.setMic(false);
   if (micSilenceDirect != true) {
     throw StateError(
@@ -874,7 +881,37 @@ Future<void> _silenceInApp(AppState state) async {
   if (micSilentNow() != true) {
     throw StateError('muted, the microphone is not silent: ${micSilentNow()}');
   }
-  _log('silence set through FogataMicSilenceSet, silent at once');
+  // A hold of a call older than this one (as one still stopping), through the C function.
+  micSilenceHold(true, 0);
+  if (micSilentNow() != true) throw StateError('held, not silent');
+  micSilenceHold(false, 0);
+  if (micSilentNow() != true) {
+    throw StateError('the hold let go of, the mute no longer keeps it silent');
+  }
+  _log(
+    'silence set through FogataMicSilenceSet and FogataMicSilenceHold, silent at once',
+  );
+  if (_mic != null) {
+    await state.setMic(true);
+    if (micSilentNow() != false || !call.mic) {
+      throw StateError(
+        'unmuted, the microphone is still silent: ${micSilentNow()}',
+      );
+    }
+    _log('unmuted: the microphone passes again');
+  }
+}
+
+/// FOGATA_TEST_SILENCE=1 (macOS, copy a), at the end: once the call is over, the
+/// microphone passes again.
+Future<void> _silenceAfterCall(WidgetTester tester, AppState state) async {
+  if (state.callState.call != null) await state.endCallForTests();
+  await _until(
+    tester,
+    'the microphone passing after the call',
+    () => micSilentNow() == false,
+  );
+  _log('after the call: the microphone passes');
 }
 
 /// Who shows as typing under the room's chat. Copy a watches; the others start writing one

@@ -129,13 +129,13 @@ Future<void> closeConnection(RTCPeerConnection connection) async {
 
 /// flutter_webrtc's FogataMicSilence (macOS), set for call [call] ([micSilence]) or held
 /// by it while it stops ([micSilenceHold]): through its C functions FogataMicSilenceSet and
-/// FogataMicSilenceHold when this process has them (the application), called on this
-/// thread and waiting for nothing; else through the plugin's channel (tests, a build
-/// without them), which still sets it, only later. Changed by tests.
+/// FogataMicSilenceHold when this process has both (the application), called on this
+/// thread and waiting for nothing; else both through the plugin's channel (tests, a build
+/// without them), which still sets it, only later, in the order asked. Changed by tests.
 @visibleForTesting
 void Function(bool silent, int call) micSilence = (silent, call) =>
     _micSilenceCall(
-      _micSilenceSet,
+      0,
       'fogataMicSilence',
       {'silent': silent, 'call': call},
       silent,
@@ -146,18 +146,18 @@ void Function(bool silent, int call) micSilence = (silent, call) =>
 @visibleForTesting
 void Function(bool held, int call) micSilenceHold = (held, call) =>
     _micSilenceCall(
-      _micSilenceHold,
+      1,
       'fogataMicSilenceHold',
       {'held': held, 'call': call},
       held,
       call,
     );
 
-/// Whether this process has FogataMicSilenceSet, as [micSilence] found it (null: not
-/// looked for yet). For the application's own checks.
+/// Whether this process has the C functions, as [micSilence] found them (null: not looked
+/// for yet). For the application's own checks.
 @visibleForTesting
 bool? get micSilenceDirect =>
-    _micSilenceSet.looked ? _micSilenceSet.found != null : null;
+    _micSilenceLooked ? _micSilenceDirect != null : null;
 
 /// Whether flutter_webrtc's FogataMicSilence is silent now, read through its C function;
 /// null where this process does not have it. For the application's own checks.
@@ -173,43 +173,47 @@ bool? micSilentNow() {
   }
 }
 
-/// A C function of the process, looked for once by [name].
-class _Direct {
-  _Direct(this.name);
-  final String name;
-  bool looked = false;
-  void Function(bool, int)? found;
+/// How many calls that ended still hold the microphone silent because one of their
+/// connections has not closed after [stuckCloseAfter] (macOS): the application tells the
+/// person (AppState), as the next call's voice goes nowhere until they close.
+final micHeldByStuckCalls = ValueNotifier<int>(0);
 
-  void Function(bool, int)? get function {
-    if (!looked) {
-      looked = true;
-      try {
-        found = DynamicLibrary.process()
-            .lookupFunction<
-              Void Function(Bool, Int64),
-              void Function(bool, int)
-            >(name);
-      } catch (_) {
-        found = null;
-      }
-    }
-    return found;
-  }
-}
+/// How long a call's connections may take to close at its end before [micHeldByStuckCalls]
+/// counts it. Changed by tests.
+@visibleForTesting
+Duration stuckCloseAfter = const Duration(seconds: 10);
 
-final _micSilenceSet = _Direct('FogataMicSilenceSet');
-final _micSilenceHold = _Direct('FogataMicSilenceHold');
+/// FogataMicSilenceSet and FogataMicSilenceHold, looked for together, once: both, or none
+/// (then both go through the channel, so they keep their order).
+List<void Function(bool, int)>? _micSilenceDirect;
+bool _micSilenceLooked = false;
 
 void _micSilenceCall(
-  _Direct direct,
+  int which,
   String method,
   Map<String, Object> arguments,
   bool on,
   int call,
 ) {
-  final function = direct.function;
-  if (function != null) {
-    function(on, call);
+  if (!_micSilenceLooked) {
+    _micSilenceLooked = true;
+    try {
+      final process = DynamicLibrary.process();
+      void Function(bool, int) find(String name) => process
+          .lookupFunction<Void Function(Bool, Int64), void Function(bool, int)>(
+            name,
+          );
+      _micSilenceDirect = [
+        find('FogataMicSilenceSet'),
+        find('FogataMicSilenceHold'),
+      ];
+    } catch (_) {
+      _micSilenceDirect = null;
+    }
+  }
+  final direct = _micSilenceDirect;
+  if (direct != null) {
+    direct[which](on, call);
     return;
   }
   unawaited(
@@ -644,6 +648,18 @@ class Call extends ChangeNotifier {
   /// [peers], but [stop] waits for them too before the voice engine stops.
   final _leaving = <Future<void>>{};
 
+  /// The closes of this call's connections with participants still going on
+  /// ([CallPeer.onClosing]): until they end, they may still send the microphone.
+  final _connectionsClosing = <Future<void>>{};
+
+  void _trackClosing(Future<void> closing) {
+    late final Future<void> tracked;
+    tracked = closing
+        .catchError((Object _) {})
+        .whenComplete(() => _connectionsClosing.remove(tracked));
+    _connectionsClosing.add(tracked);
+  }
+
   /// Runs [work] as a start or a device being opened is run, for tests of [stop].
   @visibleForTesting
   Future<T> openingForTests<T>(Future<T> Function() work) =>
@@ -885,6 +901,10 @@ class Call extends ChangeNotifier {
       // let go of whole before the voice engine stops, or after those that hang. Those
       // that left and are still being let go of too, and microphones a mute is still
       // closing ([_releaseMic]): their tracks as this device's own above.
+      // Each close of a connection with them is recorded ([_connectionsClosing]).
+      for (final peer in peers.values) {
+        peer.onClosing ??= _trackClosing;
+      }
       await Future.wait([
         for (final releasing in _micReleasing.toList())
           _letGo('a microphone being closed', () => releasing, late: hung.add),
@@ -923,20 +943,38 @@ class Call extends ChangeNotifier {
       }
     }
     // macOS: this call's own silence is let go of (its start told or not: a call stopped
-    // before it was told), and its hold ([_stop]'s start) too, but only once nothing of
-    // this call can still send the microphone: every connection closed and every track
-    // let go of. A step that hung (a close stalled in WebRTC) keeps the hold until it
-    // ends, and meanwhile no later call lifts the silence.
+    // before it was told), and its hold ([_stop]'s start) too, once this call can no
+    // longer send the microphone: every connection it made closed, whatever its tracks
+    // and microphones still being let go of do. A close that hung (stalled in WebRTC)
+    // keeps the hold until it ends, and meanwhile no later call lifts the silence; past
+    // [stuckCloseAfter] the person is told ([micHeldByStuckCalls]) and it is logged, as
+    // the next call's voice goes nowhere until then.
     if (onMacOS) {
+      final closes = _connectionsClosing.toList();
       void letGo() {
         _sendMicSilence(false);
         _sendMicHold(false);
       }
 
-      if (hung.isEmpty) {
+      if (closes.isEmpty) {
         letGo();
       } else {
-        unawaited(Future.wait(hung).whenComplete(letGo));
+        var counted = false;
+        final stuck = Timer(stuckCloseAfter, () {
+          counted = true;
+          micHeldByStuckCalls.value++;
+          stderr.writeln(
+            'call: a connection of call $_number is not closed after '
+            '${stuckCloseAfter.inSeconds} s: the microphone stays silent until it is',
+          );
+        });
+        unawaited(
+          Future.wait(closes).whenComplete(() {
+            stuck.cancel();
+            letGo();
+            if (counted) micHeldByStuckCalls.value--;
+          }),
+        );
       }
     }
     if (_toldNewCall) {
@@ -2338,7 +2376,9 @@ class Call extends ChangeNotifier {
       // Someone the room has said since is no longer in it (several leaving at once give
       // changes one after the other, and an earlier one may get here after a later one).
       if (peers.containsKey(id) || !_early.isParticipant(id)) continue;
-      final peer = CallPeer(id)..voiceless = _voiceless.contains(id);
+      final peer = CallPeer(id)
+        ..voiceless = _voiceless.contains(id)
+        ..onClosing = _trackClosing;
       // Its offers numbered above every one made for them before in this call, whatever
       // the clock did meanwhile.
       peer._offerNumber = math.max(

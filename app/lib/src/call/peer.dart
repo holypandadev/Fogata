@@ -21,6 +21,10 @@ class _Asked {
 class CallPeer {
   CallPeer(this.id);
 
+  /// Told of each close of a connection with them as it starts (the call's own record of
+  /// what may still send: [Call._connectionsClosing]).
+  void Function(Future<void> closing)? onClosing;
+
   /// Device id in hex.
   final String id;
   RTCPeerConnection? connection;
@@ -398,7 +402,11 @@ class CallPeer {
     _starting.clear();
     _early.clear();
     connected = false;
-    if (c != null) await closeConnection(c);
+    if (c != null) {
+      final closing = closeConnection(c);
+      onClosing?.call(closing);
+      await closing;
+    }
     // After the connection: its tracks end with it. A renderer still showing one is
     // given another stream when pictures come again, and shows nothing meanwhile.
     for (final stream in shown) {

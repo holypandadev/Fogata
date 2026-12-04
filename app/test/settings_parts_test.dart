@@ -6,7 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fogata/src/app_state.dart';
 import 'package:fogata/src/autostart.dart';
-import 'package:fogata/src/call.dart' show ScreenQuality;
+import 'package:fogata/src/call.dart' show ScreenQuality, micHeldByStuckCalls;
 import 'package:fogata/src/l10n.dart';
 import 'package:fogata/src/moving.dart' show maxMovingPhotoBytes;
 import 'package:fogata/src/report.dart' show flushAppErrors;
@@ -322,6 +322,28 @@ void main() {
     clean.warnAtStart();
     expect(clean.notices.list, isEmpty);
   });
+
+  test(
+    'a call that still holds the microphone silent is said in the bell',
+    () async {
+      final dir = await Directory.systemTemp.createTemp('fogata-prefs');
+      addTearDown(() => dir.delete(recursive: true));
+      final state = AppState(dir.path);
+      await state.prefs.load();
+      addTearDown(() => micHeldByStuckCalls.value = 0);
+      micHeldByStuckCalls.value = 1;
+      state.micHeldChanged();
+      final notice = state.notices.list.single;
+      expect(notice.warning!.title, 'Your microphone is held silent');
+      expect(notice.warning!.text, contains('restart Fogata'));
+      micHeldByStuckCalls.value = 2;
+      state.micHeldChanged();
+      expect(state.notices.list, hasLength(1));
+      micHeldByStuckCalls.value = 0;
+      state.micHeldChanged();
+      expect(state.notices.list, isEmpty);
+    },
+  );
 
   test('secrets kept without a keychain are said in the bell too', () async {
     final dir = await Directory.systemTemp.createTemp('fogata-prefs');

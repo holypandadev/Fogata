@@ -3033,6 +3033,13 @@ class L10nIt extends L10n {
       'Non è stato possibile leggere alcune impostazioni, che sono tornate ai valori predefiniti: controllale in Impostazioni. Il vecchio file è stato conservato accanto al nuovo, come app.json.bad.';
 
   @override
+  String get bellMicHeldTitle => 'Il tuo microfono resta muto';
+
+  @override
+  String get bellMicHeldText =>
+      'Una chiamata terminata sta ancora chiudendo una connessione, quindi il microfono resta muto finché non ha finito: nel frattempo nessuno ti sente, nemmeno in una chiamata. Se dura, riavvia Fogata.';
+
+  @override
   String get friendCardOnline => 'Online';
 
   @override
