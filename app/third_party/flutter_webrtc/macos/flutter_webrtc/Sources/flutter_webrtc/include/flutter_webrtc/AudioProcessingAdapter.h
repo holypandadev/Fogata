@@ -19,6 +19,10 @@
 
 - (void)removeProcessing:(id<ExternalAudioProcessingDelegate> _Nonnull)processor;
 
+// Fogata: runs after every processor added, whenever it was added (FogataMicSilence:
+// the microphone's sound made zero last of all). Any thread.
+- (void)setLastProcessing:(id<ExternalAudioProcessingDelegate> _Nullable)processor;
+
 - (void)addAudioRenderer:(nonnull id<RTCAudioRenderer>)renderer;
 
 - (void)removeAudioRenderer:(nonnull id<RTCAudioRenderer>)renderer;

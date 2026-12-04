@@ -16,6 +16,7 @@
   dispatch_queue_t _opens;
   dispatch_queue_t _releases;
   dispatch_queue_t _senders;
+  dispatch_queue_t _stats;
   // The test gate: the jobs held, and the file that lets them through.
   NSSet<NSString*>* _stalled;
   NSString* _stallRelease;
@@ -34,6 +35,7 @@
     _opens = dispatch_queue_create("fogata.audio-open", DISPATCH_QUEUE_SERIAL);
     _releases = dispatch_queue_create("fogata.audio-release", DISPATCH_QUEUE_SERIAL);
     _senders = dispatch_queue_create("fogata.audio-senders", DISPATCH_QUEUE_SERIAL);
+    _stats = dispatch_queue_create("fogata.stats", DISPATCH_QUEUE_SERIAL);
     _held = [NSCountedSet new];
     _waiting = [NSMutableArray new];
     const char* names = getenv("FOGATA_TEST_STALL");
@@ -79,6 +81,13 @@
 
 - (void)senders:(NSString*)name job:(dispatch_block_t)job {
   dispatch_async(_senders, ^{
+    [self gate:name];
+    job();
+  });
+}
+
+- (void)stats:(NSString*)name job:(dispatch_block_t)job {
+  dispatch_async(_stats, ^{
     [self gate:name];
     job();
   });

@@ -10,7 +10,7 @@ NS_ASSUME_NONNULL_BEGIN
 // streams, the last hold of either) and closing a connection. One of them stalled froze
 // the window, every later call waiting behind it.
 //
-// Two serial queues (and a third for a sender's track, below), each running its jobs one after the other in the order asked: one
+// Two serial queues (a third for a sender's track and a fourth for statistics, below), each running its jobs one after the other in the order asked: one
 // opens (getUserMedia's microphone, selectAudioInput), one lets go (an audio track's or a
 // microphone stream's dispose, a connection's close), so a close that stalls holds up no
 // microphone opened after it, while the releases keep their order among themselves.
@@ -42,6 +42,9 @@ NS_ASSUME_NONNULL_BEGIN
 // Runs `job` on a third queue, for a sender's track changed (a mute: the track taken off
 // every sender), as -open:job:: such a change waits behind no open and no release.
 - (void)senders:(NSString*)name job:(dispatch_block_t)job;
+
+// Runs `job` on a fourth queue, for a connection's statistics read, as -open:job:.
+- (void)stats:(NSString*)name job:(dispatch_block_t)job;
 
 // Empties `kept` on the queue that lets go, after every job asked of it before: what it
 // held goes there unless something else still holds it. The caller keeps no other hold
