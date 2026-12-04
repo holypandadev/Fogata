@@ -34,6 +34,16 @@
 # GitHub's image takes Ubuntu from the list of mirrors only, so the list becomes that one
 # address (apt's own APT::Snapshot leaves a list of mirrors as it is); without such a list,
 # APT::Snapshot asks it of whatever the sources name.
+#
+# CI_APT_LISTS=<folder>, with CI_APT_SNAPSHOT, is where the lists an update fetched are kept,
+# with the moment they are of in <folder>/snapshot: a workflow keeps it between runs beside
+# CI_APT_ARCHIVES. Ubuntu's archive at a moment never changes, so lists kept for the moment
+# asked are the ones an update would fetch again: they are put back and no update is asked,
+# and with every archive kept too nothing is fetched from snapshot.ubuntu.com, which has held
+# runs for 45 minutes while it answered a request in 8 s. Lists of another moment, or none,
+# are fetched as before and then kept. The archives are still checked against these lists,
+# which a run of this repository fetched and Ubuntu signed; a kept file is only as good as
+# the workflow's cache, which only this repository's runs write. A retry fetches them anew.
 set -uo pipefail
 
 list=/etc/apt/apt-mirrors.txt
@@ -83,6 +93,8 @@ check_archives() {
 }
 
 snapshot=${CI_APT_SNAPSHOT:-}
+lists=${CI_APT_LISTS:-}
+[[ -n $snapshot ]] || lists=
 if [[ -n $snapshot ]]; then
   [[ $snapshot =~ ^[0-9]{8}T[0-9]{6}Z$ ]] ||
     { echo "::error::CI_APT_SNAPSHOT is no moment (YYYYMMDDTHHMMSSZ): $snapshot"; exit 2; }
@@ -96,15 +108,41 @@ if [[ -n $snapshot ]]; then
   fi
 fi
 [[ -f $list ]] && echo "mirrors: $(tr -s '\t\n' ' ' < "$list")"
+
+# The lists of $snapshot kept in $lists put back in apt's place; fails when none are kept.
+lists_back() {
+  [[ -n $lists && -f $lists/snapshot && $(< "$lists/snapshot") == "$snapshot" ]] || return 1
+  compgen -G "$lists/*Release" > /dev/null || return 1
+  sudo find "$lists" -maxdepth 1 -type f ! -name snapshot -exec cp -t /var/lib/apt/lists/ {} + ||
+    return 1
+  echo "lists of $snapshot kept from before: no update asked"
+}
+
+# The lists apt just fetched kept in $lists, named by $snapshot.
+lists_keep() {
+  [[ -n $lists ]] || return 0
+  if ! { mkdir -p "$lists" && find "$lists" -maxdepth 1 -type f -delete &&
+    find /var/lib/apt/lists -maxdepth 1 -type f ! -name lock -exec cp -t "$lists" {} + &&
+    echo "$snapshot" > "$lists/snapshot"; }; then
+    echo "::warning::the lists could not be kept"
+    find "$lists" -maxdepth 1 -type f -delete
+  fi
+}
+
 fetched=
 checked=
+kept_lists=
+lists_back && kept_lists=1
 for try in 0 1 2 3 4; do
   if (( try > 0 )); then
     mirror=${others[try - 1]}
     echo "::warning::Ubuntu's packages did not come in time (try $try); asking $mirror"
     [[ ! -f $list || -n $snapshot ]] || printf '%s\tpriority:1\n' "$mirror" | sudo tee "$list" > /dev/null
   fi
-  sudo timeout 120 "${apt[@]}" update || continue
+  if [[ -z $kept_lists ]] || (( try > 0 )); then
+    sudo timeout 120 "${apt[@]}" update || continue
+    lists_keep
+  fi
   if [[ -n $archives && -z $checked ]]; then
     check_archives
     checked=1

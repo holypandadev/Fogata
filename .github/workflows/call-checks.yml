@@ -47,6 +47,15 @@ jobs:
       # The computer's load the lab waits under before a call, and its own X display.
       LOAD_MAX: "9"
       LAB_DISPLAY: "172"
+      # Ubuntu as it was at the start of the last run that passed (tools/ci-apt.sh); moved
+      # forward by hand, in a change with a run of its own. As ci.yml's Linux jobs' packages,
+      # and systemd-coredump, which notes every crash.
+      CI_APT_SNAPSHOT: 20261201T152124Z
+      APT_PACKAGES: >-
+        clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libstdc++-12-dev
+        libasound2-dev libpulse-dev libpipewire-0.3-dev xvfb x11-utils dbus-x11 pipewire
+        pipewire-pulse wireplumber pulseaudio-utils pipewire-alsa libasound2-plugins
+        systemd-coredump ffmpeg
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -74,30 +83,35 @@ jobs:
             /usr/share/swift /opt/hostedtoolcache/CodeQL
           df -h /
 
-      # The packages' archives of earlier runs, kept and checked as in ci.yml's linux job.
+      # The packages' archives of earlier runs, kept and checked as in ci.yml's linux job, and
+      # the lists of CI_APT_SNAPSHOT (tools/ci-apt.sh, CI_APT_LISTS): kept under a key named by
+      # that moment and the packages asked, so that a run with both already kept fetches
+      # nothing from snapshot.ubuntu.com, which has held this step to its time limit.
+      - name: Name the Ubuntu packages asked
+        id: apt-asked
+        run: |
+          echo "key=apt-call-checks-ubuntu-24.04-$CI_APT_SNAPSHOT-$(sha256sum <<< "$APT_PACKAGES" | cut -c 1-16)" >> "$GITHUB_OUTPUT"
       - name: Restore the Ubuntu packages
         id: apt-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: /tmp/fogata-apt/*.deb
-          key: apt-call-checks-ubuntu-24.04
-          restore-keys: apt-call-checks-ubuntu-24.04-
+          path: |
+            /tmp/fogata-apt/*.deb
+            /tmp/fogata-apt/lists
+          key: ${{ steps.apt-asked.outputs.key }}
+          restore-keys: |
+            ${{ steps.apt-asked.outputs.key }}-
+            apt-call-checks-ubuntu-24.04-
 
-      # As ci.yml's Linux jobs, and systemd-coredump, which notes every crash.
       - name: Install the system packages
         timeout-minutes: 20
         env:
           CI_APT_ARCHIVES: /tmp/fogata-apt
-          # Ubuntu as it was at the start of the last run that passed (tools/ci-apt.sh);
-          # moved forward by hand, in a change with a run of its own.
-          CI_APT_SNAPSHOT: 20261201T152124Z
+          CI_APT_LISTS: /tmp/fogata-apt/lists
         run: |
           # Fetched with a time of its own, from another mirror when one stalls (see the script).
-          tools/ci-apt.sh \
-            clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libstdc++-12-dev \
-            libasound2-dev libpulse-dev libpipewire-0.3-dev xvfb x11-utils dbus-x11 pipewire \
-            pipewire-pulse wireplumber pulseaudio-utils pipewire-alsa libasound2-plugins \
-            systemd-coredump ffmpeg
+          # shellcheck disable=SC2086
+          tools/ci-apt.sh $APT_PACKAGES
           # The lab's sound sessions are unprivileged user namespaces, which Ubuntu's
           # AppArmor refuses by default.
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
@@ -109,17 +123,21 @@ jobs:
         id: apt-kept
         if: always()
         env:
-          PREFIX: ${{ steps.apt-cache.outputs.cache-primary-key }}
+          PREFIX: ${{ steps.apt-asked.outputs.key }}
         run: |
           cd /tmp/fogata-apt 2> /dev/null && [[ -n $PREFIX ]] || exit 0
           names=$(LC_ALL=C ls -- *.deb 2> /dev/null) || exit 0
           echo "kept: $(wc -l <<< "$names") archives, $(du -ch -- *.deb | tail -n 1 | cut -f 1)"
+          # The lists' moment too: lists fetched anew are kept even with no new archive.
+          names+=$'\n'$(cat lists/snapshot 2> /dev/null)
           echo "key=$PREFIX-$(sha256sum <<< "$names" | cut -c 1-16)" >> "$GITHUB_OUTPUT"
       - name: Keep the Ubuntu packages
         if: always() && steps.apt-kept.outputs.key != '' && steps.apt-kept.outputs.key != steps.apt-cache.outputs.cache-matched-key
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: /tmp/fogata-apt/*.deb
+          path: |
+            /tmp/fogata-apt/*.deb
+            /tmp/fogata-apt/lists
           key: ${{ steps.apt-kept.outputs.key }}
 
       # Before half an hour of builds: in a sound session of the lab's (session.sh), a
