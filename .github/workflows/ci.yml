@@ -20,7 +20,7 @@
 #                 tools/ci-leg.sh macos, then the release build of the application, universal
 #                 (the native plugins, the macOS WebRTC.xcframework, the Rust library for
 #                 both Macs) with its updater helper, checked as tools/beta/release.py checks
-#                 it.
+#                 it; then the macOS plugin's native tests against the framework it unpacked.
 #   windows       tools/ci-leg.ps1, without the smoke test, which needs virtual sound
 #                 devices, then the release build of the application (the native plugins
 #                 with the release-only mitigations, the Windows libwebrtc, which flutter
@@ -517,6 +517,14 @@ jobs:
         run: |
           (cd app && flutter build macos --release)
           tools/beta/macos-updater.sh
+
+      # The macOS plugin's own tests (tools/check.sh runs them where a store of the framework
+      # is; this computer has none before the build): against the framework the build
+      # unpacked, the one it was checked by its SHA-256.
+      - name: The macOS plugin's native tests
+        run: |
+          FOGATA_WEBRTC_XCFRAMEWORK=$PWD/app/macos/Pods/WebRTC-SDK/WebRTC.xcframework \
+            app/third_party/flutter_webrtc/macos/test/run_tests.sh
 
       - name: Record the toolchain
         if: always()

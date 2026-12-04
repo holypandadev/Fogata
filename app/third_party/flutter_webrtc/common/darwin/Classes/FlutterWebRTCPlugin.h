@@ -12,6 +12,7 @@
 @class FlutterRTCFrameCapturer;
 @class FlutterRTCMediaRecorder;
 @class AudioManager;
+@class FogataAudioLanes;
 
 void postEvent(FlutterEventSink _Nullable sink, id _Nullable event);
 
@@ -41,6 +42,13 @@ typedef void (^CapturerStopHandler)(CompletionHandler _Nonnull handler);
 @property(nonatomic, strong) NSMutableDictionary<NSNumber*, FlutterRTCMediaRecorder*>* _Nonnull recorders;
 @property(nonatomic, strong)
     NSMutableDictionary<NSString*, CapturerStopHandler>* _Nullable videoCapturerStopHandlers;
+
+/// Fogata (macOS): the microphone's opens and releases off the main thread
+/// (FogataAudioLanes.h), and the streams it opened for the microphone alone, by stream id,
+/// each with its track's id. Main thread only.
+@property(nonatomic, strong, readonly) FogataAudioLanes* _Nonnull fogataLanes;
+@property(nonatomic, strong)
+    NSMutableDictionary<NSString*, NSString*>* _Nonnull fogataMicStreams;
 
 #if TARGET_OS_IPHONE
 @property(nonatomic, retain)
