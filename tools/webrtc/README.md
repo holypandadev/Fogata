@@ -389,6 +389,19 @@ On a Mac, with the Objective-C SDK of webrtc-sdk moved to M158 (`patches/apple`)
    until the first evidence (a delay found, 10 blocks of a converged linear filter); a
    restart of recording looks again. A headset's first words are no longer held down for
    the 6 s AEC3 took to find no echo; speakers wrongly reported are found first.
+27. `0027-keep-the-echo-filters-through-a-restart-and-put-them-back-where-they-fit`
+   (item 13): at a restart of recording, the echo filters (the last two sets) are kept
+   with the delay they were aligned on and their ERLE estimates; at the first delay found
+   after the restart everything is reset as before, and the sets kept are tried on the
+   capture, moved by the delay change and as they were: where one estimates the echo in
+   the capture within about 2 dB (patch 0025's fit, between 0.5 and 1.5) and takes it down
+   by at least what the largest ERLE claims (6 dB), before the restart and now, and at
+   least half as much in dB as before, the one that fits with the least error left is put
+   back (adapting on as after the reset), with its ERLE no higher, per bin, than what it took down on the blocks
+   tried, and the linear estimate is usable at once, instead of 0.2 s later with the ERLE
+   at its minimum for 2 s; a delay found again while they are tried has them tried at it;
+   the filters put back follow the delays found after it the same way. Elsewhere nothing
+   changes.
 
 `patches/apple` (macOS only, after `patches/webrtc`): see `MACOS.md`.
 
