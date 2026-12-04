@@ -857,6 +857,48 @@ input followed after a device change (`KeepRecordingDevice`), `getSources`,
 release of its observer). Tested with ThreadSanitizer by
 `common/cpp/test/audio_worker_test.cc` (in `run_tests.sh`).
 
+## The microphone off the main thread (macOS)
+
+The macOS plugin made the same calls on the main thread, and WebRTC's Objective-C objects
+wait in each for its signalling thread (`RTCMediaStream`'s track lists and changes, the
+factory's stream, source and track, a connection's close, the last hold of a track, stream
+or connection): a close that stalled there froze the window, and every later microphone
+call waited behind it, as on Linux and Windows before.
+
+- `macos/flutter_webrtc/Sources/flutter_webrtc/FogataAudioLanes.{h,m}` (new): two serial
+  queues, one that opens (getUserMedia's microphone, `selectAudioInput`) and one that lets go
+  (an audio track's dispose, a microphone stream's dispose, a connection's close and
+  dispose), each running its jobs in the order asked, so a close that stalls holds up no
+  microphone opened after it; what the release queue has is held, and a method call naming
+  it (`streamId`, `streamIds`, `peerConnectionId`) waits on the main thread, as on Linux and
+  Windows (`fogata_parked_calls.h`), `mediaStreamTrackSetEnable` never. The same test gate,
+  `FOGATA_TEST_STALL` and `FOGATA_TEST_STALL_RELEASE`, with the same names (`getUserMedia`,
+  `selectAudioInput`, `trackDispose`, `streamDispose`, `peerConnectionClose`, which a
+  dispose's job also goes by).
+- `FlutterRTCMediaStream.m` (both copies, identical): `getUserMedia` for the microphone
+  alone (no camera) asks for the permission as before, then makes the stream, the source
+  and the track, and the answer, on the queue that opens; the maps change on the main
+  thread, which answers. The stream is noted (`fogataMicStreams`, with its track's id).
+  With a camera, as before.
+- `FlutterWebRTCPlugin.{h,m}` (both copies, identical): `selectAudioInput` runs on the
+  queue that opens. An audio track of this device's own is taken out of its streams on the
+  release queue, a microphone stream's tracks read there, a connection closed and let go of
+  what it received there; each job changes no map: the main thread does, once it is done,
+  only for the objects asked about (an id listed again meanwhile stays), then answers, and
+  hands what the job borrowed back to the release queue, so the last hold of a track,
+  stream or connection goes there, never on the main thread. Every other stream (a
+  camera's, a shared screen's) as before.
+
+As on Linux and Windows, an open and a release still meet inside WebRTC on its signalling
+thread, so a release stalled there still holds up a later open, and a mute
+(`rtpSenderReplaceTrack` with none, on the main thread) still waits for a stall of the
+signalling or worker thread. Tested with ThreadSanitizer by `macos/test/audio_lanes_test.m`
+(in `macos/test/run_tests.sh`), with the whole plugin: with WebRTC's signalling thread
+really stalled (an offer's answer that does not return), each of the three releases
+returns at once and answers once the stall ends; with the test gate holding the releases,
+the microphone opened again and an input chosen answer meanwhile, calls naming a
+connection being closed wait and run after it, and an id listed again meanwhile stays.
+
 ## A camera's or a shared screen's capture stopped off the platform thread (Linux, Windows, macOS)
 
 A share stopped held the platform thread about 2.5 s on a loaded computer (the Windows VM,
