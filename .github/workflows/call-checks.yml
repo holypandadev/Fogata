@@ -53,8 +53,9 @@ jobs:
           persist-credentials: false
 
       # The libwebrtc libwebrtc_version.ini names must be built from this commit's WebRTC and
-      # wrapper patches (tools/webrtc/check-own-library.py reads the PATCHES.txt in its Linux
-      # archive): a branch whose patches its library lacks fails here, before anything is built.
+      # wrapper patches (tools/webrtc/check-own-library.py reads the PATCHES.txt in its Linux,
+      # Windows and macOS archives): a branch whose patches its library lacks fails here,
+      # before anything is built.
       - name: Check that the libwebrtc named holds this commit's patches
         run: python3 -I -B tools/webrtc/check-own-library.py
 

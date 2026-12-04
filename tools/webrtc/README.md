@@ -113,12 +113,15 @@ Each archive carries `PATCHES.txt` (the macOS one in `WebRTC.xcframework/`): the
 was built with, one line each, `<sha256>  <set>/<file>`, the SHA-256 taken from the patch's
 first `diff --git` line on, so a patch's header can be reworded without a new library
 (`check-own-library.py manifest` prints it for the tree; `package.py` and `build-macos.sh` put
-it in). CI and the Call checks start with `check-own-library.py`: it downloads the Linux archive
-the ini names (checked against its SHA-256), reads its list and fails unless `patches/webrtc`
-and `patches/wrapper` are exactly those patches, and unless the macOS podspec takes the same
-version. A branch that adds or changes a WebRTC or wrapper patch fails there until a library
-built with it is published and named. The libraries published before the list (8127.3 to
-8127.5) are known by a table in the script. `test-check-own-library.py` tests it.
+it in). CI and the Call checks start with `check-own-library.py`: it downloads the Linux and
+Windows archives the ini names and the macOS one the podspec names (each checked against its
+SHA-256), reads each list and fails unless `patches/webrtc` and `patches/wrapper` are exactly
+those patches on every system, and `patches/apple` too for macOS, and unless the macOS podspec
+takes the same version. A branch that adds or changes a patch fails there until a library
+built with it is published and named. The list is written from the checkout that packs, which
+is the one whose patches were applied unless a build ran again with `--no-prepare` after a
+patch changed (never for a published library). The libraries published before the list
+(8127.3 to 8127.5) are known by a table in the script. `test-check-own-library.py` tests it.
 
 ## Checking an archive
 
