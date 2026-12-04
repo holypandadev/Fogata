@@ -3,9 +3,14 @@
 // - WebRTC's signalling thread really stalled (an offer's answer that does not return):
 //   an audio track's dispose, a microphone stream's dispose and a connection's close each
 //   return at once on the main thread, answered only once the stall ends, and then gone;
-// - a mute with that thread stalled: the microphone held silent at once (fogataMicSilence),
-//   the track taken off the sender (rtpSenderReplaceTrack) returning at once and answered
-//   once the stall ends, a later call naming that connection after it;
+// - a mute with that thread stalled: another connection's statistics asked meanwhile
+//   return at once, the microphone is held silent within 50 ms through the silence's own
+//   channel (handled off the main thread), the track taken off the sender
+//   (rtpSenderReplaceTrack) returns at once and is answered once the stall ends, a later
+//   call naming that connection after it;
+// - the silence in the audio processing module's real capture post-processing chain: last,
+//   after a processor added later, the buffer made zero; a call's start and its end let it
+//   through, a late end of an earlier call and a change for another call do not;
 // - the test gate (FOGATA_TEST_STALL) holding the releases: the microphone opened again
 //   through getUserMedia (the permission answered here, granted) and another connection's
 //   mute are answered meanwhile, and so is a call naming a stream the dispose does not
@@ -23,6 +28,8 @@
 #include <stdatomic.h>
 #include <unistd.h>
 
+#import "AudioManager.h"
+#import "AudioProcessingAdapter.h"
 #import "FlutterRTCMediaStream.h"
 #import "FlutterWebRTCPlugin.h"
 #import "LocalAudioTrack.h"
@@ -35,9 +42,33 @@
 - (void)fogataOpenMic:(NSDictionary*)constraints result:(FlutterResult)result;
 @end
 
+@interface TaskQueue : NSObject <FlutterTaskQueue>
+@end
+@implementation TaskQueue
+@end
+
+// The handlers set, by channel; those set with a task queue are called off the main thread
+// here, as the engine calls them.
+static NSMutableDictionary<NSString*, FlutterBinaryMessageHandler>* handlers;
+static NSMutableSet<NSString*>* queued;
+
 @interface Messenger : NSObject <FlutterBinaryMessenger>
 @end
 @implementation Messenger
+- (NSObject<FlutterTaskQueue>*)makeBackgroundTaskQueue {
+  return [TaskQueue new];
+}
+- (FlutterBinaryMessengerConnection)setMessageHandlerOnChannel:(NSString*)channel
+                                          binaryMessageHandler:
+                                              (FlutterBinaryMessageHandler)handler
+                                                     taskQueue:
+                                                         (NSObject<FlutterTaskQueue>*)taskQueue {
+  @synchronized(handlers) {
+    if (handler) handlers[channel] = handler;
+    if (taskQueue) [queued addObject:channel];
+  }
+  return 2;
+}
 - (void)sendOnChannel:(NSString*)channel message:(NSData*)message {
 }
 - (void)sendOnChannel:(NSString*)channel
@@ -257,19 +288,87 @@ static BOOL Silent(void) {
   BOOL (*silent)(id, SEL) = (BOOL (*)(id, SEL))[silence methodForSelector:@selector(silent)];
   return silent(silence, @selector(silent));
 }
-// Whether 10 ms of sound comes out of the processor all zero.
-static BOOL ZeroedNow(void) {
-  Class silence = Silence();
-  if (silence == nil) return NO;
-  float samples[480];
-  for (int i = 0; i < 480; i++) samples[i] = 0.5f;
-  void (*apply)(id, SEL, float*, size_t) =
-      (void (*)(id, SEL, float*, size_t))[silence methodForSelector:@selector(apply:frames:)];
-  apply(silence, @selector(apply:frames:), samples, 480);
-  for (int i = 0; i < 480; i++) {
-    if (samples[i] != 0) return NO;
-  }
+
+// 10 ms of sound as WebRTC's audio processing module hands it to its capture
+// post-processing: what the processors there read and write of it.
+@interface Buffer : NSObject
+@property(nonatomic) size_t frames;
+@property(nonatomic) size_t channels;
+@end
+@implementation Buffer {
+  float _samples[2][480];
+}
+- (instancetype)initWith:(float)value {
+  self = [super init];
+  _frames = 480;
+  _channels = 2;
+  for (int c = 0; c < 2; c++)
+    for (int i = 0; i < 480; i++) _samples[c][i] = value;
+  return self;
+}
+- (float*)rawBufferForChannel:(size_t)channel {
+  return _samples[channel];
+}
+- (BOOL)all:(float)value {
+  for (int c = 0; c < 2; c++)
+    for (int i = 0; i < 480; i++)
+      if (_samples[c][i] != value) return NO;
   return YES;
+}
+@end
+
+// A processor added after the silence (as the noise suppression is, at a call's start):
+// it writes 0.25 everywhere.
+@interface Writer : NSObject <ExternalAudioProcessingDelegate>
+@end
+@implementation Writer
+- (void)audioProcessingInitializeWithSampleRate:(size_t)sampleRateHz channels:(size_t)channels {
+}
+- (void)audioProcessingProcess:(RTCAudioBuffer*)audioBuffer {
+  Buffer* buffer = (Buffer*)audioBuffer;
+  for (size_t c = 0; c < buffer.channels; c++)
+    for (size_t i = 0; i < buffer.frames; i++) [buffer rawBufferForChannel:c][i] = 0.25f;
+}
+- (void)audioProcessingRelease {
+}
+@end
+
+static Writer* writer;
+
+// Whether 10 ms of microphone sound comes out of the module's capture post-processing,
+// the adapter the module calls, all zero (a voice of 0.5, a processor after writing 0.25).
+static BOOL ZeroedNow(void) {
+  AudioProcessingAdapter* adapter = AudioManager.sharedInstance.capturePostProcessingAdapter;
+  if (writer == nil) {
+    writer = [Writer new];
+    [adapter addProcessing:writer];
+  }
+  Buffer* buffer = [[Buffer alloc] initWith:0.5f];
+  [adapter audioProcessingProcess:(RTCAudioBuffer*)buffer];
+  return [buffer all:0];
+}
+
+// The silence asked on its own channel, as the application asks it, from another thread
+// as the engine's task queue runs it; whether it was answered.
+static BOOL SendSilence(BOOL silent, long call) {
+  FlutterBinaryMessageHandler handler;
+  @synchronized(handlers) {
+    handler = handlers[@"FlutterWebRTC.Silence"];
+  }
+  if (handler == nil) return NO;
+  NSData* message = [[FlutterStandardMethodCodec sharedInstance]
+      encodeMethodCall:[FlutterMethodCall methodCallWithMethodName:@"fogataMicSilence"
+                                                         arguments:@{
+                                                           @"silent" : @(silent),
+                                                           @"call" : @(call)
+                                                         }]];
+  dispatch_semaphore_t done = dispatch_semaphore_create(0);
+  dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+    handler(message, ^(NSData* reply) {
+      dispatch_semaphore_signal(done);
+    });
+  });
+  return dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC)) == 0;
 }
 
 static RTCRtpSender* SenderOf(NSString* connection, NSString* senderId) {
@@ -304,14 +403,24 @@ static void MuteStalled(void) {
   NSString* senderId = Sending(connection, @"t3", @"s3");
   check(senderId != nil && SenderOf(connection, senderId).track != nil,
         "a connection sends the microphone");
+  NSString* busy = Connection();
   Stall();
-  __block Answer* silence = nil;
+  // The application reads every connection's statistics every 600 ms.
+  __block Answer* stats0 = nil;
   check(ReturnsAtOnce(^{
-          silence = Call(@"fogataMicSilence", @{@"silent" : @YES});
+          stats0 = Call(@"getStats", @{@"peerConnectionId" : busy});
         }),
-        "stalled signalling: the mute's silence returns at once");
-  check(Silent() && ZeroedNow(),
-        "stalled signalling: the microphone's sound is zero at once, nothing of it sent");
+        "stalled signalling: another connection's statistics asked return at once");
+  @synchronized(handlers) {
+    check([queued containsObject:@"FlutterWebRTC.Silence"],
+          "the silence's channel is handled on a task queue, off the main thread");
+  }
+  NSDate* muted = [NSDate date];
+  const BOOL sent = SendSilence(YES, 0);
+  check(sent && Silent() && -[muted timeIntervalSinceNow] < 0.05,
+        "stalled signalling: the mute's silence applies within 50 ms");
+  check(ZeroedNow(),
+        "stalled signalling: the microphone's sound comes out of the module zero");
   __block Answer* mute = nil;
   check(ReturnsAtOnce(^{
           mute = Call(@"rtpSenderReplaceTrack",
@@ -326,8 +435,10 @@ static void MuteStalled(void) {
   check(Answered(mute, 5) && mute.value == nil, "the mute answers once the stall ends");
   check(SenderOf(connection, senderId).track == nil, "the sender has no track any more");
   check(Answered(stats, 5) && stats.order > mute.order, "the call that waited runs after it");
-  Call(@"fogataMicSilence", @{@"silent" : @NO});
+  check(Answered(stats0, 5), "the statistics asked during the stall answer after it");
+  SendSilence(NO, 0);
   check(!Silent() && !ZeroedNow(), "the unmute lets the microphone's sound through again");
+  Free(busy);
   Free(connection);
   Answered(Call(@"trackDispose", @{@"trackId" : @"t3", @"peerConnectionId" : @"local"}), 5);
   Answered(Call(@"streamDispose", @{@"streamId" : @"s3", @"ownerTag" : @"local"}), 5);
@@ -477,6 +588,30 @@ static void Refused(void) {
   grantMic = YES;
 }
 
+static void Calls(void) {
+  OpenGate();
+  Answered(Call(@"fogataNewCall", @{@"call" : @5}), 5);
+  SendSilence(YES, 5);
+  check(Silent(), "call 5 muted: silent");
+  Answered(Call(@"fogataCallEnded", @{@"call" : @4}), 5);
+  check(Silent(), "a late end of call 4 leaves call 5's silence");
+  SendSilence(NO, 4);
+  check(Silent(), "a change for call 4 leaves call 5's silence");
+  CloseGate();
+  Answer* choice = Call(@"selectAudioInput", @{@"deviceId" : @"no such input"});
+  Answered(Call(@"fogataCallEnded", @{@"call" : @4}), 5);
+  OpenGate();
+  check(Answered(choice, 5) && [choice.value isKindOfClass:[FlutterError class]],
+        "a late end of call 4 leaves call 5's input choice carried out");
+  Answered(Call(@"fogataCallEnded", @{@"call" : @5}), 5);
+  check(!Silent(), "call 5's end lets the sound through");
+  SendSilence(YES, 7);
+  check(Silent(), "with no call told, a mute applies");
+  Answered(Call(@"fogataNewCall", @{@"call" : @8}), 5);
+  check(!Silent(), "a call's start lets the sound through");
+  Answered(Call(@"fogataCallEnded", @{@"call" : @8}), 5);
+}
+
 static void Stale(void) {
   OpenGate();
   Answer* now = Call(@"selectAudioInput", @{@"deviceId" : @"no such input"});
@@ -505,6 +640,8 @@ static void Stale(void) {
 
 int main(void) {
   @autoreleasepool {
+    handlers = [NSMutableDictionary new];
+    queued = [NSMutableSet new];
     gateFile = [NSTemporaryDirectory()
         stringByAppendingPathComponent:[NSString stringWithFormat:@"fogata-gate-%d", getpid()]];
     setenv("FOGATA_TEST_STALL", "trackDispose,streamDispose,peerConnectionClose,selectAudioInput",
@@ -537,6 +674,7 @@ int main(void) {
     MuteStalled();
     Gated();
     Refused();
+    Calls();
     Stale();
     [staller close];
     OpenGate();

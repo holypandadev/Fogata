@@ -1093,25 +1093,34 @@ void main() {
 
   // macOS: taking the track off the senders waits for WebRTC's signalling thread, which a
   // stalled close can hold; the mute first asks the plugin to make the microphone's sound
-  // zero (FogataMicSilence), which waits for nothing, before anything else, and the unmute
-  // lets it through again. Not on Linux and Windows, whose plugin has no such method.
+  // zero (FogataMicSilence), on a channel of its own that the plugin handles off the main
+  // thread, before anything else, named after the call; the unmute lets it through again,
+  // and so does the call's end, its start told or not. Not on Linux and Windows.
   for (final host in [HostSystem.macos, HostSystem.linux]) {
     test('a mute holds the microphone silent at once on ${host.name} '
         '(${host == HostSystem.macos ? 'asked' : 'not asked'})', () async {
       pinnedHost = host;
-      const channel = MethodChannel('FlutterWebRTC.Method');
+      const plugin = MethodChannel('FlutterWebRTC.Method');
+      const silenceChannel = MethodChannel('FlutterWebRTC.Silence');
       final messenger =
           TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      // Both channels' messages, in the order sent.
       final asked = <String>[];
-      messenger.setMockMethodCallHandler(channel, (call) async {
-        asked.add(
-          call.method == 'fogataMicSilence'
-              ? 'silence ${(call.arguments as Map)['silent']}'
-              : call.method,
-        );
+      final calls = <Object?>{};
+      messenger.setMockMethodCallHandler(plugin, (call) async {
+        asked.add(call.method);
         return null;
       });
-      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      messenger.setMockMethodCallHandler(silenceChannel, (call) async {
+        final args = call.arguments as Map;
+        calls.add(args['call']);
+        asked.add('silence ${args['silent']}');
+        return null;
+      });
+      addTearDown(() {
+        messenger.setMockMethodCallHandler(plugin, null);
+        messenger.setMockMethodCallHandler(silenceChannel, null);
+      });
       final (call, stream, ana, bea, busy) = twoInCall();
       ana.voiceSender.sent = stream.track;
       bea.voiceSender.sent = stream.track;
@@ -1119,10 +1128,9 @@ void main() {
       final muting = call.setMic(false);
       // Sent before the mute's first wait: ahead of whatever the senders are asked.
       await Future<void>.delayed(Duration.zero);
-      expect(
-        asked.where((m) => m.startsWith('silence')),
-        host == HostSystem.macos ? ['silence true'] : isEmpty,
-      );
+      List<String> silences() =>
+          asked.where((m) => m.startsWith('silence')).toList();
+      expect(silences(), host == HostSystem.macos ? ['silence true'] : isEmpty);
       if (host == HostSystem.macos) {
         // The plugin's own start aside, the first thing the mute sends.
         expect(
@@ -1138,9 +1146,22 @@ void main() {
       await call.setMic(true);
       await settle(call);
       expect(
-        asked.where((m) => m.startsWith('silence')),
+        silences(),
         host == HostSystem.macos ? ['silence true', 'silence false'] : isEmpty,
       );
+      // Muted again, then the call ends (its start never told here): let through at
+      // its end, after everything else it closes.
+      await call.setMic(false);
+      await settle(call);
+      await call.stop();
+      expect(
+        silences(),
+        host == HostSystem.macos
+            ? ['silence true', 'silence false', 'silence true', 'silence false']
+            : isEmpty,
+      );
+      // All named after this one call.
+      expect(calls.length, host == HostSystem.macos ? 1 : 0);
     });
   }
 
