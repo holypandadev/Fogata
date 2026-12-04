@@ -5,6 +5,7 @@
 @implementation AudioProcessingAdapter {
   NSMutableArray<id<RTCAudioRenderer>>* _renderers;
   NSMutableArray<id<ExternalAudioProcessingDelegate>>* _processors;
+  id<ExternalAudioProcessingDelegate> _last;
   os_unfair_lock _lock;
 }
 
@@ -22,6 +23,15 @@
   os_unfair_lock_lock(&_lock);
   [_processors addObject:processor];
   os_unfair_lock_unlock(&_lock);
+}
+
+- (void)setLastProcessing:(id<ExternalAudioProcessingDelegate> _Nullable)processor {
+  id<ExternalAudioProcessingDelegate> before = nil;  // let go of after the lock
+  os_unfair_lock_lock(&_lock);
+  before = _last;
+  _last = processor;
+  os_unfair_lock_unlock(&_lock);
+  before = nil;
 }
 
 - (void)removeProcessing:(id<ExternalAudioProcessingDelegate> _Nonnull)processor {
@@ -55,6 +65,7 @@
   for (id<ExternalAudioProcessingDelegate> processor in _processors) {
     [processor audioProcessingInitializeWithSampleRate:sampleRateHz channels:channels];
   }
+  [_last audioProcessingInitializeWithSampleRate:sampleRateHz channels:channels];
   os_unfair_lock_unlock(&_lock);
 }
 
@@ -87,6 +98,7 @@
   for (id<ExternalAudioProcessingDelegate> processor in _processors) {
     [processor audioProcessingProcess:audioBuffer];
   }
+  [_last audioProcessingProcess:audioBuffer];
 
   for (id<RTCAudioRenderer> renderer in _renderers) {
     [renderer renderPCMBuffer:[self toPCMBuffer:audioBuffer]];

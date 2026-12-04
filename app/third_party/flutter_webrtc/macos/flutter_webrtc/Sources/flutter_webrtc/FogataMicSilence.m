@@ -7,6 +7,7 @@
 #import "AudioProcessingAdapter.h"
 
 static atomic_bool gFogataMicSilent;
+static atomic_long gFogataMicCall;
 
 @interface FogataMicSilenceProcessor : NSObject <ExternalAudioProcessingDelegate>
 @end
@@ -31,17 +32,48 @@ static atomic_bool gFogataMicSilent;
 
 @implementation FogataMicSilence
 
-+ (void)setSilent:(BOOL)silent {
++ (void)install {
   static dispatch_once_t once;
   dispatch_once(&once, ^{
     [AudioManager.sharedInstance.capturePostProcessingAdapter
-        addProcessing:[FogataMicSilenceProcessor new]];
+        setLastProcessing:[FogataMicSilenceProcessor new]];
   });
-  atomic_store_explicit(&gFogataMicSilent, silent, memory_order_relaxed);
+}
+
+// The changes one at a time (the call they are for read with the change), from any thread.
++ (void)newCall:(long)number {
+  [self install];
+  @synchronized(self) {
+    atomic_store(&gFogataMicCall, number);
+    atomic_store(&gFogataMicSilent, false);
+  }
+}
+
++ (void)callEnded:(long)number {
+  @synchronized(self) {
+    // Only the current call's end: a late end of one that stopped while the next began
+    // leaves the next one's silence and choices as they are.
+    if (atomic_load(&gFogataMicCall) != number) return;
+    atomic_store(&gFogataMicCall, 0);
+    atomic_store(&gFogataMicSilent, false);
+  }
+}
+
++ (void)setSilent:(BOOL)silent forCall:(long)number {
+  [self install];
+  @synchronized(self) {
+    const long current = atomic_load(&gFogataMicCall);
+    if (current != 0 && current != number) return;
+    atomic_store(&gFogataMicSilent, silent);
+  }
 }
 
 + (BOOL)silent {
-  return atomic_load_explicit(&gFogataMicSilent, memory_order_relaxed);
+  return atomic_load(&gFogataMicSilent);
+}
+
++ (long)currentCall {
+  return atomic_load(&gFogataMicCall);
 }
 
 + (void)apply:(float*)samples frames:(size_t)frames {
