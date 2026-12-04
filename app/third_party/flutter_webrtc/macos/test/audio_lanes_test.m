@@ -350,6 +350,14 @@ static BOOL SendSilence(BOOL silent, long call) {
   return dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC)) == 0;
 }
 
+// FogataMicSilenceHold, the same way.
+static BOOL SendHold(BOOL held, long call) {
+  void (*hold)(bool, int64_t) = (void (*)(bool, int64_t))dlsym(RTLD_DEFAULT, "FogataMicSilenceHold");
+  if (hold == NULL) return NO;
+  hold(held, call);
+  return YES;
+}
+
 static RTCRtpSender* SenderOf(NSString* connection, NSString* senderId) {
   for (RTCRtpSender* sender in plugin.peerConnections[connection].senders) {
     if ([sender.senderId isEqualToString:senderId]) return sender;
@@ -591,6 +599,42 @@ static void Calls(void) {
   SendSilence(NO, 6);
   check(!Silent(), "with no call told, the change applies");
   check(atomic_load(&askedTaskQueue) == 0, "the engine's background task queue is never asked");
+  // Call 10 muted ends with a close hung: it holds the silence; call 11 starts unmuted
+  // meanwhile and stays silent until call 10's close is done.
+  Answered(Call(@"fogataNewCall", @{@"call" : @10}), 5);
+  SendSilence(YES, 10);
+  check(SendHold(YES, 10), "a call that stops holds the silence");
+  SendSilence(NO, 10);
+  Answered(Call(@"fogataCallEnded", @{@"call" : @10}), 5);
+  Answered(Call(@"fogataNewCall", @{@"call" : @11}), 5);
+  SendSilence(NO, 11);
+  check(Silent(), "a later call unmuted stays silent while an earlier one's close hangs");
+  SendHold(NO, 10);
+  check(!Silent(), "once that close is done, the later call's own wish applies");
+  Answered(Call(@"fogataCallEnded", @{@"call" : @11}), 5);
+  SendSilence(YES, 3);
+  check(!Silent(), "with no call told, a change for a call older than the latest is ignored");
+}
+
+// Readings of one connection's statistics while WebRTC's signalling thread is stalled: a
+// few wait for the one being read, the others are answered at once; all once it ends.
+static void StatsBounded(void) {
+  OpenGate();
+  NSString* connection = Connection();
+  Stall();
+  NSMutableArray<Answer*>* readings = [NSMutableArray new];
+  for (int i = 0; i < 7; i++) {
+    [readings addObject:Call(@"getStats", @{@"peerConnectionId" : connection})];
+  }
+  Spin(0.3);
+  int now = 0;
+  for (Answer* a in readings) now += a.count;
+  check(now == 3, "stalled signalling: readings past the four that wait are answered at once");
+  Unstall();
+  BOOL all = YES;
+  for (Answer* a in readings) all = all && Answered(a, 5);
+  check(all, "every reading is answered once the stall ends");
+  Free(connection);
 }
 
 static void Stale(void) {
@@ -654,6 +698,7 @@ int main(void) {
     Gated();
     Refused();
     Calls();
+    StatsBounded();
     Stale();
     [staller close];
     OpenGate();

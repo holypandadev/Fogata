@@ -41,18 +41,28 @@ static atomic_long gFogataMicCall;
 }
 
 // The changes one at a time (the call they are for read with the change), from any thread.
-// A change asked for a call whose start is not told yet, kept until it is (0: none).
+// gFogataMicSilent is what the processor reads: silent while a call holds the silence
+// (gHolds) or as the latest call wants it (gWanted, for call gWantedCall). A change asked
+// for a call whose start is not told yet waits for that start (gPendingCall, 0: none).
+static BOOL gWanted;
+static long gWantedCall;
 static long gPendingCall;
 static BOOL gPendingSilent;
+static NSCountedSet* gHolds;
+
+// What the processor reads, from the state above. Inside @synchronized(self).
+static void FogataMicSilenceUpdate(void) {
+  atomic_store(&gFogataMicSilent, gWanted || gHolds.count > 0);
+}
 
 + (void)newCall:(long)number {
   [self install];
   @synchronized(self) {
     atomic_store(&gFogataMicCall, number);
-    if (gPendingCall == number) {
-      atomic_store(&gFogataMicSilent, gPendingSilent);
-    }
+    if (number > gWantedCall) gWantedCall = number;
+    if (gPendingCall == number) gWanted = gPendingSilent;
     gPendingCall = 0;
+    FogataMicSilenceUpdate();
   }
 }
 
@@ -68,13 +78,30 @@ static BOOL gPendingSilent;
 + (void)setSilent:(BOOL)silent forCall:(long)number {
   [self install];
   @synchronized(self) {
+    // Never a call older than the latest one seen.
+    if (number < gWantedCall) return;
     const long current = atomic_load(&gFogataMicCall);
-    if (current == 0 || current == number) {
-      atomic_store(&gFogataMicSilent, silent);
-    } else if (number > current) {
+    if (current != 0 && number > current) {
       gPendingCall = number;
       gPendingSilent = silent;
+      return;
     }
+    gWanted = silent;
+    gWantedCall = number;
+    FogataMicSilenceUpdate();
+  }
+}
+
++ (void)hold:(BOOL)held forCall:(long)number {
+  [self install];
+  @synchronized(self) {
+    if (gHolds == nil) gHolds = [NSCountedSet new];
+    if (held) {
+      [gHolds addObject:@(number)];
+    } else {
+      [gHolds removeObject:@(number)];
+    }
+    FogataMicSilenceUpdate();
   }
 }
 
@@ -95,4 +122,12 @@ static BOOL gPendingSilent;
 
 void FogataMicSilenceSet(bool silent, int64_t call) {
   [FogataMicSilence setSilent:silent forCall:(long)call];
+}
+
+void FogataMicSilenceHold(bool held, int64_t call) {
+  [FogataMicSilence hold:held forCall:(long)call];
+}
+
+bool FogataMicSilenceIsSilent(void) {
+  return [FogataMicSilence silent];
 }

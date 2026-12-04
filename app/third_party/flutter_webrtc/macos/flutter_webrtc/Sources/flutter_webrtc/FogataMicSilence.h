@@ -19,11 +19,14 @@ NS_ASSUME_NONNULL_BEGIN
 // main thread is busy with (macOS's engine has no channel off the main thread).
 //
 // Each change names the call it is for (the application's call number, as FogataPlayout's
-// newCall: and callEnded:). A change for the current call, or with none told, applies at
-// once; one for a later call (asked before that call's start was told) waits for that
-// start (newCall:); one for an earlier call changes nothing. A call's start or end lifts
-// nothing by itself: the application lets the sound through when it unmutes, and at a
-// call's end once nothing it sent can still send. Any thread.
+// newCall: and callEnded:). A change for the current call, or for the latest call seen
+// with none told, applies at once; one for a later call (asked before that call's start
+// was told) waits for that start (newCall:); one for a call older than the latest seen
+// changes nothing. A call's start or end lifts nothing by itself: the application lets the
+// sound through when it unmutes, and at a call's end once nothing it sent can still send.
+// A call that ended with steps still hung (a close stalled in WebRTC) holds the silence
+// (hold:forCall:) until they are done: meanwhile no later call lifts it, as that call's
+// connections may still send whatever the microphone records. Any thread.
 @interface FogataMicSilence : NSObject
 
 // Adds the processor to the module's capture post-processing, last, where it stays.
@@ -32,6 +35,7 @@ NS_ASSUME_NONNULL_BEGIN
 + (void)newCall:(long)number;
 + (void)callEnded:(long)number;
 + (void)setSilent:(BOOL)silent forCall:(long)number;
++ (void)hold:(BOOL)held forCall:(long)number;
 
 // Whether it is silent now; the call told current (0: none).
 + (BOOL)silent;
@@ -50,6 +54,11 @@ extern "C" {
 // +setSilent:forCall:, for the application's dart:ffi (looked up by name in the process).
 __attribute__((visibility("default"), used)) void FogataMicSilenceSet(bool silent,
                                                                        int64_t call);
+// +hold:forCall:, the same way.
+__attribute__((visibility("default"), used)) void FogataMicSilenceHold(bool held,
+                                                                        int64_t call);
+// +silent, the same way (the application's own checks).
+__attribute__((visibility("default"), used)) bool FogataMicSilenceIsSilent(void);
 #ifdef __cplusplus
 }
 #endif
