@@ -7,6 +7,7 @@
 #import "VideoProcessingAdapter.h"
 #import "LocalVideoTrack.h"
 #import "LocalAudioTrack.h"
+#import "FogataAudioLanes.h"
 #if TARGET_OS_OSX
 #import "FogataPlayout.h"
 #endif
@@ -123,6 +124,40 @@ typedef void (^NavigatorUserMediaSuccessCallback)(RTCMediaStream* mediaStream);
      successCallback:(NavigatorUserMediaSuccessCallback)successCallback
        errorCallback:(NavigatorUserMediaErrorCallback)errorCallback
          mediaStream:(RTCMediaStream*)mediaStream {
+  NSString* audioDeviceId = @"";
+  RTCMediaConstraints* rtcConstraints = [self fogataAudioAsk:constraints deviceId:&audioDeviceId];
+
+#if !defined(TARGET_OS_IPHONE)
+  if (audioDeviceId != nil) {
+    [self selectAudioInput:audioDeviceId result:nil];
+  }
+#endif
+
+  NSString* trackId = [[NSUUID UUID] UUIDString];
+  RTCAudioSource *audioSource = [self.peerConnectionFactory audioSourceWithConstraints:rtcConstraints];
+  RTCAudioTrack* audioTrack = [self.peerConnectionFactory audioTrackWithSource:audioSource trackId:trackId];
+  LocalAudioTrack *localAudioTrack = [[LocalAudioTrack alloc] initWithTrack:audioTrack];
+
+  audioTrack.settings = [self fogataAudioSettings:audioDeviceId];
+
+  [mediaStream addAudioTrack:audioTrack];
+
+  [self.localTracks setObject:localAudioTrack forKey:trackId];
+
+  [self ensureAudioSession];
+
+#if TARGET_OS_OSX
+  // The microphone permission was just asked for: the input may be usable now.
+  [FogataPlayout inputMayHaveChanged];
+#endif
+
+  successCallback(mediaStream);
+}
+
+// Fogata: the microphone's constraints and the device asked for, read from getUserMedia's
+// constraints as the package read them in getUserAudio.
+- (RTCMediaConstraints*)fogataAudioAsk:(NSDictionary*)constraints
+                              deviceId:(NSString**)deviceIdOut {
   id audioConstraints = constraints[@"audio"];
   NSString* audioDeviceId = @"";
   RTCMediaConstraints *rtcConstraints;
@@ -152,19 +187,12 @@ typedef void (^NavigatorUserMediaSuccessCallback)(RTCMediaStream* mediaStream);
   } else {
       rtcConstraints = [self parseMediaConstraints:[self defaultAudioConstraints]];
   }
+  *deviceIdOut = audioDeviceId;
+  return rtcConstraints;
+}
 
-#if !defined(TARGET_OS_IPHONE)
-  if (audioDeviceId != nil) {
-    [self selectAudioInput:audioDeviceId result:nil];
-  }
-#endif
-
-  NSString* trackId = [[NSUUID UUID] UUIDString];
-  RTCAudioSource *audioSource = [self.peerConnectionFactory audioSourceWithConstraints:rtcConstraints];
-  RTCAudioTrack* audioTrack = [self.peerConnectionFactory audioTrackWithSource:audioSource trackId:trackId];
-  LocalAudioTrack *localAudioTrack = [[LocalAudioTrack alloc] initWithTrack:audioTrack];
-
-  audioTrack.settings = @{
+- (NSDictionary*)fogataAudioSettings:(NSString*)audioDeviceId {
+  return @{
     @"deviceId" : audioDeviceId,
     @"kind" : @"audioinput",
     @"autoGainControl" : @YES,
@@ -173,23 +201,102 @@ typedef void (^NavigatorUserMediaSuccessCallback)(RTCMediaStream* mediaStream);
     @"channelCount" : @1,
     @"latency" : @0,
   };
+}
 
-  [mediaStream addAudioTrack:audioTrack];
+// Fogata: whether getUserMedia asks for the microphone alone (no camera).
+- (BOOL)fogataMicAlone:(NSDictionary*)constraints {
+  id audio = constraints[@"audio"];
+  const BOOL audioAsked =
+      audio != nil && ([audio isKindOfClass:[NSDictionary class]] ||
+                       ([audio isKindOfClass:[NSNumber class]] && [audio boolValue]));
+  id video = constraints[@"video"];
+  const BOOL videoAsked =
+      video != nil && ([video isKindOfClass:[NSNumber class]] ? [video boolValue]
+                                                              : [video isKindOfClass:[NSDictionary class]]);
+  return audioAsked && !videoAsked;
+}
 
-  [self.localTracks setObject:localAudioTrack forKey:trackId];
-
-  [self ensureAudioSession];
-
+// Fogata: the microphone alone, opened on the queue that opens (FogataAudioLanes.h) once
+// the permission is known: the stream, the source, the track and the track added to the
+// stream each wait for WebRTC's signalling thread, which a close can hold. The answer is
+// made there too; the maps change on the main thread, which answers.
+- (void)fogataGetMic:(NSDictionary*)constraints result:(FlutterResult)result {
+  void (^open)(void) = ^{
+    [self fogataOpenMic:constraints result:result];
+  };
 #if TARGET_OS_OSX
-  // The microphone permission was just asked for: the input may be usable now.
-  [FogataPlayout inputMayHaveChanged];
+  if (@available(macOS 10.14, *)) {
 #endif
+    [AVCaptureDevice requestAccessForMediaType:AVMediaTypeAudio
+                             completionHandler:^(BOOL granted) {
+                               dispatch_async(dispatch_get_main_queue(), ^{
+                                 if (granted) {
+                                   open();
+                                 } else {
+                                   // As getUserMedia answers a permission refused.
+                                   result([FlutterError errorWithCode:@"Error DOMException"
+                                                              message:@"NotAllowedError"
+                                                              details:nil]);
+                                 }
+                               });
+                             }];
+#if TARGET_OS_OSX
+  } else {
+    open();
+  }
+#endif
+}
 
-  successCallback(mediaStream);
+- (void)fogataOpenMic:(NSDictionary*)constraints result:(FlutterResult)result {
+  NSString* audioDeviceId = @"";
+  RTCMediaConstraints* rtcConstraints = [self fogataAudioAsk:constraints deviceId:&audioDeviceId];
+  NSDictionary* settings = [self fogataAudioSettings:audioDeviceId];
+  RTCPeerConnectionFactory* factory = self.peerConnectionFactory;
+  [self.fogataLanes open:@"getUserMedia"
+                     job:^{
+                       NSString* streamId = [[NSUUID UUID] UUIDString];
+                       NSString* trackId = [[NSUUID UUID] UUIDString];
+                       RTCMediaStream* stream = [factory mediaStreamWithStreamId:streamId];
+                       RTCAudioSource* source = [factory audioSourceWithConstraints:rtcConstraints];
+                       RTCAudioTrack* track = [factory audioTrackWithSource:source trackId:trackId];
+                       LocalAudioTrack* local = [[LocalAudioTrack alloc] initWithTrack:track];
+                       track.settings = settings;
+                       [stream addAudioTrack:track];
+                       NSDictionary* answer = @{
+                         @"streamId" : streamId,
+                         @"audioTracks" : @[ @{
+                           @"id" : trackId,
+                           @"kind" : track.kind,
+                           @"label" : trackId,
+                           @"enabled" : @(track.isEnabled),
+                           @"remote" : @(YES),
+                           @"readyState" : @"live",
+                           @"settings" : settings
+                         } ],
+                         @"videoTracks" : @[]
+                       };
+                       dispatch_async(dispatch_get_main_queue(), ^{
+                         [self.localTracks setObject:local forKey:trackId];
+                         self.localStreams[streamId] = stream;
+                         self.fogataMicStreams[streamId] = trackId;
+                         [self ensureAudioSession];
+#if TARGET_OS_OSX
+                         // The microphone permission was just asked for: the input may be
+                         // usable now.
+                         [FogataPlayout inputMayHaveChanged];
+#endif
+                         result(answer);
+                       });
+                     }];
 }
 
 // TODO: Use RCTConvert for constraints ...
 - (void)getUserMedia:(NSDictionary*)constraints result:(FlutterResult)result {
+  // Fogata: the microphone alone is opened off the main thread.
+  if ([self fogataMicAlone:constraints]) {
+    [self fogataGetMic:constraints result:result];
+    return;
+  }
   // Initialize RTCMediaStream with a unique label in order to allow multiple
   // RTCMediaStream instances initialized by multiple getUserMedia calls to be
   // added to 1 RTCPeerConnection instance. As suggested by

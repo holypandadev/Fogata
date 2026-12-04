@@ -35,6 +35,15 @@
 #import "LocalTrack.h"
 #import "LocalAudioTrack.h"
 #import "LocalVideoTrack.h"
+#import "FogataAudioLanes.h"
+
+// Fogata: how FogataAudioLanes names a stream and a connection the release queue holds.
+static NSString* FogataStreamName(NSString* streamId) {
+  return [@"stream:" stringByAppendingString:streamId];
+}
+static NSString* FogataConnectionName(NSString* peerConnectionId) {
+  return [@"connection:" stringByAppendingString:peerConnectionId];
+}
 
 // Fogata: what RTCVideoSource answers with Fogata's Apple patch 7 (see
 // FlutterRTCDesktopCapturer.m), asked with instancesRespondToSelector:.
@@ -268,6 +277,7 @@ static void FlutterWebRTCApplyFieldTrials(void) {
 }
 
 @synthesize messenger = _messenger;
+@synthesize fogataLanes = _fogataLanes;
 @synthesize eventSink = _eventSink;
 @synthesize preferredInput = _preferredInput;
 @synthesize audioManager = _audioManager;
@@ -351,6 +361,8 @@ static void FlutterWebRTCApplyFieldTrials(void) {
   self.renders = [NSMutableDictionary new];
   self.videoCapturerStopHandlers = [NSMutableDictionary new];
   self.recorders = [NSMutableDictionary new];
+  _fogataLanes = [FogataAudioLanes new];
+  self.fogataMicStreams = [NSMutableDictionary new];
 #if TARGET_OS_IPHONE
   self.focusMode = @"locked";
   self.exposureMode = @"locked";
@@ -605,6 +617,16 @@ static void FlutterWebRTCApplyFieldTrials(void) {
 }
 
 - (void)handleMethodCall:(FlutterMethodCall*)call result:(FlutterResult)result {
+  // Fogata: a call naming a stream or a connection the release queue has waits until it
+  // is given back, and so does every later call naming what a waiting call names
+  // (FogataAudioLanes.h). A mute never waits.
+  if (![@"mediaStreamTrackSetEnable" isEqualToString:call.method] &&
+      [_fogataLanes park:^{
+        [self handleMethodCall:call result:result];
+      }
+                   names:[self fogataNamesOf:call]]) {
+    return;
+  }
   if ([@"initialize" isEqualToString:call.method]) {
     NSDictionary* argsMap = call.arguments;
     NSDictionary* options = argsMap[@"options"];
@@ -800,7 +822,17 @@ static void FlutterWebRTCApplyFieldTrials(void) {
   } else if ([@"selectAudioInput" isEqualToString:call.method]) {
     NSDictionary* argsMap = call.arguments;
     NSString* deviceId = argsMap[@"deviceId"];
-    [self selectAudioInput:deviceId result:result];
+    // Fogata: on the queue that opens the microphone (FogataAudioLanes.h): the module's
+    // device list and its choice wait for WebRTC's worker thread.
+    [_fogataLanes open:@"selectAudioInput"
+                   job:^{
+                     [self selectAudioInput:deviceId
+                                     result:^(id answer) {
+                                       dispatch_async(dispatch_get_main_queue(), ^{
+                                         result(answer);
+                                       });
+                                     }];
+                   }];
   } else if ([@"selectAudioOutput" isEqualToString:call.method]) {
     NSDictionary* argsMap = call.arguments;
     NSString* deviceId = argsMap[@"deviceId"];
@@ -1051,6 +1083,12 @@ static void FlutterWebRTCApplyFieldTrials(void) {
       result(nil);
       return;
     }
+    // Fogata: a stream opened for the microphone alone is let go of on the release
+    // queue (FogataAudioLanes.h).
+    if (self.fogataMicStreams[streamId] != nil && self.localStreams[streamId] != nil) {
+      [self fogataDisposeMicStream:streamId result:result];
+      return;
+    }
     RTCMediaStream* stream = self.localStreams[streamId];
     BOOL shouldCallResult = YES;
     if (stream) {
@@ -1176,6 +1214,12 @@ static void FlutterWebRTCApplyFieldTrials(void) {
       result(nil);
       return;
     }
+    // Fogata: an audio track of this device's own is let go of on the release queue
+    // (FogataAudioLanes.h).
+    if ([_localTracks[trackId] isKindOfClass:[LocalAudioTrack class]]) {
+      [self fogataDisposeAudioTrack:trackId result:result];
+      return;
+    }
     BOOL audioTrack = NO;
     for (NSString* streamId in self.localStreams) {
       RTCMediaStream* stream = [self.localStreams objectForKey:streamId];
@@ -1224,40 +1268,8 @@ static void FlutterWebRTCApplyFieldTrials(void) {
     NSDictionary* argsMap = call.arguments;
     NSString* peerConnectionId = argsMap[@"peerConnectionId"];
     BOOL isDispose = [@"peerConnectionDispose" isEqualToString:call.method];
-
-    RTCPeerConnection* peerConnection = self.peerConnections[peerConnectionId];
-    if (peerConnection) {
-      // Closing twice is harmless, the native peer connection ignores the second call.
-      [peerConnection close];
-      peerConnection.closedByPlugin = YES;
-
-      // Clean up peerConnection's streams and tracks
-      [peerConnection fogataForgetRemote];
-
-      // Stop delivering data channel events. There is no need to close the
-      // RTCDataChannel because it is owned by the RTCPeerConnection and the
-      // latter will close the former.
-      NSMutableDictionary<NSString*, RTCDataChannel*>* dataChannels = peerConnection.dataChannels;
-      for (NSString* dataChannelId in dataChannels) {
-        dataChannels[dataChannelId].delegate = nil;
-      }
-
-      if (isDispose) {
-        // Dart cancels its event subscriptions before it calls dispose, so this
-        // is the first point where the stream handlers can go without leaving a
-        // pending cancel unanswered. Releasing them on close would do exactly that.
-        for (NSString* dataChannelId in dataChannels) {
-          [dataChannels[dataChannelId].eventChannel setStreamHandler:nil];
-          dataChannels[dataChannelId].eventChannel = nil;
-        }
-        [dataChannels removeAllObjects];
-        [peerConnection.eventChannel setStreamHandler:nil];
-        peerConnection.eventChannel = nil;
-        [self.peerConnections removeObjectForKey:peerConnectionId];
-      }
-    }
-    [self deactiveRtcAudioSession];
-    result(nil);
+    // Fogata: closed on the release queue (FogataAudioLanes.h).
+    [self fogataClose:peerConnectionId dispose:isDispose result:result];
   } else if ([@"createVideoRenderer" isEqualToString:call.method]) {
     FlutterRTCVideoRenderer* render = [self createWithTextureRegistry:_textures
                                                             messenger:_messenger];
@@ -3214,6 +3226,195 @@ static void FlutterWebRTCApplyFieldTrials(void) {
         }
     }
     return nil;
+}
+
+#pragma mark - Fogata: the microphone's releases off the main thread
+
+// The streams and connections a method call names, as FogataAudioLanes holds them.
+- (NSArray<NSString*>*)fogataNamesOf:(FlutterMethodCall*)call {
+  NSMutableArray<NSString*>* names = [NSMutableArray new];
+  if (![call.arguments isKindOfClass:[NSDictionary class]]) return names;
+  NSDictionary* args = call.arguments;
+  id streamId = args[@"streamId"];
+  if ([streamId isKindOfClass:[NSString class]]) [names addObject:FogataStreamName(streamId)];
+  id streamIds = args[@"streamIds"];
+  if ([streamIds isKindOfClass:[NSArray class]]) {
+    for (id each in streamIds) {
+      if ([each isKindOfClass:[NSString class]]) [names addObject:FogataStreamName(each)];
+    }
+  }
+  id peerConnectionId = args[@"peerConnectionId"];
+  if ([peerConnectionId isKindOfClass:[NSString class]]) {
+    [names addObject:FogataConnectionName(peerConnectionId)];
+  }
+  return names;
+}
+
+// An audio track of this device's own, let go of on the release queue: taken out there of
+// every local stream that holds it (each a call that waits for WebRTC's signalling
+// thread). Then, on the main thread, it leaves localTracks (if still the one asked about:
+// an id listed again meanwhile stays) and the answer goes; its last hold goes on the
+// release queue. The microphone streams holding it are the queue's until then.
+- (void)fogataDisposeAudioTrack:(NSString*)trackId result:(FlutterResult)result {
+  FogataAudioLanes* lanes = _fogataLanes;
+  // What the queue borrows, let go of there: the track's entry first.
+  NSMutableArray* kept = [NSMutableArray arrayWithObject:_localTracks[trackId]];
+  NSArray<RTCMediaStream*>* streams = [_localStreams.allValues copy];
+  NSMutableArray<NSString*>* names = [NSMutableArray new];
+  for (NSString* streamId in _fogataMicStreams) {
+    if ([_fogataMicStreams[streamId] isEqualToString:trackId]) {
+      [names addObject:FogataStreamName(streamId)];
+    }
+  }
+  [lanes hold:names];
+  [lanes release:@"trackDispose"
+             job:^{
+               @autoreleasepool {
+                 for (RTCMediaStream* stream in streams) {
+                   for (RTCAudioTrack* track in stream.audioTracks) {
+                     if ([trackId isEqualToString:track.trackId]) {
+                       [stream removeAudioTrack:track];
+                       [kept addObject:track];
+                     }
+                   }
+                 }
+               }
+               dispatch_async(dispatch_get_main_queue(), ^{
+                 @autoreleasepool {
+                   if (self->_localTracks[trackId] == kept[0]) {
+                     [self->_localTracks removeObjectForKey:trackId];
+                   }
+                   [self ensureAudioSession];
+                   result(nil);
+                   [lanes giveBack:names];
+                 }
+                 [lanes letGoOf:kept];
+               });
+             }];
+}
+
+// A stream opened for the microphone alone, let go of on the release queue: its tracks are
+// read there; then, on the main thread, those of its tracks localTracks holds as they are
+// leave it, the stream leaves localStreams (if still the one asked about) and the answer
+// goes; the last holds go on the release queue. Until then the stream is the queue's.
+- (void)fogataDisposeMicStream:(NSString*)streamId result:(FlutterResult)result {
+  FogataAudioLanes* lanes = _fogataLanes;
+  // The stream, then (on the queue) its audio tracks and its video tracks.
+  NSMutableArray* kept = [NSMutableArray arrayWithObject:_localStreams[streamId]];
+  NSArray<NSString*>* names = @[ FogataStreamName(streamId) ];
+  [lanes hold:names];
+  [lanes release:@"streamDispose"
+             job:^{
+               @autoreleasepool {
+                 RTCMediaStream* stream = kept[0];
+                 [kept addObject:stream.audioTracks];
+                 [kept addObject:stream.videoTracks];
+               }
+               dispatch_async(dispatch_get_main_queue(), ^{
+                 @autoreleasepool {
+                   RTCMediaStream* stream = kept[0];
+                   for (RTCAudioTrack* track in (NSArray*)kept[1]) {
+                     id<LocalTrack> local = self->_localTracks[track.trackId];
+                     if (local != nil && [local track] == track) {
+                       [kept addObject:local];
+                       [self->_localTracks removeObjectForKey:track.trackId];
+                     }
+                   }
+                   // None that Fogata opens; let go of as streamDispose does.
+                   for (RTCVideoTrack* track in (NSArray*)kept[2]) {
+                     if (![self noOtherLocalTrack:track]) continue;
+                     [self->_localTracks removeObjectForKey:track.trackId];
+                     FlutterRTCVideoRenderer* renderer = [self findRendererByTrackId:track.trackId];
+                     if (renderer != nil) renderer.videoTrack = nil;
+                     CapturerStopHandler stopHandler =
+                         self.videoCapturerStopHandlers[track.trackId];
+                     if (stopHandler) {
+                       stopHandler(^{
+                       });
+                       [self.videoCapturerStopHandlers removeObjectForKey:track.trackId];
+                     }
+                   }
+                   if (self->_localStreams[streamId] == stream) {
+                     [self->_localStreams removeObjectForKey:streamId];
+                   }
+                   if (self->_localStreams[streamId] == nil) {
+                     [self->_fogataMicStreams removeObjectForKey:streamId];
+                   }
+                   [self deactiveRtcAudioSession];
+                   result(nil);
+                   [lanes giveBack:names];
+                 }
+                 [lanes letGoOf:kept];
+               });
+             }];
+}
+
+// peerConnectionClose and peerConnectionDispose: the connection is closed (unless closed
+// already) and let go of what it received on the release queue; then, on the main thread,
+// it is marked closed, its data channels' events stop and, for a dispose, it leaves
+// peerConnections (if still the one asked about), and the answer goes; its last hold goes
+// on the release queue. Until then the connection is the queue's: a call naming it waits.
+// Closing twice is harmless, the native peer connection ignores the second call.
+- (void)fogataClose:(NSString*)peerConnectionId
+            dispose:(BOOL)isDispose
+             result:(FlutterResult)result {
+  RTCPeerConnection* peerConnection =
+      [peerConnectionId isKindOfClass:[NSString class]] ? self.peerConnections[peerConnectionId]
+                                                         : nil;
+  if (peerConnection == nil || (peerConnection.closedByPlugin && !isDispose)) {
+    [self deactiveRtcAudioSession];
+    result(nil);
+    return;
+  }
+  FogataAudioLanes* lanes = _fogataLanes;
+  const BOOL closed = peerConnection.closedByPlugin;
+  NSMutableArray* kept = [NSMutableArray arrayWithObject:peerConnection];
+  peerConnection = nil;
+  NSArray<NSString*>* names = @[ FogataConnectionName(peerConnectionId) ];
+  [lanes hold:names];
+  [lanes release:@"peerConnectionClose"
+             job:^{
+               @autoreleasepool {
+                 RTCPeerConnection* connection = kept[0];
+                 if (!closed) [connection close];
+                 // Clean up the connection's streams and tracks.
+                 [connection fogataForgetRemote];
+               }
+               dispatch_async(dispatch_get_main_queue(), ^{
+                 @autoreleasepool {
+                   RTCPeerConnection* connection = kept[0];
+                   connection.closedByPlugin = YES;
+                   // Stop delivering data channel events. There is no need to close the
+                   // RTCDataChannel because it is owned by the RTCPeerConnection and the
+                   // latter will close the former.
+                   NSMutableDictionary<NSString*, RTCDataChannel*>* dataChannels =
+                       connection.dataChannels;
+                   for (NSString* dataChannelId in dataChannels) {
+                     dataChannels[dataChannelId].delegate = nil;
+                   }
+                   if (isDispose) {
+                     // Dart cancels its event subscriptions before it calls dispose, so
+                     // this is the first point where the stream handlers can go without
+                     // leaving a pending cancel unanswered. Releasing them on close would
+                     // do exactly that.
+                     for (NSString* dataChannelId in dataChannels) {
+                       [dataChannels[dataChannelId].eventChannel setStreamHandler:nil];
+                       dataChannels[dataChannelId].eventChannel = nil;
+                     }
+                     [dataChannels removeAllObjects];
+                     [connection.eventChannel setStreamHandler:nil];
+                     connection.eventChannel = nil;
+                     if (self.peerConnections[peerConnectionId] == connection) {
+                       [self.peerConnections removeObjectForKey:peerConnectionId];
+                     }
+                   }
+                   [self deactiveRtcAudioSession];
+                   result(nil);
+                   [lanes giveBack:names];
+                 }
+                 [lanes letGoOf:kept];
+               });
+             }];
 }
 
 #pragma mark - RTCAudioDeviceModuleDelegate methods
