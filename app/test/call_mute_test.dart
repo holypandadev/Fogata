@@ -1156,6 +1156,38 @@ void main() {
     });
   }
 
+  // macOS where the process has no FogataMicSilenceSet (as here, in the tests' runner):
+  // the silence still goes, through the plugin's channel, fail-safe.
+  test('without the C function the silence goes through the plugin', () async {
+    pinnedHost = HostSystem.macos;
+    const plugin = MethodChannel('FlutterWebRTC.Method');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final asked = <String>[];
+    messenger.setMockMethodCallHandler(plugin, (call) async {
+      if (call.method.startsWith('fogataMicSilence')) {
+        asked.add('${call.method} ${call.arguments}');
+      }
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(plugin, null));
+    final (call, stream, ana, bea, busy) = twoInCall();
+    busy.complete();
+    await settle(call);
+    await call.setMic(false);
+    await settle(call);
+    expect(micSilenceDirect, isFalse);
+    expect(asked, hasLength(1));
+    expect(asked.single, startsWith('fogataMicSilence {silent: true'));
+    await call.stop();
+    await pumpEventQueue();
+    expect(asked.skip(1).map((a) => a.split(' ').first), [
+      'fogataMicSilenceHold',
+      'fogataMicSilence',
+      'fogataMicSilenceHold',
+    ]);
+  });
+
   // macOS: the voice engine lost its recording (a start that failed): every voice encoding
   // goes off, all before any is on again, so that WebRTC stops recording and starts it
   // afresh its own way; each participant's own step is the only one that sets them.
@@ -2550,8 +2582,11 @@ void main() {
         pinnedHost = HostSystem.macos;
         letGoLimit = const Duration(milliseconds: 50);
         final before = micSilence;
+        final beforeHold = micSilenceHold;
         final silences = <bool>[];
+        final holds = <bool>[];
         micSilence = (silent, _) => silences.add(silent);
+        micSilenceHold = (held, _) => holds.add(held);
         try {
           final connection = _Connection();
           final engine = _Connection();
@@ -2567,12 +2602,16 @@ void main() {
           expect(silences, [
             true,
           ], reason: 'not let through while the close hangs');
+          // Held from the start of the end: no later call lifts it meanwhile.
+          expect(holds, [true]);
           hold.complete();
-          await until(() => silences.length == 2);
+          await until(() => silences.length == 2 && holds.length == 2);
           expect(silences, [true, false]);
+          expect(holds, [true, false]);
         } finally {
           letGoLimit = const Duration(seconds: 5);
           micSilence = before;
+          micSilenceHold = beforeHold;
         }
       },
     );

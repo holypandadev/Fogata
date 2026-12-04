@@ -13,7 +13,8 @@
 // networks. FOGATA_TEST_QUALITY=1 checks instead how each person's connection shows while
 // the network around the copies changes, and then ends: see _connectionQuality.
 //
-// Without more, the copies only connect. FOGATA_TEST_MIC=1 adds sound with virtual devices
+// Without more, the copies only connect. FOGATA_TEST_SILENCE=1 (macOS) has copy a check
+// a mute's silence goes through the plugin's C function first; see _silenceInApp. FOGATA_TEST_MIC=1 adds sound with virtual devices
 // only: an input called FogataMic that carries a tone, a silent one called FogataQuiet and
 // an output called FogataTest (FogataDrain, which no input hears, with
 // FOGATA_TEST_QUIET_OUTPUT=1). FOGATA_TEST_MIC=off enters with the microphone off, with
@@ -838,6 +839,9 @@ Future<void> _call(WidgetTester tester) async {
     return;
   }
 
+  if (_env['FOGATA_TEST_SILENCE'] == '1' && Platform.isMacOS && _role == 'a') {
+    await _silenceInApp(state);
+  }
   await _voice(tester, state);
   await _cameras(tester, state);
   await _screens(tester, state);
@@ -854,6 +858,23 @@ Future<void> _call(WidgetTester tester) async {
     await _directMore(tester, state);
     await _card(tester, state);
   }
+}
+
+/// FOGATA_TEST_SILENCE=1 (macOS, copy a): a mute sets flutter_webrtc's FogataMicSilence in
+/// the application itself through the plugin's C function (dart:ffi, Call's micSilence),
+/// not through the plugin's channel, and the microphone is silent at once; the end of the
+/// call lets it through again.
+Future<void> _silenceInApp(AppState state) async {
+  await state.setMic(false);
+  if (micSilenceDirect != true) {
+    throw StateError(
+      'the silence did not go through FogataMicSilenceSet: $micSilenceDirect',
+    );
+  }
+  if (micSilentNow() != true) {
+    throw StateError('muted, the microphone is not silent: ${micSilentNow()}');
+  }
+  _log('silence set through FogataMicSilenceSet, silent at once');
 }
 
 /// Who shows as typing under the room's chat. Copy a watches; the others start writing one

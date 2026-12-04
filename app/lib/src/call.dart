@@ -127,38 +127,96 @@ Future<void> closeConnection(RTCPeerConnection connection) async {
   }
 }
 
-/// Sets flutter_webrtc's FogataMicSilence (macOS) for call [call]: through its C function
-/// FogataMicSilenceSet when this process has it (the application), called on this thread
-/// and waiting for nothing; else through the plugin's channel (tests, a build without it).
-/// Changed by tests.
+/// flutter_webrtc's FogataMicSilence (macOS), set for call [call] ([micSilence]) or held
+/// by it while it stops ([micSilenceHold]): through its C functions FogataMicSilenceSet and
+/// FogataMicSilenceHold when this process has them (the application), called on this
+/// thread and waiting for nothing; else through the plugin's channel (tests, a build
+/// without them), which still sets it, only later. Changed by tests.
 @visibleForTesting
-void Function(bool silent, int call) micSilence = _micSilenceNow;
+void Function(bool silent, int call) micSilence = (silent, call) =>
+    _micSilenceCall(
+      _micSilenceSet,
+      'fogataMicSilence',
+      {'silent': silent, 'call': call},
+      silent,
+      call,
+    );
 
-void Function(bool, int)? _micSilenceDirect;
-bool _micSilenceLooked = false;
+/// See [micSilence].
+@visibleForTesting
+void Function(bool held, int call) micSilenceHold = (held, call) =>
+    _micSilenceCall(
+      _micSilenceHold,
+      'fogataMicSilenceHold',
+      {'held': held, 'call': call},
+      held,
+      call,
+    );
 
-void _micSilenceNow(bool silent, int call) {
-  if (!_micSilenceLooked) {
-    _micSilenceLooked = true;
-    try {
-      _micSilenceDirect = DynamicLibrary.process()
-          .lookupFunction<Void Function(Bool, Int64), void Function(bool, int)>(
-            'FogataMicSilenceSet',
-          );
-    } catch (_) {
-      _micSilenceDirect = null;
-    }
+/// Whether this process has FogataMicSilenceSet, as [micSilence] found it (null: not
+/// looked for yet). For the application's own checks.
+@visibleForTesting
+bool? get micSilenceDirect =>
+    _micSilenceSet.looked ? _micSilenceSet.found != null : null;
+
+/// Whether flutter_webrtc's FogataMicSilence is silent now, read through its C function;
+/// null where this process does not have it. For the application's own checks.
+@visibleForTesting
+bool? micSilentNow() {
+  try {
+    return DynamicLibrary.process()
+        .lookupFunction<Bool Function(), bool Function()>(
+          'FogataMicSilenceIsSilent',
+        )();
+  } catch (_) {
+    return null;
   }
-  final direct = _micSilenceDirect;
-  if (direct != null) {
-    direct(silent, call);
+}
+
+/// A C function of the process, looked for once by [name].
+class _Direct {
+  _Direct(this.name);
+  final String name;
+  bool looked = false;
+  void Function(bool, int)? found;
+
+  void Function(bool, int)? get function {
+    if (!looked) {
+      looked = true;
+      try {
+        found = DynamicLibrary.process()
+            .lookupFunction<
+              Void Function(Bool, Int64),
+              void Function(bool, int)
+            >(name);
+      } catch (_) {
+        found = null;
+      }
+    }
+    return found;
+  }
+}
+
+final _micSilenceSet = _Direct('FogataMicSilenceSet');
+final _micSilenceHold = _Direct('FogataMicSilenceHold');
+
+void _micSilenceCall(
+  _Direct direct,
+  String method,
+  Map<String, Object> arguments,
+  bool on,
+  int call,
+) {
+  final function = direct.function;
+  if (function != null) {
+    function(on, call);
     return;
   }
   unawaited(
-    WebRTC.invokeMethod<void, dynamic>('fogataMicSilence', {
-      'silent': silent,
-      'call': call,
-    }).catchError((Object e) => _trace('microphone silence: $e')),
+    WebRTC.invokeMethod<void, dynamic>(
+      method,
+      arguments,
+    ).catchError((Object e) => _trace('microphone silence: $e')),
   );
 }
 
@@ -788,6 +846,9 @@ class Call extends ChangeNotifier {
 
   Future<void> _stop() async {
     _closed = true;
+    // macOS: from here until nothing of this call can still send the microphone, the
+    // microphone stays silent, whatever a call begun meanwhile asks (see the end).
+    if (onMacOS) _sendMicHold(true);
     // Only a call that started follows the devices (one made for tests never touches them).
     _devicesSoon?.cancel();
     _soundServerAgain?.cancel();
@@ -861,16 +922,21 @@ class Call extends ChangeNotifier {
         _closeEngineWhenReleased();
       }
     }
-    // macOS: a mute of this call holds the microphone silent no longer, its start told or
-    // not (a call stopped before it was told), but only once nothing of this call can
-    // still send the microphone: every connection closed and every track let go of. A
-    // step that hung (a close stalled in WebRTC) keeps it silent until it ends. The plugin
-    // leaves it to a call begun since.
+    // macOS: this call's own silence is let go of (its start told or not: a call stopped
+    // before it was told), and its hold ([_stop]'s start) too, but only once nothing of
+    // this call can still send the microphone: every connection closed and every track
+    // let go of. A step that hung (a close stalled in WebRTC) keeps the hold until it
+    // ends, and meanwhile no later call lifts the silence.
     if (onMacOS) {
-      if (hung.isEmpty) {
+      void letGo() {
         _sendMicSilence(false);
+        _sendMicHold(false);
+      }
+
+      if (hung.isEmpty) {
+        letGo();
       } else {
-        unawaited(Future.wait(hung).whenComplete(() => _sendMicSilence(false)));
+        unawaited(Future.wait(hung).whenComplete(letGo));
       }
     }
     if (_toldNewCall) {
@@ -1352,6 +1418,14 @@ class Call extends ChangeNotifier {
   void _sendMicSilence(bool silent) {
     try {
       micSilence(silent, _number);
+    } catch (e) {
+      _trace('microphone silence: $e');
+    }
+  }
+
+  void _sendMicHold(bool held) {
+    try {
+      micSilenceHold(held, _number);
     } catch (e) {
       _trace('microphone silence: $e');
     }
