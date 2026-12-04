@@ -4,13 +4,16 @@
 //   an audio track's dispose, a microphone stream's dispose and a connection's close each
 //   return at once on the main thread, answered only once the stall ends, and then gone;
 // - a mute with that thread stalled: another connection's statistics asked meanwhile
-//   return at once, the microphone is held silent within 50 ms through the silence's own
-//   channel (handled off the main thread), the track taken off the sender
+//   return at once, the microphone is held silent within 50 ms through FogataMicSilenceSet
+//   (looked up in the process by name, as the application's dart:ffi does, called off the
+//   main thread), the track taken off the sender
 //   (rtpSenderReplaceTrack) returns at once and is answered once the stall ends, a later
 //   call naming that connection after it;
 // - the silence in the audio processing module's real capture post-processing chain: last,
-//   after a processor added later, the buffer made zero; a call's start and its end let it
-//   through, a late end of an earlier call and a change for another call do not;
+//   after a processor added later, the buffer made zero; a change for an earlier call, a
+//   late end of an earlier call and a call's start or end lift nothing, a change asked
+//   before its call's start waits for that start; the engine's background task queue is
+//   never asked for (macOS's engine has none: asking crashed the application);
 // - the test gate (FOGATA_TEST_STALL) holding the releases: the microphone opened again
 //   through getUserMedia (the permission answered here, granted) and another connection's
 //   mute are answered meanwhile, and so is a call naming a stream the dispose does not
@@ -25,6 +28,7 @@
 #import <WebRTC/WebRTC.h>
 #import <objc/runtime.h>
 
+#include <dlfcn.h>
 #include <stdatomic.h>
 #include <unistd.h>
 
@@ -42,32 +46,16 @@
 - (void)fogataOpenMic:(NSDictionary*)constraints result:(FlutterResult)result;
 @end
 
-@interface TaskQueue : NSObject <FlutterTaskQueue>
-@end
-@implementation TaskQueue
-@end
-
-// The handlers set, by channel; those set with a task queue are called off the main thread
-// here, as the engine calls them.
-static NSMutableDictionary<NSString*, FlutterBinaryMessageHandler>* handlers;
-static NSMutableSet<NSString*>* queued;
+// Whether the plugin asked for a background task queue: macOS's engine does not have
+// them (its messenger answers respondsToSelector: and then fails), so it must not.
+static atomic_int askedTaskQueue = 0;
 
 @interface Messenger : NSObject <FlutterBinaryMessenger>
 @end
 @implementation Messenger
 - (NSObject<FlutterTaskQueue>*)makeBackgroundTaskQueue {
-  return [TaskQueue new];
-}
-- (FlutterBinaryMessengerConnection)setMessageHandlerOnChannel:(NSString*)channel
-                                          binaryMessageHandler:
-                                              (FlutterBinaryMessageHandler)handler
-                                                     taskQueue:
-                                                         (NSObject<FlutterTaskQueue>*)taskQueue {
-  @synchronized(handlers) {
-    if (handler) handlers[channel] = handler;
-    if (taskQueue) [queued addObject:channel];
-  }
-  return 2;
+  atomic_store(&askedTaskQueue, 1);
+  return nil;
 }
 - (void)sendOnChannel:(NSString*)channel message:(NSData*)message {
 }
@@ -348,25 +336,16 @@ static BOOL ZeroedNow(void) {
   return [buffer all:0];
 }
 
-// The silence asked on its own channel, as the application asks it, from another thread
-// as the engine's task queue runs it; whether it was answered.
+// The silence asked as the application asks it: FogataMicSilenceSet, looked up by name in
+// the process (dart:ffi's DynamicLibrary.process()), called from another thread; whether
+// it was found and returned within a second.
 static BOOL SendSilence(BOOL silent, long call) {
-  FlutterBinaryMessageHandler handler;
-  @synchronized(handlers) {
-    handler = handlers[@"FlutterWebRTC.Silence"];
-  }
-  if (handler == nil) return NO;
-  NSData* message = [[FlutterStandardMethodCodec sharedInstance]
-      encodeMethodCall:[FlutterMethodCall methodCallWithMethodName:@"fogataMicSilence"
-                                                         arguments:@{
-                                                           @"silent" : @(silent),
-                                                           @"call" : @(call)
-                                                         }]];
+  void (*set)(bool, int64_t) = (void (*)(bool, int64_t))dlsym(RTLD_DEFAULT, "FogataMicSilenceSet");
+  if (set == NULL) return NO;
   dispatch_semaphore_t done = dispatch_semaphore_create(0);
   dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-    handler(message, ^(NSData* reply) {
-      dispatch_semaphore_signal(done);
-    });
+    set(silent, call);
+    dispatch_semaphore_signal(done);
   });
   return dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC)) == 0;
 }
@@ -411,10 +390,6 @@ static void MuteStalled(void) {
           stats0 = Call(@"getStats", @{@"peerConnectionId" : busy});
         }),
         "stalled signalling: another connection's statistics asked return at once");
-  @synchronized(handlers) {
-    check([queued containsObject:@"FlutterWebRTC.Silence"],
-          "the silence's channel is handled on a task queue, off the main thread");
-  }
   NSDate* muted = [NSDate date];
   const BOOL sent = SendSilence(YES, 0);
   check(sent && Silent() && -[muted timeIntervalSinceNow] < 0.05,
@@ -603,13 +578,19 @@ static void Calls(void) {
   OpenGate();
   check(Answered(choice, 5) && [choice.value isKindOfClass:[FlutterError class]],
         "a late end of call 4 leaves call 5's input choice carried out");
+  // Call 6 mutes before its start is told, while call 5 still is the current one.
+  SendSilence(NO, 5);
+  SendSilence(YES, 6);
+  check(!Silent(), "a mute for call 6 before its start waits for it");
   Answered(Call(@"fogataCallEnded", @{@"call" : @5}), 5);
-  check(!Silent(), "call 5's end lets the sound through");
-  SendSilence(YES, 7);
-  check(Silent(), "with no call told, a mute applies");
-  Answered(Call(@"fogataNewCall", @{@"call" : @8}), 5);
-  check(!Silent(), "a call's start lets the sound through");
-  Answered(Call(@"fogataCallEnded", @{@"call" : @8}), 5);
+  check(!Silent(), "call 5's end lifts nothing and sets nothing");
+  Answered(Call(@"fogataNewCall", @{@"call" : @6}), 5);
+  check(Silent(), "call 6's start applies the mute asked before it");
+  Answered(Call(@"fogataCallEnded", @{@"call" : @6}), 5);
+  check(Silent(), "call 6's end leaves its silence (lifted by the application)");
+  SendSilence(NO, 6);
+  check(!Silent(), "with no call told, the change applies");
+  check(atomic_load(&askedTaskQueue) == 0, "the engine's background task queue is never asked");
 }
 
 static void Stale(void) {
@@ -640,8 +621,6 @@ static void Stale(void) {
 
 int main(void) {
   @autoreleasepool {
-    handlers = [NSMutableDictionary new];
-    queued = [NSMutableSet new];
     gateFile = [NSTemporaryDirectory()
         stringByAppendingPathComponent:[NSString stringWithFormat:@"fogata-gate-%d", getpid()]];
     setenv("FOGATA_TEST_STALL", "trackDispose,streamDispose,peerConnectionClose,selectAudioInput",
