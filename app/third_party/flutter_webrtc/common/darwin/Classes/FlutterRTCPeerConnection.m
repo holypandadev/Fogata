@@ -3,6 +3,7 @@
 #import "AudioUtils.h"
 #import "FlutterRTCDataChannel.h"
 #import "FlutterWebRTCPlugin.h"
+#import "FogataAudioLanes.h"
 
 #import <WebRTC/WebRTC.h>
 #import <os/lock.h>
@@ -671,18 +672,35 @@ static os_unfair_lock gRemoteLock = OS_UNFAIR_LOCK_INIT;
   dataChannel.eventChannel = eventChannel;
   dataChannel.flutterChannelId = flutterChannelId;
 
+  // Fogata: neither held here: the connection's and the channel's last hold must not be
+  // let go of on the main thread (the plugin lets go of a connection on its release queue,
+  // FogataAudioLanes.h), as each waits for WebRTC's signalling thread.
+  __weak RTCPeerConnection* weakConnection = peerConnection;
+  __weak RTCDataChannel* weakChannel = dataChannel;
+  NSString* label = dataChannel.label;
   dispatch_async(dispatch_get_main_queue(), ^{
-    // setStreamHandler on main thread
-    [eventChannel setStreamHandler:dataChannel];
-    FlutterEventSink eventSink = peerConnection.eventSink;
-    if (eventSink) {
-      postEvent(eventSink, @{
-        @"event" : @"didOpenDataChannel",
-        @"id" : dataChannelId,
-        @"label" : dataChannel.label,
-        @"flutterId" : flutterChannelId
-      });
+    // What this block holds goes to the release queue after it, never out here.
+    NSMutableArray* held = [NSMutableArray new];
+    @autoreleasepool {
+      RTCPeerConnection* connection = weakConnection;
+      RTCDataChannel* channel = weakChannel;
+      if (connection != nil) [held addObject:connection];
+      if (channel != nil) [held addObject:channel];
+      if (connection != nil && channel != nil) {
+        // setStreamHandler on main thread
+        [eventChannel setStreamHandler:channel];
+        FlutterEventSink eventSink = connection.eventSink;
+        if (eventSink) {
+          postEvent(eventSink, @{
+            @"event" : @"didOpenDataChannel",
+            @"id" : dataChannelId,
+            @"label" : label,
+            @"flutterId" : flutterChannelId
+          });
+        }
+      }
     }
+    [self.fogataLanes letGoOf:held];
   });
 }
 

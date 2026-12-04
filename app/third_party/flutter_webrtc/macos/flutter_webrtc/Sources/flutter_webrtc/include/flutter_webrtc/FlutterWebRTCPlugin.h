@@ -49,6 +49,10 @@ typedef void (^CapturerStopHandler)(CompletionHandler _Nonnull handler);
 @property(nonatomic, strong, readonly) FogataAudioLanes* _Nonnull fogataLanes;
 @property(nonatomic, strong)
     NSMutableDictionary<NSString*, NSString*>* _Nonnull fogataMicStreams;
+/// Fogata (macOS): the local streams each local audio track was added to, by track id.
+/// Main thread only.
+@property(nonatomic, strong)
+    NSMutableDictionary<NSString*, NSMutableSet<NSString*>*>* _Nonnull fogataAudioStreams;
 
 #if TARGET_OS_IPHONE
 @property(nonatomic, retain)

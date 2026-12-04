@@ -36,6 +36,13 @@
 #import "LocalAudioTrack.h"
 #import "LocalVideoTrack.h"
 #import "FogataAudioLanes.h"
+#import "FogataMicSilence.h"
+
+#include <stdatomic.h>
+
+// Fogata: told calls so far (fogataNewCall, fogataCallEnded): an input chosen for one call
+// and carried out after the next began is not carried out (selectAudioInput).
+static atomic_long gFogataCalls;
 
 // Fogata: how FogataAudioLanes names a stream and a connection the release queue holds.
 static NSString* FogataStreamName(NSString* streamId) {
@@ -363,6 +370,7 @@ static void FlutterWebRTCApplyFieldTrials(void) {
   self.recorders = [NSMutableDictionary new];
   _fogataLanes = [FogataAudioLanes new];
   self.fogataMicStreams = [NSMutableDictionary new];
+  self.fogataAudioStreams = [NSMutableDictionary new];
 #if TARGET_OS_IPHONE
   self.focusMode = @"locked";
   self.exposureMode = @"locked";
@@ -742,12 +750,22 @@ static void FlutterWebRTCApplyFieldTrials(void) {
       });
     }];
   } else if ([@"fogataNewCall" isEqualToString:call.method]) {
-    // Fogata: a call starts (FogataPlayout's newCall).
+    // Fogata: a call starts (FogataPlayout's newCall). No mute of an earlier call holds
+    // its microphone (FogataMicSilence.h).
+    atomic_fetch_add(&gFogataCalls, 1);
+    [FogataMicSilence setSilent:NO];
     [FogataPlayout newCall:[((NSDictionary*)call.arguments)[@"call"] integerValue]];
     result(nil);
   } else if ([@"fogataCallEnded" isEqualToString:call.method]) {
     // Fogata: the call is over (FogataPlayout's callEnded).
+    atomic_fetch_add(&gFogataCalls, 1);
+    [FogataMicSilence setSilent:NO];
     [FogataPlayout callEnded:[((NSDictionary*)call.arguments)[@"call"] integerValue]];
+    result(nil);
+  } else if ([@"fogataMicSilence" isEqualToString:call.method]) {
+    // Fogata: a mute's hold on the microphone, at once and waiting for nothing of WebRTC's
+    // (FogataMicSilence.h); taken off by the unmute.
+    [FogataMicSilence setSilent:[((NSDictionary*)call.arguments)[@"silent"] boolValue]];
     result(nil);
   } else if ([@"fogataTestRefuse" isEqualToString:call.method]) {
     // Fogata: for app/integration_test/call_test.dart only (FOGATA_TEST_REFUSE): see
@@ -824,8 +842,17 @@ static void FlutterWebRTCApplyFieldTrials(void) {
     NSString* deviceId = argsMap[@"deviceId"];
     // Fogata: on the queue that opens the microphone (FogataAudioLanes.h): the module's
     // device list and its choice wait for WebRTC's worker thread.
+    // A choice asked in one call and reached after the next began (an open stalled
+    // before it) is that call's no more: not carried out, answered as done.
+    const long calls = atomic_load(&gFogataCalls);
     [_fogataLanes open:@"selectAudioInput"
                    job:^{
+                     if (atomic_load(&gFogataCalls) != calls) {
+                       dispatch_async(dispatch_get_main_queue(), ^{
+                         result(nil);
+                       });
+                       return;
+                     }
                      [self selectAudioInput:deviceId
                                      result:^(id answer) {
                                        dispatch_async(dispatch_get_main_queue(), ^{
@@ -1151,6 +1178,7 @@ static void FlutterWebRTCApplyFieldTrials(void) {
         if ([track isKindOfClass:[RTCAudioTrack class]]) {
           RTCAudioTrack* audioTrack = (RTCAudioTrack*)track;
           [stream addAudioTrack:audioTrack];
+          [self fogataNoteAudioTrack:audioTrack.trackId inStream:streamId];
         } else if ([track isKindOfClass:[RTCVideoTrack class]]) {
           RTCVideoTrack* videoTrack = (RTCVideoTrack*)track;
           [stream addVideoTrack:videoTrack];
@@ -1182,6 +1210,7 @@ static void FlutterWebRTCApplyFieldTrials(void) {
       if (track != nil) {
         if ([track isKindOfClass:[RTCAudioTrack class]]) {
           [stream removeAudioTrack:(RTCAudioTrack*)track];
+          [self.fogataAudioStreams[track.trackId] removeObject:streamId];
         } else if ([track isKindOfClass:[RTCVideoTrack class]]) {
           [stream removeVideoTrack:(RTCVideoTrack*)track];
         }
@@ -1836,6 +1865,16 @@ static void FlutterWebRTCApplyFieldTrials(void) {
                 details:nil]);
       return;
     }
+    // Fogata: none, or a track of this device's own: changed off the main thread
+    // (fogataSetTrack:).
+    if ([trackId length] == 0 || _localTracks[trackId] != nil) {
+      [self fogataSetTrack:[trackId length] > 0 ? [_localTracks[trackId] track] : nil
+                  ofSender:senderId
+              ofConnection:peerConnectionId
+                    method:call.method
+                    result:result];
+      return;
+    }
     RTCRtpSender* sender = [self getRtpSenderById:peerConnection Id:senderId];
     if (sender == nil) {
       result([FlutterError errorWithCode:[NSString stringWithFormat:@"%@Failed", call.method]
@@ -1866,6 +1905,16 @@ static void FlutterWebRTCApplyFieldTrials(void) {
           errorWithCode:[NSString stringWithFormat:@"%@Failed", call.method]
                 message:[NSString stringWithFormat:@"Error: peerConnection not found!"]
                 details:nil]);
+      return;
+    }
+    // Fogata: none, or a track of this device's own: changed off the main thread
+    // (fogataSetTrack:).
+    if ([trackId length] == 0 || _localTracks[trackId] != nil) {
+      [self fogataSetTrack:[trackId length] > 0 ? [_localTracks[trackId] track] : nil
+                  ofSender:senderId
+              ofConnection:peerConnectionId
+                    method:call.method
+                    result:result];
       return;
     }
     RTCRtpSender* sender = [self getRtpSenderById:peerConnection Id:senderId];
@@ -3244,10 +3293,66 @@ static void FlutterWebRTCApplyFieldTrials(void) {
     }
   }
   id peerConnectionId = args[@"peerConnectionId"];
-  if ([peerConnectionId isKindOfClass:[NSString class]]) {
+  // "local" names this device's own tracks, never a connection (ownedByConnection:).
+  if ([self ownedByConnection:peerConnectionId]) {
     [names addObject:FogataConnectionName(peerConnectionId)];
   }
   return names;
+}
+
+// Notes that the audio track `trackId` was added to the local stream `streamId`
+// (fogataAudioStreams), so that its dispose takes it out of that stream alone.
+- (void)fogataNoteAudioTrack:(NSString*)trackId inStream:(NSString*)streamId {
+  NSMutableSet<NSString*>* streams = _fogataAudioStreams[trackId];
+  if (streams == nil) {
+    streams = [NSMutableSet new];
+    _fogataAudioStreams[trackId] = streams;
+  }
+  [streams addObject:streamId];
+}
+
+// rtpSenderReplaceTrack and rtpSenderSetTrack with no track (a mute) or a track of this
+// device's own: the sender found and its track changed on the senders' queue
+// (FogataAudioLanes.h), both calls that wait for WebRTC's signalling thread, so a mute
+// never freezes the window and waits behind no open and no release of the plugin's;
+// answered once done. The connection is the queue's until then: a later call naming it
+// waits, so its calls keep their order. The voice stops at once all the same:
+// fogataMicSilence, which the application sends first, waits for nothing.
+- (void)fogataSetTrack:(RTCMediaStreamTrack*)track
+              ofSender:(NSString*)senderId
+          ofConnection:(NSString*)peerConnectionId
+                method:(NSString*)method
+                result:(FlutterResult)result {
+  FogataAudioLanes* lanes = _fogataLanes;
+  NSMutableArray* kept = [NSMutableArray arrayWithObject:self.peerConnections[peerConnectionId]];
+  if (track != nil) [kept addObject:track];
+  NSArray<NSString*>* names = @[ FogataConnectionName(peerConnectionId) ];
+  [lanes hold:names];
+  [lanes senders:method
+             job:^{
+               BOOL found = NO;
+               @autoreleasepool {
+                 RTCPeerConnection* connection = kept[0];
+                 RTCMediaStreamTrack* newTrack = kept.count > 1 ? kept[1] : nil;
+                 RTCRtpSender* sender = [self getRtpSenderById:connection Id:senderId];
+                 if (sender != nil) {
+                   [sender setTrack:newTrack];
+                   found = YES;
+                 }
+               }
+               dispatch_async(dispatch_get_main_queue(), ^{
+                 if (found) {
+                   result(nil);
+                 } else {
+                   result([FlutterError
+                       errorWithCode:[NSString stringWithFormat:@"%@Failed", method]
+                             message:[NSString stringWithFormat:@"Error: sender not found!"]
+                             details:nil]);
+                 }
+                 [lanes giveBack:names];
+                 [lanes letGoOf:kept];
+               });
+             }];
 }
 
 // An audio track of this device's own, let go of on the release queue: taken out there of
@@ -3259,12 +3364,14 @@ static void FlutterWebRTCApplyFieldTrials(void) {
   FogataAudioLanes* lanes = _fogataLanes;
   // What the queue borrows, let go of there: the track's entry first.
   NSMutableArray* kept = [NSMutableArray arrayWithObject:_localTracks[trackId]];
-  NSArray<RTCMediaStream*>* streams = [_localStreams.allValues copy];
+  // Only the local streams it was added to (fogataAudioStreams): those are the queue's.
+  NSMutableArray<RTCMediaStream*>* streams = [NSMutableArray new];
   NSMutableArray<NSString*>* names = [NSMutableArray new];
-  for (NSString* streamId in _fogataMicStreams) {
-    if ([_fogataMicStreams[streamId] isEqualToString:trackId]) {
-      [names addObject:FogataStreamName(streamId)];
-    }
+  for (NSString* streamId in _fogataAudioStreams[trackId]) {
+    RTCMediaStream* stream = _localStreams[streamId];
+    if (stream == nil) continue;
+    [streams addObject:stream];
+    [names addObject:FogataStreamName(streamId)];
   }
   [lanes hold:names];
   [lanes release:@"trackDispose"
@@ -3283,6 +3390,7 @@ static void FlutterWebRTCApplyFieldTrials(void) {
                  @autoreleasepool {
                    if (self->_localTracks[trackId] == kept[0]) {
                      [self->_localTracks removeObjectForKey:trackId];
+                     [self->_fogataAudioStreams removeObjectForKey:trackId];
                    }
                    [self ensureAudioSession];
                    result(nil);
@@ -3339,6 +3447,9 @@ static void FlutterWebRTCApplyFieldTrials(void) {
                    }
                    if (self->_localStreams[streamId] == nil) {
                      [self->_fogataMicStreams removeObjectForKey:streamId];
+                     for (NSString* trackId in self->_fogataAudioStreams) {
+                       [self->_fogataAudioStreams[trackId] removeObject:streamId];
+                     }
                    }
                    [self deactiveRtcAudioSession];
                    result(nil);
