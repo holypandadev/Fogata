@@ -2816,6 +2816,13 @@ class L10nJa extends L10n {
       '一部の設定を読み込めなかったため、デフォルトに戻りました。設定で確認してください。以前のファイルはapp.json.badとして新しいファイルの隣に残してあります。';
 
   @override
+  String get bellMicHeldTitle => 'マイクがミュートのままです';
+
+  @override
+  String get bellMicHeldText =>
+      '終了した通話がまだ接続を閉じているため、それが終わるまでマイクはミュートのままです。その間、通話中でも誰にも聞こえません。続く場合はFogataを再起動してください。';
+
+  @override
   String get friendCardOnline => 'オンライン';
 
   @override

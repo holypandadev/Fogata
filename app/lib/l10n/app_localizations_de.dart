@@ -3031,6 +3031,13 @@ class L10nDe extends L10n {
       'Einige deiner Einstellungen konnten nicht gelesen werden und stehen wieder auf ihren Standardwerten: Prüfe sie in den Einstellungen. Die alte Datei liegt als app.json.bad neben der neuen.';
 
   @override
+  String get bellMicHeldTitle => 'Dein Mikrofon bleibt stumm';
+
+  @override
+  String get bellMicHeldText =>
+      'Ein beendeter Anruf schließt noch eine Verbindung, deshalb bleibt dein Mikrofon stumm, bis das geschehen ist: So lange hört dich niemand, auch nicht in einem Anruf. Wenn das anhält, starte Fogata neu.';
+
+  @override
   String get friendCardOnline => 'Online';
 
   @override

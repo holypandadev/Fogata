@@ -627,6 +627,8 @@
   "bellOtherSessionTitle": "Abierto también en otro equipo",
   "bellSettingsResetTitle": "Se restablecieron algunos ajustes",
   "bellSettingsResetText": "Algunos de tus ajustes no se pudieron leer y han vuelto a sus valores predeterminados: revísalos en Ajustes. El archivo anterior se guardó junto al nuevo, como app.json.bad.",
+  "bellMicHeldTitle": "Tu micrófono sigue en silencio",
+  "bellMicHeldText": "Una llamada que terminó aún está cerrando una conexión, así que tu micrófono sigue en silencio hasta que lo haga: mientras tanto nadie te oye, tampoco en una llamada. Si dura, reinicia Fogata.",
   "friendCardOnline": "En línea",
   "friendCardAway": "Ausente",
   "friendCardOffline": "Sin conexión",

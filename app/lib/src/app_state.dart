@@ -207,6 +207,32 @@ class AppState extends ChangeNotifier {
     _typingChanged();
   }
 
+  /// Tells, in the bell, while a call that ended still holds the microphone silent
+  /// (macOS: one of its connections not closed, see [micHeldByStuckCalls]): the next
+  /// call's voice goes nowhere meanwhile, and nothing else would say so.
+  @visibleForTesting
+  void micHeldChanged() {
+    // One notice while it lasts, named after when it began: dismissing it does not
+    // silence the next time.
+    final held = micHeldByStuckCalls.value > 0;
+    final shown = notices.warnings.any((w) => w.key.startsWith('micHeld:'));
+    if (held == shown) return;
+    if (held) {
+      final now = DateTime.now().millisecondsSinceEpoch;
+      notices.warnings.add(
+        Warning(
+          'micHeld:$now',
+          l10n.bellMicHeldTitle,
+          l10n.bellMicHeldText,
+          now,
+        ),
+      );
+    } else {
+      notices.warnings.removeWhere((w) => w.key.startsWith('micHeld:'));
+    }
+    notices.changed();
+  }
+
   /// Tells, in the bell, what was found about this computer at start: settings that could
   /// not be read ([Prefs.setAsideMs]), secrets kept unencrypted for want of a keychain or
   /// not all encrypted yet (which Settings says too). [start] calls it.
@@ -866,6 +892,7 @@ class AppState extends ChangeNotifier {
         }
       } catch (_) {}
       warnAtStart();
+      micHeldByStuckCalls.addListener(micHeldChanged);
       movingBook
         ..clear()
         ..ask = _askMoving;

@@ -3049,6 +3049,13 @@ class L10nPt extends L10n {
       'Algumas das suas configurações não puderam ser lidas e voltaram ao padrão: confira-as em Configurações. O arquivo antigo foi mantido ao lado do novo, como app.json.bad.';
 
   @override
+  String get bellMicHeldTitle => 'Seu microfone continua mudo';
+
+  @override
+  String get bellMicHeldText =>
+      'Uma chamada que terminou ainda está fechando uma conexão, por isso seu microfone fica mudo até ela terminar: enquanto isso ninguém ouve você, nem em uma chamada. Se continuar, reinicie o Fogata.';
+
+  @override
   String get friendCardOnline => 'Online';
 
   @override

@@ -627,6 +627,8 @@
   "bellOtherSessionTitle": "Aberto também em outro computador",
   "bellSettingsResetTitle": "Algumas configurações foram redefinidas",
   "bellSettingsResetText": "Algumas das suas configurações não puderam ser lidas e voltaram ao padrão: confira-as em Configurações. O arquivo antigo foi mantido ao lado do novo, como app.json.bad.",
+  "bellMicHeldTitle": "Seu microfone continua mudo",
+  "bellMicHeldText": "Uma chamada que terminou ainda está fechando uma conexão, por isso seu microfone fica mudo até ela terminar: enquanto isso ninguém ouve você, nem em uma chamada. Se continuar, reinicie o Fogata.",
   "friendCardOnline": "Online",
   "friendCardAway": "Ausente",
   "friendCardOffline": "Offline",

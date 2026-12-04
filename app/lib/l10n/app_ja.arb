@@ -627,6 +627,8 @@
   "bellOtherSessionTitle": "別のパソコンでも開かれています",
   "bellSettingsResetTitle": "一部の設定がリセットされました",
   "bellSettingsResetText": "一部の設定を読み込めなかったため、デフォルトに戻りました。設定で確認してください。以前のファイルはapp.json.badとして新しいファイルの隣に残してあります。",
+  "bellMicHeldTitle": "マイクがミュートのままです",
+  "bellMicHeldText": "終了した通話がまだ接続を閉じているため、それが終わるまでマイクはミュートのままです。その間、通話中でも誰にも聞こえません。続く場合はFogataを再起動してください。",
   "friendCardOnline": "オンライン",
   "friendCardAway": "退席中",
   "friendCardOffline": "オフライン",
