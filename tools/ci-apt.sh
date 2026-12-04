@@ -118,13 +118,40 @@ lists_back() {
   echo "lists of $snapshot kept from before: no update asked"
 }
 
-# The lists apt just fetched kept in $lists, named by $snapshot.
+# The lists of the snapshot apt just fetched kept in $lists, named by $snapshot. Only those of
+# the sources the snapshot answers for (the image's list of mirrors made that one address, or
+# snapshot.ubuntu.com itself): the other sources of the image (packages.microsoft.com and the
+# like) are not pinned to the moment, so theirs are not kept, and with an update skipped apt
+# simply does not know them, as nothing here is installed from them.
 lists_keep() {
   [[ -n $lists ]] || return 0
-  if ! { mkdir -p "$lists" && find "$lists" -maxdepth 1 -type f -delete &&
-    find /var/lib/apt/lists -maxdepth 1 -type f ! -name lock -exec cp -t "$lists" {} + &&
-    echo "$snapshot" > "$lists/snapshot"; }; then
+  local prefixes file prefix n=0
+  # Each list's file name up to its "_dists_": the same for a source's Release and indexes.
+  # shellcheck disable=SC2016 # apt's own fields, not the shell's
+  prefixes=$("${apt[@]}" indextargets --format '$(FILENAME) $(REPO_URI)' 2> /dev/null |
+    awk '$2 ~ /snapshot\.ubuntu\.com|apt-mirrors\.txt/ { sub(/_dists_.*/, "_dists_", $1); print $1 }' |
+    sort -u)
+  if ! { mkdir -p "$lists" && find "$lists" -maxdepth 1 -type f -delete; }; then
     echo "::warning::the lists could not be kept"
+    return 0
+  fi
+  if [[ -n $prefixes ]]; then
+    for file in /var/lib/apt/lists/*; do
+      [[ -f $file && ${file##*/} != lock ]] || continue
+      while read -r prefix; do
+        if [[ $file == "$prefix"* ]]; then
+          cp -- "$file" "$lists/" || { n=-1; break 2; }
+          n=$((n + 1))
+          break
+        fi
+      done <<< "$prefixes"
+    done
+  fi
+  if (( n > 0 )) && compgen -G "$lists/*Release" > /dev/null; then
+    echo "$snapshot" > "$lists/snapshot"
+    echo "kept $n lists of $snapshot"
+  else
+    echo "::warning::no lists of the snapshot could be kept"
     find "$lists" -maxdepth 1 -type f -delete
   fi
 }
