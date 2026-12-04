@@ -93,6 +93,9 @@ jobs:
       # the lists of CI_APT_SNAPSHOT (tools/ci-apt.sh, CI_APT_LISTS): kept under a key named by
       # that moment and the packages asked, so that a run with both already kept fetches
       # nothing from snapshot.ubuntu.com, which has held this step to its time limit.
+      # With the lists kept, no update is asked, so this cache is the only guarantee of what apt
+      # installs: only this repository's runs may ever write it. This workflow must never get a
+      # pull_request or pull_request_target trigger.
       - name: Name the Ubuntu packages asked
         id: apt-asked
         run: |
