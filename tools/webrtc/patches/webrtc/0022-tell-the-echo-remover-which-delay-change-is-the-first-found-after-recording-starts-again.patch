@@ -1,0 +1,157 @@
+Tell the echo remover which delay change is the first found after recording starts again
+
+When recording starts again (patch 0014: the output or the microphone changed in a
+call), AEC3 is aligned anew and its delay estimator looks for the delay from
+nothing; the first delay it finds after that is now marked as such in the
+EchoPathVariability the echo remover gets (first_delay_after_restart), and the block
+processor knows while it still waits for it. Nothing in AEC3's processing changes
+with this alone: patch 0025 refuses to read past capture lost to a moved stream while
+that first delay is still awaited.
+
+(Until Dec 4 this patch also made the fresh filters' estimate usable from their first
+block of convergence at that delay, item A6. The deterministic replay judge and the
+live series 49 found it gave no measured gain on its target and let more echo through
+after restarts of the output; that part is taken out.)
+
+Test: BlockProcessor.TellsTheFirstDelayFoundAfterRecordingStartedAgain fails without
+the change.
+diff --git a/modules/audio_processing/aec3/block_processor.cc b/modules/audio_processing/aec3/block_processor.cc
+index 0d42ab2..7c6e2d8 100644
+--- a/modules/audio_processing/aec3/block_processor.cc
++++ b/modules/audio_processing/aec3/block_processor.cc
+@@ -72,6 +72,8 @@ class BlockProcessorImpl final : public BlockProcessor {
+   const EchoCanceller3Config config_;
+   bool capture_properly_started_ = false;
+   bool recording_restarted_ = false;
++  // Fogata: recording started again and no delay has been found since.
++  bool awaiting_first_delay_after_restart_ = false;
+   bool other_devices_ = false;
+   bool render_properly_started_ = false;
+   const size_t sample_rate_hz_;
+@@ -153,6 +155,7 @@ void BlockProcessorImpl::ProcessCapture(bool echo_path_gain_change,
+   // echo remover as a delay change does, keeping its transparent mode.
+   if (recording_restarted_) {
+     recording_restarted_ = false;
++    awaiting_first_delay_after_restart_ = true;
+     echo_path_variability.delay_change =
+         EchoPathVariability::DelayAdjustment::kBufferFlush;
+     // After a change of devices (patch 0016) the transparent mode goes too: a
+@@ -199,7 +202,12 @@ void BlockProcessorImpl::ProcessCapture(bool echo_path_gain_change,
+                              << " at block " << capture_call_counter_;
+         echo_path_variability.delay_change =
+             EchoPathVariability::DelayAdjustment::kNewDetectedDelay;
++        echo_path_variability.first_delay_after_restart =
++            awaiting_first_delay_after_restart_;
+       }
++      // Fogata: only the first delay found after the restart; found where the
++      // buffer already was, no second reset follows to speed up.
++      awaiting_first_delay_after_restart_ = false;
+     }
+ 
+     echo_path_variability.clock_drift = delay_controller_->HasClockdrift();
+diff --git a/modules/audio_processing/aec3/block_processor_unittest.cc b/modules/audio_processing/aec3/block_processor_unittest.cc
+index fa5d144..9515fa9 100644
+--- a/modules/audio_processing/aec3/block_processor_unittest.cc
++++ b/modules/audio_processing/aec3/block_processor_unittest.cc
+@@ -289,6 +289,87 @@ TEST(BlockProcessor, DISABLED_WrongSampleRate) {
+ 
+ #endif
+ 
++// Fogata: the echo remover is told which delay change is the first delay
++// found after recording started again, and only that one.
++TEST(BlockProcessor, TellsTheFirstDelayFoundAfterRecordingStartedAgain) {
++  constexpr int kSampleRateHz = 16000;
++  EchoCanceller3Config config;
++  auto delay_controller =
++      std::make_unique<NiceMock<test::MockRenderDelayController>>();
++  size_t delay_blocks = 5;
++  bool delay_found = true;
++  ON_CALL(*delay_controller, GetDelay(_, _, _))
++      .WillByDefault([&delay_blocks, &delay_found](
++                         const DownsampledRenderBuffer&, size_t, const Block&) {
++        return delay_found ? std::optional<DelayEstimate>(DelayEstimate(
++                                 DelayEstimate::Quality::kRefined, delay_blocks))
++                           : std::nullopt;
++      });
++  auto echo_remover = std::make_unique<NiceMock<test::MockEchoRemover>>();
++  std::vector<EchoPathVariability> seen;
++  ON_CALL(*echo_remover, ProcessCapture)
++      .WillByDefault([&seen](EchoPathVariability echo_path_variability, bool,
++                             const std::optional<DelayEstimate>&,
++                             RenderBuffer*, Block*, Block*) {
++        seen.push_back(echo_path_variability);
++      });
++  std::unique_ptr<BlockProcessor> block_processor(BlockProcessor::Create(
++      config, kSampleRateHz, 1, 1,
++      std::unique_ptr<RenderDelayBuffer>(
++          RenderDelayBuffer::Create(config, kSampleRateHz, 1)),
++      std::move(delay_controller), std::move(echo_remover)));
++  Block render_block(NumBandsForRate(kSampleRateHz), 1);
++  Block capture_block(NumBandsForRate(kSampleRateHz), 1);
++  Random random_generator(42U);
++  auto run = [&](int blocks) {
++    for (int k = 0; k < blocks; ++k) {
++      RandomizeSampleVector(&random_generator,
++                            render_block.View(/*band=*/0, /*channel=*/0));
++      block_processor->BufferRender(render_block);
++      block_processor->ProcessCapture(false, false, nullptr, &capture_block);
++    }
++  };
++  // Counts the delay changes in `seen` from `from` on, and those of them told
++  // as the first delay after recording started again.
++  auto count = [&seen](size_t from) {
++    std::pair<int, int> n = {0, 0};
++    for (size_t k = from; k < seen.size(); ++k) {
++      if (seen[k].delay_change ==
++          EchoPathVariability::DelayAdjustment::kNewDetectedDelay) {
++        ++n.first;
++        n.second += seen[k].first_delay_after_restart ? 1 : 0;
++      }
++    }
++    return n;
++  };
++  run(100);
++  EXPECT_EQ(count(0), std::make_pair(1, 0));
++
++  size_t from = seen.size();
++  block_processor->RestartForRecording();
++  run(100);
++  EXPECT_EQ(count(from), std::make_pair(1, 1));
++
++  from = seen.size();
++  delay_blocks = 7;
++  run(100);
++  EXPECT_EQ(count(from), std::make_pair(1, 0));
++
++  from = seen.size();
++  block_processor->RestartForOtherDevices();
++  run(100);
++  EXPECT_EQ(count(from), std::make_pair(1, 1));
++
++  // The delay found some blocks after the restart, as the estimator does.
++  from = seen.size();
++  delay_found = false;
++  block_processor->RestartForRecording();
++  run(50);
++  delay_found = true;
++  run(100);
++  EXPECT_EQ(count(from), std::make_pair(1, 1));
++}
++
+ // Verifies that external delay estimator delays are applied correctly when a
+ // call begins with a sequence of capture blocks.
+ TEST(BlockProcessor, ExternalDelayAppliedCorrectlyWithInitialCaptureCalls) {
+diff --git a/modules/audio_processing/aec3/echo_path_variability.h b/modules/audio_processing/aec3/echo_path_variability.h
+index a9d46c6..d203558 100644
+--- a/modules/audio_processing/aec3/echo_path_variability.h
++++ b/modules/audio_processing/aec3/echo_path_variability.h
+@@ -29,6 +29,9 @@ struct EchoPathVariability {
+   // Fogata: the change is recording starting again
+   // (BlockProcessor::RestartForRecording).
+   bool recording_restarted = false;
++  // Fogata: the change is the first delay found after recording started again
++  // (the delay estimator finds it 0.2 to 0.8 s after the restart's own reset).
++  bool first_delay_after_restart = false;
+ };
+ 
+ }  // namespace webrtc
