@@ -364,11 +364,11 @@ On a Mac, with the Objective-C SDK of webrtc-sdk moved to M158 (`patches/apple`)
 21. `0021-use-the-improved-echo-filters-only-for-music-at-a-call-s-start`: 0019's improved
    filters are used only for music at a call's start, where they measured better; elsewhere
    AEC3 runs as without them.
-22. `0022-use-the-fresh-echo-filters-once-converged-at-the-first-delay-found-after-recording-starts-again`
-   (A6): at the first delay the estimator finds after recording started again (0.2 to
-   0.8 s after an output or microphone change), the fresh filters' estimate is usable as
-   soon as the refined filter takes the capture down by 10 dB, instead of after 0.2 s, so
-   the first words after the change are not suppressed with the echo.
+22. `0022-tell-the-echo-remover-which-delay-change-is-the-first-found-after-recording-starts-again`:
+   the first delay the estimator finds after recording started again is marked as such for the
+   echo remover (used by 0025); AEC3's processing does not change with it alone. Until Dec 4
+   it also made the fresh filters usable at their first block of convergence (A6), taken out:
+   no measured gain on its target and more echo after restarts of the output.
 24. `0024-count-a-stream-s-end-as-stopped-in-the-call-only-if-recording-ran`: the last
    sending stream's end marks the microphone as stopped in the call (patch 0010) only if the
    device was recording, so after a start kept for later and a mute the next start makes the

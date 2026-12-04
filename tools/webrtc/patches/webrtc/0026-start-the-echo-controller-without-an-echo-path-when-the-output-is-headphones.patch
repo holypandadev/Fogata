@@ -462,10 +462,10 @@ index 8692215..ca9f8fa 100644
   public:
    AudioDeviceWindowsCore();
 diff --git a/modules/audio_processing/aec3/aec_state.cc b/modules/audio_processing/aec3/aec_state.cc
-index 12af813..2230ac9 100644
+index 7136aae..3ddfe20 100644
 --- a/modules/audio_processing/aec3/aec_state.cc
 +++ b/modules/audio_processing/aec3/aec_state.cc
-@@ -279,6 +279,24 @@ void AecState::Update(
+@@ -271,6 +271,24 @@ void AecState::Update(
    // Update the decision on whether to use the initial state parameter set.
    initial_state_.Update(active_render, SaturatedCapture());
  
@@ -490,9 +490,9 @@ index 12af813..2230ac9 100644
    // Detect whether the transparent mode should be activated.
    if (transparent_state_) {
      transparent_state_->Update(
-@@ -299,7 +317,13 @@ void AecState::Update(
-                             (output.e2_refined < 0.1f * output.y2 &&
-                              output.y2 > kLevel);
+@@ -283,7 +301,13 @@ void AecState::Update(
+   if (any_filter_converged) {
+     convergence_needed_since_flush_ = false;
    }
 -  filter_quality_state_.Update(active_render, TransparentModeActive(),
 +  // Fogata (A4): the linear filter's usability as without a report of
@@ -503,10 +503,10 @@ index 12af813..2230ac9 100644
 +  // headset went through for 0.5 s more than without a report.
 +  filter_quality_state_.Update(active_render, OwnTransparentModeActive(),
                                 SaturatedCapture(), external_delay,
-                                any_filter_converged, any_filter_cancelling);
+                                any_filter_converged);
  
 diff --git a/modules/audio_processing/aec3/aec_state.h b/modules/audio_processing/aec3/aec_state.h
-index 0c9407a..9533444 100644
+index 36d39d5..37aee2c 100644
 --- a/modules/audio_processing/aec3/aec_state.h
 +++ b/modules/audio_processing/aec3/aec_state.h
 @@ -123,9 +123,36 @@ class AecState {
