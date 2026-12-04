@@ -1,4 +1,6 @@
 #import <Foundation/Foundation.h>
+#include <stdbool.h>
+#include <stdint.h>
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -12,11 +14,16 @@ NS_ASSUME_NONNULL_BEGIN
 // of the voice goes out from the next 10 ms, whatever the senders wait for. The
 // application's own screen sound has a processing module of its own and is not touched.
 //
+// The application asks it through FogataMicSilenceSet below, a C function it calls
+// directly (dart:ffi), on its own thread: no platform channel, so it waits for no call the
+// main thread is busy with (macOS's engine has no channel off the main thread).
+//
 // Each change names the call it is for (the application's call number, as FogataPlayout's
-// newCall: and callEnded:): a call's start lets the sound through, its end too unless
-// another call began meanwhile, and a change for a call that is not the current one (one
-// still stopping while the next began) changes nothing. With no call told (0), a change for
-// any call applies. Any thread.
+// newCall: and callEnded:). A change for the current call, or with none told, applies at
+// once; one for a later call (asked before that call's start was told) waits for that
+// start (newCall:); one for an earlier call changes nothing. A call's start or end lifts
+// nothing by itself: the application lets the sound through when it unmutes, and at a
+// call's end once nothing it sent can still send. Any thread.
 @interface FogataMicSilence : NSObject
 
 // Adds the processor to the module's capture post-processing, last, where it stays.
@@ -36,3 +43,13 @@ NS_ASSUME_NONNULL_BEGIN
 @end
 
 NS_ASSUME_NONNULL_END
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+// +setSilent:forCall:, for the application's dart:ffi (looked up by name in the process).
+__attribute__((visibility("default"), used)) void FogataMicSilenceSet(bool silent,
+                                                                       int64_t call);
+#ifdef __cplusplus
+}
+#endif

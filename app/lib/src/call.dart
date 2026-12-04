@@ -1,10 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:ffi';
 import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 
 import 'camera_preview.dart';
@@ -125,6 +125,41 @@ Future<void> closeConnection(RTCPeerConnection connection) async {
       _trace('freeing a connection: $e');
     }
   }
+}
+
+/// Sets flutter_webrtc's FogataMicSilence (macOS) for call [call]: through its C function
+/// FogataMicSilenceSet when this process has it (the application), called on this thread
+/// and waiting for nothing; else through the plugin's channel (tests, a build without it).
+/// Changed by tests.
+@visibleForTesting
+void Function(bool silent, int call) micSilence = _micSilenceNow;
+
+void Function(bool, int)? _micSilenceDirect;
+bool _micSilenceLooked = false;
+
+void _micSilenceNow(bool silent, int call) {
+  if (!_micSilenceLooked) {
+    _micSilenceLooked = true;
+    try {
+      _micSilenceDirect = DynamicLibrary.process()
+          .lookupFunction<Void Function(Bool, Int64), void Function(bool, int)>(
+            'FogataMicSilenceSet',
+          );
+    } catch (_) {
+      _micSilenceDirect = null;
+    }
+  }
+  final direct = _micSilenceDirect;
+  if (direct != null) {
+    direct(silent, call);
+    return;
+  }
+  unawaited(
+    WebRTC.invokeMethod<void, dynamic>('fogataMicSilence', {
+      'silent': silent,
+      'call': call,
+    }).catchError((Object e) => _trace('microphone silence: $e')),
+  );
 }
 
 void _trace(String line) {
@@ -644,6 +679,8 @@ class Call extends ChangeNotifier {
         await WebRTC.invokeMethod<void, dynamic>('fogataNewCall', {
           'call': _number,
         });
+        // An earlier call may have left the microphone silent (one whose close hung).
+        _holdMicSilent(!mic);
       } catch (e) {
         _trace('new call told: $e');
       }
@@ -825,10 +862,17 @@ class Call extends ChangeNotifier {
       }
     }
     // macOS: a mute of this call holds the microphone silent no longer, its start told or
-    // not (a call stopped before it was told). Only once every connection is closed: a
-    // sender still waiting to have the track taken off sends nothing meanwhile. The
-    // plugin leaves it to a call begun since.
-    if (onMacOS) _sendMicSilence(false);
+    // not (a call stopped before it was told), but only once nothing of this call can
+    // still send the microphone: every connection closed and every track let go of. A
+    // step that hung (a close stalled in WebRTC) keeps it silent until it ends. The plugin
+    // leaves it to a call begun since.
+    if (onMacOS) {
+      if (hung.isEmpty) {
+        _sendMicSilence(false);
+      } else {
+        unawaited(Future.wait(hung).whenComplete(() => _sendMicSilence(false)));
+      }
+    }
     if (_toldNewCall) {
       // macOS: the device of both made for the devices chosen goes (flutter_webrtc's
       // FogataPlayout callEnded).
@@ -1293,31 +1337,25 @@ class Call extends ChangeNotifier {
   /// macOS: a mute makes the microphone's sound zero before it is encoded (flutter_webrtc's
   /// FogataMicSilence), and the unmute lets it through again. Taking the track off the
   /// senders waits for WebRTC's signalling thread, which a stalled close can hold; this
-  /// waits for nothing: it goes on a channel of its own ([_silenceChannel]) that the plugin
-  /// handles on a queue of the engine's, not behind the calls the main thread is busy
-  /// with. Sent before the senders are asked, and not waited for. Named after this call
-  /// ([_number]): the plugin takes it only while this call is the current one (or none
-  /// is told), so a call still stopping never lifts the next one's mute. The call's start
-  /// and end (fogataNewCall, fogataCallEnded) let it through, and [stop] does too, at its
-  /// end, for a call whose start was never told.
+  /// waits for nothing: it calls the plugin's FogataMicSilenceSet directly ([micSilence]),
+  /// on this thread, not through a platform channel (macOS's engine has none off the main
+  /// thread). Asked before the senders are. Named after this call ([_number]): the plugin
+  /// takes it only for the current call (one asked before this call's start was told
+  /// waits for that start), so a call still stopping never lifts the next one's mute.
+  /// [start] sets it to what [mic] asks once the start is told, and [stop] lets the sound
+  /// through at its end, once nothing of this call can still send the microphone.
   void _holdMicSilent(bool silent) {
     if (!onMacOS || _closed) return;
     _sendMicSilence(silent);
   }
 
   void _sendMicSilence(bool silent) {
-    unawaited(
-      _silenceChannel
-          .invokeMethod<void>('fogataMicSilence', {
-            'silent': silent,
-            'call': _number,
-          })
-          .catchError((Object e) => _trace('microphone silence: $e')),
-    );
+    try {
+      micSilence(silent, _number);
+    } catch (e) {
+      _trace('microphone silence: $e');
+    }
   }
-
-  /// flutter_webrtc's channel for a mute's silence (FogataMicSilence), macOS only.
-  static const _silenceChannel = MethodChannel('FlutterWebRTC.Silence');
 
   /// Silences every voice sender at once, as a mute is asked, whatever each connection
   /// is busy with. On Linux and Windows the microphone's track is disabled: every sender
