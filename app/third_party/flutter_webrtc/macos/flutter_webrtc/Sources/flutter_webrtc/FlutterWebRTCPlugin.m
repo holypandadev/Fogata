@@ -765,6 +765,11 @@ static void FlutterWebRTCApplyFieldTrials(void) {
     NSDictionary* args = call.arguments;
     FogataMicSilenceSet([args[@"silent"] boolValue], [args[@"call"] longLongValue]);
     result(nil);
+  } else if ([@"fogataMicSilenceHold" isEqualToString:call.method]) {
+    // Fogata: FogataMicSilenceHold the same way.
+    NSDictionary* args = call.arguments;
+    FogataMicSilenceHold([args[@"held"] boolValue], [args[@"call"] longLongValue]);
+    result(nil);
   } else if ([@"fogataTestRefuse" isEqualToString:call.method]) {
     // Fogata: for app/integration_test/call_test.dart only (FOGATA_TEST_REFUSE): see
     // FogataPlayout's testRefuse:. Nothing in the application calls it.
@@ -1066,6 +1071,14 @@ static void FlutterWebRTCApplyFieldTrials(void) {
       if (_fogataStatsAsked == nil) _fogataStatsAsked = [NSMutableDictionary new];
       NSMutableArray<FlutterResult>* waiting = _fogataStatsAsked[key];
       if (waiting != nil) {
+        // At most a few wait (a reading that never ends must not gather answers without
+        // end): the others are told at once that it is still being read.
+        if (waiting.count >= 4) {
+          result([FlutterError errorWithCode:@"getStatsFailed"
+                                     message:@"Error: the statistics are still being read"
+                                     details:nil]);
+          return;
+        }
         [waiting addObject:result];
         return;
       }
@@ -3324,6 +3337,22 @@ static void FlutterWebRTCApplyFieldTrials(void) {
   return names;
 }
 
+// The statistics still being read of a connection let go of (peerConnectionDispose): their
+// answers waiting are told it is gone, as a reading of it would never end now.
+- (void)fogataStatsGone:(NSString*)peerConnectionId {
+  NSString* prefix = [peerConnectionId stringByAppendingString:@"|"];
+  for (NSString* key in [_fogataStatsAsked.allKeys copy]) {
+    if (![key hasPrefix:prefix]) continue;
+    NSArray<FlutterResult>* answers = _fogataStatsAsked[key];
+    [_fogataStatsAsked removeObjectForKey:key];
+    for (FlutterResult each in answers) {
+      each([FlutterError errorWithCode:@"getStatsFailed"
+                               message:@"Error: peerConnection not found!"
+                               details:nil]);
+    }
+  }
+}
+
 // Notes that the audio track `trackId` was added to the local stream `streamId`
 // (fogataAudioStreams), so that its dispose takes it out of that stream alone.
 - (void)fogataNoteAudioTrack:(NSString*)trackId inStream:(NSString*)streamId {
@@ -3542,6 +3571,7 @@ static void FlutterWebRTCApplyFieldTrials(void) {
                      if (self.peerConnections[peerConnectionId] == connection) {
                        [self.peerConnections removeObjectForKey:peerConnectionId];
                      }
+                     [self fogataStatsGone:peerConnectionId];
                    }
                    [self deactiveRtcAudioSession];
                    result(nil);

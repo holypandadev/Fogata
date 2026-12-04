@@ -904,7 +904,9 @@ call waited behind it, as on Linux and Windows before.
   connection's senders, receivers and statistics are asked on a fourth queue, answered on
   the main thread once read, so a stalled close never has a reading freeze the window; a
   reading asked again while one of the same connection and track waits is answered with
-  that one, so a stall piles up no readings.
+  that one (at most four wait; more are answered at once that it is still being read),
+  and those still waiting when the connection is let go of are told it is gone, so a
+  stall piles up no readings.
 - `macos/flutter_webrtc/Sources/flutter_webrtc/FogataMicSilence.{h,m}` (new) and its C
   function `FogataMicSilenceSet(silent, call)`, which `app/lib/src/call.dart` calls
   directly through dart:ffi (looked up in the process), on its own thread: macOS's engine
@@ -917,13 +919,18 @@ call waited behind it, as on Linux and Windows before.
   `setLastProcessing:`, run after every processor whenever added, such as the noise
   suppression, given the module's initialize and release too), on WebRTC's audio thread,
   from the next 10 ms; it waits for nothing of WebRTC's. Each change names its call:
-  applied for the current call or with none told, kept for a later call until its start
-  (`fogataNewCall`), ignored for an earlier one; a call's start or end lifts nothing by
-  itself. `call.dart` sets it first at a mute (`setMic`), lets the sound through at the
+  applied for the current call or, with none told, for the latest call seen; kept for a
+  later call until its start (`fogataNewCall`); ignored for an older one; a call's start
+  or end lifts nothing by itself. A call that is stopping holds the silence
+  (`FogataMicSilenceHold`, `fogataMicSilenceHold` as the fallback) from the start of its
+  `stop` until nothing of it can still send the microphone: meanwhile no later call lifts
+  it, as that call's connections may still send what the microphone records. `call.dart` sets it first at a mute (`setMic`), lets the sound through at the
   unmute, sets it to what the microphone asks once a start is told, and at a call's end
-  (`stop`) lets it through only once nothing of the call can still send the microphone:
-  at once when nothing hung, else when every step that hung (a close stalled in WebRTC)
-  is done, its start told or not. So a mute
+  (`stop`) lets it through, and its hold go, only once nothing of the call can still send
+  the microphone: at once when nothing hung, else when every step that hung (a close
+  stalled in WebRTC) is done, its start told or not. `FogataMicSilenceIsSilent` reads it
+  (`integration_test/call_test.dart`, `FOGATA_TEST_SILENCE=1`, checks in the built
+  application that a mute goes through the C function and is silent at once). So a mute
   stops the voice at once even while taking the track off the senders waits for a stalled
   signalling thread. Not by disabling the track, which is a call on that same thread (the
   track's proxy) and on macOS would also mute Apple's voice processing input ("A mute
