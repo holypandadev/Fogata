@@ -156,6 +156,22 @@ lists_keep() {
   fi
 }
 
+# Ubuntu's own archive of today in place of the snapshot, for the last two tries: when
+# snapshot.ubuntu.com itself does not answer (500 and 503 on every package for hours, 4 Dec),
+# the run goes on with today's versions instead of failing, and says so. Lists of today are
+# never kept as the snapshot's.
+live=
+go_live() {
+  local kept=() i
+  live=1
+  echo "::warning::snapshot.ubuntu.com gave nothing: today's Ubuntu instead of $snapshot"
+  for ((i = 0; i < ${#apt[@]}; i++)); do  # the pair "-o APT::Snapshot=<moment>" left out
+    if [[ ${apt[i]} == -o && ${apt[i + 1]:-} == APT::Snapshot=* ]]; then i=$((i + 1)); continue; fi
+    kept+=("${apt[i]}")
+  done
+  apt=("${kept[@]}")
+}
+
 fetched=
 checked=
 kept_lists=
@@ -163,12 +179,17 @@ lists_back && kept_lists=1
 for try in 0 1 2 3 4; do
   if (( try > 0 )); then
     mirror=${others[try - 1]}
+    if [[ -n $snapshot ]] && (( try >= 3 )); then
+      [[ -n $live ]] || go_live
+      mirror=$( ((try == 3)) && echo http://azure.archive.ubuntu.com/ubuntu/ || echo http://archive.ubuntu.com/ubuntu/)
+    fi
     echo "::warning::Ubuntu's packages did not come in time (try $try); asking $mirror"
-    [[ ! -f $list || -n $snapshot ]] || printf '%s\tpriority:1\n' "$mirror" | sudo tee "$list" > /dev/null
+    [[ ! -f $list || ( -n $snapshot && -z $live ) ]] ||
+      printf '%s\tpriority:1\n' "$mirror" | sudo tee "$list" > /dev/null
   fi
   if [[ -z $kept_lists ]] || (( try > 0 )); then
     sudo timeout 120 "${apt[@]}" update || continue
-    lists_keep
+    [[ -n $live ]] || lists_keep
   fi
   if [[ -n $archives && -z $checked ]]; then
     check_archives
