@@ -87,6 +87,9 @@ jobs:
       # the lists of CI_APT_SNAPSHOT (tools/ci-apt.sh, CI_APT_LISTS): kept under a key named by
       # that moment and the packages asked, so that a run with both already kept fetches
       # nothing from snapshot.ubuntu.com.
+      # With the lists kept, no update is asked, so this cache is the only guarantee of what apt
+      # installs: only this repository's runs may ever write it. This workflow must never get a
+      # pull_request or pull_request_target trigger.
       - name: Name the Ubuntu packages asked
         id: apt-asked
         run: |
@@ -141,6 +144,8 @@ jobs:
       # kept under a key named by the image, that moment and the packages, which say exactly
       # what is in it (the archive of a moment never changes), and only once an install with
       # them passed. With them the session's apt fetches nothing.
+      # As above, this cache is then the only guarantee of what the session's apt installs:
+      # never a pull_request or pull_request_target trigger here.
       - name: Restore the session's Ubuntu packages
         id: session-apt
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -215,17 +220,29 @@ jobs:
               -o "APT::Snapshot=$CI_APT_SNAPSHOT" -o Dir::Cache::Archives=/session-apt/archives/
               -o APT::Keep-Downloaded-Packages=true)
             echo "Ubuntu as it was at $CI_APT_SNAPSHOT (snapshot.ubuntu.com)"
+            fetch_anew() {
+              rm -f /session-apt/ok /session-apt/lists/* /session-apt/archives/*.deb
+              "${apt[@]}" update >> /lab/apt.log
+              find /var/lib/apt/lists -maxdepth 1 -type f ! -name lock -exec cp -t /session-apt/lists/ {} +
+            }
+            kept=
             if [[ -f /session-apt/ok && $(< /session-apt/ok) == "$CI_APT_SNAPSHOT" ]]; then
               # Kept by a run whose install with them passed: the lists of the same moment.
               cp /session-apt/lists/* /var/lib/apt/lists/
               echo "lists and $(ls /session-apt/archives/*.deb | wc -l) archives kept from before"
+              kept=1
             else
-              rm -f /session-apt/ok /session-apt/lists/* /session-apt/archives/*.deb
-              "${apt[@]}" update > /lab/apt.log
-              find /var/lib/apt/lists -maxdepth 1 -type f ! -name lock -exec cp -t /session-apt/lists/ {} +
+              fetch_anew
             fi
             # shellcheck disable=SC2086
-            "${apt[@]}" install -y --no-install-recommends $SESSION_PACKAGES >> /lab/apt.log
+            if ! "${apt[@]}" install -y --no-install-recommends $SESSION_PACKAGES >> /lab/apt.log; then
+              # What was kept did not install: fetched anew once, then tried once more.
+              [[ -n $kept ]] || exit 1
+              echo "the packages kept did not install: fetched anew"
+              fetch_anew
+              # shellcheck disable=SC2086
+              "${apt[@]}" install -y --no-install-recommends $SESSION_PACKAGES >> /lab/apt.log
+            fi
             echo "$CI_APT_SNAPSHOT" > /session-apt/ok
             echo "xdg-desktop-portal $(dpkg-query -W -f "\${Version}" xdg-desktop-portal), kwin $(dpkg-query -W -f "\${Version}" kwin-wayland), gtk $(dpkg-query -W -f "\${Version}" libgtk-3-0t64)"
             flatpak remote-add --system --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
