@@ -231,9 +231,10 @@ impl Node {
 
     /// A banner or picture record's request to `peer` was lost. One that failed on its way
     /// (no answer in time, its connection closed) may have got there, and only its answer
-    /// be what was lost: the same record goes again unasked at a check of the links, 2 s
-    /// then 4 s later, for its first `RECORD_LOST_UNASKED` failures in a row, and
-    /// past those only at a roster of the member that names another. One dropped before it
+    /// be what was lost: the same record goes again unasked at a check of the links once
+    /// `RECORD_LOST_AGAIN` has passed (doubled at each failure), for its first
+    /// `RECORD_LOST_UNASKED` failures in a row, and past those only at a roster of the
+    /// member that names another. One dropped before it
     /// left (`unsent`) goes again unasked at a check of the links once the peer's outbox has
     /// room; a newer one chosen meanwhile at once either way (see `RecordSent::due_again`).
     fn record_lost(&mut self, peer: PeerId, kind: Pending, unsent: bool) {
