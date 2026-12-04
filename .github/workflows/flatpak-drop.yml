@@ -46,6 +46,16 @@ env:
   # with no drop.)
   IMAGE: ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db
   CI_APT_SNAPSHOT: 20261127T005129Z
+  # What apt installs on GitHub's computer, and in the session's container.
+  APT_PACKAGES: >-
+    clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libstdc++-12-dev
+    libasound2-dev libpulse-dev libpipewire-0.3-dev
+  SESSION_PACKAGES: >-
+    ca-certificates flatpak fuse3 dbus-daemon dbus-bin util-linux kwin-wayland xwayland
+    xdg-desktop-portal xdg-desktop-portal-kde pipewire wireplumber pipewire-pulse
+    pulseaudio-utils at-spi2-core python3 python3-dbus python3-gi gir1.2-atspi-2.0
+    libkf6service-bin gcc libc6-dev pkg-config libgtk-3-dev libwayland-dev libwayland-bin
+    plasma-wayland-protocols libglib2.0-bin libgl1-mesa-dri libegl-mesa0 gnupg
   RUNTIMES: >-
     runtime/org.freedesktop.Platform/x86_64/26.08=df26daaf9d07610b4a72cc4585566194051275ac68396597b06474396f66427c
     runtime/org.freedesktop.Platform.GL.default/x86_64/26.08=5aec1b8281d53c91bdac451eb577ec5331ca0e34d89cf0dcc8dba2360171eae6
@@ -73,41 +83,70 @@ jobs:
             /usr/share/swift /opt/hostedtoolcache/CodeQL
           df -h /
 
-      # The packages' archives of earlier runs, kept and checked as in ci.yml's linux job.
+      # The packages' archives of earlier runs, kept and checked as in ci.yml's linux job, and
+      # the lists of CI_APT_SNAPSHOT (tools/ci-apt.sh, CI_APT_LISTS): kept under a key named by
+      # that moment and the packages asked, so that a run with both already kept fetches
+      # nothing from snapshot.ubuntu.com.
+      - name: Name the Ubuntu packages asked
+        id: apt-asked
+        run: |
+          echo "key=apt-flatpak-drop-ubuntu-24.04-$CI_APT_SNAPSHOT-$(sha256sum <<< "$APT_PACKAGES" | cut -c 1-16)" >> "$GITHUB_OUTPUT"
+          # The session's own, below: named by its image too.
+          echo "session=apt-flatpak-drop-session-${IMAGE##*:}-$CI_APT_SNAPSHOT-$(sha256sum <<< "$SESSION_PACKAGES" | cut -c 1-16)" >> "$GITHUB_OUTPUT"
       - name: Restore the Ubuntu packages
         id: apt-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: /tmp/fogata-apt/*.deb
-          key: apt-flatpak-drop-ubuntu-24.04
-          restore-keys: apt-flatpak-drop-ubuntu-24.04-
+          path: |
+            /tmp/fogata-apt/*.deb
+            /tmp/fogata-apt/lists
+          key: ${{ steps.apt-asked.outputs.key }}
+          restore-keys: |
+            ${{ steps.apt-asked.outputs.key }}-
+            apt-flatpak-drop-ubuntu-24.04-
 
       - name: Install the system packages
         timeout-minutes: 20
         env:
           CI_APT_ARCHIVES: /tmp/fogata-apt
+          CI_APT_LISTS: /tmp/fogata-apt/lists
         run: |
           # Fetched with a time of its own, from another mirror when one stalls (see the script).
-          tools/ci-apt.sh \
-            clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libstdc++-12-dev \
-            libasound2-dev libpulse-dev libpipewire-0.3-dev
+          # shellcheck disable=SC2086
+          tools/ci-apt.sh $APT_PACKAGES
 
       - name: Name the Ubuntu packages kept
         id: apt-kept
         if: always()
         env:
-          PREFIX: ${{ steps.apt-cache.outputs.cache-primary-key }}
+          PREFIX: ${{ steps.apt-asked.outputs.key }}
         run: |
           cd /tmp/fogata-apt 2> /dev/null && [[ -n $PREFIX ]] || exit 0
           names=$(LC_ALL=C ls -- *.deb 2> /dev/null) || exit 0
           echo "kept: $(wc -l <<< "$names") archives, $(du -ch -- *.deb | tail -n 1 | cut -f 1)"
+          # The lists' moment too: lists fetched anew are kept even with no new archive.
+          names+=$'\n'$(cat lists/snapshot 2> /dev/null)
           echo "key=$PREFIX-$(sha256sum <<< "$names" | cut -c 1-16)" >> "$GITHUB_OUTPUT"
       - name: Keep the Ubuntu packages
         if: always() && steps.apt-kept.outputs.key != '' && steps.apt-kept.outputs.key != steps.apt-cache.outputs.cache-matched-key
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: /tmp/fogata-apt/*.deb
+          path: |
+            /tmp/fogata-apt/*.deb
+            /tmp/fogata-apt/lists
           key: ${{ steps.apt-kept.outputs.key }}
+
+      # The session's packages and lists of CI_APT_SNAPSHOT, fetched in its container from
+      # snapshot.ubuntu.com, which twice held this run for 45 minutes before any drop:
+      # kept under a key named by the image, that moment and the packages, which say exactly
+      # what is in it (the archive of a moment never changes), and only once an install with
+      # them passed. With them the session's apt fetches nothing.
+      - name: Restore the session's Ubuntu packages
+        id: session-apt
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/session-apt
+          key: ${{ steps.apt-asked.outputs.session }}
 
       - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
         with:
@@ -156,29 +195,38 @@ jobs:
           NEWEST_RUNTIMES: ${{ inputs.newest_runtimes }}
         run: |
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          mkdir -p "$RUNNER_TEMP/lab"
+          mkdir -p "$RUNNER_TEMP/lab" "$RUNNER_TEMP/session-apt"
           if [[ $NEWEST_RUNTIMES == true ]]; then
             echo "::notice::Flathub's newest 26.08 runtimes, not the pinned ones"
             RUNTIMES=
           fi
           # The image has no certificates yet to reach snapshot.ubuntu.com with: the runner's.
           # shellcheck disable=SC2016
-          docker run --rm --privileged -e CI_APT_SNAPSHOT -e RUNTIMES \
+          docker run --rm --privileged -e CI_APT_SNAPSHOT -e RUNTIMES -e SESSION_PACKAGES \
             -v /etc/ssl/certs/ca-certificates.crt:/runner-ca.crt:ro -v "$GITHUB_WORKSPACE:/work" \
+            -v "$RUNNER_TEMP/session-apt:/session-apt" \
             -v "$RUNNER_TEMP/bundles:/bundles:ro" -v "$RUNNER_TEMP/lab:/lab" -w /work "$IMAGE" bash -c '
             set -euo pipefail
             export DEBIAN_FRONTEND=noninteractive
+            # The archives fetched go to /session-apt, kept between runs, where the docker-clean
+            # of the image (which empties /var/cache/apt/archives) does not reach them.
+            mkdir -p /session-apt/archives/partial /session-apt/lists
             apt=(apt-get -o Acquire::Retries=3 -o Acquire::https::CAInfo=/runner-ca.crt
-              -o "APT::Snapshot=$CI_APT_SNAPSHOT")
+              -o "APT::Snapshot=$CI_APT_SNAPSHOT" -o Dir::Cache::Archives=/session-apt/archives/
+              -o APT::Keep-Downloaded-Packages=true)
             echo "Ubuntu as it was at $CI_APT_SNAPSHOT (snapshot.ubuntu.com)"
-            "${apt[@]}" update > /lab/apt.log
-            "${apt[@]}" install -y --no-install-recommends \
-              ca-certificates flatpak fuse3 dbus-daemon dbus-bin util-linux kwin-wayland xwayland \
-              xdg-desktop-portal xdg-desktop-portal-kde pipewire wireplumber pipewire-pulse \
-              pulseaudio-utils at-spi2-core python3 python3-dbus python3-gi gir1.2-atspi-2.0 \
-              libkf6service-bin gcc libc6-dev pkg-config libgtk-3-dev libwayland-dev libwayland-bin \
-              plasma-wayland-protocols libglib2.0-bin libgl1-mesa-dri libegl-mesa0 gnupg \
-              >> /lab/apt.log
+            if [[ -f /session-apt/ok && $(< /session-apt/ok) == "$CI_APT_SNAPSHOT" ]]; then
+              # Kept by a run whose install with them passed: the lists of the same moment.
+              cp /session-apt/lists/* /var/lib/apt/lists/
+              echo "lists and $(ls /session-apt/archives/*.deb | wc -l) archives kept from before"
+            else
+              rm -f /session-apt/ok /session-apt/lists/* /session-apt/archives/*.deb
+              "${apt[@]}" update > /lab/apt.log
+              find /var/lib/apt/lists -maxdepth 1 -type f ! -name lock -exec cp -t /session-apt/lists/ {} +
+            fi
+            # shellcheck disable=SC2086
+            "${apt[@]}" install -y --no-install-recommends $SESSION_PACKAGES >> /lab/apt.log
+            echo "$CI_APT_SNAPSHOT" > /session-apt/ok
             echo "xdg-desktop-portal $(dpkg-query -W -f "\${Version}" xdg-desktop-portal), kwin $(dpkg-query -W -f "\${Version}" kwin-wayland), gtk $(dpkg-query -W -f "\${Version}" libgtk-3-0t64)"
             flatpak remote-add --system --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
             flatpak install --system --noninteractive -y flathub org.freedesktop.Platform//26.08 > /lab/runtime.log
@@ -216,6 +264,24 @@ jobs:
           { echo '### Drops'; echo '```'; cat "$RUNNER_TEMP/lab/out/summary.txt" 2> /dev/null; echo '```'; } \
             >> "$GITHUB_STEP_SUMMARY"
           exit "$status"
+
+      # Once, after the install with them passed (ok); never over the same key.
+      - name: Name the session's Ubuntu packages kept
+        id: session-kept
+        if: always() && steps.session-apt.outputs.cache-hit != 'true'
+        run: |
+          kept=$RUNNER_TEMP/session-apt
+          [[ -f $kept/ok ]] || exit 0
+          sudo rm -rf "$kept/archives/partial"
+          sudo chown -R "$(id -u):$(id -g)" "$kept"
+          echo "kept: $(find "$kept/archives" -name '*.deb' | wc -l) archives, $(du -sh "$kept" | cut -f 1)"
+          echo "keep=yes" >> "$GITHUB_OUTPUT"
+      - name: Keep the session's Ubuntu packages
+        if: always() && steps.session-kept.outputs.keep == 'yes'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/session-apt
+          key: ${{ steps.apt-asked.outputs.session }}
 
       - name: Keep the logs
         if: always()
