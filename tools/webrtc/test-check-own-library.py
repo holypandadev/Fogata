@@ -142,13 +142,59 @@ case("Windows built from other patches", lambda r, a: repack(r, a, "windows", OT
      "Windows: changed since fogata-libwebrtc.m158.8127.99 was built: webrtc/0001-one.patch")
 case("macOS built from other patches", lambda r, a: repack(r, a, "macos", OTHER), 1,
      "macOS: changed since fogata-libwebrtc.m158.8127.99 was built: webrtc/0001-one.patch")
-case("another Linux archive than the ini names",
-     lambda r, a: name(r, VERSION, "0" * 64, digest(a["windows"])), 1,
-     "Linux: /")
-case("another Windows archive than the ini names",
-     lambda r, a: name(r, VERSION, digest(a["linux"]), "0" * 64), 1, "not the " + "0" * 64)
-case("another macOS archive than the podspec names",
-     lambda r, a: podspec(r, "158.8127.99", "0" * 64), 1, "macOS: /")
+def named_otherwise(system):
+    """The SHA-256 the app names for [system] is another; the error's whole line."""
+    def change(r, a):
+        if system == "linux":
+            name(r, VERSION, "0" * 64, digest(a["windows"]))
+        elif system == "windows":
+            name(r, VERSION, digest(a["linux"]), "0" * 64)
+        else:
+            podspec(r, "158.8127.99", "0" * 64)
+        label = {"linux": "Linux", "windows": "Windows", "macos": "macOS"}[system]
+        WORDS[0] = (f"{label}: {a[system]} has SHA-256 {digest(a[system])}, not the "
+                    f"{'0' * 64} the app names\n")
+    return change
+
+
+WORDS = [""]
+for system in ("linux", "windows", "macos"):
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        tree(root)
+        archives = library(root)
+        named_otherwise(system)(root, archives)
+        expect(f"another {system} archive than the app names", root, archives, 1, WORDS[0])
+
+
+def cached(root: Path, archives: dict):
+    """Run with --cache on nothing given: every archive comes from the folder kept."""
+    script = root / "tools/webrtc/check-own-library.py"
+    cache = root / "kept"
+    cache.mkdir()
+    for a in archives.values():
+        shutil.copy(a, cache / f"{digest(a)}.zip")
+    done = subprocess.run([sys.executable, "-I", "-B", str(script), "--cache", str(cache)],
+                          capture_output=True, text=True)
+    return done.returncode, done.stdout + done.stderr, cache
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    tree(root)
+    archives = library(root)
+    got, out, cache = cached(root, archives)
+    if got != 0 or out.count("holds this commit's") != 3:
+        failures += 1
+        print(f"FAILED archives kept under their SHA-256 are read: exit {got}:\n{out}")
+    # A kept file that is not what its name says fails as a download would.
+    (cache / f"{digest(archives['windows'])}.zip").write_bytes(b"not it")
+    script = root / "tools/webrtc/check-own-library.py"
+    done = subprocess.run([sys.executable, "-I", "-B", str(script), "--cache", str(cache)],
+                          capture_output=True, text=True)
+    if done.returncode != 1 or "Windows: " + str(cache) not in done.stdout:
+        failures += 1
+        print(f"FAILED a damaged kept archive is refused: exit {done.returncode}:\n{done.stdout}")
 case("the podspec on another version", lambda r, a: None, 1, "podspec takes 158.8127.98",
      pod="158.8127.98")
 case("no list and not in the table", lambda r, a: None, 1, "has no PATCHES.txt", listed=False)

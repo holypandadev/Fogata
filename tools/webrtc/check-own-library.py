@@ -24,9 +24,14 @@ Libraries published before the list existed (8127.3 to 8127.5) are known by the 
 below: the patches main or its branch had when each was taken (webrtc and wrapper; their
 macOS patches/apple are not known and not checked).
 
-    check-own-library.py [--linux <zip>] [--windows <zip>] [--macos <zip>]
+    check-own-library.py [--linux <zip>] [--windows <zip>] [--macos <zip>] [--cache <dir>]
                                                the check (CI runs it first; --archive is
                                                --linux)
+
+An archive with a given SHA-256 never changes, so --cache <dir> keeps each one downloaded as
+<dir>/<sha256>.zip and reads it from there next time (a workflow keeps the folder with
+actions/cache, keyed by the ini and the podspec): what is read is checked against the
+SHA-256 the app names either way, so a kept file changes nothing the check can tell.
     check-own-library.py manifest [--apple]    the list of this tree's patches (package.py,
                                                build-macos.sh with --apple)
 """
@@ -192,7 +197,7 @@ def check_archive(system, version, source, data, named, member, sets) -> list:
     return wrong
 
 
-def check(given: dict) -> int:
+def check(given: dict, cache=None) -> int:
     values = ini_values()
     version = values["binary_version"]
     pod = podspec_values()
@@ -213,12 +218,20 @@ def check(given: dict) -> int:
          f"WebRTC.xcframework/{LIST_NAME}", CHECKED + ("apple",)),
     )
     for system, asset, named, member, sets in systems:
+        kept = cache / f"{named}.zip" if cache and len(named) == 64 else None
         if given.get(system):
             source = given[system]
             data = Path(source).read_bytes()
+        elif kept and kept.is_file():
+            # Kept by an earlier run under the SHA-256 the app names; checked again below.
+            source = str(kept)
+            data = kept.read_bytes()
         else:
             source = f"{values['download_url']}/{version}/{asset}"
             data = fetch(source)
+            if kept and hashlib.sha256(data).hexdigest() == named:
+                cache.mkdir(parents=True, exist_ok=True)
+                kept.write_bytes(data)
         for line in check_archive(system, version, source, data, named, member, sets):
             print(line)
             failed = True
@@ -238,13 +251,14 @@ def main() -> int:
     parser.add_argument("--linux", "--archive", dest="linux")
     parser.add_argument("--windows")
     parser.add_argument("--macos")
+    parser.add_argument("--cache", type=Path)
     parser.add_argument("--apple", action="store_true")
     args = parser.parse_args()
     if args.what == "manifest":
         sets = CHECKED + (("apple",) if args.apple else ())
         sys.stdout.write(manifest(HERE / "patches", sets))
         return 0
-    return check({"Linux": args.linux, "Windows": args.windows, "macOS": args.macos})
+    return check({"Linux": args.linux, "Windows": args.windows, "macOS": args.macos}, args.cache)
 
 
 if __name__ == "__main__":

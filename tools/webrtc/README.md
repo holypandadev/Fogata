@@ -117,7 +117,8 @@ it in). CI and the Call checks start with `check-own-library.py`: it downloads t
 Windows archives the ini names and the macOS one the podspec names (each checked against its
 SHA-256), reads each list and fails unless `patches/webrtc` and `patches/wrapper` are exactly
 those patches on every system, and `patches/apple` too for macOS, and unless the macOS podspec
-takes the same version. A branch that adds or changes a patch fails there until a library
+takes the same version (the workflows keep the archives between runs with `--cache`, under their
+SHA-256). A branch that adds or changes a patch fails there until a library
 built with it is published and named. The list is written from the checkout that packs, which
 is the one whose patches were applied unless a build ran again with `--no-prepare` after a
 patch changed (never for a published library). The libraries published before the list
