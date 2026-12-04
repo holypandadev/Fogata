@@ -902,21 +902,28 @@ call waited behind it, as on Linux and Windows before.
   order). A track the plugin does not own as before.
 - `getStats` (which the application asks of every connection every 600 ms): the
   connection's senders, receivers and statistics are asked on a fourth queue, answered on
-  the main thread once read, so a stalled close never has a reading freeze the window.
-- `macos/flutter_webrtc/Sources/flutter_webrtc/FogataMicSilence.{h,m}` (new) and the method
-  `fogataMicSilence` {silent, call} on a channel of its own, `FlutterWebRTC.Silence`, which
-  the plugin handles on a background task queue of the engine's, never behind the main
-  thread: while silent, the microphone's sound is made zero in the audio processing
-  module's capture post-processing (after echo cancelling and gain control, before
-  encoding), last of all (`AudioProcessingAdapter.{h,m}`, both copies, identical:
+  the main thread once read, so a stalled close never has a reading freeze the window; a
+  reading asked again while one of the same connection and track waits is answered with
+  that one, so a stall piles up no readings.
+- `macos/flutter_webrtc/Sources/flutter_webrtc/FogataMicSilence.{h,m}` (new) and its C
+  function `FogataMicSilenceSet(silent, call)`, which `app/lib/src/call.dart` calls
+  directly through dart:ffi (looked up in the process), on its own thread: macOS's engine
+  has no platform channel off the main thread (its messenger answers
+  `makeBackgroundTaskQueue` and then fails), so no channel is used; the method
+  `fogataMicSilence` remains for a process without the function (it then waits its turn on
+  the main thread). While silent, the microphone's sound is made zero in the audio
+  processing module's capture post-processing (after echo cancelling and gain control,
+  before encoding), last of all (`AudioProcessingAdapter.{h,m}`, both copies, identical:
   `setLastProcessing:`, run after every processor whenever added, such as the noise
-  suppression), on WebRTC's audio thread, from the next 10 ms; it waits for nothing of
-  WebRTC's. Each change names its call: taken only while that call is the current one, or
-  none is told; `fogataNewCall` lets the sound through, `fogataCallEnded` too for the
-  current call only, so a call still stopping never lifts the next one's mute.
-  `app/lib/src/call.dart` (`setMic`) sends it first at a mute and lets the sound through at
-  the unmute, and `stop` lets it through at its end, once the connections are closed, its
-  start told or not. So a mute
+  suppression, given the module's initialize and release too), on WebRTC's audio thread,
+  from the next 10 ms; it waits for nothing of WebRTC's. Each change names its call:
+  applied for the current call or with none told, kept for a later call until its start
+  (`fogataNewCall`), ignored for an earlier one; a call's start or end lifts nothing by
+  itself. `call.dart` sets it first at a mute (`setMic`), lets the sound through at the
+  unmute, sets it to what the microphone asks once a start is told, and at a call's end
+  (`stop`) lets it through only once nothing of the call can still send the microphone:
+  at once when nothing hung, else when every step that hung (a close stalled in WebRTC)
+  is done, its start told or not. So a mute
   stops the voice at once even while taking the track off the senders waits for a stalled
   signalling thread. Not by disabling the track, which is a call on that same thread (the
   track's proxy) and on macOS would also mute Apple's voice processing input ("A mute
@@ -931,17 +938,19 @@ off the senders still waits for it (off the main thread, the voice already silen
 (in `macos/test/run_tests.sh`), with the whole plugin: with WebRTC's signalling thread
 really stalled (an offer's answer that does not return), each of the three releases
 returns at once and answers once the stall ends; another connection's statistics asked
-then return at once, and a mute holds the microphone silent within 50 ms through its own
-channel (off the main thread) and takes the track off the sender off the main thread, a
-later call naming that connection after it; the silence, in the module's real capture
-post-processing adapter, zeroes the sound after a processor added later; a late end of an
-earlier call or a change for another call leave the current call's silence and input
-choice; with the test gate holding the releases, the microphone opened again
+then return at once, and a mute holds the microphone silent within 50 ms through
+`FogataMicSilenceSet` (looked up in the process by name, called off the main thread) and
+takes the track off the sender off the main thread, a later call naming that connection
+after it; the silence, in the module's real capture post-processing adapter, zeroes the
+sound after a processor added later; a late end of an earlier call or a change for another
+call leave the current call's silence and input choice, a mute asked before its call's
+start applies at that start, and the engine's background task queue is never asked for; with the test gate holding the releases, the microphone opened again
 through getUserMedia (the permission answered by the test) and another connection's mute
 answer meanwhile, calls naming a connection being closed wait and run after it, and an id
 listed again meanwhile stays; the permission refused lists nothing; a stale input choice is
-not carried out. `app/test/call_mute_test.dart` checks the mute sends `fogataMicSilence`
-first on macOS.
+not carried out. `app/test/call_mute_test.dart` checks the mute sets the silence first on macOS,
+named after the call, lifted at the unmute and at the call's end, and kept while a close
+hangs at the end.
 
 ## A camera's or a shared screen's capture stopped off the platform thread (Linux, Windows, macOS)
 

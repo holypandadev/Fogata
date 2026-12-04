@@ -38,19 +38,6 @@
 #import "FogataAudioLanes.h"
 #import "FogataMicSilence.h"
 
-// Fogata: the channel a mute's silence comes on (FogataMicSilence.h), handled on a queue
-// of the engine's own rather than the main thread, so it waits for no call the main
-// thread is busy with. Answers fogataMicSilence {silent, call} alone.
-static void FogataSilenceAsked(FlutterMethodCall* call, FlutterResult result) {
-  if ([@"fogataMicSilence" isEqualToString:call.method] &&
-      [call.arguments isKindOfClass:[NSDictionary class]]) {
-    NSDictionary* args = call.arguments;
-    [FogataMicSilence setSilent:[args[@"silent"] boolValue] forCall:[args[@"call"] longValue]];
-    result(nil);
-  } else {
-    result(FlutterMethodNotImplemented);
-  }
-}
 
 // Fogata: how FogataAudioLanes names a stream and a connection the release queue holds.
 static NSString* FogataStreamName(NSString* streamId) {
@@ -147,8 +134,9 @@ void postEvent(FlutterEventSink _Nullable sink, id _Nullable event) {
   // kept until the plugin goes: see keepVoiceEngine.
   RTCPeerConnection* _voiceEngineKeeper;
 #endif
-  // Fogata: the channel of a mute's silence (FogataSilenceAsked).
-  FlutterMethodChannel* _fogataSilenceChannel;
+  // Fogata: the statistics asked and not read yet, by connection and track: each answer
+  // waiting for that reading (getStats). Main thread only.
+  NSMutableDictionary<NSString*, NSMutableArray<FlutterResult>*>* _fogataStatsAsked;
 
   RTC_OBJC_TYPE(RTCCallbackLogger) * loggerCallback;
 }
@@ -380,19 +368,6 @@ static void FlutterWebRTCApplyFieldTrials(void) {
   self.recorders = [NSMutableDictionary new];
   _fogataLanes = [FogataAudioLanes new];
   [FogataMicSilence install];
-  // The silence's own channel, on a queue of the engine's where it offers one.
-  NSObject<FlutterTaskQueue>* silenceQueue =
-      [messenger respondsToSelector:@selector(makeBackgroundTaskQueue)]
-          ? [messenger makeBackgroundTaskQueue]
-          : nil;
-  _fogataSilenceChannel =
-      [[FlutterMethodChannel alloc] initWithName:@"FlutterWebRTC.Silence"
-                                 binaryMessenger:messenger
-                                           codec:[FlutterStandardMethodCodec sharedInstance]
-                                       taskQueue:silenceQueue];
-  [_fogataSilenceChannel setMethodCallHandler:^(FlutterMethodCall* call, FlutterResult result) {
-    FogataSilenceAsked(call, result);
-  }];
   self.fogataMicStreams = [NSMutableDictionary new];
   self.fogataAudioStreams = [NSMutableDictionary new];
 #if TARGET_OS_IPHONE
@@ -774,8 +749,8 @@ static void FlutterWebRTCApplyFieldTrials(void) {
       });
     }];
   } else if ([@"fogataNewCall" isEqualToString:call.method]) {
-    // Fogata: a call starts (FogataPlayout's newCall). No mute of an earlier call holds
-    // its microphone (FogataMicSilence.h).
+    // Fogata: a call starts (FogataPlayout's newCall); a silence it asked before is
+    // applied now (FogataMicSilence.h).
     [FogataMicSilence newCall:[((NSDictionary*)call.arguments)[@"call"] longValue]];
     [FogataPlayout newCall:[((NSDictionary*)call.arguments)[@"call"] integerValue]];
     result(nil);
@@ -783,6 +758,12 @@ static void FlutterWebRTCApplyFieldTrials(void) {
     // Fogata: the call is over (FogataPlayout's callEnded), if it is the current one.
     [FogataMicSilence callEnded:[((NSDictionary*)call.arguments)[@"call"] longValue]];
     [FogataPlayout callEnded:[((NSDictionary*)call.arguments)[@"call"] integerValue]];
+    result(nil);
+  } else if ([@"fogataMicSilence" isEqualToString:call.method]) {
+    // Fogata: a mute's silence, where the application cannot reach FogataMicSilenceSet
+    // (FogataMicSilence.h) directly; it then waits its turn on the main thread.
+    NSDictionary* args = call.arguments;
+    FogataMicSilenceSet([args[@"silent"] boolValue], [args[@"call"] longLongValue]);
     result(nil);
   } else if ([@"fogataTestRefuse" isEqualToString:call.method]) {
     // Fogata: for app/integration_test/call_test.dart only (FOGATA_TEST_REFUSE): see
@@ -1077,13 +1058,25 @@ static void FlutterWebRTCApplyFieldTrials(void) {
       // Fogata: asked off the main thread (FogataAudioLanes.h): the connection's senders,
       // receivers and statistics each wait for WebRTC's signalling thread, which a close
       // can hold, and the application reads statistics every 600 ms. Answered on the main
-      // thread once read.
+      // thread once read. A reading asked again while one of the same connection and track
+      // waits is answered with it, so a stall piles up no readings.
+      const BOOL forTrack = trackId != nil && trackId != [NSNull null];
+      NSString* key = [NSString
+          stringWithFormat:@"%@|%@", peerConnectionId, forTrack ? trackId : @""];
+      if (_fogataStatsAsked == nil) _fogataStatsAsked = [NSMutableDictionary new];
+      NSMutableArray<FlutterResult>* waiting = _fogataStatsAsked[key];
+      if (waiting != nil) {
+        [waiting addObject:result];
+        return;
+      }
+      _fogataStatsAsked[key] = [NSMutableArray arrayWithObject:result];
       FlutterResult answer = ^(id value) {
         dispatch_async(dispatch_get_main_queue(), ^{
-          result(value);
+          NSArray<FlutterResult>* answers = self->_fogataStatsAsked[key];
+          [self->_fogataStatsAsked removeObjectForKey:key];
+          for (FlutterResult each in answers) each(value);
         });
       };
-      const BOOL forTrack = trackId != nil && trackId != [NSNull null];
       [_fogataLanes stats:@"getStats"
                       job:^{
                         if (forTrack) {
@@ -3348,8 +3341,7 @@ static void FlutterWebRTCApplyFieldTrials(void) {
 // never freezes the window and waits behind no open and no release of the plugin's;
 // answered once done. The connection is the queue's until then: a later call naming it
 // waits, so its calls keep their order. The voice stops at once all the same:
-// fogataMicSilence, which the application sends first on a channel of its own, waits for
-// nothing.
+// FogataMicSilenceSet, which the application calls first, directly, waits for nothing.
 - (void)fogataSetTrack:(RTCMediaStreamTrack*)track
               ofSender:(NSString*)senderId
           ofConnection:(NSString*)peerConnectionId

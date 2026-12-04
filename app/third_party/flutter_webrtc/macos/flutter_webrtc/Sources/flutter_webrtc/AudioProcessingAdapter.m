@@ -6,6 +6,10 @@
   NSMutableArray<id<RTCAudioRenderer>>* _renderers;
   NSMutableArray<id<ExternalAudioProcessingDelegate>>* _processors;
   id<ExternalAudioProcessingDelegate> _last;
+  // The module's last initialize (0 channels: none, or released since), which a last
+  // processing set later is given too.
+  size_t _rate;
+  size_t _channels;
   os_unfair_lock _lock;
 }
 
@@ -30,7 +34,11 @@
   os_unfair_lock_lock(&_lock);
   before = _last;
   _last = processor;
+  if (_channels > 0) {
+    [processor audioProcessingInitializeWithSampleRate:_rate channels:_channels];
+  }
   os_unfair_lock_unlock(&_lock);
+  [before audioProcessingRelease];
   before = nil;
 }
 
@@ -66,6 +74,8 @@
     [processor audioProcessingInitializeWithSampleRate:sampleRateHz channels:channels];
   }
   [_last audioProcessingInitializeWithSampleRate:sampleRateHz channels:channels];
+  _rate = sampleRateHz;
+  _channels = channels;
   os_unfair_lock_unlock(&_lock);
 }
 
@@ -111,6 +121,8 @@
   for (id<ExternalAudioProcessingDelegate> processor in _processors) {
     [processor audioProcessingRelease];
   }
+  [_last audioProcessingRelease];
+  _channels = 0;
   os_unfair_lock_unlock(&_lock);
 }
 
