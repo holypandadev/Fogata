@@ -139,7 +139,8 @@ TSAN_OPTIONS="halt_on_error=1 exitcode=66" "$out/sound_start_test"
 # A camera through the Camera portal that gave no picture: whether PipeWire's words say
 # another application holds it, and the error answered (fogata_portal_camera.h): plain C++.
 "${CXX:-clang++}" -std=c++17 -g -O1 -Wall -Werror -I"$root/common/cpp/include" \
-  "$here/portal_camera_test.cc" -o "$out/portal_camera_test"
+  "$here/portal_camera_test.cc" "$root/common/cpp/src/flutter_utf8_sanitize.cc" \
+  -o "$out/portal_camera_test"
 "$out/portal_camera_test"
 # Which outputs a shared screen's sound takes (linux/screen_sound_node.h): plain C++.
 "${CXX:-clang++}" -std=c++17 -g -O1 -Wall -Werror -I"$root/linux" \
