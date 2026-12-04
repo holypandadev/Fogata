@@ -9,10 +9,12 @@
 // WirePlumber sends the stream the failed link's words: "error set output format: -16
 // (Device or resource busy)", the system's text in the sound server's language, so the
 // number is what is looked for. The sandbox has no /dev/video* to look at the camera
-// itself, as the plugin does for cameras reached directly. Header only, with no
-// libwebrtc, so that its test (test/portal_camera_test.cc) builds anywhere.
+// itself, as the plugin does for cameras reached directly. No libwebrtc, so that its
+// test (test/portal_camera_test.cc) builds anywhere with flutter_utf8_sanitize.cc.
 
 #include <string>
+
+#include "flutter_utf8_sanitize.h"
 
 namespace flutter_webrtc_plugin {
 
@@ -27,8 +29,11 @@ inline bool PortalCameraBusy(const std::string& why) {
 // The error for a camera through the portal whose PipeWire stream was told it failed
 // ([why], its words): busy when they say so, else that the camera did not start. The
 // words after the colon go to the day's log. A stream with no picture yet when the wait
-// ends is kept, as before the wait, and needs no error.
-inline std::string PortalCameraError(const std::string& why) {
+// ends is kept, as before the wait, and needs no error. The words come from PipeWire
+// and WirePlumber in the sound server's language and are not checked to be UTF-8: they
+// are made valid first, as Flutter's codec refuses a reply that is not.
+inline std::string PortalCameraError(const std::string& said) {
+  const std::string why = SanitizeUtf8ForFlutter(said);
   if (PortalCameraBusy(why)) {
     return "NotReadableError: another application is using the camera "
            "(fogataCameraBusy): " +

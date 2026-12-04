@@ -54,6 +54,20 @@ int main() {
   check(failed == "NotReadableError: the camera did not start: Format negotiation failed",
         "failed: the words");
 
+  // Words that are not valid UTF-8 (a truncated or Latin-1 translation) reach Dart as
+  // valid UTF-8, the bad bytes as U+FFFD, and EBUSY is still told.
+  const std::string latin1 = "error set output format: -16 (Dispositivo ocupado \xE9)";
+  const std::string clean = PortalCameraError(latin1);
+  check(SanitizeUtf8ForFlutter(clean) == clean, "bad bytes: the error is valid UTF-8");
+  check(Has(clean, "(fogataCameraBusy): "), "bad bytes: still busy");
+  check(Has(clean, "ocupado \xEF\xBF\xBD)"), "bad bytes: replaced by U+FFFD");
+  const std::string cut = PortalCameraError("Format negotiation fail\xC3");
+  check(cut == "NotReadableError: the camera did not start: Format negotiation fail\xEF\xBF\xBD",
+        "a cut sequence: replaced");
+  check(PortalCameraError("c\xC3\xA1mara") ==
+            "NotReadableError: the camera did not start: c\xC3\xA1mara",
+        "valid UTF-8 kept as it is");
+
   if (failures == 0) std::printf("portal_camera_test: passed\n");
   return failures == 0 ? 0 : 1;
 }
