@@ -1,21 +1,32 @@
 #!/usr/bin/env python3
 """Checks that the libwebrtc this commit builds the app with holds this commit's own WebRTC
-and wrapper patches.
+and wrapper patches, on every system it is taken for.
 
 Every archive tools/webrtc packs carries PATCHES.txt, the list of the patches it was built
 with: one line per patch, `<sha256>  <set>/<file>`, the SHA-256 taken over the patch from
 its first `diff --git` line on (a patch's header, its explanation, can be reworded without
-a new library). This script reads the list of the Linux archive that
-app/third_party/flutter_webrtc/third_party/libwebrtc_version.ini names (downloaded from its
-`download_url` and checked against its `sha256_linux-x64`, or the file --archive gives) and
-fails unless tools/webrtc/patches/webrtc and patches/wrapper hold exactly those patches. A
-branch that adds or changes a patch must first have a library built and published with it
-(README.md, "Building on Linux"), or its CI would test the app on a library without it.
+a new library). This script reads the list of each of the three archives the app takes:
+Linux and Windows, which app/third_party/flutter_webrtc/third_party/libwebrtc_version.ini
+names (`sha256_linux-x64`, `sha256_win-x64`), and macOS's WebRTC.xcframework.zip, which
+app/macos/WebRTC-SDK.podspec names (its `sha256`). Each is downloaded from the ini's
+`download_url` (or the file --linux, --windows or --macos gives) and checked against its
+SHA-256; the script fails unless tools/webrtc/patches/webrtc and patches/wrapper hold
+exactly the patches each list names, and, for macOS, patches/apple too. A branch that adds
+or changes a patch must first have a library built and published with it (README.md,
+"Building on Linux"), or its CI would test the app on a library without it.
+
+The list is written by the packing step from the checkout that packs (package.py,
+build-macos.sh), which is the checkout whose patches prepare.sh applied unless a build was
+run again with --no-prepare after the patches changed by hand: this check cannot see that
+case, and a published library is always built without --no-prepare.
 
 Libraries published before the list existed (8127.3 to 8127.5) are known by the table
-below: the patches main or its branch had when each was taken.
+below: the patches main or its branch had when each was taken (webrtc and wrapper; their
+macOS patches/apple are not known and not checked).
 
-    check-own-library.py [--archive <zip>]     the check (CI runs it first)
+    check-own-library.py [--linux <zip>] [--windows <zip>] [--macos <zip>]
+                                               the check (CI runs it first; --archive is
+                                               --linux)
     check-own-library.py manifest [--apple]    the list of this tree's patches (package.py,
                                                build-macos.sh with --apple)
 """
@@ -107,14 +118,14 @@ def manifest(root: Path, sets) -> str:
     return "\n".join(lines) + "\n"
 
 
-def parse(text: str) -> dict:
+def parse(text: str, sets=CHECKED) -> dict:
     entries = {}
     for line in text.splitlines():
         line = line.strip()
         if not line or line.startswith("#"):
             continue
         digest, name = line.split(None, 1)
-        if name.split("/", 1)[0] in CHECKED:
+        if name.split("/", 1)[0] in sets:
             entries[name] = digest
     return entries
 
@@ -139,78 +150,101 @@ def fetch(url: str) -> bytes:
             time.sleep(10 * (attempt + 1))
 
 
-def check(archive_path) -> int:
-    values = ini_values()
-    version = values["binary_version"]
-    named = values["sha256_linux-x64"]
-    asset = "libwebrtc-linux-x64-release.zip"
-    if archive_path:
-        data = Path(archive_path).read_bytes()
-        source = archive_path
-    else:
-        source = f"{values['download_url']}/{version}/{asset}"
-        data = fetch(source)
+def podspec_values() -> dict:
+    values = {}
+    for line in PODSPEC.read_text().splitlines():
+        line = line.strip()
+        for key in ("s.version", "sha256"):
+            if line.startswith(key) and line[len(key):].lstrip().startswith("="):
+                values[key] = line.split("=", 1)[1].strip().strip("'\"")
+    return values
+
+
+def check_archive(system, version, source, data, named, member, sets) -> list:
+    """What is wrong with one system's archive: an empty list when it holds this tree's
+    patches of [sets]."""
     got = hashlib.sha256(data).hexdigest()
     if got != named:
-        print(f"{source} has SHA-256 {got}, not the {named} libwebrtc_version.ini names")
-        return 1
-
+        return [f"{system}: {source} has SHA-256 {got}, not the {named} the app names"]
     with zipfile.ZipFile(io.BytesIO(data)) as zf:
-        member = f"linux-x64-release/{LIST_NAME}"
         if member in zf.namelist():
-            theirs = parse(zf.read(member).decode())
+            theirs = parse(zf.read(member).decode(), sets)
             how = f"its {LIST_NAME}"
         elif version in KNOWN:
-            theirs = parse(KNOWN[version])
+            sets = CHECKED
+            theirs = parse(KNOWN[version], sets)
             how = "the table of libraries published without a list"
         else:
-            print(f"{version} has no {LIST_NAME} and is not in this script's table: "
-                  "take a library built with the list (8127.6 or later)")
-            return 1
-    ours = parse(manifest(HERE / "patches", CHECKED))
-
-    failed = False
+            return [f"{system}: {version} has no {LIST_NAME} and is not in this script's "
+                    "table: take a library built with the list (8127.6 or later)"]
+    ours = parse(manifest(HERE / "patches", sets), sets)
+    wrong = []
     for name in sorted(set(ours) | set(theirs)):
         if name not in theirs:
-            print(f"not in {version}: {name}")
-            failed = True
+            wrong.append(f"{system}: not in {version}: {name}")
         elif name not in ours:
-            print(f"in {version} but not in this branch: {name}")
-            failed = True
+            wrong.append(f"{system}: in {version} but not in this branch: {name}")
         elif ours[name] != theirs[name]:
-            print(f"changed since {version} was built: {name}")
-            failed = True
+            wrong.append(f"{system}: changed since {version} was built: {name}")
+    if not wrong:
+        print(f"{system}: {version} holds this commit's {len(ours)} "
+              f"{', '.join(sets[:-1])} and {sets[-1]} patches ({how})")
+    return wrong
+
+
+def check(given: dict) -> int:
+    values = ini_values()
+    version = values["binary_version"]
+    pod = podspec_values()
+    failed = False
 
     # macOS takes the same version from its podspec (158.8127.N for fogata-libwebrtc.m158.8127.N).
-    pod_version = ""
-    for line in PODSPEC.read_text().splitlines():
-        if line.strip().startswith("s.version"):
-            pod_version = line.split("=", 1)[1].strip().strip("'\"")
+    pod_version = pod.get("s.version", "")
     if not version.endswith(f".m{pod_version.split('.', 1)[0]}.{pod_version.split('.', 1)[-1]}"):
         print(f"app/macos/WebRTC-SDK.podspec takes {pod_version}, the ini {version}")
         failed = True
 
+    systems = (
+        ("Linux", "libwebrtc-linux-x64-release.zip", values.get("sha256_linux-x64", ""),
+         f"linux-x64-release/{LIST_NAME}", CHECKED),
+        ("Windows", "libwebrtc-win-x64-release.zip", values.get("sha256_win-x64", ""),
+         f"win-x64-release/{LIST_NAME}", CHECKED),
+        ("macOS", "WebRTC.xcframework.zip", pod.get("sha256", ""),
+         f"WebRTC.xcframework/{LIST_NAME}", CHECKED + ("apple",)),
+    )
+    for system, asset, named, member, sets in systems:
+        if given.get(system):
+            source = given[system]
+            data = Path(source).read_bytes()
+        else:
+            source = f"{values['download_url']}/{version}/{asset}"
+            data = fetch(source)
+        for line in check_archive(system, version, source, data, named, member, sets):
+            print(line)
+            failed = True
+
     if failed:
-        print(f"The library this commit builds with ({version}, read from {how}) is not built "
-              "from this commit's tools/webrtc/patches/webrtc and patches/wrapper: build and "
-              "publish one that is (tools/webrtc/README.md) and name it in "
-              "libwebrtc_version.ini and the macOS podspecs.")
+        print(f"The library this commit builds with ({version}) is not built from this "
+              "commit's tools/webrtc/patches on every system: build and publish one that is "
+              "(tools/webrtc/README.md) and name it in libwebrtc_version.ini and the macOS "
+              "podspec.")
         return 1
-    print(f"{version} holds this commit's {len(ours)} WebRTC and wrapper patches ({how})")
     return 0
 
 
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("what", nargs="?", default="check", choices=["check", "manifest"])
-    parser.add_argument("--archive")
+    parser.add_argument("--linux", "--archive", dest="linux")
+    parser.add_argument("--windows")
+    parser.add_argument("--macos")
     parser.add_argument("--apple", action="store_true")
     args = parser.parse_args()
     if args.what == "manifest":
         sets = CHECKED + (("apple",) if args.apple else ())
         sys.stdout.write(manifest(HERE / "patches", sets))
         return 0
-    return check(args.archive)
+    return check({"Linux": args.linux, "Windows": args.windows, "macOS": args.macos})
 
 
 if __name__ == "__main__":
