@@ -576,6 +576,18 @@ class Workflows(unittest.TestCase):
                 checkouts = len(re.findall(r"uses: actions/checkout@", text))
                 self.assertEqual(text.count("persist-credentials: false"), checkouts)
 
+    # Workflows whose kept apt lists and archives (tools/ci-apt.sh CI_APT_LISTS, the
+    # session's cache) are the only guarantee of what apt installs: a pull request must
+    # never start them, as its runs could write what they restore.
+    CACHE_TRUSTED = ("call-checks.yml", "flatpak-drop.yml")
+
+    def test_no_pull_request_starts_a_workflow_that_trusts_its_apt_cache(self):
+        names = dict(self.workflows())
+        for name in self.CACHE_TRUSTED:
+            with self.subTest(workflow=name):
+                self.assertIn(name, names)
+                self.assertNotIn("pull_request", names[name])
+
     def test_a_job_that_widens_the_token_fails(self):
         text = ("permissions:\n  contents: read\n\njobs:\n  build:\n    runs-on: x\n"
                 "    permissions:\n      contents: write\n    steps:\n      - run: true\n"
