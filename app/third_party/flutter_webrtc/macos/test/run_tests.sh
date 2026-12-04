@@ -6,8 +6,9 @@
 # - video_renderer_test.m with FlutterRTCVideoRenderer.m and the FlutterMacOS framework of
 #   the Flutter on PATH (no engine is started, no window opened), with ThreadSanitizer;
 # - audio_lanes_test.m with the whole plugin, the same way: the microphone's releases off
-#   the main thread (FogataAudioLanes.h), WebRTC's signalling thread stalled and the test
-#   gate held. It makes WebRTC's audio module but opens no microphone and plays nothing.
+#   the main thread (FogataAudioLanes.h) and a mute's silence (FogataMicSilence.h), WebRTC's
+#   signalling thread stalled and the test gate held. It makes WebRTC's audio module but
+#   opens no microphone, asks for no permission (answered by the test) and plays nothing.
 #   run_tests.sh [--measure]
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)

@@ -1091,6 +1091,59 @@ void main() {
     _holds(call);
   });
 
+  // macOS: taking the track off the senders waits for WebRTC's signalling thread, which a
+  // stalled close can hold; the mute first asks the plugin to make the microphone's sound
+  // zero (FogataMicSilence), which waits for nothing, before anything else, and the unmute
+  // lets it through again. Not on Linux and Windows, whose plugin has no such method.
+  for (final host in [HostSystem.macos, HostSystem.linux]) {
+    test('a mute holds the microphone silent at once on ${host.name} '
+        '(${host == HostSystem.macos ? 'asked' : 'not asked'})', () async {
+      pinnedHost = host;
+      const channel = MethodChannel('FlutterWebRTC.Method');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final asked = <String>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        asked.add(
+          call.method == 'fogataMicSilence'
+              ? 'silence ${(call.arguments as Map)['silent']}'
+              : call.method,
+        );
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      final (call, stream, ana, bea, busy) = twoInCall();
+      ana.voiceSender.sent = stream.track;
+      bea.voiceSender.sent = stream.track;
+      final before = asked.length;
+      final muting = call.setMic(false);
+      // Sent before the mute's first wait: ahead of whatever the senders are asked.
+      await Future<void>.delayed(Duration.zero);
+      expect(
+        asked.where((m) => m.startsWith('silence')),
+        host == HostSystem.macos ? ['silence true'] : isEmpty,
+      );
+      if (host == HostSystem.macos) {
+        // The plugin's own start aside, the first thing the mute sends.
+        expect(
+          asked.skip(before).where((m) => m != 'initialize').first,
+          'silence true',
+        );
+      }
+      await muting.timeout(soon);
+      busy.complete();
+      await settle(call);
+      final again = _Stream();
+      call.holdForTests(streams: [again]);
+      await call.setMic(true);
+      await settle(call);
+      expect(
+        asked.where((m) => m.startsWith('silence')),
+        host == HostSystem.macos ? ['silence true', 'silence false'] : isEmpty,
+      );
+    });
+  }
+
   // macOS: the voice engine lost its recording (a start that failed): every voice encoding
   // goes off, all before any is on again, so that WebRTC stops recording and starts it
   // afresh its own way; each participant's own step is the only one that sets them.

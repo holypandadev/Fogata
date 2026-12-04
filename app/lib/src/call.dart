@@ -1266,6 +1266,9 @@ class Call extends ChangeNotifier {
     _micAskedAt = callClock();
     _silenceComing = !on && _wantSilence;
     final asked = ++_micAsked;
+    // macOS: the microphone's sound itself held silent at once, or let through again,
+    // before anything else is asked of the plugin (see [_holdMicSilent]).
+    _holdMicSilent(!on);
     if (!on) {
       _silenceSenders();
       _micToPeers();
@@ -1279,6 +1282,21 @@ class Call extends ChangeNotifier {
     }
     final following = _micFollow();
     return on ? following : Future.value();
+  }
+
+  /// macOS: a mute makes the microphone's sound zero before it is encoded (flutter_webrtc's
+  /// FogataMicSilence), and the unmute lets it through again. Taking the track off the
+  /// senders waits for WebRTC's signalling thread, which a stalled close can hold; this
+  /// waits for nothing, so the voice stops at once whatever the senders wait for. Sent
+  /// before the senders are asked (a platform channel keeps the order of what is sent),
+  /// and not waited for. A call's start and end let it through again.
+  void _holdMicSilent(bool silent) {
+    if (!onMacOS || _closed) return;
+    unawaited(
+      WebRTC.invokeMethod<void, dynamic>('fogataMicSilence', {
+        'silent': silent,
+      }).catchError((Object e) => _trace('microphone silence: $e')),
+    );
   }
 
   /// Silences every voice sender at once, as a mute is asked, whatever each connection
