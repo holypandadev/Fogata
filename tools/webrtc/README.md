@@ -514,8 +514,9 @@ On a Mac, with the Objective-C SDK of webrtc-sdk moved to M158 (`patches/apple`)
     Camera portal is waited for, up to the time given, until its first picture or until
     PipeWire's stream says it failed (WebRTC's patch 0017), looking every 50 ms; a stream
     that runs with its first picture late counts as started. Cameras opened directly
-    answer at once. The plugin waits up to 3 s and answers fogataCameraBusy for PipeWire's
-    EBUSY (`fogata_portal_camera.h`).
+    answer at once. The plugin waits up to 1 s (`kPortalCameraStartMs`: the wait holds the
+    platform thread, and a stream with no picture by then is kept) and answers
+    fogataCameraBusy for PipeWire's EBUSY (`fogata_portal_camera.h`).
 29. the audio state's echo test (`test/echo_restart.test.cc`) counts a restart for other
     devices as a restart, now that WebRTC's patch 0018 mocks
     `RestartEchoControllerForOtherDevices`, as the mock's default did.
