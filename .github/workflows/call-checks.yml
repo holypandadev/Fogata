@@ -94,8 +94,8 @@ jobs:
       # that moment and the packages asked, so that a run with both already kept fetches
       # nothing from snapshot.ubuntu.com, which has held this step to its time limit.
       # With the lists kept, no update is asked, so this cache is the only guarantee of what apt
-      # installs: only this repository's runs may ever write it. This workflow must never get a
-      # pull_request or pull_request_target trigger.
+      # installs: only this repository's runs may ever write it. This workflow must never be
+      # started by a pull request, of either kind (tools/test_repo_checks.py refuses it).
       - name: Name the Ubuntu packages asked
         id: apt-asked
         run: |

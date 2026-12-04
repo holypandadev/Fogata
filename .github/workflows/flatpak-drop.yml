@@ -88,8 +88,8 @@ jobs:
       # that moment and the packages asked, so that a run with both already kept fetches
       # nothing from snapshot.ubuntu.com.
       # With the lists kept, no update is asked, so this cache is the only guarantee of what apt
-      # installs: only this repository's runs may ever write it. This workflow must never get a
-      # pull_request or pull_request_target trigger.
+      # installs: only this repository's runs may ever write it. This workflow must never be
+      # started by a pull request, of either kind (tools/test_repo_checks.py refuses it).
       - name: Name the Ubuntu packages asked
         id: apt-asked
         run: |
@@ -145,7 +145,7 @@ jobs:
       # what is in it (the archive of a moment never changes), and only once an install with
       # them passed. With them the session's apt fetches nothing.
       # As above, this cache is then the only guarantee of what the session's apt installs:
-      # never a pull_request or pull_request_target trigger here.
+      # never started by a pull request here.
       - name: Restore the session's Ubuntu packages
         id: session-apt
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
