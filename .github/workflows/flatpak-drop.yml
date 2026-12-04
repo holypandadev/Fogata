@@ -216,34 +216,46 @@ jobs:
             # The archives fetched go to /session-apt, kept between runs, where the docker-clean
             # of the image (which empties /var/cache/apt/archives) does not reach them.
             mkdir -p /session-apt/archives/partial /session-apt/lists
-            apt=(apt-get -o Acquire::Retries=3 -o Acquire::https::CAInfo=/runner-ca.crt
-              -o "APT::Snapshot=$CI_APT_SNAPSHOT" -o Dir::Cache::Archives=/session-apt/archives/
+            # Each fetch with a time limit: without one apt held this step 45 minutes against
+            # snapshot.ubuntu.com (4 times in 2 days).
+            common=(-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30
+              -o Acquire::https::CAInfo=/runner-ca.crt -o Dir::Cache::Archives=/session-apt/archives/
               -o APT::Keep-Downloaded-Packages=true)
+            apt=(timeout 900 apt-get "${common[@]}" -o "APT::Snapshot=$CI_APT_SNAPSHOT")
             echo "Ubuntu as it was at $CI_APT_SNAPSHOT (snapshot.ubuntu.com)"
             fetch_anew() {
               rm -f /session-apt/ok /session-apt/lists/* /session-apt/archives/*.deb
-              "${apt[@]}" update >> /lab/apt.log
+              "${apt[@]}" update >> /lab/apt.log || return 1
               find /var/lib/apt/lists -maxdepth 1 -type f ! -name lock -exec cp -t /session-apt/lists/ {} +
             }
-            kept=
+            # shellcheck disable=SC2086
+            install_session() { "${apt[@]}" install -y --no-install-recommends $SESSION_PACKAGES >> /lab/apt.log; }
+            kept=""
+            installed=""
             if [[ -f /session-apt/ok && $(< /session-apt/ok) == "$CI_APT_SNAPSHOT" ]]; then
               # Kept by a run whose install with them passed: the lists of the same moment.
               cp /session-apt/lists/* /var/lib/apt/lists/
               echo "lists and $(ls /session-apt/archives/*.deb | wc -l) archives kept from before"
               kept=1
-            else
-              fetch_anew
+              install_session && installed=1
             fi
-            # shellcheck disable=SC2086
-            if ! "${apt[@]}" install -y --no-install-recommends $SESSION_PACKAGES >> /lab/apt.log; then
-              # What was kept did not install: fetched anew once, then tried once more.
-              [[ -n $kept ]] || exit 1
-              echo "the packages kept did not install: fetched anew"
-              fetch_anew
-              # shellcheck disable=SC2086
-              "${apt[@]}" install -y --no-install-recommends $SESSION_PACKAGES >> /lab/apt.log
+            if [[ -z $installed ]]; then
+              # What was kept did not install, or nothing was: fetched anew once.
+              [[ -z $kept ]] || echo "the packages kept did not install: fetched anew"
+              fetch_anew && install_session && installed=1
             fi
-            echo "$CI_APT_SNAPSHOT" > /session-apt/ok
+            live=
+            if [[ -z $installed ]]; then
+              # snapshot.ubuntu.com gave nothing (500 and 503 on every package for hours, 4 Dec):
+              # the Ubuntu of today, said, and never kept as the snapshot.
+              echo "::warning::snapshot.ubuntu.com gave nothing: the session packages of today"
+              live=1
+              apt=(timeout 900 apt-get "${common[@]}")
+              rm -f /session-apt/ok /session-apt/lists/* /session-apt/archives/*.deb
+              "${apt[@]}" update >> /lab/apt.log
+              install_session
+            fi
+            [[ -n $live ]] || echo "$CI_APT_SNAPSHOT" > /session-apt/ok
             echo "xdg-desktop-portal $(dpkg-query -W -f "\${Version}" xdg-desktop-portal), kwin $(dpkg-query -W -f "\${Version}" kwin-wayland), gtk $(dpkg-query -W -f "\${Version}" libgtk-3-0t64)"
             flatpak remote-add --system --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
             flatpak install --system --noninteractive -y flathub org.freedesktop.Platform//26.08 > /lab/runtime.log
