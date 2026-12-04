@@ -3,13 +3,22 @@
 // - WebRTC's signalling thread really stalled (an offer's answer that does not return):
 //   an audio track's dispose, a microphone stream's dispose and a connection's close each
 //   return at once on the main thread, answered only once the stall ends, and then gone;
+// - a mute with that thread stalled: the microphone held silent at once (fogataMicSilence),
+//   the track taken off the sender (rtpSenderReplaceTrack) returning at once and answered
+//   once the stall ends, a later call naming that connection after it;
 // - the test gate (FOGATA_TEST_STALL) holding the releases: the microphone opened again
-//   and an input chosen are answered meanwhile; calls naming a connection being closed
+//   through getUserMedia (the permission answered here, granted) and another connection's
+//   mute are answered meanwhile, and so is a call naming a stream the dispose does not
+//   hold; calls naming a connection being closed
 //   wait, and run in order after it, as a stream's dispose waits for its track's; an id
-//   listed again meanwhile stays.
+//   listed again meanwhile stays;
+// - the permission refused: getUserMedia answers NotAllowedError and lists nothing;
+// - an input chosen in one call and reached after the next began is not carried out.
 // Built with ThreadSanitizer by run_tests.sh, which fails on any data race it reports.
+#import <AVFoundation/AVFoundation.h>
 #import <Foundation/Foundation.h>
 #import <WebRTC/WebRTC.h>
+#import <objc/runtime.h>
 
 #include <stdatomic.h>
 #include <unistd.h>
@@ -207,6 +216,10 @@ static void MicStream(NSString* streamId, NSString* trackId) {
     NSMutableDictionary* mic = [plugin valueForKey:@"fogataMicStreams"];
     mic[streamId] = trackId;
   }
+  if ([plugin respondsToSelector:NSSelectorFromString(@"fogataAudioStreams")]) {
+    NSMutableDictionary* streams = [plugin valueForKey:@"fogataAudioStreams"];
+    streams[trackId] = [NSMutableSet setWithObject:streamId];
+  }
 }
 
 static NSString* Connection(void) {
@@ -220,6 +233,104 @@ static void OpenGate(void) {
 }
 static void CloseGate(void) {
   [[NSFileManager defaultManager] removeItemAtPath:gateFile error:nil];
+}
+
+// The microphone's permission, answered here as the system would (none is asked).
+static BOOL grantMic = YES;
+@implementation AVCaptureDevice (Test)
++ (void)testRequestAccessForMediaType:(AVMediaType)mediaType
+                    completionHandler:(void (^)(BOOL granted))handler {
+  const BOOL granted = grantMic;
+  dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+    handler(granted);
+  });
+}
+@end
+
+// FogataMicSilence, asked by name: there is none in the code before it.
+static Class Silence(void) {
+  return NSClassFromString(@"FogataMicSilence");
+}
+static BOOL Silent(void) {
+  Class silence = Silence();
+  if (silence == nil) return NO;
+  BOOL (*silent)(id, SEL) = (BOOL (*)(id, SEL))[silence methodForSelector:@selector(silent)];
+  return silent(silence, @selector(silent));
+}
+// Whether 10 ms of sound comes out of the processor all zero.
+static BOOL ZeroedNow(void) {
+  Class silence = Silence();
+  if (silence == nil) return NO;
+  float samples[480];
+  for (int i = 0; i < 480; i++) samples[i] = 0.5f;
+  void (*apply)(id, SEL, float*, size_t) =
+      (void (*)(id, SEL, float*, size_t))[silence methodForSelector:@selector(apply:frames:)];
+  apply(silence, @selector(apply:frames:), samples, 480);
+  for (int i = 0; i < 480; i++) {
+    if (samples[i] != 0) return NO;
+  }
+  return YES;
+}
+
+static RTCRtpSender* SenderOf(NSString* connection, NSString* senderId) {
+  for (RTCRtpSender* sender in plugin.peerConnections[connection].senders) {
+    if ([sender.senderId isEqualToString:senderId]) return sender;
+  }
+  return nil;
+}
+
+// A connection whose sender sends `trackId` of `streamId`; the sender's id.
+static NSString* Sending(NSString* connection, NSString* trackId, NSString* streamId) {
+  Answer* added = Call(@"addTrack", @{
+    @"peerConnectionId" : connection,
+    @"trackId" : trackId,
+    @"streamIds" : @[ streamId ]
+  });
+  Answered(added, 5);
+  return [added.value isKindOfClass:[NSDictionary class]] ? added.value[@"senderId"] : nil;
+}
+
+static void Free(NSString* connection) {
+  Answer* close = Call(@"peerConnectionClose", @{@"peerConnectionId" : connection});
+  Answer* gone = Call(@"peerConnectionDispose", @{@"peerConnectionId" : connection});
+  Answered(close, 5);
+  Answered(gone, 5);
+}
+
+static void MuteStalled(void) {
+  OpenGate();
+  MicStream(@"s3", @"t3");
+  NSString* connection = Connection();
+  NSString* senderId = Sending(connection, @"t3", @"s3");
+  check(senderId != nil && SenderOf(connection, senderId).track != nil,
+        "a connection sends the microphone");
+  Stall();
+  __block Answer* silence = nil;
+  check(ReturnsAtOnce(^{
+          silence = Call(@"fogataMicSilence", @{@"silent" : @YES});
+        }),
+        "stalled signalling: the mute's silence returns at once");
+  check(Silent() && ZeroedNow(),
+        "stalled signalling: the microphone's sound is zero at once, nothing of it sent");
+  __block Answer* mute = nil;
+  check(ReturnsAtOnce(^{
+          mute = Call(@"rtpSenderReplaceTrack",
+                      @{@"peerConnectionId" : connection, @"rtpSenderId" : senderId, @"trackId" : @""});
+        }),
+        "stalled signalling: the mute's track taken off the sender returns at once");
+  Answer* stats = Call(@"getStats", @{@"peerConnectionId" : connection});
+  Spin(0.3);
+  check(mute.count == 0 && stats.count == 0,
+        "stalled signalling: the mute answers only after, a call naming its connection waits");
+  Unstall();
+  check(Answered(mute, 5) && mute.value == nil, "the mute answers once the stall ends");
+  check(SenderOf(connection, senderId).track == nil, "the sender has no track any more");
+  check(Answered(stats, 5) && stats.order > mute.order, "the call that waited runs after it");
+  Call(@"fogataMicSilence", @{@"silent" : @NO});
+  check(!Silent() && !ZeroedNow(), "the unmute lets the microphone's sound through again");
+  Free(connection);
+  Answered(Call(@"trackDispose", @{@"trackId" : @"t3", @"peerConnectionId" : @"local"}), 5);
+  Answered(Call(@"streamDispose", @{@"streamId" : @"s3", @"ownerTag" : @"local"}), 5);
 }
 
 static void SignallingStalled(void) {
@@ -280,16 +391,10 @@ static void Gated(void) {
   Answer* dispose = Call(@"trackDispose", @{@"trackId" : @"t2", @"peerConnectionId" : @"local"});
   Answer* streamGone = Call(@"streamDispose", @{@"streamId" : @"s2", @"ownerTag" : @"local"});
   // The microphone opened again and an input chosen meanwhile: answered.
-  Answer* reopened = [Answer new];
-  if ([plugin respondsToSelector:@selector(fogataOpenMic:result:)]) {
-    [plugin fogataOpenMic:@{@"audio" : @{}}
-                   result:^(id value) {
-                     reopened.value = value;
-                     reopened.count++;
-                   }];
-  }
+  Answer* reopened =
+      Call(@"getUserMedia", @{@"constraints" : @{@"audio" : @{}, @"video" : @NO}});
   check(Answered(reopened, 5),
-        "releases held: the microphone opened again answers meanwhile");
+        "releases held: the microphone opened again (getUserMedia) answers meanwhile");
   NSString* newStream = [reopened.value isKindOfClass:[NSDictionary class]]
                             ? reopened.value[@"streamId"]
                             : nil;
@@ -299,15 +404,22 @@ static void Gated(void) {
   check(newStream != nil && plugin.localStreams[newStream] != nil && newTracks.count == 1 &&
             plugin.localTracks[newTracks[0][@"id"]] != nil,
         "the microphone opened again is listed, with its track");
-  Answer* input = Call(@"selectAudioInput", @{@"deviceId" : @"no such input"});
-  check(Answered(input, 5), "releases held: an input chosen answers meanwhile");
+  // A stream the track's dispose does not hold: a call naming it answers meanwhile.
+  if (newStream != nil) {
+    check(Answered(Call(@"mediaStreamGetTracks", @{@"streamId" : newStream}), 5),
+          "releases held: a call naming a stream the dispose does not hold answers");
+  }
   Spin(0.3);
   check(dispose.count == 0 && streamGone.count == 0, "releases held: the releases wait");
   // An id listed again meanwhile stays.
   LocalAudioTrack* again = [[LocalAudioTrack alloc] initWithTrack:(RTCAudioTrack*)[plugin.localTracks[@"t2"] track]];
   plugin.localTracks[@"t2"] = again;
 
-  // A connection's close held: calls naming it wait, a mute does not.
+  // A connection's close held: calls naming it wait, a mute does not, nor another
+  // connection's mute.
+  NSString* other = Connection();
+  NSString* otherSender =
+      newStream != nil ? Sending(other, newTracks[0][@"id"], newStream) : nil;
   NSString* connection = Connection();
   Answer* close = Call(@"peerConnectionClose", @{@"peerConnectionId" : connection});
   Answer* stats = Call(@"getStats", @{@"peerConnectionId" : connection});
@@ -315,6 +427,12 @@ static void Gated(void) {
   Answer* mute = Call(@"mediaStreamTrackSetEnable",
                       @{@"trackId" : @"none", @"enabled" : @NO, @"peerConnectionId" : connection});
   check(Answered(mute, 1), "releases held: a mute answers at once");
+  Answer* otherMute =
+      Call(@"rtpSenderReplaceTrack",
+           @{@"peerConnectionId" : other, @"rtpSenderId" : otherSender ?: @"", @"trackId" : @""});
+  check(otherSender != nil && Answered(otherMute, 5) && otherMute.value == nil &&
+            SenderOf(other, otherSender).track == nil,
+        "releases held: another connection's mute takes the track off its sender meanwhile");
   Spin(0.3);
   check(close.count == 0 && stats.count == 0 && gone.count == 0,
         "releases held: the close and the calls naming its connection wait");
@@ -332,6 +450,7 @@ static void Gated(void) {
   check(plugin.localStreams[@"s2"] == nil, "the released stream is no longer listed");
   check(plugin.peerConnections[connection] == nil, "the disposed connection is no longer listed");
   [plugin.localTracks removeObjectForKey:@"t2"];
+  Free(other);
   if (newStream != nil) {
     Answer* t = Call(@"trackDispose",
                      @{@"trackId" : newTracks[0][@"id"], @"peerConnectionId" : @"local"});
@@ -342,11 +461,59 @@ static void Gated(void) {
   }
 }
 
+static void Refused(void) {
+  OpenGate();
+  grantMic = NO;
+  const NSUInteger streams = plugin.localStreams.count;
+  const NSUInteger tracks = plugin.localTracks.count;
+  Answer* refused =
+      Call(@"getUserMedia", @{@"constraints" : @{@"audio" : @{}, @"video" : @NO}});
+  check(Answered(refused, 5) && [refused.value isKindOfClass:[FlutterError class]] &&
+            [((FlutterError*)refused.value).code isEqualToString:@"Error DOMException"] &&
+            [((FlutterError*)refused.value).message isEqualToString:@"NotAllowedError"],
+        "the permission refused: getUserMedia answers NotAllowedError");
+  check(plugin.localStreams.count == streams && plugin.localTracks.count == tracks,
+        "the permission refused: nothing is listed");
+  grantMic = YES;
+}
+
+static void Stale(void) {
+  OpenGate();
+  Answer* now = Call(@"selectAudioInput", @{@"deviceId" : @"no such input"});
+  check(Answered(now, 5) && [now.value isKindOfClass:[FlutterError class]],
+        "an input not found is answered so");
+  CloseGate();
+  Answer* late = Call(@"selectAudioInput", @{@"deviceId" : @"no such input"});
+  Answered(Call(@"fogataNewCall", @{@"call" : @9001}), 5);
+  OpenGate();
+  check(Answered(late, 5) && late.value == nil,
+        "an input chosen in one call and reached in the next is not carried out");
+  Answered(Call(@"fogataCallEnded", @{@"call" : @9001}), 5);
+  // "local" names no connection: nothing is ever held under it.
+  if ([plugin respondsToSelector:NSSelectorFromString(@"fogataNamesOf:")]) {
+    NSArray* (*names)(id, SEL, FlutterMethodCall*) = (NSArray * (*)(id, SEL, FlutterMethodCall*))
+        [plugin methodForSelector:NSSelectorFromString(@"fogataNamesOf:")];
+    NSArray* named = names(plugin, NSSelectorFromString(@"fogataNamesOf:"),
+                           [FlutterMethodCall methodCallWithMethodName:@"trackDispose"
+                                                             arguments:@{
+                                                               @"trackId" : @"x",
+                                                               @"peerConnectionId" : @"local"
+                                                             }]);
+    check(named.count == 0, "\"local\" names no connection");
+  }
+}
+
 int main(void) {
   @autoreleasepool {
     gateFile = [NSTemporaryDirectory()
         stringByAppendingPathComponent:[NSString stringWithFormat:@"fogata-gate-%d", getpid()]];
-    setenv("FOGATA_TEST_STALL", "trackDispose,streamDispose,peerConnectionClose", 1);
+    setenv("FOGATA_TEST_STALL", "trackDispose,streamDispose,peerConnectionClose,selectAudioInput",
+           1);
+    method_exchangeImplementations(
+        class_getClassMethod([AVCaptureDevice class],
+                             @selector(requestAccessForMediaType:completionHandler:)),
+        class_getClassMethod([AVCaptureDevice class],
+                             @selector(testRequestAccessForMediaType:completionHandler:)));
     setenv("FOGATA_TEST_STALL_RELEASE", gateFile.UTF8String, 1);
     OpenGate();
     Messenger* messenger = [Messenger new];
@@ -367,7 +534,10 @@ int main(void) {
                                                                 constraints:none
                                                                    delegate:quiet];
     SignallingStalled();
+    MuteStalled();
     Gated();
+    Refused();
+    Stale();
     [staller close];
     OpenGate();
     [[NSFileManager defaultManager] removeItemAtPath:gateFile error:nil];

@@ -874,30 +874,58 @@ call waited behind it, as on Linux and Windows before.
   Windows (`fogata_parked_calls.h`), `mediaStreamTrackSetEnable` never. The same test gate,
   `FOGATA_TEST_STALL` and `FOGATA_TEST_STALL_RELEASE`, with the same names (`getUserMedia`,
   `selectAudioInput`, `trackDispose`, `streamDispose`, `peerConnectionClose`, which a
-  dispose's job also goes by).
+  dispose's job also goes by; `rtpSenderReplaceTrack`, `rtpSenderSetTrack` on the third
+  queue, below). `"local"` names no connection.
 - `FlutterRTCMediaStream.m` (both copies, identical): `getUserMedia` for the microphone
   alone (no camera) asks for the permission as before, then makes the stream, the source
   and the track, and the answer, on the queue that opens; the maps change on the main
   thread, which answers. The stream is noted (`fogataMicStreams`, with its track's id).
   With a camera, as before.
 - `FlutterWebRTCPlugin.{h,m}` (both copies, identical): `selectAudioInput` runs on the
-  queue that opens. An audio track of this device's own is taken out of its streams on the
+  queue that opens; one asked in a call and reached after the next began
+  (`fogataNewCall`, `fogataCallEnded` counted) is answered and not carried out, so a choice
+  left behind a stalled open never overrides the next call's. An audio track's streams
+  are known on the main thread (`fogataAudioStreams`: the stream it was opened with, and
+  those `mediaStreamAddTrack` added it to): its dispose holds and changes those alone. An audio track of this device's own is taken out of its streams on the
   release queue, a microphone stream's tracks read there, a connection closed and let go of
   what it received there; each job changes no map: the main thread does, once it is done,
   only for the objects asked about (an id listed again meanwhile stays), then answers, and
   hands what the job borrowed back to the release queue, so the last hold of a track,
   stream or connection goes there, never on the main thread. Every other stream (a
   camera's, a shared screen's) as before.
+- A mute (`rtpSenderReplaceTrack`, and `rtpSenderSetTrack`, with no track or a track of
+  this device's own): the sender is found and its track changed on a third queue of
+  `FogataAudioLanes` (each waits for the signalling thread), so the window never freezes
+  and the mute waits behind no open and no release of the plugin's; answered once done,
+  the connection held meanwhile (a later call naming it waits, so its calls keep their
+  order). A track the plugin does not own as before.
+- `macos/flutter_webrtc/Sources/flutter_webrtc/FogataMicSilence.{h,m}` (new) and the method
+  `fogataMicSilence`: while silent, the microphone's sound is made zero in the audio
+  processing module's capture post-processing (after echo cancelling and gain control,
+  before encoding), on WebRTC's audio thread, from the next 10 ms; it waits for nothing of
+  WebRTC's. `app/lib/src/call.dart` (`setMic`) sends it first at a mute and lets the sound
+  through at the unmute; `fogataNewCall` and `fogataCallEnded` let it through. So a mute
+  stops the voice at once even while taking the track off the senders waits for a stalled
+  signalling thread. Not by disabling the track, which is a call on that same thread (the
+  track's proxy) and on macOS would also mute Apple's voice processing input ("A mute
+  silences every sender at once"). The screen's sound has a processing module of its own.
+- `FlutterRTCPeerConnection.m` (both copies, identical): a data channel opened by the other
+  side is told on the main thread without holding its connection or channel there, and
+  what that block holds goes to the release queue after it.
 
 As on Linux and Windows, an open and a release still meet inside WebRTC on its signalling
-thread, so a release stalled there still holds up a later open, and a mute
-(`rtpSenderReplaceTrack` with none, on the main thread) still waits for a stall of the
-signalling or worker thread. Tested with ThreadSanitizer by `macos/test/audio_lanes_test.m`
+thread, so a release stalled there still holds up a later open, and the mute's track taken
+off the senders still waits for it (off the main thread, the voice already silent). Tested with ThreadSanitizer by `macos/test/audio_lanes_test.m`
 (in `macos/test/run_tests.sh`), with the whole plugin: with WebRTC's signalling thread
 really stalled (an offer's answer that does not return), each of the three releases
-returns at once and answers once the stall ends; with the test gate holding the releases,
-the microphone opened again and an input chosen answer meanwhile, calls naming a
-connection being closed wait and run after it, and an id listed again meanwhile stays.
+returns at once and answers once the stall ends, and a mute holds the microphone silent at
+once and takes the track off the sender off the main thread, a later call naming that
+connection after it; with the test gate holding the releases, the microphone opened again
+through getUserMedia (the permission answered by the test) and another connection's mute
+answer meanwhile, calls naming a connection being closed wait and run after it, and an id
+listed again meanwhile stays; the permission refused lists nothing; a stale input choice is
+not carried out. `app/test/call_mute_test.dart` checks the mute sends `fogataMicSilence`
+first on macOS.
 
 ## A camera's or a shared screen's capture stopped off the platform thread (Linux, Windows, macOS)
 

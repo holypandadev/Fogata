@@ -143,6 +143,7 @@ typedef void (^NavigatorUserMediaSuccessCallback)(RTCMediaStream* mediaStream);
   [mediaStream addAudioTrack:audioTrack];
 
   [self.localTracks setObject:localAudioTrack forKey:trackId];
+  self.fogataAudioStreams[trackId] = [NSMutableSet setWithObject:mediaStream.streamId];
 
   [self ensureAudioSession];
 
@@ -279,6 +280,7 @@ typedef void (^NavigatorUserMediaSuccessCallback)(RTCMediaStream* mediaStream);
                          [self.localTracks setObject:local forKey:trackId];
                          self.localStreams[streamId] = stream;
                          self.fogataMicStreams[streamId] = trackId;
+                         self.fogataAudioStreams[trackId] = [NSMutableSet setWithObject:streamId];
                          [self ensureAudioSession];
 #if TARGET_OS_OSX
                          // The microphone permission was just asked for: the input may be
