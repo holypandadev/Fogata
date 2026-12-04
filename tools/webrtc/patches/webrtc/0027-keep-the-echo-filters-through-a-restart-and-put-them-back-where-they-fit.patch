@@ -1,0 +1,1709 @@
+Keep the echo filters through a restart and put them back where they fit
+
+When recording starts again (patch 0014: the output or the microphone changed in a
+call), AEC3 is aligned anew, and the first delay its estimator finds after it resets the
+echo remover once more: the linear estimate is not used until the filters have adapted for
+0.2 s after it, and the ERLE estimates stay at their minimum for 2 s, so the suppressor
+takes the user's words down with the echo in the second after the delay is found
+(item 13), although the echo path is often the one the filters had learned: the same
+device again, or the one used before it.
+
+At the restart, the echo remover keeps what the refined and coarse filters learned (the
+last two sets kept), with the delay the render buffer was aligned on and the ERLE
+estimates, where the linear estimate was in use. At the first delay found after the
+restart everything is reset as before, and each set kept is tried on the capture without
+acting: moved by the delay change (the echo stayed where it was and the buffer was aligned
+elsewhere) and as it was (the echo moved with the delay found), where its peak stays inside
+the filters. As patch 0025 judges the filters kept through a recording stream moved, on the
+first 3 blocks where a set estimates an echo above the noise its echo estimate s must be the
+echo in the capture y, with e = y - s: the fit (|y|^2 - |e|^2) / |s|^2, which is 2 / a - 1
+for s a times the echo, between 0.5 and 1.5 (an estimate within about 2 dB of the echo it
+fits; above, the set estimates much less echo than there is). As the set is put back with
+its ERLE estimates, which may say the echo is taken down by up to max_l (6 dB), its error
+must be under 1 / max_l of the capture where it estimated an echo, in the second before it
+was kept and on the capture now, and on the capture at least half as much in dB as before.
+Once every set tried has had its 3 blocks (or at the 0.2 s the linear estimate waits for
+anyway), of the sets that fit the one with the least error left is put back: the error is
+what the linear estimate will count on, and a set moved wrongly or learned on another
+path leaves more of it, where its fit can still lie in the band (a voiced sound repeating
+at about the delay change). The filters put back adapt on as after the reset. Its ERLE
+estimates are taken back no higher than
+what the set took down on the blocks tried: per bin, the capture over its error there
+(seen as the ERLE estimator sees them), and over the whole band likewise, since a path
+that matches in the low bands only can pass the whole band's fit and error. The linear
+estimate is usable at once. Where none fits, or none is judged in time, nothing changes.
+A delay found again while the sets are tried (the estimator often corrects itself by a
+block) has them tried at the new delay, from the start; another echo path change while
+they are tried stops it, logged. Once put back, the filters follow the delays found after
+it the same way (kept before the reset, tried moved by the change and as they were) until
+one does not fit or recording starts again.
+
+Known limits: the filters put back adapt as filters reset (the initial step sizes and
+leakage, the reset's filter error estimate, one partition short) until AEC3's initial
+state ends, while the linear estimate is used with the ERLE taken back: in double talk
+right after the change they can be misadjusted fast, and the suppressor counts on them.
+At the block where a set is judged, the linear estimate is usable already
+while that block's output still comes from the filters reset (one block, bounded by the
+suppressor's largest gain increase). With several capture channels the fit and the error
+are summed over them and all are put back together (the reference echo removal is mono
+only). The keeping, the trying and the putting back allocate on the audio thread at those
+events (none per block), and trying costs up to two to three times the subtractor's
+filtering for at most 0.2 s. A restart that keeps patch 0025's alignment neither keeps nor
+tries filters here, and a set being tried across such a move judges the block that mixes
+both sides of it.
+
+The block processor tells the echo remover the delay the filters were aligned on at the
+restart (EchoPathVariability::delay_blocks_before_restart) and, at each delay found, the
+render buffer's delay after and before it (delay_blocks, delay_blocks_before).
+
+Log: "AEC3: filters kept through the restart fit (...)" where they are put back, and
+"AEC3: filters kept through the restart not used (...)" where they were judged and are not;
+"AEC3: filters kept through the restart tried again at delay N" and "... no longer tried
+(...)" at an echo path change while they are tried.
+
+Tests: Subtractor.FiltersKeptThroughARestartPutBackWhereTheyFit,
+Subtractor.FiltersKeptThroughARestartNotPutBackForAnotherEchoPath,
+Subtractor.FiltersKeptThroughARestartNotPutBackForAFitTooHigh,
+Subtractor.FiltersKeptThroughARestartNotPutBackWhereTheyCancelledLittle,
+Subtractor.FiltersKeptThroughARestartPutBackWithTheErleMeasured,
+EchoRemover.FiltersKeptThroughARestartPutBack,
+EchoRemover.FiltersKeptThroughARestartFollowTheDelay and
+BlockProcessor.TellsTheDelaysTheEchoFiltersAreAlignedOn fail without the change. The echo
+remover's tests go through the echo remover as the block processor drives it: they fail
+if it never tries the sets kept, never takes their ERLE back or never follows a delay;
+NotPutBackForAnotherEchoPath and NotPutBackForAFitTooHigh fail without the fit check.
+diff --git a/modules/audio_processing/aec3/aec_state.cc b/modules/audio_processing/aec3/aec_state.cc
+index 3ddfe20..ee8d0ee 100644
+--- a/modules/audio_processing/aec3/aec_state.cc
++++ b/modules/audio_processing/aec3/aec_state.cc
+@@ -136,10 +136,53 @@ AecState::AecState(const Environment& env,
+       echo_audibility_(
+           config_.echo_audibility.use_stationarity_properties_at_init),
+       reverb_model_estimator_(config_, num_capture_channels_),
+-      subtractor_output_analyzer_(num_capture_channels_) {}
++      subtractor_output_analyzer_(num_capture_channels_),
++      env_(env) {}
+ 
+ AecState::~AecState() = default;
+ 
++namespace {
++// As many as the filters kept (Subtractor::KeepFilters); the index after them
++// is the filters moved with a delay change (Subtractor::kMovedFilters).
++constexpr size_t kMaxKeptErle = 2;
++}  // namespace
++
++std::unique_ptr<ErleEstimator> AecState::CopyOfErle() const {
++  auto kept = std::make_unique<ErleEstimator>(env_, 2 * kNumBlocksPerSecond,
++                                              config_, num_capture_channels_);
++  if (!kept->CopyEstimatesFrom(erle_estimator_)) {
++    kept.reset();
++  }
++  return kept;
++}
++
++void AecState::KeepErleForMove() {
++  moved_erle_ = CopyOfErle();
++}
++
++void AecState::KeepErle() {
++  kept_erle_.insert(kept_erle_.begin(), CopyOfErle());
++  if (kept_erle_.size() > kMaxKeptErle) {
++    kept_erle_.pop_back();
++  }
++}
++
++bool AecState::KeptFiltersFit(
++    size_t kept,
++    std::span<const std::array<float, kFftLengthBy2Plus1>> max_erle,
++    std::span<const float> max_fullband_erle) {
++  filter_quality_state_.KeptFiltersFit();
++  const ErleEstimator* erle =
++      kept < kept_erle_.size() ? kept_erle_[kept].get()
++      : kept == kMaxKeptErle   ? moved_erle_.get()
++                               : nullptr;
++  if (!erle || !erle_estimator_.CopyEstimatesFrom(*erle)) {
++    return false;
++  }
++  erle_estimator_.CapEstimates(max_erle, max_fullband_erle);
++  return true;
++}
++
+ void AecState::HandleEchoPathChange(
+     const EchoPathVariability& echo_path_variability) {
+   const auto full_reset = [&]() {
+diff --git a/modules/audio_processing/aec3/aec_state.h b/modules/audio_processing/aec3/aec_state.h
+index 37aee2c..aec12f1 100644
+--- a/modules/audio_processing/aec3/aec_state.h
++++ b/modules/audio_processing/aec3/aec_state.h
+@@ -13,6 +13,7 @@
+ 
+ #include <stddef.h>
+ 
++#include <algorithm>
+ #include <array>
+ #include <atomic>
+ #include <memory>
+@@ -156,6 +157,24 @@ class AecState {
+   // Takes appropriate action at an echo path change.
+   void HandleEchoPathChange(const EchoPathVariability& echo_path_variability);
+ 
++  // Fogata (item 13): at a restart for recording, the ERLE estimates are kept
++  // with the filters (Subtractor::KeepFilters; the last two). When the filters
++  // kept as the `kept`-th last fit the echo on the capture and were put back,
++  // KeptFiltersFit takes their ERLE estimates back, claiming no more than
++  // the capture over their error on the blocks tried (`max_erle` per capture
++  // channel and bin, `max_fullband_erle` per capture channel), and the linear
++  // estimate is usable from now on, without the wait after a reset for the
++  // filters to converge again. Returns whether the ERLE estimates were taken
++  // back.
++  // KeepErleForMove keeps them for the filters moved with a delay change
++  // (Subtractor::KeepFiltersForMove; `kept` Subtractor::kMovedFilters).
++  void KeepErle();
++  void KeepErleForMove();
++  bool KeptFiltersFit(
++      size_t kept,
++      std::span<const std::array<float, kFftLengthBy2Plus1>> max_erle,
++      std::span<const float> max_fullband_erle);
++
+   // Returns the decay factor for the echo reverberation. The parameter `mild`
+   // indicates which exponential decay to return. The default one or a milder
+   // one that can be used during nearend regions.
+@@ -301,6 +320,13 @@ class AecState {
+     // Resets the state of the analyzer.
+     void Reset();
+ 
++    // Fogata (item 13): see AecState::KeptFiltersFit.
++    void KeptFiltersFit() {
++      filter_update_blocks_since_reset_ =
++          std::max(filter_update_blocks_since_reset_,
++                   static_cast<size_t>(kNumBlocksPerSecond * 0.2f) + 1);
++    }
++
+     // Updates the analysis based on new data.
+     void Update(bool active_render,
+                 bool transparent_mode,
+@@ -338,6 +364,10 @@ class AecState {
+ 
+   ErlEstimator erl_estimator_;
+   ErleEstimator erle_estimator_;
++  // Fogata (item 13): see KeepErle.
++  std::unique_ptr<ErleEstimator> CopyOfErle() const;
++  std::vector<std::unique_ptr<ErleEstimator>> kept_erle_;
++  std::unique_ptr<ErleEstimator> moved_erle_;
+   size_t strong_not_saturated_render_blocks_ = 0;
+   size_t blocks_with_active_render_ = 0;
+   bool capture_signal_saturation_ = false;
+@@ -346,6 +376,8 @@ class AecState {
+   ReverbModelEstimator reverb_model_estimator_;
+   ReverbModel avg_render_reverb_;
+   SubtractorOutputAnalyzer subtractor_output_analyzer_;
++  // Fogata (item 13): to make the ERLE estimators kept.
++  const Environment env_;
+ };
+ 
+ }  // namespace webrtc
+diff --git a/modules/audio_processing/aec3/block_processor.cc b/modules/audio_processing/aec3/block_processor.cc
+index 38a3f4a..52f6b73 100644
+--- a/modules/audio_processing/aec3/block_processor.cc
++++ b/modules/audio_processing/aec3/block_processor.cc
+@@ -102,6 +102,11 @@ class BlockProcessorImpl final : public BlockProcessor {
+   bool recording_restarted_ = false;
+   // Fogata: recording started again and no delay has been found since.
+   bool awaiting_first_delay_after_restart_ = false;
++  // Fogata (item 13): the render buffer's delay the echo filters are aligned
++  // on: the delay found last, kept while the first delay after a restart is
++  // awaited; -1 when there is none (before any, or after a restart made before
++  // the last one's first delay).
++  int filters_delay_blocks_ = -1;
+   bool other_devices_ = false;
+   // Fogata (A4): see BlockProcessor::SetPlayoutIsHeadphones.
+   bool playout_headphones_ = false;
+@@ -255,6 +260,10 @@ void BlockProcessorImpl::ProcessCapture(bool echo_path_gain_change,
+   // echo remover as a delay change does, keeping its transparent mode.
+   if (recording_restarted_) {
+     recording_restarted_ = false;
++    // Fogata (item 13): the delay the filters were aligned on, for the echo
++    // remover to keep them with it.
++    echo_path_variability.delay_blocks_before_restart =
++        awaiting_first_delay_after_restart_ ? -1 : filters_delay_blocks_;
+     awaiting_first_delay_after_restart_ = true;
+     echo_path_variability.delay_change =
+         EchoPathVariability::DelayAdjustment::kBufferFlush;
+@@ -298,6 +307,7 @@ void BlockProcessorImpl::ProcessCapture(bool echo_path_gain_change,
+         *capture_block);
+ 
+     if (estimated_delay_) {
++      const int delay_before = static_cast<int>(render_buffer_->Delay());
+       bool delay_change =
+           render_buffer_->AlignFromDelay(estimated_delay_->delay);
+       if (delay_change) {
+@@ -309,6 +319,9 @@ void BlockProcessorImpl::ProcessCapture(bool echo_path_gain_change,
+             EchoPathVariability::DelayAdjustment::kNewDetectedDelay;
+         echo_path_variability.first_delay_after_restart =
+             awaiting_first_delay_after_restart_;
++        echo_path_variability.delay_blocks =
++            static_cast<int>(render_buffer_->Delay());
++        echo_path_variability.delay_blocks_before = delay_before;
+       }
+       // Fogata: only the first delay found after the restart; found where the
+       // buffer already was, no second reset follows to speed up.
+@@ -343,6 +356,11 @@ void BlockProcessorImpl::ProcessCapture(bool echo_path_gain_change,
+     }
+   }
+ 
++  // Fogata (item 13): the delay the filters are aligned on from the next block.
++  if (!awaiting_first_delay_after_restart_ && !recording_restarted_) {
++    filters_delay_blocks_ = static_cast<int>(render_buffer_->Delay());
++  }
++
+   // Update the metrics.
+   metrics_.UpdateCapture(false);
+ }
+diff --git a/modules/audio_processing/aec3/block_processor_unittest.cc b/modules/audio_processing/aec3/block_processor_unittest.cc
+index d098b59..01d6ca2 100644
+--- a/modules/audio_processing/aec3/block_processor_unittest.cc
++++ b/modules/audio_processing/aec3/block_processor_unittest.cc
+@@ -370,6 +370,112 @@ TEST(BlockProcessor, TellsTheFirstDelayFoundAfterRecordingStartedAgain) {
+   EXPECT_EQ(count(from), std::make_pair(1, 1));
+ }
+ 
++// Fogata (item 13): the echo remover is told the render buffer's delays the
++// echo filters are aligned on: at each delay found, the new delay and the one
++// before; at a restart for recording, the delay found before it, or none when
++// no delay was found since the restart before (also when the first delay after
++// it is found at the restart's own block).
++TEST(BlockProcessor, TellsTheDelaysTheEchoFiltersAreAlignedOn) {
++  constexpr int kSampleRateHz = 16000;
++  EchoCanceller3Config config;
++  auto delay_controller =
++      std::make_unique<NiceMock<test::MockRenderDelayController>>();
++  size_t delay_blocks = 5;
++  bool delay_found = true;
++  ON_CALL(*delay_controller, GetDelay(_, _, _))
++      .WillByDefault([&delay_blocks, &delay_found](
++                         const DownsampledRenderBuffer&, size_t, const Block&) {
++        return delay_found ? std::optional<DelayEstimate>(DelayEstimate(
++                                 DelayEstimate::Quality::kRefined, delay_blocks))
++                           : std::nullopt;
++      });
++  auto echo_remover = std::make_unique<NiceMock<test::MockEchoRemover>>();
++  std::vector<EchoPathVariability> seen;
++  ON_CALL(*echo_remover, ProcessCapture)
++      .WillByDefault([&seen](EchoPathVariability echo_path_variability, bool,
++                             const std::optional<DelayEstimate>&,
++                             RenderBuffer*, Block*, Block*) {
++        if (echo_path_variability.delay_change !=
++            EchoPathVariability::DelayAdjustment::kNone) {
++          seen.push_back(echo_path_variability);
++        }
++      });
++  std::unique_ptr<BlockProcessor> block_processor(BlockProcessor::Create(
++      config, kSampleRateHz, 1, 1,
++      std::unique_ptr<RenderDelayBuffer>(
++          RenderDelayBuffer::Create(config, kSampleRateHz, 1)),
++      std::move(delay_controller), std::move(echo_remover)));
++  Block render_block(NumBandsForRate(kSampleRateHz), 1);
++  Block capture_block(NumBandsForRate(kSampleRateHz), 1);
++  Random random_generator(42U);
++  auto run = [&](int blocks) {
++    for (int k = 0; k < blocks; ++k) {
++      RandomizeSampleVector(&random_generator,
++                            render_block.View(/*band=*/0, /*channel=*/0));
++      block_processor->BufferRender(render_block);
++      block_processor->ProcessCapture(false, false, nullptr, &capture_block);
++    }
++  };
++  using Adjustment = EchoPathVariability::DelayAdjustment;
++  run(100);
++  ASSERT_EQ(seen.size(), 1u);
++  EXPECT_EQ(seen[0].delay_change, Adjustment::kNewDetectedDelay);
++  const int first = seen[0].delay_blocks;
++  EXPECT_GE(first, 0);
++  EXPECT_GE(seen[0].delay_blocks_before, 0);
++  EXPECT_NE(seen[0].delay_blocks_before, first);
++  EXPECT_EQ(seen[0].delay_blocks_before_restart, -1);
++
++  delay_blocks = 9;
++  run(100);
++  ASSERT_EQ(seen.size(), 2u);
++  EXPECT_EQ(seen[1].delay_blocks, first + 4);
++  EXPECT_EQ(seen[1].delay_blocks_before, first);
++
++  // Recording starts again: the delay the filters were aligned on, then the
++  // first delay found after the restart, from where the buffer was aligned
++  // anew.
++  delay_found = false;
++  block_processor->RestartForRecording();
++  run(50);
++  delay_found = true;
++  delay_blocks = 8;
++  run(100);
++  ASSERT_EQ(seen.size(), 4u);
++  EXPECT_EQ(seen[2].delay_change, Adjustment::kBufferFlush);
++  EXPECT_EQ(seen[2].delay_blocks_before_restart, first + 4);
++  EXPECT_EQ(seen[2].delay_blocks, -1);
++  EXPECT_EQ(seen[3].delay_change, Adjustment::kNewDetectedDelay);
++  EXPECT_TRUE(seen[3].first_delay_after_restart);
++  EXPECT_EQ(seen[3].delay_blocks, first + 3);
++  EXPECT_GE(seen[3].delay_blocks_before, 0);
++  EXPECT_NE(seen[3].delay_blocks_before, first + 4);
++  EXPECT_EQ(seen[3].delay_blocks_before_restart, -1);
++
++  // The first delay after a restart found at the restart's own block: both
++  // told at once.
++  delay_blocks = 6;
++  block_processor->RestartForRecording();
++  run(100);
++  ASSERT_EQ(seen.size(), 5u);
++  EXPECT_EQ(seen[4].delay_change, Adjustment::kNewDetectedDelay);
++  EXPECT_TRUE(seen[4].first_delay_after_restart);
++  EXPECT_EQ(seen[4].delay_blocks_before_restart, first + 3);
++  EXPECT_EQ(seen[4].delay_blocks, first + 1);
++
++  // Two restarts before any delay is found: at the second, the filters are
++  // not aligned on a delay found.
++  delay_found = false;
++  block_processor->RestartForRecording();
++  run(50);
++  block_processor->RestartForRecording();
++  run(50);
++  ASSERT_EQ(seen.size(), 7u);
++  EXPECT_EQ(seen[5].delay_blocks_before_restart, first + 1);
++  EXPECT_EQ(seen[6].delay_change, Adjustment::kBufferFlush);
++  EXPECT_EQ(seen[6].delay_blocks_before_restart, -1);
++}
++
+ // Fogata: after the recording stream moved, the echo remover starts afresh
+ // once (as at a restart for recording, keeping the transparent mode) on the
+ // alignment kept when the filters kept fit the echo, so no delay change
+diff --git a/modules/audio_processing/aec3/echo_path_variability.h b/modules/audio_processing/aec3/echo_path_variability.h
+index d203558..1744fac 100644
+--- a/modules/audio_processing/aec3/echo_path_variability.h
++++ b/modules/audio_processing/aec3/echo_path_variability.h
+@@ -32,6 +32,15 @@ struct EchoPathVariability {
+   // Fogata: the change is the first delay found after recording started again
+   // (the delay estimator finds it 0.2 to 0.8 s after the restart's own reset).
+   bool first_delay_after_restart = false;
++  // Fogata (item 13): at the block where recording started again, the render
++  // buffer's delay the echo filters were aligned on before it (-1 when they
++  // were not aligned on a delay found: a restart before the last one's first
++  // delay, and at every other block).
++  int delay_blocks_before_restart = -1;
++  // Fogata (item 13): at a delay found, the render buffer's delay after it and
++  // before it (-1 at every other block).
++  int delay_blocks = -1;
++  int delay_blocks_before = -1;
+ };
+ 
+ }  // namespace webrtc
+diff --git a/modules/audio_processing/aec3/echo_remover.cc b/modules/audio_processing/aec3/echo_remover.cc
+index 9e6f8d7..a240d84 100644
+--- a/modules/audio_processing/aec3/echo_remover.cc
++++ b/modules/audio_processing/aec3/echo_remover.cc
+@@ -239,6 +239,87 @@ class EchoRemoverImpl final : public EchoRemover {
+   void SetPlayoutIsHeadphones(bool headphones) override;
+   void SetNoEchoPathAssumed(bool assumed);
+ 
++  // Fogata (item 13): an echo path change, for one echo removal. At a restart
++  // for recording, the filters, aligned on the delay found before, are kept
++  // where the linear estimate was in use. Everything is reset as before; at
++  // the first delay found after the restart, the filters kept are tried on the
++  // capture meanwhile, and put back where they fit (see
++  // Subtractor::KeepFilters). Once put back, the filters follow the delays
++  // found after it the same way: kept before the reset, tried moved by the
++  // delay change.
++  void HandleEchoPathChangeKeepingFilters(
++      const EchoPathVariability& echo_path_variability,
++      Subtractor& subtractor,
++      AecState& aec_state,
++      bool& kept_filters_in_use) {
++    const bool delay_found =
++        echo_path_variability.delay_change ==
++            EchoPathVariability::DelayAdjustment::kNewDetectedDelay &&
++        echo_path_variability.delay_blocks >= 0;
++    const bool first_delay =
++        delay_found && echo_path_variability.first_delay_after_restart;
++    const bool follow = delay_found && !first_delay && kept_filters_in_use &&
++                        echo_path_variability.delay_blocks_before >= 0;
++    if (echo_path_variability.delay_change !=
++        EchoPathVariability::DelayAdjustment::kNone) {
++      kept_filters_in_use = false;
++    }
++    if (echo_path_variability.delay_blocks_before_restart >= 0 &&
++        aec_state.UsableLinearEstimate()) {
++      subtractor.KeepFilters(echo_path_variability.delay_blocks_before_restart);
++      aec_state.KeepErle();
++    }
++    if (follow) {
++      subtractor.KeepFiltersForMove(echo_path_variability.delay_blocks_before);
++      aec_state.KeepErleForMove();
++    }
++    subtractor.HandleEchoPathChange(echo_path_variability);
++    aec_state.HandleEchoPathChange(echo_path_variability);
++    if (first_delay) {
++      subtractor.TryKeptFilters(echo_path_variability.delay_blocks);
++    } else if (follow) {
++      subtractor.TryMovedFilters(echo_path_variability.delay_blocks);
++    }
++  }
++
++  // Fogata (item 13): the filters kept through a restart judged at this block
++  // (Subtractor::KeepFilters): where they fit, the linear estimate is usable at
++  // once.
++  void HandleKeptFiltersJudged(const Subtractor& subtractor,
++                               AecState& aec_state,
++                               bool& kept_filters_in_use,
++                               const char* which) {
++    const std::optional<Subtractor::KeptFiltersFit>& judged =
++        subtractor.KeptFiltersJudged();
++    if (!judged) {
++      return;
++    }
++    kept_filters_in_use = judged->fits;
++    if (judged->fits) {
++      const bool erle_kept = aec_state.KeptFiltersFit(
++          judged->kept, judged->erle, judged->fullband_erle);
++      RTC_LOG(LS_INFO) << "AEC3: filters kept through the restart fit ("
++                       << which << ", fit " << judged->fit << ", error "
++                       << judged->error_to_capture << " of the capture (at most "
++                       << judged->max_error_to_capture << "), moved "
++                       << judged->shift_blocks << " blocks from delay "
++                       << judged->from_delay_blocks << ", after "
++                       << judged->probe_blocks << " blocks"
++                       << (erle_kept ? ", ERLE kept up to the measured" : "")
++                       << "): linear estimate usable at block "
++                       << block_counter_;
++    } else {
++      RTC_LOG(LS_INFO) << "AEC3: filters kept through the restart not used ("
++                       << which << ", fit " << judged->fit << ", error "
++                       << judged->error_to_capture << " of the capture (at most "
++                       << judged->max_error_to_capture << ", "
++                       << judged->kept_error_to_capture
++                       << " when kept), after "
++                       << judged->probe_blocks << " blocks), at block "
++                       << block_counter_;
++    }
++  }
++
+   void GetLinearFilterEnergies(float* capture_energy,
+                                float* error_energy,
+                                float* echo_estimate_energy) const override {
+@@ -248,6 +329,10 @@ class EchoRemoverImpl final : public EchoRemover {
+   }
+ 
+  private:
++  // Fogata (item 13): the filters kept through a restart were put back and no
++  // delay change came since (see HandleEchoPathChangeKeepingFilters).
++  bool kept_filters_in_use_ = false;
++  bool reference_kept_filters_in_use_ = false;
+   // Fogata: see EchoRemover::GetLinearFilterEnergies.
+   float last_capture_energy_ = 0.f;
+   float last_error_energy_ = 0.f;
+@@ -557,11 +642,14 @@ void EchoRemoverImpl::ProcessCapture(
+       }
+     }
+ 
+-    subtractor_.HandleEchoPathChange(echo_path_variability);
+-    aec_state_.HandleEchoPathChange(echo_path_variability);
++    // Fogata (item 13): the filters kept through a restart (see
++    // Subtractor::KeepFilters), for each echo removal.
++    HandleEchoPathChangeKeepingFilters(echo_path_variability, subtractor_,
++                                       aec_state_, kept_filters_in_use_);
+     if (reference_subtractor_) {
+-      reference_subtractor_->HandleEchoPathChange(echo_path_variability);
+-      reference_aec_state_->HandleEchoPathChange(echo_path_variability);
++      HandleEchoPathChangeKeepingFilters(
++          echo_path_variability, *reference_subtractor_, *reference_aec_state_,
++          reference_kept_filters_in_use_);
+     }
+ 
+     if (echo_path_variability.delay_change !=
+@@ -635,6 +723,8 @@ void EchoRemoverImpl::ProcessCapture(
+   // Perform linear echo cancellation.
+   subtractor_.Process(*render_buffer, *y, render_signal_analyzer_, aec_state_,
+                       subtractor_output);
++  HandleKeptFiltersJudged(subtractor_, aec_state_, kept_filters_in_use_,
++                          "linear");
+ 
+   const bool ml_ree_is_active = residual_echo_estimator_.IsMlReeActive();
+ 
+@@ -684,6 +774,8 @@ void EchoRemoverImpl::ProcessCapture(
+                                    *reference_render_signal_analyzer_,
+                                    *reference_aec_state_,
+                                    reference_subtractor_output_);
++    HandleKeptFiltersJudged(*reference_subtractor_, *reference_aec_state_,
++                            reference_kept_filters_in_use_, "reference");
+     bool reference_use_refined_output = true;
+     if (use_coarse_filter_output_ && !ml_ree_is_active) {
+       reference_use_refined_output =
+diff --git a/modules/audio_processing/aec3/echo_remover_unittest.cc b/modules/audio_processing/aec3/echo_remover_unittest.cc
+index d044fd8..ed50506 100644
+--- a/modules/audio_processing/aec3/echo_remover_unittest.cc
++++ b/modules/audio_processing/aec3/echo_remover_unittest.cc
+@@ -30,6 +30,7 @@
+ #include "modules/audio_processing/aec3/render_delay_buffer.h"
+ #include "modules/audio_processing/test/echo_canceller_test_tools.h"
+ #include "rtc_base/checks.h"
++#include "rtc_base/logging.h"
+ #include "rtc_base/random.h"
+ #include "rtc_base/strings/string_builder.h"
+ #include "test/create_test_environment.h"
+@@ -323,4 +324,141 @@ TEST(EchoRemover, BasicEchoRemoval) {
+   }
+ }
+ 
++
++namespace {
++
++// Fogata (item 13): the lines logged on the filters kept through a restart.
++class KeptFiltersLines : public LogSink {
++ public:
++  KeptFiltersLines() { LogMessage::AddLogToStream(this, LS_INFO); }
++  ~KeptFiltersLines() override { LogMessage::RemoveLogToStream(this); }
++  void OnLogMessage(const std::string& message) override {
++    if (message.find("AEC3: filters kept through the restart") !=
++        std::string::npos) {
++      lines.push_back(message);
++    }
++  }
++  std::vector<std::string> lines;
++};
++
++// Fogata (item 13): the lines that hold `part`, and also `also` if not empty.
++std::vector<std::string> LinesWith(const std::vector<std::string>& lines,
++                                   const std::string& part,
++                                   const std::string& also = "") {
++  std::vector<std::string> found;
++  for (const std::string& line : lines) {
++    if (line.find(part) != std::string::npos &&
++        (also.empty() || line.find(also) != std::string::npos)) {
++      found.push_back(line);
++    }
++  }
++  return found;
++}
++
++// Fogata (item 13): an echo remover (mono, so with its reference echo
++// removal) converges on an echo 7 blocks late, the render buffer aligned on 3.
++// Then recording starts again as the block processor tells it: at the restart
++// the delay the filters were aligned on (with `keep`; -1 without), 50 blocks
++// aligned elsewhere, then the first delay found after the restart, 2 blocks
++// later than before, the echo where it was. With `follow`, 200 blocks later
++// the delay found moves 1 block more, the echo still where it was. Returns
++// the lines logged on the filters kept.
++std::vector<std::string> KeptFiltersThroughRestartLines(bool keep,
++                                                        bool follow) {
++  constexpr int kRate = 16000;
++  constexpr int kConvergeBlocks = 1500;
++  constexpr int kDelayFoundAt = kConvergeBlocks + 50;
++  constexpr int kFollowAt = kDelayFoundAt + 200;
++  constexpr int kBlocks = kFollowAt + 100;
++  const Environment env = CreateTestEnvironment();
++  EchoCanceller3Config config;
++  config.delay.default_delay = 1;
++  std::unique_ptr<EchoRemover> remover =
++      EchoRemover::Create(env, config, kRate, 1, 1, nullptr);
++  std::unique_ptr<RenderDelayBuffer> render_buffer(
++      RenderDelayBuffer::Create(config, kRate, 1));
++  DelayBuffer<float> echo_path(7 * kBlockSize);
++  Random random_generator(42U);
++  KeptFiltersLines log;
++  Block x(1, 1);
++  Block y(1, 1);
++  std::array<float, kBlockSize> echo;
++  for (int k = 0; k < kBlocks; ++k) {
++    for (size_t i = 0; i < kBlockSize; ++i) {
++      x.View(0, 0)[i] = 3000.f * (random_generator.Rand<float>() * 2.f - 1.f);
++    }
++    echo_path.Delay(x.View(0, 0), echo);
++    for (size_t i = 0; i < kBlockSize; ++i) {
++      y.View(0, 0)[i] =
++          0.5f * echo[i] + 20.f * (random_generator.Rand<float>() * 2.f - 1.f);
++    }
++    render_buffer->Insert(x);
++    EchoPathVariability variability(
++        false, EchoPathVariability::DelayAdjustment::kNone, false);
++    if (k == 0) {
++      render_buffer->Reset();
++      render_buffer->AlignFromDelay(3);
++    }
++    if (k == kConvergeBlocks) {
++      variability.delay_change =
++          EchoPathVariability::DelayAdjustment::kBufferFlush;
++      variability.recording_restarted = true;
++      variability.delay_blocks_before_restart =
++          keep ? static_cast<int>(render_buffer->Delay()) : -1;
++      render_buffer->Reset();
++      render_buffer->AlignFromDelay(1);
++    }
++    if (k == kDelayFoundAt || (follow && k == kFollowAt)) {
++      const int before = static_cast<int>(render_buffer->Delay());
++      render_buffer->AlignFromDelay(k == kDelayFoundAt ? 3 + 2 : before + 1);
++      variability.delay_change =
++          EchoPathVariability::DelayAdjustment::kNewDetectedDelay;
++      variability.first_delay_after_restart = k == kDelayFoundAt;
++      variability.delay_blocks = static_cast<int>(render_buffer->Delay());
++      variability.delay_blocks_before = before;
++    }
++    render_buffer->PrepareCaptureProcessing();
++    std::optional<DelayEstimate> delay_estimate;
++    if (k < kConvergeBlocks || k >= kDelayFoundAt) {
++      delay_estimate = DelayEstimate(DelayEstimate::Quality::kRefined,
++                                     render_buffer->Delay());
++    }
++    remover->ProcessCapture(variability, false, delay_estimate,
++                            render_buffer->GetRenderBuffer(), nullptr, &y);
++  }
++  return log.lines;
++}
++
++}  // namespace
++
++// Fogata (item 13): through the echo remover as the block processor drives
++// it, the filters kept at a restart are tried at the first delay found after
++// it and put back, with their ERLE: logged once for the linear echo removal.
++// Without the delay they were aligned on at the restart, nothing is kept,
++// tried or logged.
++TEST(EchoRemover, FiltersKeptThroughARestartPutBack) {
++  const std::vector<std::string> kept =
++      KeptFiltersThroughRestartLines(/*keep=*/true, /*follow=*/false);
++  EXPECT_EQ(LinesWith(kept, "restart fit (linear", "ERLE kept").size(), 1u);
++  EXPECT_EQ(LinesWith(kept, "restart fit (linear", "moved 2 blocks from delay")
++                .size(),
++            1u);
++  EXPECT_TRUE(LinesWith(kept, "restart not used (linear").empty());
++
++  const std::vector<std::string> not_kept =
++      KeptFiltersThroughRestartLines(/*keep=*/false, /*follow=*/false);
++  EXPECT_TRUE(not_kept.empty());
++}
++
++// Fogata (item 13): once put back, the filters follow a delay found again: kept
++// before its reset, tried moved by it, and put back with their ERLE.
++TEST(EchoRemover, FiltersKeptThroughARestartFollowTheDelay) {
++  const std::vector<std::string> lines =
++      KeptFiltersThroughRestartLines(/*keep=*/true, /*follow=*/true);
++  const std::vector<std::string> fit =
++      LinesWith(lines, "restart fit (linear", "ERLE kept");
++  ASSERT_EQ(fit.size(), 2u);
++  EXPECT_NE(fit[1].find("moved 1 blocks from delay"), std::string::npos);
++}
++
+ }  // namespace webrtc
+diff --git a/modules/audio_processing/aec3/erle_estimator.h b/modules/audio_processing/aec3/erle_estimator.h
+index fb27510..d74f627 100644
+--- a/modules/audio_processing/aec3/erle_estimator.h
++++ b/modules/audio_processing/aec3/erle_estimator.h
+@@ -43,6 +43,33 @@ class ErleEstimator {
+   // Resets the fullband ERLE estimator and the subbands ERLE estimators.
+   void Reset(bool delay_change);
+ 
++  // Fogata (item 13): takes the estimates of `other` (same configuration),
++  // past its startup phase if `other` was. Returns false, taking nothing, where
++  // the estimates depend on the signal (EchoCanceller3Config::Erle::
++  // num_sections > 1): those are not taken over.
++  bool CopyEstimatesFrom(const ErleEstimator& other) {
++    if (signal_dependent_erle_estimator_) {
++      return false;
++    }
++    fullband_erle_estimator_.CopyEstimatesFrom(other.fullband_erle_estimator_);
++    subband_erle_estimator_.CopyEstimatesFrom(other.subband_erle_estimator_);
++    blocks_since_reset_ = other.blocks_since_reset_;
++    return true;
++  }
++
++  // Fogata (item 13): the estimates claim no more than `max_erle` per capture
++  // channel and bin, and `max_fullband_erle` per capture channel over the
++  // whole band (not where they depend on the signal).
++  void CapEstimates(
++      std::span<const std::array<float, kFftLengthBy2Plus1>> max_erle,
++      std::span<const float> max_fullband_erle) {
++    if (signal_dependent_erle_estimator_) {
++      return;
++    }
++    subband_erle_estimator_.CapEstimates(max_erle);
++    fullband_erle_estimator_.CapEstimates(max_fullband_erle);
++  }
++
+   // Updates the ERLE estimates.
+   void Update(
+       const RenderBuffer& render_buffer,
+diff --git a/modules/audio_processing/aec3/fullband_erle_estimator.cc b/modules/audio_processing/aec3/fullband_erle_estimator.cc
+index e31ec29..ecd6bb2 100644
+--- a/modules/audio_processing/aec3/fullband_erle_estimator.cc
++++ b/modules/audio_processing/aec3/fullband_erle_estimator.cc
+@@ -47,6 +47,15 @@ FullBandErleEstimator::FullBandErleEstimator(
+ 
+ FullBandErleEstimator::~FullBandErleEstimator() = default;
+ 
++void FullBandErleEstimator::CapEstimates(std::span<const float> max_erle) {
++  for (size_t ch = 0; ch < erle_time_domain_log2_.size() && ch < max_erle.size();
++       ++ch) {
++    const float cap =
++        std::max(FastApproxLog2f(max_erle[ch] + kEpsilon), min_erle_log2_);
++    erle_time_domain_log2_[ch] = std::min(erle_time_domain_log2_[ch], cap);
++  }
++}
++
+ void FullBandErleEstimator::Reset() {
+   for (auto& instantaneous_erle_ch : instantaneous_erle_) {
+     instantaneous_erle_ch.Reset();
+diff --git a/modules/audio_processing/aec3/fullband_erle_estimator.h b/modules/audio_processing/aec3/fullband_erle_estimator.h
+index 17af958..a575637 100644
+--- a/modules/audio_processing/aec3/fullband_erle_estimator.h
++++ b/modules/audio_processing/aec3/fullband_erle_estimator.h
+@@ -35,6 +35,18 @@ class FullBandErleEstimator {
+   // Resets the ERLE estimator.
+   void Reset();
+ 
++  // Fogata (item 13): takes the estimates of `other` (same configuration);
++  // the instantaneous estimates start again.
++  void CopyEstimatesFrom(const FullBandErleEstimator& other) {
++    erle_time_domain_log2_ = other.erle_time_domain_log2_;
++    hold_counters_instantaneous_erle_ = other.hold_counters_instantaneous_erle_;
++    linear_filters_qualities_ = other.linear_filters_qualities_;
++  }
++
++  // Fogata (item 13): the estimates claim no more than `max_erle` (per capture
++  // channel), nor less than the minimum ERLE.
++  void CapEstimates(std::span<const float> max_erle);
++
+   // Updates the ERLE estimator.
+   void Update(std::span<const float> X2,
+               std::span<const std::array<float, kFftLengthBy2Plus1>> Y2,
+diff --git a/modules/audio_processing/aec3/subband_erle_estimator.h b/modules/audio_processing/aec3/subband_erle_estimator.h
+index 5e639fe..71e8e47 100644
+--- a/modules/audio_processing/aec3/subband_erle_estimator.h
++++ b/modules/audio_processing/aec3/subband_erle_estimator.h
+@@ -13,6 +13,7 @@
+ 
+ #include <stddef.h>
+ 
++#include <algorithm>
+ #include <array>
+ #include <memory>
+ #include <span>
+@@ -36,6 +37,36 @@ class SubbandErleEstimator {
+   // Resets the ERLE estimator.
+   void Reset();
+ 
++  // Fogata (item 13): takes the estimates of `other` (same configuration).
++  void CopyEstimatesFrom(const SubbandErleEstimator& other) {
++    erle_ = other.erle_;
++    erle_onset_compensated_ = other.erle_onset_compensated_;
++    erle_unbounded_ = other.erle_unbounded_;
++    erle_during_onsets_ = other.erle_during_onsets_;
++    coming_onset_ = other.coming_onset_;
++    hold_counters_ = other.hold_counters_;
++    accum_spectra_.Y2 = other.accum_spectra_.Y2;
++    accum_spectra_.E2 = other.accum_spectra_.E2;
++    accum_spectra_.low_render_energy = other.accum_spectra_.low_render_energy;
++    accum_spectra_.num_points = other.accum_spectra_.num_points;
++  }
++
++  // Fogata (item 13): the estimates claim no more than `max_erle` (per capture
++  // channel and bin), nor less than the minimum ERLE.
++  void CapEstimates(std::span<const std::array<float, kFftLengthBy2Plus1>>
++                        max_erle) {
++    for (size_t ch = 0; ch < erle_.size() && ch < max_erle.size(); ++ch) {
++      for (size_t k = 0; k < kFftLengthBy2Plus1; ++k) {
++        const float cap = std::max(max_erle[ch][k], min_erle_);
++        erle_[ch][k] = std::min(erle_[ch][k], cap);
++        erle_onset_compensated_[ch][k] =
++            std::min(erle_onset_compensated_[ch][k], cap);
++        erle_unbounded_[ch][k] = std::min(erle_unbounded_[ch][k], cap);
++        erle_during_onsets_[ch][k] = std::min(erle_during_onsets_[ch][k], cap);
++      }
++    }
++  }
++
+   // Updates the ERLE estimate.
+   void Update(std::span<const float, kFftLengthBy2Plus1> X2,
+               std::span<const std::array<float, kFftLengthBy2Plus1>> Y2,
+diff --git a/modules/audio_processing/aec3/subtractor.cc b/modules/audio_processing/aec3/subtractor.cc
+index ab00fcd..11fb146 100644
+--- a/modules/audio_processing/aec3/subtractor.cc
++++ b/modules/audio_processing/aec3/subtractor.cc
+@@ -12,8 +12,10 @@
+ 
+ #include <algorithm>
+ #include <array>
++#include <cmath>
+ #include <cstddef>
+ #include <memory>
++#include <optional>
+ #include <span>
+ #include <vector>
+ 
+@@ -34,6 +36,7 @@
+ #include "modules/audio_processing/aec3/subtractor_output.h"
+ #include "modules/audio_processing/logging/apm_data_dumper.h"
+ #include "rtc_base/checks.h"
++#include "rtc_base/logging.h"
+ #include "rtc_base/numerics/safe_minmax.h"
+ 
+ namespace webrtc {
+@@ -70,6 +73,64 @@ void ScaleFilterOutput(std::span<const float> y,
+   }
+ }
+ 
++// Fogata (item 13): see Subtractor::KeepFilters. As patch 0025 judges the
++// filters kept through a recording stream moved: with the capture y, a kept
++// set's echo estimate s and its error e = y - s, the fit
++// (|y|^2 - |e|^2) / |s|^2 is near 1 when s is the echo in y, whatever else the
++// near end says over it, and near -1 when s is not in y (another path). For s
++// a times the echo it is 2 / a - 1: it must lie between kKeptFiltersMinFit and
++// kKeptFiltersMaxFit, an echo estimate within about 2 dB of the echo it fits
++// (a from 0.8 to 4 / 3); above, the set estimates much less echo than there
++// is. The set is put back with the ERLE estimates kept, which may say the echo
++// is taken down by up to EchoCanceller3Config::Erle::max_l (6 dB): the set
++// must take the echo down at least that much, where it estimated an echo, in
++// the second before it was kept and on the capture now (its error under
++// 1 / max_l of the capture), and on the capture at least half as much in dB as
++// before. Judged over the first kKeptFiltersProbeBlocks blocks where the set
++// estimates an echo above kKeptFiltersEchoEnergy, within the 0.2 s the linear
++// estimate waits for after the delay is found (after it the kept filters would
++// bring nothing).
++constexpr size_t kMaxKeptFilters = 2;
++constexpr int kKeptFiltersProbeBlocks = 3;
++constexpr float kKeptFiltersMinFit = 0.5f;
++constexpr float kKeptFiltersMaxFit = 1.5f;
++constexpr float kKeptFiltersEchoEnergy = kBlockSize * 100.f * 100.f;
++constexpr int kKeptFiltersMaxProbeBlocks =
++    static_cast<int>(0.2f * kNumBlocksPerSecond);
++
++// The partitions of `H` moved by `shift` toward the start (partition p takes
++// what partition p + shift held), the first `size` of them; the rest zero.
++std::vector<std::vector<FftData>> ShiftedPartitions(
++    const std::vector<std::vector<FftData>>& H,
++    int shift,
++    size_t size) {
++  std::vector<std::vector<FftData>> shifted(H.size(),
++                                            std::vector<FftData>(H[0].size()));
++  const int n = static_cast<int>(H.size());
++  for (int p = 0; p < n; ++p) {
++    const int from = p + shift;
++    for (size_t ch = 0; ch < shifted[p].size(); ++ch) {
++      if (p < static_cast<int>(size) && from >= 0 && from < n) {
++        shifted[p][ch] = H[from][ch];
++      } else {
++        shifted[p][ch].Clear();
++      }
++    }
++  }
++  return shifted;
++}
++
++// The partition holding the largest coefficient of the impulse response `h`.
++int PeakPartition(const std::vector<float>& h) {
++  size_t peak = 0;
++  for (size_t k = 1; k < h.size(); ++k) {
++    if (std::fabs(h[k]) > std::fabs(h[peak])) {
++      peak = k;
++    }
++  }
++  return static_cast<int>(peak / kFftLengthBy2);
++}
++
+ }  // namespace
+ 
+ Subtractor::Subtractor(const Environment& env,
+@@ -102,7 +163,10 @@ Subtractor::Subtractor(const Environment& env,
+                                  config_.filter.refined_initial.length_blocks,
+                                  config_.filter.refined.length_blocks)),
+                              0.f)),
+-      coarse_impulse_responses_(0) {
++      coarse_impulse_responses_(0),
++      num_render_channels_(num_render_channels),
++      probe_Y2_(num_capture_channels),
++      probe_E2_(num_capture_channels) {
+   // Set up the storing of coarse impulse responses if data dumping is
+   // available.
+   if (ApmDataDumper::IsAvailable()) {
+@@ -165,6 +229,30 @@ void Subtractor::HandleEchoPathChange(
+   if (echo_path_variability.delay_change !=
+       EchoPathVariability::DelayAdjustment::kNone) {
+     full_reset();
++    // Fogata (item 13): how far the filters take the echo down is not known
++    // any more. Kept filters being tried were moved for another delay: at a
++    // delay found again, they are tried at it, from the start.
++    tracked_capture_energy_ = 0.f;
++    tracked_error_energy_ = 0.f;
++    if (!kept_probes_.empty()) {
++      kept_probes_.clear();
++      if (echo_path_variability.delay_change ==
++              EchoPathVariability::DelayAdjustment::kNewDetectedDelay &&
++          echo_path_variability.delay_blocks >= 0) {
++        kept_probe_blocks_ = 0;
++        for (const KeptFiltersSource& source : kept_probe_sources_) {
++          AddKeptFiltersProbes(source.source, source.kept,
++                               echo_path_variability.delay_blocks);
++        }
++        RTC_LOG(LS_INFO) << "AEC3: filters kept through the restart tried "
++                            "again at delay "
++                         << echo_path_variability.delay_blocks;
++      } else {
++        kept_probe_sources_.clear();
++        RTC_LOG(LS_INFO) << "AEC3: filters kept through the restart no longer "
++                            "tried (echo path change while tried)";
++      }
++    }
+   }
+ 
+   if (echo_path_variability.gain_change) {
+@@ -174,6 +262,244 @@ void Subtractor::HandleEchoPathChange(
+   }
+ }
+ 
++Subtractor::KeptFilters Subtractor::CurrentFilters(int delay_blocks) const {
++  KeptFilters kept;
++  kept.delay_blocks = delay_blocks;
++  kept.error_to_capture = TrackedErrorToCapture();
++  for (size_t ch = 0; ch < num_capture_channels_; ++ch) {
++    kept.refined.push_back(refined_filters_[ch]->GetFilter());
++    kept.coarse.push_back(coarse_filter_[ch]->GetFilter());
++    kept.refined_impulse_responses.push_back(refined_impulse_responses_[ch]);
++  }
++  return kept;
++}
++
++void Subtractor::KeepFilters(int delay_blocks) {
++  kept_probes_.clear();
++  kept_probe_sources_.clear();
++  kept_filters_.insert(kept_filters_.begin(), CurrentFilters(delay_blocks));
++  if (kept_filters_.size() > kMaxKeptFilters) {
++    kept_filters_.pop_back();
++  }
++}
++
++void Subtractor::KeepFiltersForMove(int delay_blocks) {
++  kept_probes_.clear();
++  kept_probe_sources_.clear();
++  moved_filters_ = CurrentFilters(delay_blocks);
++}
++
++void Subtractor::AddKeptFiltersProbe(const KeptFilters* source,
++                                     size_t kept,
++                                     int shift) {
++  const size_t size = refined_filters_[0]->SizePartitions();
++  // The echo the set learned must stay inside the filters once moved.
++  for (const auto& h : source->refined_impulse_responses) {
++    const int peak = PeakPartition(h) - shift;
++    if (peak < 0 || peak >= static_cast<int>(size)) {
++      return;
++    }
++  }
++  KeptFiltersProbe probe;
++  probe.source = source;
++  probe.kept = kept;
++  probe.shift_blocks = shift;
++  for (size_t ch = 0; ch < num_capture_channels_; ++ch) {
++    auto filter = std::make_unique<AdaptiveFirFilter>(
++        refined_filters_[ch]->max_filter_size_partitions(), size,
++        config_.filter.config_change_duration_blocks, num_render_channels_,
++        optimization_, data_dumper_);
++    filter->SetFilter(size, ShiftedPartitions(source->refined[ch], shift, size));
++    probe.filters.push_back(std::move(filter));
++  }
++  probe.Y2.resize(num_capture_channels_);
++  probe.E2.resize(num_capture_channels_);
++  for (size_t ch = 0; ch < num_capture_channels_; ++ch) {
++    probe.Y2[ch].fill(0.f);
++    probe.E2[ch].fill(0.f);
++  }
++  kept_probes_.push_back(std::move(probe));
++}
++
++void Subtractor::TryKeptFilters(int delay_blocks) {
++  kept_probes_.clear();
++  kept_probe_sources_.clear();
++  kept_probe_blocks_ = 0;
++  for (size_t i = 0; i < kept_filters_.size(); ++i) {
++    kept_probe_sources_.push_back({&kept_filters_[i], i});
++    AddKeptFiltersProbes(&kept_filters_[i], i, delay_blocks);
++  }
++}
++
++void Subtractor::TryMovedFilters(int delay_blocks) {
++  kept_probes_.clear();
++  kept_probe_sources_.clear();
++  kept_probe_blocks_ = 0;
++  if (!moved_filters_.refined.empty()) {
++    kept_probe_sources_.push_back({&moved_filters_, kMovedFilters});
++    AddKeptFiltersProbes(&moved_filters_, kMovedFilters, delay_blocks);
++  }
++}
++
++void Subtractor::AddKeptFiltersProbes(const KeptFilters* source,
++                                      size_t kept,
++                                      int delay_blocks) {
++  // The echo stayed where it was and the render buffer was aligned elsewhere:
++  // the filters move by the delay change. Or the echo moved with the delay
++  // found (another latency of the same path): they stay as they were.
++  const int shift = delay_blocks - source->delay_blocks;
++  AddKeptFiltersProbe(source, kept, shift);
++  if (shift != 0) {
++    AddKeptFiltersProbe(source, kept, 0);
++  }
++}
++
++Subtractor::KeptFiltersFit Subtractor::JudgeKeptFiltersProbe(
++    const KeptFiltersProbe& probe) const {
++  KeptFiltersFit judged;
++  judged.fit = (probe.capture_energy - probe.error_energy) /
++               std::max(probe.echo_estimate_energy, 1.f);
++  judged.error_to_capture =
++      probe.error_energy / std::max(probe.capture_energy, 1.f);
++  judged.shift_blocks = probe.shift_blocks;
++  judged.from_delay_blocks = probe.source->delay_blocks;
++  judged.probe_blocks = kept_probe_blocks_;
++  judged.kept = probe.kept;
++  const float max_error_to_capture = 1.f / config_.erle.max_l;
++  judged.kept_error_to_capture = probe.source->error_to_capture;
++  judged.max_error_to_capture = std::min(
++      max_error_to_capture, std::sqrt(probe.source->error_to_capture));
++  judged.fits = judged.fit > kKeptFiltersMinFit &&
++                judged.fit < kKeptFiltersMaxFit &&
++                probe.source->error_to_capture <= max_error_to_capture &&
++                judged.error_to_capture < judged.max_error_to_capture;
++  return judged;
++}
++
++void Subtractor::PutKeptFiltersBack(const KeptFiltersProbe& probe,
++                                    const KeptFiltersFit& judged) {
++  const KeptFilters& kept = *probe.source;
++  const int shift = probe.shift_blocks;
++  for (size_t ch = 0; ch < num_capture_channels_; ++ch) {
++    const size_t refined_size = refined_filters_[ch]->SizePartitions();
++    refined_filters_[ch]->SetFilter(
++        refined_size,
++        ShiftedPartitions(kept.refined[ch], shift, refined_size));
++    const size_t coarse_size = coarse_filter_[ch]->SizePartitions();
++    coarse_filter_[ch]->SetFilter(
++        coarse_size, ShiftedPartitions(kept.coarse[ch], shift, coarse_size));
++    const std::vector<float>& h = kept.refined_impulse_responses[ch];
++    std::vector<float>& h_new = refined_impulse_responses_[ch];
++    h_new.resize(GetTimeDomainLength(refined_size));
++    const int sample_shift = shift * static_cast<int>(kFftLengthBy2);
++    for (size_t k = 0; k < h_new.size(); ++k) {
++      const int from = static_cast<int>(k) + sample_shift;
++      h_new[k] =
++          from >= 0 && from < static_cast<int>(h.size()) ? h[from] : 0.f;
++    }
++    refined_filters_[ch]->ComputeFrequencyResponse(
++        &refined_frequency_responses_[ch]);
++  }
++  // How far they take the echo down: as measured on the blocks tried.
++  tracked_capture_energy_ = probe.capture_energy / probe.echo_blocks;
++  tracked_error_energy_ = tracked_capture_energy_ * judged.error_to_capture;
++}
++
++void Subtractor::TryKeptFiltersOnCapture(const RenderBuffer& render_buffer,
++                                         const Block& capture) {
++  if (kept_probes_.empty()) {
++    return;
++  }
++  ++kept_probe_blocks_;
++  bool all_tried = true;
++  for (KeptFiltersProbe& probe : kept_probes_) {
++    float capture_energy = 0.f;
++    float error_energy = 0.f;
++    float echo_estimate_energy = 0.f;
++    for (size_t ch = 0; ch < num_capture_channels_; ++ch) {
++      FftData S;
++      std::array<float, kBlockSize> e;
++      std::array<float, kBlockSize> s;
++      probe.filters[ch]->Filter(render_buffer, &S);
++      std::span<const float> y = capture.View(/*band=*/0, ch);
++      PredictionError(fft_, S, y, &e, &s);
++      for (size_t k = 0; k < kBlockSize; ++k) {
++        capture_energy += y[k] * y[k];
++        error_energy += e[k] * e[k];
++        echo_estimate_energy += s[k] * s[k];
++      }
++      // As the ERLE estimator sees them.
++      FftData Y;
++      FftData E;
++      fft_.ZeroPaddedFft(y, Aec3Fft::Window::kHanning, &Y);
++      fft_.ZeroPaddedFft(e, Aec3Fft::Window::kHanning, &E);
++      Y.Spectrum(optimization_, probe_Y2_[ch]);
++      E.Spectrum(optimization_, probe_E2_[ch]);
++    }
++    if (echo_estimate_energy > kKeptFiltersEchoEnergy * num_capture_channels_) {
++      ++probe.echo_blocks;
++      probe.capture_energy += capture_energy;
++      probe.error_energy += error_energy;
++      probe.echo_estimate_energy += echo_estimate_energy;
++      for (size_t ch = 0; ch < num_capture_channels_; ++ch) {
++        for (size_t k = 0; k < kFftLengthBy2Plus1; ++k) {
++          probe.Y2[ch][k] += probe_Y2_[ch][k];
++          probe.E2[ch][k] += probe_E2_[ch][k];
++        }
++      }
++    }
++    all_tried = all_tried && probe.echo_blocks >= kKeptFiltersProbeBlocks;
++  }
++  if (!all_tried && kept_probe_blocks_ < kKeptFiltersMaxProbeBlocks) {
++    return;
++  }
++  // Every set tried has had its blocks, or the time is up: of those judged,
++  // the one that fits with the least error left (the closest to the echo).
++  std::optional<size_t> best;
++  KeptFiltersFit best_fit;
++  std::optional<KeptFiltersFit> misfit;
++  for (size_t i = 0; i < kept_probes_.size(); ++i) {
++    const KeptFiltersProbe& probe = kept_probes_[i];
++    if (probe.echo_blocks < kKeptFiltersProbeBlocks) {
++      continue;
++    }
++    KeptFiltersFit judged = JudgeKeptFiltersProbe(probe);
++    if (!judged.fits) {
++      if (!misfit || judged.error_to_capture < misfit->error_to_capture) {
++        misfit = judged;
++      }
++    } else if (!best || judged.error_to_capture < best_fit.error_to_capture) {
++      best = i;
++      best_fit = judged;
++    }
++  }
++  if (best) {
++    const KeptFiltersProbe& probe = kept_probes_[*best];
++    for (size_t ch = 0; ch < num_capture_channels_; ++ch) {
++      std::array<float, kFftLengthBy2Plus1> erle;
++      for (size_t k = 0; k < kFftLengthBy2Plus1; ++k) {
++        erle[k] = probe.Y2[ch][k] / std::max(probe.E2[ch][k], 1.f);
++      }
++      best_fit.erle.push_back(erle);
++    }
++    // Over the channels together, as the probe was judged.
++    best_fit.fullband_erle.assign(
++        num_capture_channels_,
++        probe.capture_energy / std::max(probe.error_energy, 1.f));
++    PutKeptFiltersBack(probe, best_fit);
++    kept_filters_judged_ = std::move(best_fit);
++  } else if (misfit) {
++    kept_filters_judged_ = misfit;
++  } else {
++    // None judged in time.
++    KeptFiltersFit none;
++    none.probe_blocks = kept_probe_blocks_;
++    kept_filters_judged_ = none;
++  }
++  kept_probes_.clear();
++  kept_probe_sources_.clear();
++}
++
+ void Subtractor::ExitInitialState() {
+   for (size_t ch = 0; ch < num_capture_channels_; ++ch) {
+     refined_gains_[ch]->SetConfig(config_.filter.refined, false);
+@@ -191,6 +517,7 @@ void Subtractor::Process(const RenderBuffer& render_buffer,
+                          const AecState& aec_state,
+                          std::span<SubtractorOutput> outputs) {
+   RTC_DCHECK_EQ(num_capture_channels_, capture.NumChannels());
++  kept_filters_judged_.reset();
+ 
+   // Compute the render powers.
+   const bool same_filter_sizes = refined_filters_[0]->SizePartitions() ==
+@@ -212,6 +539,11 @@ void Subtractor::Process(const RenderBuffer& render_buffer,
+                                &X2_coarse);
+   }
+ 
++  // Fogata (item 13): see TrackedErrorToCapture.
++  float block_capture_energy = 0.f;
++  float block_error_energy = 0.f;
++  float block_echo_estimate_energy = 0.f;
++
+   // Process all capture channels
+   for (size_t ch = 0; ch < num_capture_channels_; ++ch) {
+     SubtractorOutput& output = outputs[ch];
+@@ -233,6 +565,9 @@ void Subtractor::Process(const RenderBuffer& render_buffer,
+ 
+     // Compute the signal powers in the subtractor output.
+     output.ComputeMetrics(y);
++    block_capture_energy += output.y2;
++    block_error_energy += output.e2_refined;
++    block_echo_estimate_energy += output.s2_refined;
+ 
+     // Adjust the filter if needed.
+     bool refined_filters_adjusted = false;
+@@ -334,6 +669,18 @@ void Subtractor::Process(const RenderBuffer& render_buffer,
+                             &e_coarse[0], 16000, 1);
+     }
+   }
++
++  // Fogata (item 13): how far the refined filters take the echo down, and the
++  // filters kept through a restart, being tried.
++  if (block_echo_estimate_energy >
++      kKeptFiltersEchoEnergy * num_capture_channels_) {
++    constexpr float kSmoothing = 1.f / kNumBlocksPerSecond;
++    tracked_capture_energy_ +=
++        kSmoothing * (block_capture_energy - tracked_capture_energy_);
++    tracked_error_energy_ +=
++        kSmoothing * (block_error_energy - tracked_error_energy_);
++  }
++  TryKeptFiltersOnCapture(render_buffer, capture);
+ }
+ 
+ void Subtractor::FilterMisadjustmentEstimator::Update(
+diff --git a/modules/audio_processing/aec3/subtractor.h b/modules/audio_processing/aec3/subtractor.h
+index c25900c..ada7e86 100644
+--- a/modules/audio_processing/aec3/subtractor.h
++++ b/modules/audio_processing/aec3/subtractor.h
+@@ -15,6 +15,7 @@
+ #include <cmath>
+ #include <cstddef>
+ #include <memory>
++#include <optional>
+ #include <span>
+ #include <vector>
+ 
+@@ -61,6 +62,58 @@ class Subtractor {
+   // Exits the initial state.
+   void ExitInitialState();
+ 
++  // Fogata (item 13): the filters kept through a restart for recording. At the
++  // restart, KeepFilters keeps what the refined and coarse filters learned,
++  // aligned on the render buffer's delay `delay_blocks` (the last two kept).
++  // At the first delay found after it, TryKeptFilters moves each set kept by
++  // the delay change from its delay to `delay_blocks` (the echo stayed where it
++  // was), or leaves it as it was (the echo moved with the delay), and tries it
++  // on the capture, without letting it act: on the first kKeptFiltersProbeBlocks
++  // blocks where it estimates an echo well above the noise, its echo estimate
++  // must be the echo in the capture (neither much more nor much less) and its
++  // error clearly under the capture: the set must have taken the echo down by
++  // at least what the largest ERLE claims (1 / max_l) before it was kept, and
++  // do so now, and at least half as much (in dB) as it did then.
++  // Once every set tried has had its blocks (or at the time limit), the set
++  // that fits with the least error left is put in the filters, which adapt on
++  // as after the reset (KeptFiltersFit says so after Process); with none, the filters stay as
++  // they are. A delay found again while they are tried has them tried at the
++  // new delay.
++  struct KeptFiltersFit {
++    float fit = 0.f;
++    float error_to_capture = 1.f;
++    // The most error over capture they could leave to fit: 1 / max_l of the
++    // capture, and half, in dB, of the echo they took down when kept.
++    float max_error_to_capture = 1.f;
++    // Their error over capture when they were kept.
++    float kept_error_to_capture = 1.f;
++    int shift_blocks = 0;
++    int from_delay_blocks = 0;
++    int probe_blocks = 0;
++    // Which set kept fits: 0 for the last kept, 1 for the one before,
++    // kMovedFilters for the filters moved with a delay change.
++    size_t kept = 0;
++    bool fits = false;
++    // Where they fit: per capture channel, the capture over their error on
++    // the blocks tried, per bin and over the whole band (as the ERLE is
++    // measured): the ERLE kept must not claim more there.
++    std::vector<std::array<float, kFftLengthBy2Plus1>> erle;
++    std::vector<float> fullband_erle;
++  };
++  void KeepFilters(int delay_blocks);
++  void TryKeptFilters(int delay_blocks);
++  // Fogata (item 13): once kept filters were put back, the filters follow the
++  // delay changes after it the same way: kept before the change's reset
++  // (KeepFiltersForMove), tried moved by the change (TryMovedFilters), put back
++  // where they fit (KeptFiltersFit::kept is then kMovedFilters).
++  static constexpr size_t kMovedFilters = 2;
++  void KeepFiltersForMove(int delay_blocks);
++  void TryMovedFilters(int delay_blocks);
++  // After Process: set when the kept filters were judged at this block.
++  const std::optional<KeptFiltersFit>& KeptFiltersJudged() const {
++    return kept_filters_judged_;
++  }
++
+   // Lets the refined filter learn while the render is poorly excited.
+   void SetLearnWithPoorExcitation(bool learn) {
+     learn_with_poor_excitation_ = learn;
+@@ -150,6 +203,66 @@ class Subtractor {
+       refined_frequency_responses_;
+   std::vector<std::vector<float>> refined_impulse_responses_;
+   std::vector<std::vector<float>> coarse_impulse_responses_;
++
++  // Fogata (item 13): see KeepFilters.
++  void TryKeptFiltersOnCapture(const RenderBuffer& render_buffer,
++                               const Block& capture);
++  struct KeptFilters {
++    int delay_blocks = 0;
++    // Per capture channel: partitions x render channels.
++    std::vector<std::vector<std::vector<FftData>>> refined;
++    std::vector<std::vector<std::vector<FftData>>> coarse;
++    std::vector<std::vector<float>> refined_impulse_responses;
++    // How far they took the echo down when kept: the refined error over the
++    // capture where they estimated an echo, in the second before (1: unknown).
++    float error_to_capture = 1.f;
++  };
++  // The refined error and the capture, smoothed over the blocks where the
++  // refined filters estimate an echo (about the last second's).
++  float tracked_capture_energy_ = 0.f;
++  float tracked_error_energy_ = 0.f;
++  float TrackedErrorToCapture() const {
++    return tracked_capture_energy_ > 0.f
++               ? std::min(tracked_error_energy_ / tracked_capture_energy_, 1.f)
++               : 1.f;
++  }
++  KeptFilters CurrentFilters(int delay_blocks) const;
++  void AddKeptFiltersProbes(const KeptFilters* source,
++                            size_t kept,
++                            int delay_blocks);
++  void AddKeptFiltersProbe(const KeptFilters* source, size_t kept, int shift);
++  struct KeptFiltersProbe {
++    const KeptFilters* source = nullptr;
++    size_t kept = 0;
++    int shift_blocks = 0;
++    std::vector<std::unique_ptr<AdaptiveFirFilter>> filters;
++    float capture_energy = 0.f;
++    float error_energy = 0.f;
++    float echo_estimate_energy = 0.f;
++    int echo_blocks = 0;
++    // Per capture channel, over the blocks counted: the capture's and the
++    // error's spectra.
++    std::vector<std::array<float, kFftLengthBy2Plus1>> Y2;
++    std::vector<std::array<float, kFftLengthBy2Plus1>> E2;
++  };
++  KeptFiltersFit JudgeKeptFiltersProbe(const KeptFiltersProbe& probe) const;
++  void PutKeptFiltersBack(const KeptFiltersProbe& probe,
++                          const KeptFiltersFit& judged);
++  const size_t num_render_channels_;
++  std::vector<KeptFilters> kept_filters_;
++  KeptFilters moved_filters_;
++  std::vector<KeptFiltersProbe> kept_probes_;
++  // The sets being tried (to try them again at another delay).
++  struct KeptFiltersSource {
++    const KeptFilters* source;
++    size_t kept;
++  };
++  std::vector<KeptFiltersSource> kept_probe_sources_;
++  int kept_probe_blocks_ = 0;
++  // Per capture channel, the spectra of a block tried.
++  std::vector<std::array<float, kFftLengthBy2Plus1>> probe_Y2_;
++  std::vector<std::array<float, kFftLengthBy2Plus1>> probe_E2_;
++  std::optional<KeptFiltersFit> kept_filters_judged_;
+ };
+ 
+ }  // namespace webrtc
+diff --git a/modules/audio_processing/aec3/subtractor_unittest.cc b/modules/audio_processing/aec3/subtractor_unittest.cc
+index 97ae236..0c6573f 100644
+--- a/modules/audio_processing/aec3/subtractor_unittest.cc
++++ b/modules/audio_processing/aec3/subtractor_unittest.cc
+@@ -205,6 +205,180 @@ std::string ProduceDebugText(size_t num_render_channels,
+   return ss.Release();
+ }
+ 
++// Fogata (item 13): what RunKeptFiltersThroughRestart saw.
++struct KeptFiltersThroughRestart {
++  // Refined error over capture energy, kMeasureFrom to kMeasureTo blocks after
++  // the delay found.
++  float echo_left = 0.f;
++  std::optional<Subtractor::KeptFiltersFit> judged;
++  // Blocks after the delay found at which the kept filters were judged.
++  int judged_after = -1;
++  // At the block after the delay found plus kMeasureFrom.
++  bool usable_linear_estimate = false;
++  float max_erle = 0.f;
++  std::array<float, kFftLengthBy2Plus1> erle;
++};
++
++// Fogata (item 13): a subtractor (with its AEC state) converges on an echo 7
++// blocks late, the render buffer aligned on 3. Then recording starts again:
++// its filters and ERLE kept, the restart's reset, 50 blocks aligned anew
++// elsewhere (as before the delay estimator finds the delay), then the delay
++// found 2 blocks later than before, with the echo 2 blocks later too
++// (`echo_moves`: another latency of the same device) or where it was (the
++// render buffer aligned elsewhere), times `echo_gain_after` (-1: another echo
++// path), and its reset. The capture carries a near-end noise, `noise_level`
++// times the echo's amplitude before the restart and `noise_level_after` after
++// it (-1: the same; it bounds how far the filters take the capture down), and
++// after the restart a near-end tone at 1 kHz, `tone_level` times the echo's
++// amplitude (rms). With `try_kept`, the filters kept are tried there and,
++// where they fit, put back and the linear estimate made usable at once.
++KeptFiltersThroughRestart RunKeptFiltersThroughRestart(
++    bool try_kept,
++    float echo_gain_after,
++    bool echo_moves,
++    float noise_level = 0.f,
++    float noise_level_after = -1.f,
++    float tone_level = 0.f) {
++  if (noise_level_after < 0.f) {
++    noise_level_after = noise_level;
++  }
++  constexpr int kSampleRateHz = 16000;
++  constexpr int kConvergeBlocks = 1500;
++  constexpr int kRestartBlocks = 50;
++  constexpr int kDelayFoundAt = kConvergeBlocks + kRestartBlocks;
++  constexpr int kMeasureFrom = 10;
++  constexpr int kMeasureTo = 40;
++  constexpr int kDelayChange = 2;
++  ApmDataDumper data_dumper(42);
++  const Environment env = CreateTestEnvironment();
++  EchoCanceller3Config config;
++  config.delay.default_delay = 1;
++  Subtractor subtractor(env, config, 1, 1, &data_dumper, DetectOptimization());
++  std::unique_ptr<RenderDelayBuffer> render_delay_buffer(
++      RenderDelayBuffer::Create(config, kSampleRateHz, 1));
++  RenderSignalAnalyzer render_signal_analyzer(config);
++  AecState aec_state(env, config, 1);
++  Random random_generator(42U);
++  Random noise_generator(7U);
++  DelayBuffer<float> echo_path_before(7 * kBlockSize);
++  DelayBuffer<float> echo_path_after((7 + (echo_moves ? kDelayChange : 0)) *
++                                     kBlockSize);
++  Block x(1, 1);
++  Block y(1, 1);
++  std::vector<SubtractorOutput> output(1);
++  std::vector<std::array<float, kFftLengthBy2Plus1>> Y2(1);
++  std::vector<std::array<float, kFftLengthBy2Plus1>> E2_refined(1);
++  KeptFiltersThroughRestart result;
++  float e2 = 0.f;
++  float y2 = 0.f;
++  for (int k = 0; k < kDelayFoundAt + kMeasureTo; ++k) {
++    RandomizeSampleVector(&random_generator, x.View(/*band=*/0, 0));
++    std::array<float, kBlockSize> echo;
++    if (k < kConvergeBlocks) {
++      echo_path_before.Delay(x.View(/*band=*/0, 0), echo);
++    } else {
++      echo_path_after.Delay(x.View(/*band=*/0, 0), echo);
++      for (float& e : echo) {
++        e *= echo_gain_after;
++      }
++    }
++    std::copy(echo.begin(), echo.end(), y.begin(/*band=*/0, 0));
++    std::array<float, kBlockSize> noise;
++    RandomizeSampleVector(&noise_generator, noise);
++    const float level = k < kConvergeBlocks ? noise_level : noise_level_after;
++    for (size_t j = 0; j < kBlockSize; ++j) {
++      y.View(/*band=*/0, 0)[j] += level * noise[j];
++    }
++    if (k >= kConvergeBlocks && tone_level > 0.f) {
++      // The echo's rms: 32767 / sqrt(3) (uniform), the tone's: its peak /
++      // sqrt(2).
++      const float peak = tone_level * 32767.f / std::sqrt(3.f) * std::sqrt(2.f);
++      for (size_t j = 0; j < kBlockSize; ++j) {
++        const size_t n = k * kBlockSize + j;
++        y.View(/*band=*/0, 0)[j] +=
++            peak * std::sin(2.f * 3.14159265f * 1000.f * (n % kSampleRateHz) /
++                            kSampleRateHz);
++      }
++    }
++    render_delay_buffer->Insert(x);
++    if (k == 0) {
++      render_delay_buffer->Reset();
++      render_delay_buffer->AlignFromDelay(3);
++    }
++    if (k == kConvergeBlocks) {
++      EXPECT_TRUE(aec_state.UsableLinearEstimate());
++      subtractor.KeepFilters(static_cast<int>(render_delay_buffer->Delay()));
++      aec_state.KeepErle();
++      EchoPathVariability restart(
++          false, EchoPathVariability::DelayAdjustment::kBufferFlush, false);
++      subtractor.HandleEchoPathChange(restart);
++      aec_state.HandleEchoPathChange(restart);
++      render_delay_buffer->Reset();
++      render_delay_buffer->AlignFromDelay(1);
++    }
++    if (k == kDelayFoundAt) {
++      render_delay_buffer->AlignFromDelay(3 + kDelayChange);
++      EchoPathVariability delay_found(
++          false, EchoPathVariability::DelayAdjustment::kNewDetectedDelay,
++          false);
++      subtractor.HandleEchoPathChange(delay_found);
++      aec_state.HandleEchoPathChange(delay_found);
++      if (try_kept) {
++        subtractor.TryKeptFilters(
++            static_cast<int>(render_delay_buffer->Delay()));
++      }
++    }
++    render_delay_buffer->PrepareCaptureProcessing();
++    render_signal_analyzer.Update(*render_delay_buffer->GetRenderBuffer(),
++                                  aec_state.MinDirectPathFilterDelay());
++    subtractor.Process(*render_delay_buffer->GetRenderBuffer(), y,
++                       render_signal_analyzer, aec_state, output);
++    if (subtractor.KeptFiltersJudged()) {
++      result.judged = subtractor.KeptFiltersJudged();
++      result.judged_after = k - kDelayFoundAt;
++      if (result.judged->fits) {
++        aec_state.KeptFiltersFit(result.judged->kept, result.judged->erle,
++                                 result.judged->fullband_erle);
++      }
++    }
++    E2_refined[0] = output[0].E2_refined;
++    std::array<float, kFftLengthBy2Plus1> Y_spectrum;
++    FftData Y;
++    Aec3Fft fft;
++    fft.ZeroPaddedFft(y.View(/*band=*/0, 0), Aec3Fft::Window::kHanning, &Y);
++    Y.Spectrum(Aec3Optimization::kNone, Y_spectrum);
++    Y2[0] = Y_spectrum;
++    std::optional<DelayEstimate> delay_estimate;
++    if (k >= kDelayFoundAt) {
++      delay_estimate =
++          DelayEstimate(DelayEstimate::Quality::kRefined,
++                        render_delay_buffer->Delay());
++    }
++    aec_state.Update(delay_estimate, subtractor.FilterFrequencyResponses(),
++                     subtractor.FilterImpulseResponses(),
++                     *render_delay_buffer->GetRenderBuffer(), E2_refined, Y2,
++                     output);
++    if (k == kDelayFoundAt + kMeasureFrom) {
++      result.usable_linear_estimate = aec_state.UsableLinearEstimate();
++      for (float erle : aec_state.Erle(/*onset_compensated=*/false)[0]) {
++        result.max_erle = std::max(result.max_erle, erle);
++      }
++      std::copy(aec_state.Erle(/*onset_compensated=*/false)[0].begin(),
++                aec_state.Erle(/*onset_compensated=*/false)[0].end(),
++                result.erle.begin());
++    }
++    if (k >= kDelayFoundAt + kMeasureFrom) {
++      e2 += std::inner_product(output[0].e_refined.begin(),
++                               output[0].e_refined.end(),
++                               output[0].e_refined.begin(), 0.f);
++      y2 += std::inner_product(y.begin(/*band=*/0, 0), y.end(/*band=*/0, 0),
++                               y.begin(/*band=*/0, 0), 0.f);
++    }
++  }
++  result.echo_left = e2 / y2;
++  return result;
++}
++
+ }  // namespace
+ 
+ #if RTC_DCHECK_IS_ON && GTEST_HAS_DEATH_TEST && !defined(WEBRTC_ANDROID)
+@@ -345,3 +519,138 @@ TEST_P(SubtractorMultiChannelUpToFourRender,
+   }
+ }
+ }  // namespace webrtc
++
++namespace webrtc {
++
++// Fogata (item 13): the filters kept through a restart, moved by the delay
++// change and tried on the capture, fit the echo of the same device at once:
++// they are put back, the linear estimate is usable with the ERLE kept, and the
++// echo is cancelled from the first blocks. Without them, the filters reset leave the echo, the linear
++// estimate waits, and the ERLE is at its minimum.
++TEST(Subtractor, FiltersKeptThroughARestartPutBackWhereTheyFit) {
++  for (bool echo_moves : {true, false}) {
++    SCOPED_TRACE(echo_moves);
++    const KeptFiltersThroughRestart kept = RunKeptFiltersThroughRestart(
++        /*try_kept=*/true, /*echo_gain_after=*/1.f, echo_moves);
++    const KeptFiltersThroughRestart reset = RunKeptFiltersThroughRestart(
++        /*try_kept=*/false, /*echo_gain_after=*/1.f, echo_moves);
++    ASSERT_TRUE(kept.judged.has_value());
++    EXPECT_TRUE(kept.judged->fits);
++    EXPECT_EQ(kept.judged->shift_blocks, echo_moves ? 0 : 2);
++    EXPECT_LE(kept.judged_after, 5);
++    EXPECT_GT(kept.judged->fit, 0.9f);
++    EXPECT_LT(kept.judged->error_to_capture, 0.1f);
++    EXPECT_LT(kept.echo_left, 0.05f);
++    EXPECT_TRUE(kept.usable_linear_estimate);
++    EXPECT_GT(kept.max_erle, 1.5f);
++
++    EXPECT_FALSE(reset.judged.has_value());
++    EXPECT_GT(reset.echo_left, 10.f * kept.echo_left);
++    EXPECT_FALSE(reset.usable_linear_estimate);
++    EXPECT_EQ(reset.max_erle, 1.f);
++  }
++}
++
++// Fogata (item 13): the filters kept for another echo path do not fit the
++// echo on the capture: nothing is put back, the subtractor goes on exactly as
++// without them. A path 2.6 dB weaker (gain 0.74: the set estimates 1.35
++// times the echo, fit 2 / 1.35 - 1 = 0.48, less with what the set misses) is
++// told apart by the fit alone: the set still takes the capture down by more
++// than the largest ERLE claims (error under 0.25 of it) and by at least half
++// as much in dB as before the restart (a near-end noise 13 dB under the echo
++// then, none now). So is a path that turns the echo over (fit -1).
++TEST(Subtractor, FiltersKeptThroughARestartNotPutBackForAnotherEchoPath) {
++  constexpr float kWeakerPath = 0.74f;
++  constexpr float kNoiseBefore = 0.23f;  // -13 dB under the echo.
++  const KeptFiltersThroughRestart weaker = RunKeptFiltersThroughRestart(
++      /*try_kept=*/true, kWeakerPath, /*echo_moves=*/true, kNoiseBefore,
++      /*noise_level_after=*/0.f);
++  const KeptFiltersThroughRestart weaker_reset = RunKeptFiltersThroughRestart(
++      /*try_kept=*/false, kWeakerPath, /*echo_moves=*/true, kNoiseBefore,
++      /*noise_level_after=*/0.f);
++  ASSERT_TRUE(weaker.judged.has_value());
++  EXPECT_LT(weaker.judged->fit, 0.5f);
++  EXPECT_GT(weaker.judged->fit, 0.f);
++  EXPECT_LE(weaker.judged->kept_error_to_capture, 0.25f);
++  EXPECT_LT(weaker.judged->error_to_capture,
++            weaker.judged->max_error_to_capture);
++  EXPECT_FALSE(weaker.judged->fits);
++  EXPECT_EQ(weaker.echo_left, weaker_reset.echo_left);
++  EXPECT_FALSE(weaker.usable_linear_estimate);
++
++  const KeptFiltersThroughRestart kept = RunKeptFiltersThroughRestart(
++      /*try_kept=*/true, /*echo_gain_after=*/-1.f, /*echo_moves=*/true);
++  const KeptFiltersThroughRestart reset = RunKeptFiltersThroughRestart(
++      /*try_kept=*/false, /*echo_gain_after=*/-1.f, /*echo_moves=*/true);
++  ASSERT_TRUE(kept.judged.has_value());
++  EXPECT_FALSE(kept.judged->fits);
++  EXPECT_LT(kept.judged->fit, 0.f);
++  EXPECT_EQ(kept.echo_left, reset.echo_left);
++  EXPECT_FALSE(kept.usable_linear_estimate);
++}
++
++// Fogata (item 13): the ERLE kept is taken back no higher, per bin, than the
++// capture over the error of the filters put back on the blocks tried: with a
++// near-end tone at 1 kHz after the restart (10 dB under the echo), the
++// filters fit and are put back, but the ERLE at 1 kHz (bin 8) stays at about
++// 1, where at 500 Hz (bin 4) it is the ERLE kept.
++TEST(Subtractor, FiltersKeptThroughARestartPutBackWithTheErleMeasured) {
++  constexpr float kNoiseLevel = 0.23f;  // -13 dB under the echo.
++  constexpr float kToneLevel = 0.3f;    // -10 dB under the echo.
++  const KeptFiltersThroughRestart kept = RunKeptFiltersThroughRestart(
++      /*try_kept=*/true, /*echo_gain_after=*/1.f, /*echo_moves=*/true,
++      kNoiseLevel, kNoiseLevel, kToneLevel);
++  ASSERT_TRUE(kept.judged.has_value());
++  EXPECT_TRUE(kept.judged->fits);
++  ASSERT_EQ(kept.judged->erle.size(), 1u);
++  EXPECT_LT(kept.judged->erle[0][8], 2.f);
++  EXPECT_GT(kept.judged->erle[0][4], 4.f);
++  EXPECT_TRUE(kept.usable_linear_estimate);
++  EXPECT_LT(kept.erle[8], 2.f);
++  EXPECT_GT(kept.erle[4], 2.f);
++}
++
++// Fogata (item 13): kept filters that estimate much less echo than there is
++// (the echo came back 1.5 times as loud: fit 2 / (1 / 1.5) - 1 = 2) are not
++// put back, although they take the capture down, before and now, as far as
++// the near-end noise (-13 dB) lets them.
++TEST(Subtractor, FiltersKeptThroughARestartNotPutBackForAFitTooHigh) {
++  constexpr float kNoiseLevel = 0.23f;  // -13 dB under the echo.
++  const KeptFiltersThroughRestart kept = RunKeptFiltersThroughRestart(
++      /*try_kept=*/true, /*echo_gain_after=*/1.5f, /*echo_moves=*/true,
++      kNoiseLevel);
++  const KeptFiltersThroughRestart reset = RunKeptFiltersThroughRestart(
++      /*try_kept=*/false, /*echo_gain_after=*/1.5f, /*echo_moves=*/true,
++      kNoiseLevel);
++  ASSERT_TRUE(kept.judged.has_value());
++  EXPECT_GT(kept.judged->fit, 1.5f);
++  EXPECT_LT(kept.judged->error_to_capture, 0.25f);
++  EXPECT_LT(kept.judged->kept_error_to_capture, 0.25f);
++  EXPECT_FALSE(kept.judged->fits);
++  EXPECT_EQ(kept.echo_left, reset.echo_left);
++  EXPECT_FALSE(kept.usable_linear_estimate);
++}
++
++// Fogata (item 13): kept filters that took the capture down little before the
++// restart (a near-end noise 6 dB under the echo) are not put back, although
++// they fit the echo on the capture as well as they did then: with the ERLE kept
++// the suppressor would count on more than they take away.
++TEST(Subtractor, FiltersKeptThroughARestartNotPutBackWhereTheyCancelledLittle) {
++  constexpr float kNoiseLevel = 0.5f;  // -6 dB under the echo.
++  const KeptFiltersThroughRestart kept = RunKeptFiltersThroughRestart(
++      /*try_kept=*/true, /*echo_gain_after=*/1.f, /*echo_moves=*/true,
++      kNoiseLevel);
++  const KeptFiltersThroughRestart reset = RunKeptFiltersThroughRestart(
++      /*try_kept=*/false, /*echo_gain_after=*/1.f, /*echo_moves=*/true,
++      kNoiseLevel);
++  ASSERT_TRUE(kept.judged.has_value());
++  EXPECT_GT(kept.judged->fit, 0.5f);
++  EXPECT_LT(kept.judged->fit, 1.5f);
++  EXPECT_GT(kept.judged->kept_error_to_capture, 0.25f);
++  EXPECT_LT(kept.judged->error_to_capture, 0.5f);
++  EXPECT_FALSE(kept.judged->fits);
++  EXPECT_EQ(kept.echo_left, reset.echo_left);
++  EXPECT_FALSE(kept.usable_linear_estimate);
++}
++
++}  // namespace webrtc
