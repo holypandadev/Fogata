@@ -585,8 +585,7 @@ jobs:
             security set-keychain-settings "$login" &&
             security unlock-keychain -p ci "$login" &&
             security list-keychains -d user -s "$login" &&
-            security default-keychain -d user -s "$login" &&
-            security login-keychain -d user -s "$login" || exit 1
+            security default-keychain -d user -s "$login" || exit 1
           # The keychain answers this process before the application asks it.
           perl -e 'alarm 20; exec @ARGV' security add-generic-password -s fogata-ci-probe -a probe -w probe &&
             echo "probe kept in $(security find-generic-password -s fogata-ci-probe 2>&1 | sed -n 's/^keychain: //p')" &&
