@@ -1,4 +1,5 @@
 #import "FlutterWebRTCPlugin.h"
+#include <unistd.h>
 #import "AudioUtils.h"
 #import "CameraUtils.h"
 
@@ -131,8 +132,10 @@ void postEvent(FlutterEventSink _Nullable sink, id _Nullable event) {
 #if TARGET_OS_OSX
   FogataPlayout* _fogataPlayout;
   // Fogata: an idle connection of the plugin's own, made with the first connection and
-  // kept until the plugin goes: see keepVoiceEngine.
+  // kept until the plugin goes: see fogataAskKeeper.
   RTCPeerConnection* _voiceEngineKeeper;
+  // Fogata: the keeper asked of the senders' queue (createPeerConnection), once.
+  BOOL _fogataKeeperAsked;
 #endif
   // Fogata: the statistics asked and not read yet, by connection and track: each answer
   // waiting for that reading (getStats). Main thread only.
@@ -697,10 +700,11 @@ static void FlutterWebRTCApplyFieldTrials(void) {
     NSDictionary* constraints = argsMap[@"constraints"];
 
     RTCPeerConnectionFactory* factory = self.peerConnectionFactory;
+    BOOL screenSound = NO;
 #if TARGET_OS_OSX
     // Fogata: a connection that only sends a shared screen's sound, made by that
     // sound's own factory.
-    const BOOL screenSound = [configuration[@"fogataScreenSound"] boolValue];
+    screenSound = [configuration[@"fogataScreenSound"] boolValue];
     if (screenSound) {
       if (@available(macOS 13.0, *)) {
         factory = [FogataScreenSound shared].factory;
@@ -713,44 +717,38 @@ static void FlutterWebRTCApplyFieldTrials(void) {
     }
 #endif
 
-    RTCPeerConnection* peerConnection = [factory
-        peerConnectionWithConfiguration:[self RTCConfiguration:configuration]
-                            constraints:[self parseMediaConstraints:constraints]
-                               delegate:self];
+    // Fogata: made on the senders' queue (FogataAudioLanes.h), not on the main thread:
+    // WebRTC's factory makes the connection on its signalling thread (a blocking call),
+    // which another connection's close can hold, and every first offer or answer, a
+    // voice connected anew and a call's start make one. The configuration and
+    // constraints are read here; the connection is listed, its event channel made and
+    // the answer given on the main thread. Nothing can name it before: its id is the
+    // answer. The voice engine's keeper is made there too, once (fogataAskKeeper).
+    RTCConfiguration* rtcConfiguration = [self RTCConfiguration:configuration];
+    RTCMediaConstraints* rtcConstraints = [self parseMediaConstraints:constraints];
+    BOOL keep = NO;
 #if TARGET_OS_OSX
-    if (screenSound) {
-      if (@available(macOS 13.0, *)) {
-        if ([[FogataScreenSound shared] sendOn:peerConnection] == nil) {
-          [peerConnection close];
-          result([FlutterError errorWithCode:@"createPeerConnectionFailed"
-                                     message:@"Error: no screen sound"
-                                     details:nil]);
-          return;
-        }
-      }
-    }
+    keep = factory == self.peerConnectionFactory && [self fogataAskKeeper];
 #endif
-
-    peerConnection.remoteStreams = [NSMutableDictionary new];
-    peerConnection.remoteTracks = [NSMutableDictionary new];
-    peerConnection.dataChannels = [NSMutableDictionary new];
-
-    NSString* peerConnectionId = [[NSUUID UUID] UUIDString];
-    peerConnection.flutterId = peerConnectionId;
-
-    /*Create Event Channel.*/
-    peerConnection.eventChannel = [FlutterEventChannel
-        eventChannelWithName:[NSString stringWithFormat:@"FlutterWebRTC/peerConnectionEvent%@",
-                                                        peerConnectionId]
-             binaryMessenger:_messenger];
-    [peerConnection.eventChannel setStreamHandler:peerConnection];
-
-    self.peerConnections[peerConnectionId] = peerConnection;
+    [_fogataLanes senders:call.method
+                      job:^{
+                        RTCPeerConnection* made =
+                            [factory peerConnectionWithConfiguration:rtcConfiguration
+                                                         constraints:rtcConstraints
+                                                            delegate:self];
+                        RTCPeerConnection* keeper = nil;
 #if TARGET_OS_OSX
-    // Fogata: the voice engine this connection started stays when it is freed.
-    if (factory == self.peerConnectionFactory) [self keepVoiceEngine];
+                        if (keep) keeper = [self fogataMakeKeeper];
 #endif
-    result(@{@"peerConnectionId" : peerConnectionId});
+                        dispatch_async(dispatch_get_main_queue(), ^{
+#if TARGET_OS_OSX
+                          if (keeper != nil) [self fogataKeep:keeper];
+#endif
+                          [self fogataMade:made
+                               screenSound:screenSound
+                                    result:result];
+                        });
+                      }];
 #if TARGET_OS_OSX
   } else if ([@"fogataNoiseSuppression" isEqualToString:call.method]) {
     // Fogata: the microphone's noise suppression on or off (`on`), with the table of
@@ -2390,6 +2388,51 @@ static void FlutterWebRTCApplyFieldTrials(void) {
     }
 }
 
+// Fogata: a connection made on the senders' queue (createPeerConnection), listed on the
+// main thread: its event channel, its id, and the answer.
+- (void)fogataMade:(RTCPeerConnection*)peerConnection
+       screenSound:(BOOL)screenSound
+            result:(FlutterResult)result {
+  if (peerConnection == nil) {
+    result([FlutterError errorWithCode:@"createPeerConnectionFailed"
+                               message:@"Error: the connection could not be made"
+                               details:nil]);
+    return;
+  }
+#if TARGET_OS_OSX
+  if (screenSound) {
+    if (@available(macOS 13.0, *)) {
+      // The screen sound's own factory, whose signalling thread no connection of the
+      // call's factory holds.
+      if ([[FogataScreenSound shared] sendOn:peerConnection] == nil) {
+        [peerConnection close];
+        result([FlutterError errorWithCode:@"createPeerConnectionFailed"
+                                   message:@"Error: no screen sound"
+                                   details:nil]);
+        return;
+      }
+    }
+  }
+#endif
+
+  peerConnection.remoteStreams = [NSMutableDictionary new];
+  peerConnection.remoteTracks = [NSMutableDictionary new];
+  peerConnection.dataChannels = [NSMutableDictionary new];
+
+  NSString* peerConnectionId = [[NSUUID UUID] UUIDString];
+  peerConnection.flutterId = peerConnectionId;
+
+  /*Create Event Channel.*/
+  peerConnection.eventChannel = [FlutterEventChannel
+      eventChannelWithName:[NSString stringWithFormat:@"FlutterWebRTC/peerConnectionEvent%@",
+                                                      peerConnectionId]
+           binaryMessenger:_messenger];
+  [peerConnection.eventChannel setStreamHandler:peerConnection];
+
+  self.peerConnections[peerConnectionId] = peerConnection;
+  result(@{@"peerConnectionId" : peerConnectionId});
+}
+
 #if TARGET_OS_OSX
 // Fogata: keeps WebRTC's voice engine running from now until the plugin goes, with an
 // idle connection of its own (no ICE servers and nothing added: it never gathers, sends or
@@ -2397,16 +2440,31 @@ static void FlutterWebRTCApplyFieldTrials(void) {
 // with it: its list of microphones and speakers then no longer follows a device plugged
 // in or out, and the ones chosen are forgotten, until a connection starts it again.
 // Recording and playing still stop with the last channel that sent or received sound.
-- (void)keepVoiceEngine {
-  if (_voiceEngineKeeper != nil || self.peerConnectionFactory == nil) return;
+// Made with the first connection (createPeerConnection), on the senders' queue.
+// Main thread: whether the keeper is still to be made; asked once.
+- (BOOL)fogataAskKeeper {
+  if (_voiceEngineKeeper != nil || _fogataKeeperAsked || self.peerConnectionFactory == nil) {
+    return NO;
+  }
+  _fogataKeeperAsked = YES;
+  return YES;
+}
+
+// On the senders' queue: the keeper made (a blocking call on the signalling thread).
+- (RTCPeerConnection*)fogataMakeKeeper {
   RTCMediaConstraints* none = [[RTCMediaConstraints alloc] initWithMandatoryConstraints:nil
                                                                  optionalConstraints:nil];
-  _voiceEngineKeeper =
-      [self.peerConnectionFactory peerConnectionWithConfiguration:[[RTCConfiguration alloc] init]
-                                                      constraints:none
-                                                         delegate:nil];
+  return [self.peerConnectionFactory peerConnectionWithConfiguration:[[RTCConfiguration alloc] init]
+                                                         constraints:none
+                                                            delegate:nil];
+}
+
+// Main thread: the keeper kept until the plugin goes.
+- (void)fogataKeep:(RTCPeerConnection*)keeper {
+  _voiceEngineKeeper = keeper;
 }
 #endif
+
 
 - (void)dealloc {
 #if TARGET_OS_OSX
@@ -3689,6 +3747,30 @@ static void FlutterWebRTCApplyFieldTrials(void) {
              }];
 }
 
+// Fogata, for tests only: FOGATA_TEST_HOLD_SIGNALLING=<file> makes a connection's close
+// (fogataClose's, on the release queue) first hold WebRTC's own signalling thread until
+// <file> exists: an offer of that connection is asked, and its answer, which WebRTC gives
+// on its signalling thread, waits there. Every call that waits on that thread waits with
+// it (a connection made, a channel added, a sender's parameters), as when a close stalls
+// in WebRTC, which FOGATA_TEST_STALL (the plugin's own jobs only) does not show. The close
+// goes on once the hold has begun (5 s at most), and itself waits for it to end. As
+// common/cpp's HoldSignalling (flutter_peerconnection.cc).
+static void FogataHoldSignalling(RTCPeerConnection* connection) {
+  const char* path = getenv("FOGATA_TEST_HOLD_SIGNALLING");
+  if (path == NULL || path[0] == 0 || access(path, F_OK) == 0) return;
+  NSString* release = [NSString stringWithUTF8String:path];
+  dispatch_semaphore_t begun = dispatch_semaphore_create(0);
+  RTCMediaConstraints* none = [[RTCMediaConstraints alloc] initWithMandatoryConstraints:@{}
+                                                                 optionalConstraints:@{}];
+  [connection offerForConstraints:none
+                completionHandler:^(RTCSessionDescription* sdp, NSError* error) {
+                  dispatch_semaphore_signal(begun);
+                  NSLog(@"Fogata: WebRTC's signalling thread held until %@ exists", release);
+                  while (access(release.UTF8String, F_OK) != 0) usleep(20 * 1000);
+                }];
+  dispatch_semaphore_wait(begun, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC));
+}
+
 // peerConnectionClose and peerConnectionDispose: the connection is closed (unless closed
 // already) and let go of what it received on the release queue; then, on the main thread,
 // it is marked closed, its data channels' events stop and, for a dispose, it leaves
@@ -3722,7 +3804,10 @@ static void FlutterWebRTCApplyFieldTrials(void) {
              job:^{
                @autoreleasepool {
                  RTCPeerConnection* connection = kept[0];
-                 if (!closed) [connection close];
+                 if (!closed) {
+                   FogataHoldSignalling(connection);
+                   [connection close];
+                 }
                  // Clean up the connection's streams and tracks.
                  [connection fogataForgetRemote];
                }

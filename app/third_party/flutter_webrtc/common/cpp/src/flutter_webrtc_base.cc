@@ -138,6 +138,7 @@ FlutterWebRTCBase::~FlutterWebRTCBase() {
 #endif
   if (voice_engine_keeper_) {
     voice_engine_keeper_->Close();
+    std::lock_guard<std::mutex> guard(factory_lock_);
     factory_->Delete(voice_engine_keeper_);
     voice_engine_keeper_ = nullptr;
   }
@@ -370,7 +371,10 @@ void FlutterWebRTCBase::KeepVoiceEngine() {
   if (voice_engine_keeper_ || !factory_) return;
   // No ICE servers and nothing added: it never gathers candidates, sends or receives.
   RTCConfiguration idle;
-  voice_engine_keeper_ = factory_->Create(idle, RTCMediaConstraints::Create());
+  {
+    std::lock_guard<std::mutex> guard(factory_lock_);
+    voice_engine_keeper_ = factory_->Create(idle, RTCMediaConstraints::Create());
+  }
   // The engine's start selected the system's default input (the default communication
   // device on Windows), whatever the plugin had asked for before: the next selection is
   // asked anew.

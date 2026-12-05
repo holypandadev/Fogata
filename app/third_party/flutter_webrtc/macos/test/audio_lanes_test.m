@@ -594,6 +594,75 @@ static void SignallingStalled(void) {
   check(plugin.peerConnections[connection] == nil, "the disposed connection is no longer listed");
 }
 
+// The plugin's own test hold of WebRTC's signalling thread (FOGATA_TEST_HOLD_SIGNALLING):
+// a connection's close holds it, as a close that stalls in WebRTC, and meanwhile a new
+// connection (every first offer or answer, a voice connected anew, a call's start), and a
+// mute's or renegotiation's calls on another connection, return at once on the main
+// thread and answer once the hold ends. Should one wait, the hold is let go after 3 s so
+// the test goes on.
+static void HeldSignalling(void) {
+  OpenGate();
+  NSString* holdFile = [gateFile stringByAppendingString:@"-signalling"];
+  [[NSFileManager defaultManager] removeItemAtPath:holdFile error:nil];
+  MicStream(@"s6", @"t6");
+  NSString* other = Connection();
+  NSString* senderId = Sending(other, @"t6", @"s6");
+  NSString* closing = Connection();
+  check(other != nil && senderId != nil && closing != nil, "two connections, one sending");
+  setenv("FOGATA_TEST_HOLD_SIGNALLING", holdFile.UTF8String, 1);
+  __block atomic_int done = 0;
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC),
+                 dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+                   if (!atomic_load(&done)) {
+                     [[NSFileManager defaultManager] createFileAtPath:holdFile
+                                                             contents:nil
+                                                           attributes:nil];
+                   }
+                 });
+  Answer* close = Call(@"peerConnectionClose", @{@"peerConnectionId" : closing});
+  // The close's job has asked its offer, whose answer now holds the signalling thread.
+  Spin(0.5);
+  __block Answer* made = nil;
+  check(ReturnsAtOnce(^{
+          made = Call(@"createPeerConnection", @{@"configuration" : @{}, @"constraints" : @{}});
+        }),
+        "held signalling: createPeerConnection returns at once");
+  __block Answer* channels = nil;
+  __block Answer* added = nil;
+  __block Answer* encoding = nil;
+  check(ReturnsAtOnce(^{
+          channels = Call(@"getTransceivers", @{@"peerConnectionId" : other});
+          added = Call(@"addTransceiver", @{@"peerConnectionId" : other, @"mediaType" : @"video"});
+          encoding = Call(@"rtpSenderSetParameters", @{
+            @"peerConnectionId" : other,
+            @"rtpSenderId" : senderId,
+            @"parameters" : @{@"encodings" : @[]}
+          });
+        }),
+        "held signalling: a mute's and a renegotiation's calls on another connection return "
+        "at once");
+  Spin(0.3);
+  check(close.count == 0 && made.count == 0 && encoding.count == 0,
+        "held signalling: the close, the new connection and the parameters answer only after");
+  atomic_store(&done, 1);
+  [[NSFileManager defaultManager] createFileAtPath:holdFile contents:nil attributes:nil];
+  check(Answered(close, 5), "held signalling: the close answers once the hold ends");
+  check(Answered(made, 5) && [made.value isKindOfClass:[NSDictionary class]] &&
+            [made.value[@"peerConnectionId"] isKindOfClass:[NSString class]],
+        "held signalling: the new connection is made and listed once the hold ends");
+  check(Answered(channels, 5) && Answered(added, 5) && Answered(encoding, 5) &&
+            [encoding.value isKindOfClass:[NSDictionary class]] &&
+            [encoding.value[@"result"] boolValue],
+        "held signalling: the other connection's calls answer once the hold ends");
+  unsetenv("FOGATA_TEST_HOLD_SIGNALLING");
+  [[NSFileManager defaultManager] removeItemAtPath:holdFile error:nil];
+  Answered(Call(@"peerConnectionDispose", @{@"peerConnectionId" : closing}), 5);
+  if ([made.value isKindOfClass:[NSDictionary class]]) Free(made.value[@"peerConnectionId"]);
+  Free(other);
+  Answered(Call(@"trackDispose", @{@"trackId" : @"t6", @"peerConnectionId" : @"local"}), 5);
+  Answered(Call(@"streamDispose", @{@"streamId" : @"s6", @"ownerTag" : @"local"}), 5);
+}
+
 static void Gated(void) {
   CloseGate();
   // Releases held: the track's dispose, then its stream's.
@@ -837,6 +906,7 @@ int main(void) {
     SignallingStalled();
     MuteStalled();
     MuteStepsStalled();
+    HeldSignalling();
     Gated();
     Refused();
     Calls();

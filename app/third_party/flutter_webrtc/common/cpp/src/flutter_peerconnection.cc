@@ -7,12 +7,14 @@
 #include "rtc_dtmf_sender.h"
 #include "rtc_rtp_parameters.h"
 
+#include <chrono>
+#include <condition_variable>
+#include <cstdio>
+#include <mutex>
 #include <optional>
-
-#ifdef _WIN32
-// Worker thread for off-platform-thread track publish (see AddTrack).
+// The worker thread for off-platform-thread track publish on Windows (see AddTrack), and
+// the test signalling hold (HoldSignalling).
 #include <thread>
-#endif
 
 namespace flutter_webrtc_plugin {
 
@@ -379,26 +381,89 @@ void FlutterPeerConnection::CreateRTCPeerConnection(
   scoped_refptr<RTCMediaConstraints> constraints =
       base_->ParseMediaConstraints(constraintsMap);
 
+  // Fogata: made on connect_worker_, not on the platform thread: libwebrtc's factory
+  // makes the connection on its signalling thread (a blocking call), which another
+  // connection's close can hold, and every first offer or answer, a voice connected anew
+  // and a call's start make one. The configuration and constraints are read here; the
+  // factory's list is changed under factory_lock_ (Delete runs on the release worker).
+  // The connection is listed, its observer made and the answer given on the platform
+  // thread; the worker keeps its hold until then. Nothing can name it before: its id is
+  // the answer.
+  struct Making {
+    RTCConfiguration configuration;
+    scoped_refptr<RTCMediaConstraints> constraints;
+    scoped_refptr<RTCPeerConnection> pc;
+  };
+  auto making = std::make_shared<Making>();
+  making->configuration = base_->configuration_;
+  making->constraints = constraints;
   std::string uuid = base_->GenerateUUID();
-  scoped_refptr<RTCPeerConnection> pc =
-      base_->factory_->Create(base_->configuration_, constraints);
-  base_->peerconnections_[uuid] = pc;
+  std::shared_ptr<MethodResultProxy> answer(std::move(result));
+  FlutterWebRTCBase* base = base_;
+  base->connect_worker_.Post("createPeerConnection", [base, making, uuid, answer]() {
+    {
+      std::lock_guard<std::mutex> guard(base->factory_lock_);
+      making->pc = base->factory_->Create(making->configuration, making->constraints);
+    }
+    // Fogata: the voice engine this connection started stays when it is freed, and with
+    // it the list of microphones and speakers.
+    if (making->pc.get() != nullptr) base->KeepVoiceEngine();
+    Making* made = making.get();
+    const uint64_t token = base->connect_worker_.Keep(making);
+    base->OnPlatform([base, made, token, uuid, answer]() {
+      if (made->pc.get() == nullptr) {
+        answer->Error("createPeerConnectionFailed", "the connection could not be made");
+        base->connect_worker_.Release(token);
+        return;
+      }
+      base->peerconnections_[uuid] = made->pc;
+      std::string id = uuid;
+      std::string event_channel = "FlutterWebRTC/peerConnectionEvent" + id;
+      std::unique_ptr<FlutterPeerConnectionObserver> observer(
+          new FlutterPeerConnectionObserver(base, made->pc, base->messenger_,
+                                            base->task_runner_, event_channel, id));
+      base->peerconnection_observers_[uuid] = std::move(observer);
+      EncodableMap params;
+      params[EncodableValue("peerConnectionId")] = EncodableValue(uuid);
+      answer->Success(EncodableValue(params));
+      base->connect_worker_.Release(token);
+    });
+  });
+}
 
-  std::string event_channel = "FlutterWebRTC/peerConnectionEvent" + uuid;
-
-  std::unique_ptr<FlutterPeerConnectionObserver> observer(
-      new FlutterPeerConnectionObserver(base_, pc, base_->messenger_,
-                                        base_->task_runner_,
-                                        event_channel, uuid));
-
-  base_->peerconnection_observers_[uuid] = std::move(observer);
-  // Fogata: the voice engine this connection started stays when it is freed, and with
-  // it the list of microphones and speakers.
-  base_->KeepVoiceEngine();
-
-  EncodableMap params;
-  params[EncodableValue("peerConnectionId")] = EncodableValue(uuid);
-  result->Success(EncodableValue(params));
+// Fogata, for tests only: FOGATA_TEST_HOLD_SIGNALLING=<file> makes a connection's close
+// (peerConnectionClose's and the dispose's, on the release worker) first hold libwebrtc's
+// own signalling thread until <file> exists: an offer of that connection is asked, and its
+// answer, which libwebrtc gives on its signalling thread, waits there. Every call that
+// waits on that thread waits with it (a connection made, a channel added, a sender's
+// parameters), as when a close stalls in WebRTC, which FOGATA_TEST_STALL (the plugin's own
+// jobs only) does not show. The close goes on once the hold has begun (5 s at most), and
+// itself waits for it to end.
+static void HoldSignalling(const scoped_refptr<RTCPeerConnection>& pc) {
+  const std::string release = AudioWorker::Environment("FOGATA_TEST_HOLD_SIGNALLING");
+  if (release.empty() || AudioWorker::Exists(release)) return;
+  struct Begun {
+    std::mutex lock;
+    std::condition_variable told;
+    bool begun = false;
+  };
+  auto begun = std::make_shared<Begun>();
+  auto hold = [begun, release]() {
+    {
+      std::lock_guard<std::mutex> guard(begun->lock);
+      begun->begun = true;
+    }
+    begun->told.notify_all();
+    std::fprintf(stderr, "Fogata: libwebrtc's signalling thread held until %s exists\n",
+                 release.c_str());
+    while (!AudioWorker::Exists(release)) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+  };
+  pc->CreateOffer([hold](const libwebrtc::string, const libwebrtc::string) { hold(); },
+                  [hold](const char*) { hold(); }, RTCMediaConstraints::Create());
+  std::unique_lock<std::mutex> guard(begun->lock);
+  (void)begun->told.wait_for(guard, std::chrono::seconds(5), [&] { return begun->begun; });
 }
 
 void FlutterPeerConnection::RTCPeerConnectionClose(
@@ -430,7 +495,11 @@ void FlutterPeerConnection::RTCPeerConnectionClose(
   CloseOnWorker<std::shared_ptr<MethodResultProxy>, Closing>(
       base->release_worker_, base->parked_calls_, base->stats_readings_,
       "peerConnectionClose", uuid, FlutterWebRTCBase::ConnectionKey(uuid),
-      std::move(closing), [](Closing& held) { held.pc->Close(); },
+      std::move(closing),
+      [](Closing& held) {
+        HoldSignalling(held.pc);
+        held.pc->Close();
+      },
       [base, uuid, answer](Closing& held) {
         auto entry = base->peerconnections_.find(uuid);
         if (entry != base->peerconnections_.end() &&
@@ -460,9 +529,9 @@ void FlutterPeerConnection::RTCPeerConnectionDispose(
   // with no close before it, or one asked while another connection's close stalls,
   // waits there, not on the platform thread. Close() can still deliver OnRemoveStream
   // callbacks: the observer stays until the close ends, detached from the connection
-  // there, and goes on the platform thread afterwards with the factory's entry (both
-  // the platform thread's; the connection is closed by then, so letting go of it waits
-  // for nothing). The calls naming the connection wait meanwhile
+  // there, and goes on the platform thread afterwards (the connection is closed by
+  // then, so letting go of it waits for nothing); the factory's entry goes on the worker,
+  // under factory_lock_. The calls naming the connection wait meanwhile
   // (fogata_parked_calls.h), and its statistics readings are answered at once
   // (fogata_stats_readings.h).
   struct Disposing {
@@ -477,13 +546,16 @@ void FlutterPeerConnection::RTCPeerConnectionDispose(
       base->release_worker_, base->parked_calls_, base->stats_readings_,
       "peerConnectionDispose", uuid, FlutterWebRTCBase::ConnectionKey(uuid),
       std::move(disposing),
-      [](Disposing& held) {
+      [base](Disposing& held) {
+        HoldSignalling(held.pc);
         held.pc->Close();
         held.pc->DeRegisterRTCPeerConnectionObserver();
-      },
-      [base, uuid, observer, answer](Disposing& held) {
-        // Fogata: the factory lists every connection it made, until told to forget one.
+        // Fogata: the factory lists every connection it made, until told to forget one;
+        // under factory_lock_, as a connection may be being made meanwhile.
+        std::lock_guard<std::mutex> guard(base->factory_lock_);
         base->factory_->Delete(held.pc);
+      },
+      [base, uuid, observer, answer](Disposing&) {
         auto entry = base->peerconnection_observers_.find(uuid);
         if (entry != base->peerconnection_observers_.end() &&
             entry->second.get() == observer) {
