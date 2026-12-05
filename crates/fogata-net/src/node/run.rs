@@ -519,6 +519,7 @@ impl Node {
                 self.check_member_links();
                 self.send_lost_records();
                 self.redial_let_go();
+                self.redial_given();
                 self.take_held_updates();
             }
             Some((peer, signal)) = self.typing.next() => {

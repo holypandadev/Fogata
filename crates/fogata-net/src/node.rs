@@ -17,6 +17,7 @@ mod friend_lookups;
 mod friend_offers;
 mod friend_profile;
 mod friends;
+mod given;
 mod group_changes;
 mod heartbeat;
 mod joins;
@@ -371,6 +372,7 @@ pub(crate) fn start_with(
         away: false,
         members: HashMap::new(),
         connections: HashMap::new(),
+        given: Vec::new(),
         pending: HashMap::new(),
         quick_on_its_way: HashMap::new(),
         own_going: own::OwnGoing::default(),
@@ -466,6 +468,13 @@ pub(crate) fn start_with(
     node.bootstrap(&config.bootstrap);
     // The person gave them.
     addr::vouch_for(None, &config.peers);
+    let now = Instant::now();
+    node.given = config
+        .peers
+        .iter()
+        .filter(|a| !lan::is_name(a))
+        .map(|a| given::GivenAddress::new(a.clone(), now))
+        .collect();
     node.dial_addresses(config.peers);
     node.remembered = config.remembered;
     node.remembered.truncate(MAX_REMEMBERED);
@@ -1196,6 +1205,9 @@ struct Node {
     /// Peers that proved membership of at least one group, keyed by transport identity.
     members: HashMap<PeerId, Member>,
     connections: HashMap<ConnectionId, ConnectionInfo>,
+    /// Addresses the person gave, dialled again while nothing is connected there (see
+    /// given.rs).
+    given: Vec<given::GivenAddress>,
     pending: HashMap<OutboundRequestId, (PeerId, Pending)>,
     /// Quick member requests on their way (see `outbox::is_quick`): the connection each went
     /// on and when, until it is answered, fails or times out, or its connection closes.
