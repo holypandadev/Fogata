@@ -1367,8 +1367,10 @@ impl Core {
     /// at once. For when the application quits. The calls this device left are over for it
     /// then, and noted in its chats as far as it knows them.
     pub async fn shutdown(&self) -> Result<()> {
+        let mut step = SlowStop::new();
         // A file being copied to share stops at once: the copy holds the data folder.
         self.inner.copies.stop();
+        step.at("noting the calls");
         calls::on_shutdown(&self.inner).await;
         self.inner.stopping.store(true, Ordering::Relaxed);
         // Changes that wait to be written in a moment are written now.
@@ -1377,6 +1379,7 @@ impl Core {
         // The logs as the node has them now: a change it told just before may not have been
         // handled yet, and once it stops it cannot be asked for them.
         let me = self.me();
+        step.at("saving the groups");
         for group in self.inner.node.groups().await.unwrap_or_default() {
             let id = group.group_id;
             if group.state.is_member(&me)
@@ -1387,10 +1390,12 @@ impl Core {
             }
         }
         // The media bridge's tasks and TURN endpoint go before the node they use.
+        step.at("closing the media bridge");
         let bridge = self.inner.bridge.lock().await.take();
         if let Some((bridge, _)) = bridge {
             bridge.close().await;
         }
+        step.at("stopping the node");
         let stopped = self.inner.node.shutdown().await;
         // What the node told before it stopped is handled, and what that wrote is on disk.
         let events = self
@@ -1400,9 +1405,18 @@ impl Core {
             .unwrap_or_else(|e| e.into_inner())
             .take();
         if let Some(events) = events {
-            let _ = tokio::time::timeout(PUMP_DRAIN, events).await;
+            step.at("handling the node's last events");
+            if tokio::time::timeout(PUMP_DRAIN, events).await.is_err() {
+                // An event still being handled holds the core, and with it the data folder.
+                tracing::warn!(
+                    "the node's last events were not all handled in {}s",
+                    PUMP_DRAIN.as_secs()
+                );
+            }
         }
+        step.at("writing the files");
         self.inner.writer.then(|| ()).await?;
+        step.done();
         Ok(stopped?)
     }
 
@@ -1599,6 +1613,49 @@ async fn firewall_blocks(port: u16) -> Option<String> {
         .flatten()
 }
 
+/// What a stop of the core that takes long was doing, said when it ends or is given up on:
+/// a core that holds on to its data folder past its stop is found from there.
+struct SlowStop {
+    started: std::time::Instant,
+    step: &'static str,
+    done: bool,
+}
+
+/// A stop longer than this is said.
+const SLOW_STOP: std::time::Duration = std::time::Duration::from_secs(5);
+
+impl SlowStop {
+    fn new() -> Self {
+        Self {
+            started: std::time::Instant::now(),
+            step: "starting",
+            done: false,
+        }
+    }
+
+    fn at(&mut self, step: &'static str) {
+        self.step = step;
+    }
+
+    fn done(&mut self) {
+        self.done = true;
+    }
+}
+
+impl Drop for SlowStop {
+    fn drop(&mut self) {
+        let took = self.started.elapsed();
+        if !self.done {
+            tracing::warn!(
+                "the core's stop ended early or was given up on after {}ms, {}",
+                took.as_millis(),
+                self.step
+            );
+        } else if took > SLOW_STOP {
+            tracing::warn!("the core took {}ms to stop", took.as_millis());
+        }
+    }
+}
 #[cfg(test)]
 mod save_tests {
     use std::sync::{Arc, Mutex};
