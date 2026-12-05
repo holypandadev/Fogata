@@ -1392,6 +1392,15 @@ impl Core {
     /// then, and noted in its chats as far as it knows them.
     pub async fn shutdown(&self) -> Result<()> {
         let mut step = SlowStop::new();
+        // Taken first: a stop that ends early (given up on by its caller) gives the handling
+        // of the node's events up with it, as one that waited for it in vain does below.
+        let mut pump = Pump(
+            self.inner
+                .pump
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take(),
+        );
         // A file being copied to share stops at once: the copy holds the data folder.
         self.inner.copies.stop();
         step.at("noting the calls");
@@ -1422,20 +1431,20 @@ impl Core {
         step.at("stopping the node");
         let stopped = self.inner.node.shutdown().await;
         // What the node told before it stopped is handled, and what that wrote is on disk.
-        let events = self
-            .inner
-            .pump
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take();
-        if let Some(events) = events {
+        if let Some(events) = pump.0.as_mut() {
             step.at("handling the node's last events");
             if tokio::time::timeout(PUMP_DRAIN, events).await.is_err() {
-                // An event still being handled holds the core, and with it the data folder.
+                // An event still being handled holds the core, and with it the data folder,
+                // for as long as what it waits for never comes: it is given up on, and what
+                // it holds goes with it.
                 tracing::warn!(
-                    "the node's last events were not all handled in {}s",
+                    "the node's last events were not all handled in {}s; the rest are left",
                     PUMP_DRAIN.as_secs()
                 );
+                if let Some(events) = pump.0.take() {
+                    events.abort();
+                    let _ = tokio::time::timeout(PUMP_DRAIN, events).await;
+                }
             }
         }
         step.at("writing the files");
@@ -1637,6 +1646,20 @@ async fn firewall_blocks(port: u16) -> Option<String> {
         .flatten()
 }
 
+/// The task handling the node's events, taken by a stop: given up on (aborted) if the stop
+/// lets go of it before it ended. Every event it handles holds the core, and with it the data
+/// folder, until it is handled; one that waits for what never comes would otherwise hold
+/// them for as long as the program runs.
+struct Pump(Option<tokio::task::JoinHandle<()>>);
+
+impl Drop for Pump {
+    fn drop(&mut self) {
+        if let Some(pump) = self.0.take() {
+            pump.abort();
+        }
+    }
+}
+
 /// What a stop of the core that takes long was doing, said when it ends or is given up on:
 /// a core that holds on to its data folder past its stop is found from there.
 struct SlowStop {
@@ -1682,7 +1705,10 @@ impl Drop for SlowStop {
 }
 #[cfg(test)]
 mod save_tests {
-    use std::sync::{Arc, Mutex};
+    use std::{
+        sync::{Arc, Mutex},
+        time::Duration,
+    };
 
     use tokio::sync::Notify;
 
@@ -1696,6 +1722,9 @@ mod save_tests {
     }
 
     static PAUSE: Mutex<Option<Arc<Pause>>> = Mutex::new(None);
+
+    /// One test of these at a time: each arms [`PAUSE`].
+    static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     /// Called by [`Inner::save_group`] between asking for the log and handing it over.
     pub(super) async fn paused(group: GroupId) {
@@ -1717,6 +1746,7 @@ mod save_tests {
     /// newer: the saves hand their logs over in the order they asked for them.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_slow_save_never_writes_an_older_log_over_a_newer_one() {
+        let _one = ONE_AT_A_TIME.lock().await;
         let dir = std::env::temp_dir().join(format!("fogata-save-order-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         Core::create_profile(&dir, "Ana", None).unwrap();
@@ -1774,6 +1804,55 @@ mod save_tests {
         assert_eq!(log.picture(), Some(png));
         core.shutdown().await.unwrap();
         drop(core);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A core whose stop was given up on while an event of the node was still being handled
+    /// (as the bridge gives a stop up after a while) is held by nothing once let go of: the
+    /// handling that never ends goes with the stop, and does not keep the data folder held
+    /// for as long as the program runs.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_event_handled_without_end_goes_with_the_stop() {
+        let _one = ONE_AT_A_TIME.lock().await;
+        let dir = std::env::temp_dir().join(format!("fogata-stuck-event-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        Core::create_profile(&dir, "Ana", None).unwrap();
+        let options = NetOptions {
+            listen_port: 0,
+            use_dht: false,
+            use_mdns: false,
+            ..Default::default()
+        };
+        let (core, _events) = Core::start(dir.clone(), options).unwrap();
+        let group = core.create_group("crew", 0, &[]).await.unwrap();
+        // The rename is handled from the node's events, and the save it makes never goes on.
+        let pause = Arc::new(Pause {
+            group,
+            reached: Notify::new(),
+            go: Notify::new(),
+        });
+        *PAUSE.lock().unwrap() = Some(pause.clone());
+        core.rename_group(group, "crew two").await.unwrap();
+        tokio::time::timeout(Duration::from_secs(30), pause.reached.notified())
+            .await
+            .expect("the rename was not handled");
+        let watch = core.watch();
+        // The stop waits for that save to save the group itself: it is given up on.
+        assert!(
+            tokio::time::timeout(Duration::from_secs(2), core.shutdown())
+                .await
+                .is_err()
+        );
+        drop(core);
+        let until = std::time::Instant::now() + Duration::from_secs(5);
+        while watch.holders() > 0 && std::time::Instant::now() < until {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(watch.holders(), 0, "the stopped core is still held");
+        crate::store::Store::open(dir.clone())
+            .unwrap()
+            .hold_running()
+            .unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
 
