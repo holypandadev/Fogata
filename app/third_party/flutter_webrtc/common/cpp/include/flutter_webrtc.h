@@ -55,8 +55,9 @@ class FlutterWebRTC : public FlutterWebRTCBase,
   bool CameraToAskFor(const EncodableMap& constraints);
 
   // Fogata: runs [call] on sender_worker_ with [pc] and [track] held there and the
-  // connection [uuid]'s calls waiting until it is answered (flutter_webrtc_base.h);
-  // [call] answers through a DeferredResult, given to [result] on the platform thread.
+  // connection [uuid]'s calls waiting until it returns (flutter_webrtc_base.h); [call]
+  // answers through a DeferredResult, given to [result] on the platform thread, then
+  // or later (fogata_lane_answer.h).
   using LaneCall = std::function<void(RTCPeerConnection*, RTCMediaTrack*,
                                       std::unique_ptr<MethodResultProxy>)>;
   void OnConnectionLane(const std::string& name, const std::string& uuid,

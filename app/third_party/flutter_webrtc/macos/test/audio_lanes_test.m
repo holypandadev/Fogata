@@ -8,7 +8,9 @@
 //   (looked up in the process by name, as the application's dart:ffi does, called off the
 //   main thread), the track taken off the sender
 //   (rtpSenderReplaceTrack) returns at once and is answered once the stall ends, a later
-//   call naming that connection after it;
+//   call naming that connection after it, its statistics never waiting for it;
+// - the rest of a mute with that thread stalled (a sender's parameters, a direction, an
+//   offer) returns at once, answered in order once the stall ends;
 // - the silence in the audio processing module's real capture post-processing chain: last,
 //   after a processor added later, the buffer made zero; a change for an earlier call, a
 //   late end of an earlier call and a call's start or end lift nothing, a change asked
@@ -413,14 +415,25 @@ static void MuteStalled(void) {
                       @{@"peerConnectionId" : connection, @"rtpSenderId" : senderId, @"trackId" : @""});
         }),
         "stalled signalling: the mute's track taken off the sender returns at once");
-  Answer* stats = Call(@"getStats", @{@"peerConnectionId" : connection});
+  Answer* senders = Call(@"getSenders", @{@"peerConnectionId" : connection});
+  // Statistics readings of the connection the queue has never wait for it: past four
+  // waiting for one reading, answered at once.
+  NSMutableArray<Answer*>* readings = [NSMutableArray new];
+  for (int i = 0; i < 6; i++) {
+    [readings addObject:Call(@"getStats", @{@"peerConnectionId" : connection})];
+  }
   Spin(0.3);
-  check(mute.count == 0 && stats.count == 0,
+  check(mute.count == 0 && senders.count == 0,
         "stalled signalling: the mute answers only after, a call naming its connection waits");
+  check(readings[4].count == 1 && readings[5].count == 1 &&
+            [readings[5].value isKindOfClass:[FlutterError class]] && readings[0].count == 0,
+        "stalled signalling: the readings of the queue's connection wait for no call, past "
+        "four answered at once");
   Unstall();
   check(Answered(mute, 5) && mute.value == nil, "the mute answers once the stall ends");
   check(SenderOf(connection, senderId).track == nil, "the sender has no track any more");
-  check(Answered(stats, 5) && stats.order > mute.order, "the call that waited runs after it");
+  check(Answered(senders, 5) && senders.order > mute.order, "the call that waited runs after it");
+  check(Answered(readings[0], 5), "the readings that waited answer after the stall");
   check(Answered(stats0, 5), "the statistics asked during the stall answer after it");
   SendSilence(NO, 0);
   check(!Silent() && !ZeroedNow(), "the unmute lets the microphone's sound through again");
@@ -428,6 +441,66 @@ static void MuteStalled(void) {
   Free(connection);
   Answered(Call(@"trackDispose", @{@"trackId" : @"t3", @"peerConnectionId" : @"local"}), 5);
   Answered(Call(@"streamDispose", @{@"streamId" : @"s3", @"ownerTag" : @"local"}), 5);
+}
+
+// The rest of a mute and the agreement after it, with WebRTC's signalling thread stalled:
+// a sender's parameters, a channel's direction and an offer return at once on the main
+// thread, are answered once the stall ends, in the order asked, the offer's answer told
+// late from the signalling thread, and a call naming the connection asked after them
+// waits for them.
+static void MuteStepsStalled(void) {
+  OpenGate();
+  MicStream(@"s5", @"t5");
+  NSString* connection = Connection();
+  NSString* senderId = Sending(connection, @"t5", @"s5");
+  Answer* channels = Call(@"getTransceivers", @{@"peerConnectionId" : connection});
+  Answered(channels, 5);
+  NSArray* transceivers = [channels.value isKindOfClass:[NSDictionary class]]
+                              ? channels.value[@"transceivers"]
+                              : nil;
+  check(senderId != nil && transceivers.count == 1, "a connection with one channel");
+  NSString* transceiverId = transceivers.count > 0 ? transceivers[0][@"transceiverId"] : @"";
+  Stall();
+  __block Answer* encoding = nil;
+  __block Answer* direction = nil;
+  __block Answer* offer = nil;
+  check(ReturnsAtOnce(^{
+          encoding = Call(@"rtpSenderSetParameters", @{
+            @"peerConnectionId" : connection,
+            @"rtpSenderId" : senderId,
+            @"parameters" : @{@"encodings" : @[]}
+          });
+          direction = Call(@"rtpTransceiverSetDirection", @{
+            @"peerConnectionId" : connection,
+            @"transceiverId" : transceiverId,
+            @"direction" : @"recvonly"
+          });
+          offer = Call(@"createOffer", @{@"peerConnectionId" : connection, @"constraints" : @{}});
+        }),
+        "stalled signalling: a sender's parameters, a direction and an offer return at once");
+  Answer* senders = Call(@"getSenders", @{@"peerConnectionId" : connection});
+  Spin(0.3);
+  check(encoding.count == 0 && direction.count == 0 && offer.count == 0 && senders.count == 0,
+        "stalled signalling: they answer only after, and a call naming the connection waits");
+  Unstall();
+  check(Answered(encoding, 5) && [encoding.value isKindOfClass:[NSDictionary class]] &&
+            [encoding.value[@"result"] boolValue],
+        "the sender's parameters are set once the stall ends");
+  check(Answered(direction, 5) && direction.order > encoding.order,
+        "the direction answers after the parameters asked before it");
+  check(Answered(offer, 5) && [offer.value isKindOfClass:[NSDictionary class]] &&
+            [offer.value[@"sdp"] length] > 0,
+        "the offer is answered, from the signalling thread");
+  check(Answered(senders, 5) && senders.order > direction.order,
+        "the call that waited runs after them");
+  if ([offer.value isKindOfClass:[NSDictionary class]]) {
+    Answer* set = Call(@"setLocalDescription",
+                       @{@"peerConnectionId" : connection, @"description" : offer.value});
+    check(Answered(set, 5) && set.value == nil, "the offer is set as the local description");
+  }
+  Free(connection);
+  Answered(Call(@"trackDispose", @{@"trackId" : @"t5", @"peerConnectionId" : @"local"}), 5);
+  Answered(Call(@"streamDispose", @{@"streamId" : @"s5", @"ownerTag" : @"local"}), 5);
 }
 
 static void SignallingStalled(void) {
@@ -723,6 +796,7 @@ int main(void) {
                                                                    delegate:quiet];
     SignallingStalled();
     MuteStalled();
+    MuteStepsStalled();
     Gated();
     Refused();
     Calls();

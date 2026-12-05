@@ -292,10 +292,13 @@ class FlutterWebRTCBase {
   // FlutterWebRTC's destructor closes it with the others.
   AudioWorker capture_worker_;
   // Fogata: a mute's calls off the platform thread, in a lane of their own: a sender's
-  // track changed (rtpSenderReplaceTrack, rtpSenderSetTrack) and a connection's
-  // transceivers listed (getTransceivers, which the call reads before each change), all
-  // waiting in libwebrtc for its signalling thread, which another connection's close
-  // can hold; the connection is the lane's until the answer, so the calls naming it wait
+  // track or parameters changed (rtpSenderReplaceTrack, rtpSenderSetTrack,
+  // rtpSenderSetParameters), a channel's direction (rtpTransceiverSetDirection), a
+  // connection's transceivers listed (getTransceivers, which the call reads before each
+  // change, the senders' parameters with them) and the agreement after it (createOffer,
+  // createAnswer, setLocalDescription, setRemoteDescription, addCandidate), all waiting
+  // in libwebrtc for its signalling thread, which another connection's close can hold;
+  // the connection is the lane's while it is in the call, so the calls naming it wait
   // and keep their order (FlutterWebRTC::OnConnectionLane). Such a change waits behind
   // no open, release or capture stop of the plugin's. And statistics readings, in a lane
   // of their own (stats_readings_). FlutterWebRTC's destructor closes both with the

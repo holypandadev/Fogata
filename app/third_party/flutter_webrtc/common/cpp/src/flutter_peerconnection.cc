@@ -457,18 +457,55 @@ void FlutterPeerConnection::RTCPeerConnectionDispose(
     const std::string& uuid,
     std::unique_ptr<MethodResultProxy> result) {
   auto it = base_->peerconnection_observers_.find(uuid);
-  if (it != base_->peerconnection_observers_.end()) {
-    // Close() can still deliver OnRemoveStream callbacks. Keep the observer
-    // alive until native teardown completes, then detach it before deletion.
-    pc->Close();
-    pc->DeRegisterRTCPeerConnectionObserver();
-    // Fogata: the factory lists every connection it made, until told to forget one.
-    base_->factory_->Delete(pc);
-    base_->peerconnection_observers_.erase(it);
+  if (it == base_->peerconnection_observers_.end()) {
+    // Leave the connection map entry for a subsequent peerConnectionClose call.
+    result->Success();
+    return;
   }
-
-  // Leave the connection map entry for a subsequent peerConnectionClose call.
-  result->Success();
+  // Fogata: closed on the release worker, as peerConnectionClose closes it: a dispose
+  // with no close before it, or one asked while another connection's close stalls,
+  // waits there, not on the platform thread. Close() can still deliver OnRemoveStream
+  // callbacks: the observer stays until the close ends, detached from the connection
+  // there, and goes on the platform thread afterwards with the factory's entry (both
+  // the platform thread's; the connection is closed by then, so letting go of it waits
+  // for nothing). The calls naming the connection wait meanwhile
+  // (fogata_parked_calls.h), and its statistics readings are answered at once
+  // (fogata_stats_readings.h).
+  struct Disposing {
+    scoped_refptr<RTCPeerConnection> pc;
+  };
+  auto disposing = std::make_shared<Disposing>();
+  disposing->pc = pc;
+  FlutterPeerConnectionObserver* observer = it->second.get();
+  const std::string key = FlutterWebRTCBase::ConnectionKey(uuid);
+  base_->parked_calls_.Busy(key);
+  for (auto& waiting : base_->stats_readings_.Closing(uuid)) {
+    waiting->Error("getStatsFailed", "the connection is being closed");
+  }
+  std::shared_ptr<MethodResultProxy> answer(std::move(result));
+  FlutterWebRTCBase* base = base_;
+  base->release_worker_.Post("peerConnectionDispose", [base, disposing, observer, uuid,
+                                                     key, answer]() {
+    disposing->pc->Close();
+    disposing->pc->DeRegisterRTCPeerConnectionObserver();
+    Disposing* done = disposing.get();
+    const uint64_t token = base->release_worker_.Keep(disposing);
+    base->OnPlatform([base, done, observer, token, uuid, key, answer]() {
+      // Fogata: the factory lists every connection it made, until told to forget one.
+      base->factory_->Delete(done->pc);
+      auto entry = base->peerconnection_observers_.find(uuid);
+      if (entry != base->peerconnection_observers_.end() &&
+          entry->second.get() == observer) {
+        base->peerconnection_observers_.erase(entry);
+      }
+      base->parked_calls_.Settle(key);
+      base->stats_readings_.Closed(uuid);
+      // The connection map entry stays for a subsequent peerConnectionClose call.
+      answer->Success();
+      base->release_worker_.Release(token);
+      base->RunParkedCalls();
+    });
+  });
 }
 
 void FlutterPeerConnection::CreateOffer(
