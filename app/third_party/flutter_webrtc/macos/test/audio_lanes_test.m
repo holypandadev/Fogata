@@ -21,8 +21,9 @@
 //   wait, and run in order after it, as a stream's dispose waits for its track's; an id
 //   listed again meanwhile stays;
 // - the permission refused: getUserMedia answers NotAllowedError and lists nothing;
-// - statistics readings bounded: past four waiting answered at once during a stall, and
-//   one of a connection whose close hangs told it is gone 10 s on;
+// - statistics readings bounded: past four waiting answered at once during a stall; one
+//   of a connection whose close hangs told it is gone as the close starts, and those asked
+//   during the close answered at once;
 // - an input chosen in one call and reached after the next began is not carried out.
 // Built with ThreadSanitizer by run_tests.sh, which fails on any data race it reports.
 #import <AVFoundation/AVFoundation.h>
@@ -530,17 +531,18 @@ static void Gated(void) {
             SenderOf(other, otherSender).track == nil,
         "releases held: another connection's mute takes the track off its sender meanwhile");
   Spin(0.3);
-  check(close.count == 0 && stats.count == 0 && gone.count == 0,
+  check(close.count == 0 && gone.count == 0,
         "releases held: the close and the calls naming its connection wait");
+  check(stats.count == 1 && [stats.value isKindOfClass:[FlutterError class]],
+        "releases held: a statistics reading of the connection being closed answers at once");
   check(plugin.peerConnections[connection] != nil, "the connection stays listed until closed");
 
   OpenGate();
-  check(Answered(gone, 5) && Answered(stats, 5), "the gate open: everything held answers");
+  check(Answered(gone, 5), "the gate open: everything held answers");
   // The stream's dispose names the stream the track's dispose holds: it waits for it on
   // the main thread, and goes to the release queue after it (behind the close, asked
   // meanwhile).
-  check(dispose.order < streamGone.order && close.order < stats.order &&
-            close.order < gone.order,
+  check(dispose.order < streamGone.order && close.order < gone.order,
         "the releases and the calls that waited answer in the order asked");
   check(plugin.localTracks[@"t2"] == again, "an id listed again meanwhile stays");
   check(plugin.localStreams[@"s2"] == nil, "the released stream is no longer listed");
@@ -639,19 +641,25 @@ static void StatsBounded(void) {
   Free(connection);
 }
 
-// A reading of a connection whose close hangs (stalled in WebRTC) is told it is gone
-// 10 s on, the close still waiting.
+// A reading of a connection whose close hangs (stalled in WebRTC) is told it is gone as
+// the close starts, and one asked during the close, however late, is answered at once,
+// the close still waiting.
 static void StatsOfHungClose(void) {
   OpenGate();
   NSString* connection = Connection();
   Stall();
   Answer* reading = Call(@"getStats", @{@"peerConnectionId" : connection});
+  Spin(0.3);
+  check(reading.count == 0, "a reading waits while stalled");
   Answer* close = Call(@"peerConnectionClose", @{@"peerConnectionId" : connection});
-  Spin(9);
-  check(reading.count == 0 && close.count == 0, "a reading and a close wait while stalled");
-  check(Answered(reading, 3) && [reading.value isKindOfClass:[FlutterError class]] &&
+  check(Answered(reading, 1) && [reading.value isKindOfClass:[FlutterError class]] &&
             close.count == 0,
-        "10 s on, the reading of a connection whose close hangs is told it is gone");
+        "the reading of a connection whose close hangs is told it is gone as the close starts");
+  Spin(1);
+  Answer* late = Call(@"getStats", @{@"peerConnectionId" : connection});
+  check(Answered(late, 1) && [late.value isKindOfClass:[FlutterError class]] &&
+            close.count == 0,
+        "a reading asked during a close that hangs is answered at once");
   Unstall();
   check(Answered(close, 5), "the close answers once the stall ends");
   Answered(Call(@"peerConnectionDispose", @{@"peerConnectionId" : connection}), 5);

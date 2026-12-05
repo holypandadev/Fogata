@@ -13,7 +13,7 @@
 // networks. FOGATA_TEST_QUALITY=1 checks instead how each person's connection shows while
 // the network around the copies changes, and then ends: see _connectionQuality.
 //
-// Without more, the copies only connect. FOGATA_TEST_SILENCE=1 (macOS) has copy a check
+// Without more, the copies only connect. FOGATA_TEST_SILENCE=1 has copy a check
 // a mute's silence goes through the plugin's C function first; see _silenceInApp. FOGATA_TEST_MIC=1 adds sound with virtual devices
 // only: an input called FogataMic that carries a tone, a silent one called FogataQuiet and
 // an output called FogataTest (FogataDrain, which no input hears, with
@@ -841,7 +841,7 @@ Future<void> _call(WidgetTester tester) async {
     return;
   }
 
-  if (_env['FOGATA_TEST_SILENCE'] == '1' && Platform.isMacOS && _role == 'a') {
+  if (_env['FOGATA_TEST_SILENCE'] == '1' && _role == 'a') {
     await _silenceInApp(state);
   }
   await _voice(tester, state);
@@ -860,12 +860,12 @@ Future<void> _call(WidgetTester tester) async {
     await _directMore(tester, state);
     await _card(tester, state);
   }
-  if (_env['FOGATA_TEST_SILENCE'] == '1' && Platform.isMacOS && _role == 'a') {
+  if (_env['FOGATA_TEST_SILENCE'] == '1' && _role == 'a') {
     await _silenceAfterCall(tester, state);
   }
 }
 
-/// FOGATA_TEST_SILENCE=1 (macOS, copy a): a mute sets flutter_webrtc's FogataMicSilence in
+/// FOGATA_TEST_SILENCE=1 (copy a): a mute sets flutter_webrtc's mute silence in
 /// the application itself through the plugin's C functions (dart:ffi, Call's micSilence and
 /// micSilenceHold), not through the plugin's channel, and the microphone is silent at once;
 /// a hold through FogataMicSilenceHold keeps it silent through an unmute until let go of.
@@ -904,7 +904,7 @@ Future<void> _silenceInApp(AppState state) async {
   }
 }
 
-/// FOGATA_TEST_SILENCE=1 (macOS, copy a), at the end: once the call is over, the
+/// FOGATA_TEST_SILENCE=1 (copy a), at the end: once the call is over, the
 /// microphone passes again.
 Future<void> _silenceAfterCall(WidgetTester tester, AppState state) async {
   if (state.callState.call != null) await state.endCallForTests();

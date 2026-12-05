@@ -609,7 +609,8 @@ void main() {
     await call.setMic(false);
     await settle(call);
     expect(good.voice.direction, TransceiverDirection.RecvOnly);
-    expect(good.voiceSender.replaced, 1);
+    // Once at once as the mute is asked, once by the participant's own step.
+    expect(good.voiceSender.replaced, 2);
     // "me" sorts after both: each is asked for a new offer.
     expect(types(), contains((_bea, 'update')));
     expect(types(), containsAll([(_ana, 'state'), (_bea, 'state')]));
@@ -1047,15 +1048,22 @@ void main() {
   /// Longer than any step here takes, far shorter than a turn that never ends.
   const soon = Duration(seconds: 2);
 
-  // The voice stops going out the moment the mute is asked, to everyone: the track that
-  // every sender holds is disabled before anything else, whatever each connection's turn
-  // is doing, and a participant whose turn is busy holds up nobody else.
+  // The voice stops going out the moment the mute is asked, to everyone: the
+  // microphone's sound is made silent before anything else, whatever each connection's
+  // turn is doing, and a participant whose turn is busy holds up nobody else. The track
+  // is never disabled (on Linux and Windows a call the platform thread waits for, on
+  // WebRTC's signalling thread).
   test(
     'a mute silences every connection at once, whatever a busy turn',
     () async {
+      final before = micSilence;
+      final silences = <bool>[];
+      micSilence = (silent, _) => silences.add(silent);
+      addTearDown(() => micSilence = before);
       final (call, stream, ana, bea, busy) = twoInCall();
       final off = call.setMic(false);
-      expect(stream.track.enabled, isFalse);
+      expect(silences, [true]);
+      expect(stream.track.enabled, isTrue);
       await off.timeout(soon);
       await until(() => stream.track.stopped && !bea.voiceSender.active);
       expect(types(), containsAll([(_ana, 'state'), (_bea, 'state')]));
@@ -1069,97 +1077,104 @@ void main() {
     },
   );
 
-  // macOS: the microphone's track is never disabled while a sender holds it (WebRTC-SDK
-  // would then mute Apple's voice processing input): a mute takes it off every sender
-  // at once instead, before any participant's turn, Ana's busy one included.
-  test('a mute on macOS takes the track off every sender at once', () async {
-    pinnedHost = HostSystem.macos;
-    final (call, stream, ana, bea, busy) = twoInCall();
-    // Sent, as the call put it on them.
-    ana.voiceSender.sent = stream.track;
-    bea.voiceSender.sent = stream.track;
-    await call.setMic(false).timeout(soon);
-    await until(
-      () => ana.voiceSender.sent == null && bea.voiceSender.sent == null,
+  // The microphone's track is never disabled while a sender holds it (on macOS WebRTC-SDK
+  // would then mute Apple's voice processing input; on Linux and Windows it is a call the
+  // platform thread waits for): a mute takes it off every sender at once instead, before
+  // any participant's turn, Ana's busy one included (the plugin does that off its
+  // platform thread).
+  for (final host in [HostSystem.macos, HostSystem.linux, HostSystem.windows]) {
+    test(
+      'a mute on ${host.name} takes the track off every sender at once',
+      () async {
+        pinnedHost = host;
+        final (call, stream, ana, bea, busy) = twoInCall();
+        // Sent, as the call put it on them.
+        ana.voiceSender.sent = stream.track;
+        bea.voiceSender.sent = stream.track;
+        await call.setMic(false).timeout(soon);
+        await until(
+          () => ana.voiceSender.sent == null && bea.voiceSender.sent == null,
+        );
+        expect(stream.track.enabled, isTrue);
+        // Ana's step waits for her turn.
+        expect(ana.voiceSender.asked, isEmpty);
+        busy.complete();
+        await settle(call);
+        _holds(call);
+
+        final again = _Stream();
+        call.holdForTests(streams: [again]);
+        await call.setMic(true);
+        await settle(call);
+        expect(again.track.enabled, isTrue);
+        _holds(call);
+      },
     );
-    expect(stream.track.enabled, isTrue);
-    // Ana's step waits for her turn.
-    expect(ana.voiceSender.asked, isEmpty);
-    busy.complete();
-    await settle(call);
-    _holds(call);
+  }
 
-    final again = _Stream();
-    call.holdForTests(streams: [again]);
-    await call.setMic(true);
-    await settle(call);
-    expect(again.track.enabled, isTrue);
-    _holds(call);
-  });
-
-  // macOS: taking the track off the senders waits for WebRTC's signalling thread, which a
-  // stalled close can hold; the mute first sets the plugin's silence (FogataMicSilence),
-  // directly through its C function ([micSilence], no platform channel), before anything
-  // is asked of the plugin, named after the call; the unmute lets it through again, and so
-  // does the call's end, its start told or not. Not on Linux and Windows.
-  for (final host in [HostSystem.macos, HostSystem.linux]) {
-    test('a mute holds the microphone silent at once on ${host.name} '
-        '(${host == HostSystem.macos ? 'asked' : 'not asked'})', () async {
-      pinnedHost = host;
-      const plugin = MethodChannel('FlutterWebRTC.Method');
-      final messenger =
-          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-      // The plugin's calls and the silences, in the order made.
-      final asked = <String>[];
-      final calls = <int>{};
-      messenger.setMockMethodCallHandler(plugin, (call) async {
-        asked.add(call.method);
-        return null;
-      });
-      final before = micSilence;
-      micSilence = (silent, number) {
-        calls.add(number);
-        asked.add('silence $silent');
-      };
-      addTearDown(() {
-        messenger.setMockMethodCallHandler(plugin, null);
-        micSilence = before;
-      });
-      final (call, stream, ana, bea, busy) = twoInCall();
-      ana.voiceSender.sent = stream.track;
-      bea.voiceSender.sent = stream.track;
-      final start = asked.length;
-      final muting = call.setMic(false);
-      List<String> silences() =>
-          asked.where((m) => m.startsWith('silence')).toList();
-      // Set as the mute is asked, before it waits for anything.
-      expect(silences(), host == HostSystem.macos ? ['silence true'] : isEmpty);
-      if (host == HostSystem.macos) expect(asked[start], 'silence true');
-      await muting.timeout(soon);
-      busy.complete();
-      await settle(call);
-      final again = _Stream();
-      call.holdForTests(streams: [again]);
-      await call.setMic(true);
-      await settle(call);
-      expect(
-        silences(),
-        host == HostSystem.macos ? ['silence true', 'silence false'] : isEmpty,
-      );
-      // Muted again, then the call ends (its start never told here): let through at
-      // its end.
-      await call.setMic(false);
-      await settle(call);
-      await call.stop();
-      expect(
-        silences(),
-        host == HostSystem.macos
-            ? ['silence true', 'silence false', 'silence true', 'silence false']
-            : isEmpty,
-      );
-      // All named after this one call.
-      expect(calls.length, host == HostSystem.macos ? 1 : 0);
-    });
+  // Taking the track off the senders waits for WebRTC's signalling thread, which a
+  // stalled close can hold; the mute first sets the plugin's silence (FogataMicSilence on
+  // macOS, fogata_mic_silence.h on Linux and Windows), directly through its C function
+  // ([micSilence], no platform channel), before anything is asked of the plugin, named
+  // after the call; the unmute lets it through again, and so does the call's end, its
+  // start told or not. On every system.
+  for (final host in [HostSystem.macos, HostSystem.linux, HostSystem.windows]) {
+    test(
+      'a mute holds the microphone silent at once on ${host.name}',
+      () async {
+        pinnedHost = host;
+        const plugin = MethodChannel('FlutterWebRTC.Method');
+        final messenger =
+            TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+        // The plugin's calls and the silences, in the order made.
+        final asked = <String>[];
+        final calls = <int>{};
+        messenger.setMockMethodCallHandler(plugin, (call) async {
+          asked.add(call.method);
+          return null;
+        });
+        final before = micSilence;
+        micSilence = (silent, number) {
+          calls.add(number);
+          asked.add('silence $silent');
+        };
+        addTearDown(() {
+          messenger.setMockMethodCallHandler(plugin, null);
+          micSilence = before;
+        });
+        final (call, stream, ana, bea, busy) = twoInCall();
+        ana.voiceSender.sent = stream.track;
+        bea.voiceSender.sent = stream.track;
+        final start = asked.length;
+        final muting = call.setMic(false);
+        List<String> silences() =>
+            asked.where((m) => m.startsWith('silence')).toList();
+        // Set as the mute is asked, before it waits for anything.
+        expect(silences(), ['silence true']);
+        expect(asked[start], 'silence true');
+        await muting.timeout(soon);
+        busy.complete();
+        await settle(call);
+        final again = _Stream();
+        call.holdForTests(streams: [again]);
+        await call.setMic(true);
+        await settle(call);
+        expect(silences(), ['silence true', 'silence false']);
+        // Muted again, then the call ends (its start never told here): let through at
+        // its end.
+        await call.setMic(false);
+        await settle(call);
+        await call.stop();
+        expect(silences(), [
+          'silence true',
+          'silence false',
+          'silence true',
+          'silence false',
+        ]);
+        // All named after this one call.
+        expect(calls.length, 1);
+      },
+    );
   }
 
   // macOS where the process has no FogataMicSilenceSet (as here, in the tests' runner):
@@ -1423,19 +1438,25 @@ void main() {
     expect(ana.voiceSender.asked, [false]);
   });
 
-  // A mute overtaken by an unmute before it closed the microphone leaves it open and
-  // its track enabled again.
+  // A mute overtaken by an unmute before it closed the microphone leaves it open, its
+  // track enabled (a mute never disables it) and its sound let through again.
   test('a mute overtaken at once leaves the microphone on', () async {
+    final before = micSilence;
+    final silences = <bool>[];
+    micSilence = (silent, _) => silences.add(silent);
+    addTearDown(() => micSilence = before);
     final connection = _Connection();
     final stream = _Stream();
     final (call, _) = inCall(connection, mic: true);
     call.holdForTests(streams: [stream]);
     final off = call.setMic(false);
-    expect(stream.track.enabled, isFalse);
+    expect(stream.track.enabled, isTrue);
+    expect(silences, [true]);
     final on = call.setMic(true);
     await Future.wait([off, on]);
     await settle(call);
     expect(stream.track.enabled, isTrue);
+    expect(silences, [true, false]);
     expect(stream.track.stopped, isFalse);
     _holds(call);
   });
@@ -2616,48 +2637,131 @@ void main() {
       }
     });
 
-    // macOS: a muted call whose connection close hangs at the end holds the silence from
-    // the start of its end until that close is done; past the bound the person is told.
-    test(
-      'a hung connection close keeps the silence, then tells (macOS)',
-      () async {
-        pinnedHost = HostSystem.macos;
-        letGoLimit = const Duration(milliseconds: 50);
-        final beforeStuck = stuckCloseAfter;
-        stuckCloseAfter = const Duration(milliseconds: 200);
-        final before = micSilence;
-        final beforeHold = micSilenceHold;
-        final silences = <bool>[];
-        final holds = <bool>[];
-        micSilence = (silent, _) => silences.add(silent);
-        micSilenceHold = (held, _) => holds.add(held);
-        try {
+    // A muted call whose connection close hangs at the end holds the silence from the
+    // start of its end until that close is done; past the bound the person is told. The
+    // count is read against what it was before: another test's call may still hold it.
+    for (final host in [
+      HostSystem.macos,
+      HostSystem.linux,
+      HostSystem.windows,
+    ]) {
+      test(
+        'a hung connection close keeps the silence, then tells (${host.name})',
+        () async {
+          pinnedHost = host;
+          letGoLimit = const Duration(milliseconds: 50);
+          final beforeStuck = stuckCloseAfter;
+          stuckCloseAfter = const Duration(milliseconds: 200);
+          final before = micSilence;
+          final beforeHold = micSilenceHold;
+          final silences = <bool>[];
+          final holds = <bool>[];
+          micSilence = (silent, _) => silences.add(silent);
+          micSilenceHold = (held, _) => holds.add(held);
+          final base = micHeldByStuckCalls.value;
+          try {
+            final connection = _Connection();
+            final closing = connection.closeHold = Completer<void>();
+            final (call, _) = inCall(connection, mic: true);
+            await call.setMic(false);
+            await pumpEventQueue();
+            await call.stop().timeout(soon);
+            await pumpEventQueue();
+            expect(silences, [
+              true,
+            ], reason: 'not let through while the close hangs');
+            expect(holds, [true]);
+            expect(micHeldByStuckCalls.value, base);
+            await until(() => micHeldByStuckCalls.value == base + 1);
+            expect(holds, [true]);
+            closing.complete();
+            await until(() => holds.length == 2);
+            expect(silences, [true, false]);
+            expect(holds, [true, false]);
+            expect(micHeldByStuckCalls.value, base);
+          } finally {
+            letGoLimit = const Duration(seconds: 5);
+            stuckCloseAfter = beforeStuck;
+            micSilence = before;
+            micSilenceHold = beforeHold;
+          }
+        },
+      );
+    }
+
+    // The person is told once a close has gone on for [stuckCloseAfter] from its own
+    // start, not that long after the end's other steps gave up on it ([letGoLimit]).
+    test('a hung close is told the bound after it began', () async {
+      letGoLimit = const Duration(milliseconds: 600);
+      final beforeStuck = stuckCloseAfter;
+      stuckCloseAfter = const Duration(milliseconds: 300);
+      final base = micHeldByStuckCalls.value;
+      try {
+        final connection = _Connection();
+        final closing = connection.closeHold = Completer<void>();
+        final (call, _) = inCall(connection, mic: true);
+        await call.setMic(false);
+        await pumpEventQueue();
+        final since = Stopwatch()..start();
+        unawaited(call.stop());
+        await until(() => micHeldByStuckCalls.value == base + 1);
+        // Before: the bound counted from the end of the connection's step, 600 + 300 ms.
+        expect(since.elapsed, lessThan(const Duration(milliseconds: 850)));
+        closing.complete();
+        await until(() => micHeldByStuckCalls.value == base);
+      } finally {
+        letGoLimit = const Duration(seconds: 5);
+        stuckCloseAfter = beforeStuck;
+      }
+    });
+
+    // A close that fails is taken for closed (the connection's dispose follows it), so
+    // the silence held for it goes, and it is said on standard error.
+    test('a close that fails lets the silence go, and is said', () async {
+      letGoLimit = const Duration(milliseconds: 300);
+      final before = micSilence;
+      final beforeHold = micSilenceHold;
+      final silences = <bool>[];
+      final holds = <bool>[];
+      micSilence = (silent, _) => silences.add(silent);
+      micSilenceHold = (held, _) => holds.add(held);
+      final said = _Said();
+      try {
+        await IOOverrides.runZoned(() async {
           final connection = _Connection();
           final closing = connection.closeHold = Completer<void>();
           final (call, _) = inCall(connection, mic: true);
           await call.setMic(false);
           await pumpEventQueue();
-          await call.stop().timeout(soon);
-          await pumpEventQueue();
-          expect(silences, [
-            true,
-          ], reason: 'not let through while the close hangs');
-          expect(holds, [true]);
-          expect(micHeldByStuckCalls.value, 0);
-          await until(() => micHeldByStuckCalls.value == 1);
-          expect(holds, [true]);
-          closing.complete();
+          final stopping = call.stop();
+          // Listened to now: the close may not have begun yet.
+          unawaited(closing.future.catchError((Object _) {}));
+          closing.completeError(StateError('refused'));
+          await stopping.timeout(soon);
           await until(() => holds.length == 2);
-          expect(silences, [true, false]);
-          expect(holds, [true, false]);
-          expect(micHeldByStuckCalls.value, 0);
-        } finally {
-          letGoLimit = const Duration(seconds: 5);
-          stuckCloseAfter = beforeStuck;
-          micSilence = before;
-          micSilenceHold = beforeHold;
-        }
-      },
-    );
+        }, stderr: () => said);
+        expect(silences, [true, false]);
+        expect(holds, [true, false]);
+        expect(
+          said.lines.where((l) => l.contains('failed to close')),
+          hasLength(1),
+        );
+      } finally {
+        letGoLimit = const Duration(seconds: 5);
+        micSilence = before;
+        micSilenceHold = beforeHold;
+      }
+    });
   });
+}
+
+/// Standard error, kept to read.
+class _Said implements Stdout {
+  final lines = <String>[];
+
+  @override
+  void writeln([Object? object = '']) => lines.add('$object');
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

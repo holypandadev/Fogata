@@ -18,6 +18,9 @@ class _Joining implements RTCPeerConnection {
 }
 
 void main() {
+  // A call's end tells the plugin of its microphone's silence, through its channel here
+  // (no C function in the tests' process).
+  TestWidgetsFlutterBinding.ensureInitialized();
   for (final (what, change) in <(String, Future<void> Function(Call))>[
     ('muting', (call) => call.setMic(false)),
     ('the screen sound', (call) => call.setShareSound(false)),

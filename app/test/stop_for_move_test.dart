@@ -19,6 +19,9 @@ class FakeCore implements RustLibApi {
 }
 
 void main() {
+  // A call's end tells the plugin of its microphone's silence, through its channel here
+  // (no C function in the tests' process).
+  TestWidgetsFlutterBinding.ensureInitialized();
   setUpAll(() => RustLib.initMock(api: FakeCore()));
 
   test('stopping for a move says when the data folder is still held', () async {

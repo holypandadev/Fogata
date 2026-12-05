@@ -137,8 +137,9 @@ void postEvent(FlutterEventSink _Nullable sink, id _Nullable event) {
   // Fogata: the statistics asked and not read yet, by connection and track: each answer
   // waiting for that reading (getStats). Main thread only.
   NSMutableDictionary<NSString*, NSMutableArray<FlutterResult>*>* _fogataStatsAsked;
-  // Fogata: the connections' closes not ended yet (fogataClose:). Main thread only.
-  NSMutableSet<NSObject*>* _fogataClosing;
+  // Fogata: the connections whose close has not ended yet (fogataClose:), by id, counted.
+  // Main thread only.
+  NSCountedSet<NSString*>* _fogataClosing;
 
   RTC_OBJC_TYPE(RTCCallbackLogger) * loggerCallback;
 }
@@ -626,6 +627,19 @@ static void FlutterWebRTCApplyFieldTrials(void) {
 }
 
 - (void)handleMethodCall:(FlutterMethodCall*)call result:(FlutterResult)result {
+  // Fogata: a statistics reading of a connection being closed is answered at once
+  // (fogataClose:): it waits neither for the close nor for a reading that may never end.
+  if ([@"getStats" isEqualToString:call.method] &&
+      [call.arguments isKindOfClass:[NSDictionary class]]) {
+    id closingId = ((NSDictionary*)call.arguments)[@"peerConnectionId"];
+    if ([closingId isKindOfClass:[NSString class]] &&
+        [_fogataClosing containsObject:closingId]) {
+      result([FlutterError errorWithCode:@"getStatsFailed"
+                                 message:@"Error: the connection is being closed"
+                                 details:nil]);
+      return;
+    }
+  }
   // Fogata: a call naming a stream or a connection the release queue has waits until it
   // is given back, and so does every later call naming what a waiting call names
   // (FogataAudioLanes.h). A mute never waits.
@@ -3339,8 +3353,9 @@ static void FlutterWebRTCApplyFieldTrials(void) {
   return names;
 }
 
-// The statistics still being read of a connection let go of (peerConnectionDispose): their
-// answers waiting are told it is gone, as a reading of it would never end now.
+// The statistics still being read of a connection being closed or let go of
+// (fogataClose:dispose:result:): their answers waiting are told it is gone, as a reading of
+// it may never end now.
 - (void)fogataStatsGone:(NSString*)peerConnectionId {
   NSString* prefix = [peerConnectionId stringByAppendingString:@"|"];
   for (NSString* key in [_fogataStatsAsked.allKeys copy]) {
@@ -3538,18 +3553,12 @@ static void FlutterWebRTCApplyFieldTrials(void) {
   peerConnection = nil;
   NSArray<NSString*>* names = @[ FogataConnectionName(peerConnectionId) ];
   [lanes hold:names];
-  // A close that has not ended 10 s on (stalled in WebRTC) leaves no statistics reading
-  // of it waiting without end: those waiting are told it is gone.
-  NSObject* closing = [NSObject new];
-  if (_fogataClosing == nil) _fogataClosing = [NSMutableSet new];
-  [_fogataClosing addObject:closing];
-  __weak NSObject* weakClosing = closing;
-  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
-    NSObject* still = weakClosing;
-    if (still != nil && [self->_fogataClosing containsObject:still]) {
-      [self fogataStatsGone:peerConnectionId];
-    }
-  });
+  // Until the close ends, no statistics reading of the connection waits (a close may
+  // stall in WebRTC without end): those waiting now are told it is gone, and those asked
+  // meanwhile are answered at once (handleMethodCall:result:).
+  if (_fogataClosing == nil) _fogataClosing = [NSCountedSet new];
+  [_fogataClosing addObject:peerConnectionId];
+  [self fogataStatsGone:peerConnectionId];
   [lanes release:@"peerConnectionClose"
              job:^{
                @autoreleasepool {
@@ -3587,7 +3596,7 @@ static void FlutterWebRTCApplyFieldTrials(void) {
                      }
                      [self fogataStatsGone:peerConnectionId];
                    }
-                   [self->_fogataClosing removeObject:closing];
+                   [self->_fogataClosing removeObject:peerConnectionId];
                    [self deactiveRtcAudioSession];
                    result(nil);
                    [lanes giveBack:names];

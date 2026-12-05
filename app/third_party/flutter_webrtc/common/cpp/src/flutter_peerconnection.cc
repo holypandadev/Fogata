@@ -425,6 +425,11 @@ void FlutterPeerConnection::RTCPeerConnectionClose(
   closing->pc = it2->second;
   const std::string key = FlutterWebRTCBase::ConnectionKey(uuid);
   base_->parked_calls_.Busy(key);
+  // Fogata: until the close ends, its statistics readings are answered at once, those
+  // waiting now too (fogata_stats_readings.h): none waits for a close that stalls.
+  for (auto& waiting : base_->stats_readings_.Closing(uuid)) {
+    waiting->Error("getStatsFailed", "the connection is being closed");
+  }
   std::shared_ptr<MethodResultProxy> answer(std::move(result));
   FlutterWebRTCBase* base = base_;
   base->release_worker_.Post("peerConnectionClose", [base, closing, uuid, key,
@@ -439,6 +444,7 @@ void FlutterPeerConnection::RTCPeerConnectionClose(
         base->peerconnections_.erase(entry);
       }
       base->parked_calls_.Settle(key);
+      base->stats_readings_.Closed(uuid);
       answer->Success();
       base->release_worker_.Release(token);
       base->RunParkedCalls();

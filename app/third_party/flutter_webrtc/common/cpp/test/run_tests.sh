@@ -7,7 +7,8 @@
 # an event channel's, a desktop capture's end, a camera's or shared screen's capture
 # stopped off the platform thread and the Windows screen sound's start
 # with ThreadSanitizer, the check of the
-# noise suppression table, the order the system's
+# noise suppression table, a mute's silence in the capture processing, the statistics
+# readings a connection's close answers, the order the system's
 # default microphone and speaker are listed in, the error for a camera through the
 # Camera portal that gave no picture, which outputs a shared
 # screen's sound takes, the portal's frame conversion, and libwebrtc
@@ -127,6 +128,18 @@ TSAN_OPTIONS="halt_on_error=1 exitcode=66" "$out/sound_start_test"
 "${CXX:-clang++}" -std=c++17 -g -O1 -I"$root/common/cpp/include" -I"$webrtc/include" \
   "$here/denoise_table_test.cc" -ldl -o "$out/denoise_table_test"
 "$out/denoise_table_test"
+# A mute's silence and the capture post-processing that applies it, the application's
+# thread against WebRTC's audio thread (fogata_mic_silence.h, fogata_denoise.h):
+# ThreadSanitizer, libwebrtc's headers only.
+"${CXX:-clang++}" -std=c++17 -g -O1 -Wall -Werror -fsanitize=thread -include cstdint \
+  -I"$root/common/cpp/include" -I"$webrtc/include" \
+  "$here/mic_silence_test.cc" -lpthread -o "$out/mic_silence_test"
+TSAN_OPTIONS="halt_on_error=1 exitcode=66" "$out/mic_silence_test"
+# The statistics readings waiting for libwebrtc, and a connection's close answering them
+# (fogata_stats_readings.h): plain C++.
+"${CXX:-clang++}" -std=c++17 -g -O1 -Wall -Werror -I"$root/common/cpp/include" \
+  "$here/stats_readings_test.cc" -o "$out/stats_readings_test"
+"$out/stats_readings_test"
 # What a track's id stands for by its owner (fogata_track_owner.h): plain C++.
 "${CXX:-clang++}" -std=c++17 -g -O1 -Wall -Werror -I"$root/common/cpp/include" \
   "$here/track_owner_test.cc" -o "$out/track_owner_test"

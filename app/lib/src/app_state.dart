@@ -208,7 +208,7 @@ class AppState extends ChangeNotifier {
   }
 
   /// Tells, in the bell, while a call that ended still holds the microphone silent
-  /// (macOS: one of its connections not closed, see [micHeldByStuckCalls]): the next
+  /// (one of its connections not closed, see [micHeldByStuckCalls]): the next
   /// call's voice goes nowhere meanwhile, and nothing else would say so.
   @visibleForTesting
   void micHeldChanged() {
