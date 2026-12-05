@@ -363,14 +363,18 @@ final class VideoPlayer: NSObject, FlutterTexture {
     let item = player.currentItem
     let position = CMTimeGetSeconds(player.currentTime())
     let duration = item.map { CMTimeGetSeconds($0.duration) } ?? 0
-    let size = item?.presentationSize ?? .zero
+    // The size of the last picture read, as on Linux and Windows: none until one was.
+    lock.lock()
+    let shown =
+      latest.map { (CVPixelBufferGetWidth($0), CVPixelBufferGetHeight($0)) } ?? (0, 0)
+    lock.unlock()
     var state: [String: Any] = [
       "positionMs": position.isFinite ? Int(position * 1000) : 0,
       "durationMs": duration.isFinite ? Int(duration * 1000) : 0,
       "playing": player.rate != 0,
       "ended": ended,
-      "width": Int(size.width),
-      "height": Int(size.height),
+      "width": shown.0,
+      "height": shown.1,
     ]
     if tooLarge {
       state["error"] = "its pictures are too large to play"

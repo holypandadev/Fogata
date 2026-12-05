@@ -149,6 +149,8 @@ class VideoState {
   final int durationMs;
   final bool playing;
   final bool ended;
+
+  /// The size of the last picture read: none (0) until one was.
   final int width;
   final int height;
 

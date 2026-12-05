@@ -66,8 +66,8 @@ class VideoProblem implements Exception {
   final String text;
 }
 
-/// What a [VideoViewer] shows of its player, for tests: where it is, its picture's size
-/// (on Linux only once a picture was read) and why it cannot play, if it cannot.
+/// What a [VideoViewer] shows of its player, for tests: where it is, the size of the last
+/// picture it read (none until one was) and why it cannot play, if it cannot.
 abstract interface class VideoShown {
   VideoState get shownState;
   String? get shownProblem;

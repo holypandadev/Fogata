@@ -1297,7 +1297,7 @@ Future<void> _video(WidgetTester tester, AppState state) async {
     // Played two seconds or more: the time is read every 200 ms, and the screen stays at
     // `0:04 / 0:04` once the clip ends, so a busy computer that shows no picture for a
     // second would never show `0:02` itself. The end alone is not playing: the player has
-    // its picture's size (on Linux, once it read one) and says nothing went wrong.
+    // the size of a picture it read and says nothing went wrong.
     VideoShown shown() => tester.state(find.byType(VideoViewer)) as VideoShown;
     await _until(tester, 'the video playing', () {
       final problem = shown().shownProblem;

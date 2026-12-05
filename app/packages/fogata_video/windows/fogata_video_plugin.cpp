@@ -225,10 +225,11 @@ class Player {
          flutter::EncodableValue(duration_ms_)},
         {flutter::EncodableValue("playing"), flutter::EncodableValue(playing_)},
         {flutter::EncodableValue("ended"), flutter::EncodableValue(ended_)},
+        // The size of the last picture read, as on Linux and macOS: none until one was.
         {flutter::EncodableValue("width"),
-         flutter::EncodableValue(static_cast<int>(width_))},
+         flutter::EncodableValue(static_cast<int>(shown_width_))},
         {flutter::EncodableValue("height"),
-         flutter::EncodableValue(static_cast<int>(height_))},
+         flutter::EncodableValue(static_cast<int>(shown_height_))},
     };
     if (!error_.empty()) {
       state[flutter::EncodableValue("error")] = flutter::EncodableValue(error_);
@@ -365,7 +366,6 @@ class Player {
                                                  &black))) {
           TakePicture(bitmap.Get(), w, h, stored ? turns.turns : 0);
         }
-        if (stored && turns.turns % 2 == 1) std::swap(w, h);
       }
       const double position = engine->GetCurrentTime();
       const double duration = engine->GetDuration();
@@ -381,8 +381,6 @@ class Player {
           std::isfinite(duration) ? static_cast<int64_t>(duration * 1000) : 0;
       playing_ = !engine->IsPaused() && !engine->IsEnded();
       ended_ = engine->IsEnded() == TRUE;
-      width_ = w > 0 ? w : width_;
-      height_ = h > 0 ? h : height_;
     }
     engine->Shutdown();
   }
@@ -448,8 +446,6 @@ class Player {
   int64_t duration_ms_ = 0;
   bool playing_ = false;
   bool ended_ = false;
-  DWORD width_ = 0;
-  DWORD height_ = 0;
   std::string error_;
 };
 
