@@ -127,6 +127,8 @@ import 'package:fogata/src/quality.dart';
 import 'package:fogata/src/rust/api/app.dart' as api;
 import 'package:fogata/src/rust/api/types.dart';
 import 'package:fogata/src/screens/shell.dart';
+import 'package:fogata/src/screens/video_view.dart'
+    show VideoShown, VideoViewer;
 import 'package:fogata/src/widgets.dart';
 import 'package:fogata/src/window.dart'
     show quitApplication, setWindowFullScreen;
@@ -1294,14 +1296,20 @@ Future<void> _video(WidgetTester tester, AppState state) async {
     await _shot(tester, 'video-b-opened');
     // Played two seconds or more: the time is read every 200 ms, and the screen stays at
     // `0:04 / 0:04` once the clip ends, so a busy computer that shows no picture for a
-    // second would never show `0:02` itself.
-    await _until(
-      tester,
-      'the video playing',
-      () =>
-          find.textContaining(RegExp(r'0:0[234] / 0:04')).evaluate().isNotEmpty,
-      seconds: 120,
-    );
+    // second would never show `0:02` itself. The end alone is not playing: the player has
+    // its picture's size (on Linux, once it read one) and says nothing went wrong.
+    VideoShown shown() => tester.state(find.byType(VideoViewer)) as VideoShown;
+    await _until(tester, 'the video playing', () {
+      final problem = shown().shownProblem;
+      if (problem != null) throw StateError('the video cannot play: $problem');
+      final at = shown().shownState;
+      return at.width > 0 &&
+          at.height > 0 &&
+          find.textContaining(RegExp(r'0:0[234] / 0:04')).evaluate().isNotEmpty;
+    }, seconds: 120);
+    if (shown().shownState.error case final error?) {
+      throw StateError('the player says: $error');
+    }
     await _shot(tester, 'video-b-playing');
     await _escape(tester);
     await _wait(tester, const Duration(milliseconds: 600));

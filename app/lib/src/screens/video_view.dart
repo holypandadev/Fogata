@@ -66,6 +66,13 @@ class VideoProblem implements Exception {
   final String text;
 }
 
+/// What a [VideoViewer] shows of its player, for tests: where it is, its picture's size
+/// (on Linux only once a picture was read) and why it cannot play, if it cannot.
+abstract interface class VideoShown {
+  VideoState get shownState;
+  String? get shownProblem;
+}
+
 /// A video playing over the window: what [top] shows above it (who sent it, Save, close),
 /// and below it play, the time, a bar to move in it, the sound and, with [fullScreen],
 /// the whole screen. Until it plays, its first picture with a spinner and [waiting]'s
@@ -104,7 +111,7 @@ class VideoViewer extends StatefulWidget {
   State<VideoViewer> createState() => _VideoViewerState();
 }
 
-class _VideoViewerState extends State<VideoViewer> {
+class _VideoViewerState extends State<VideoViewer> implements VideoShown {
   VideoPlayer? _player;
   String? _path;
   String? _problem;
@@ -119,6 +126,12 @@ class _VideoViewerState extends State<VideoViewer> {
 
   /// What the player's file wants once the player let go of it; done once.
   Future<void> Function()? _letGo;
+
+  @override
+  VideoState get shownState => _at;
+
+  @override
+  String? get shownProblem => _problem;
 
   @override
   void initState() {
