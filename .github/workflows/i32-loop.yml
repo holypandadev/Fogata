@@ -113,11 +113,12 @@ jobs:
           EOF
           git diff
           sudo sysctl -w kernel.yama.ptrace_scope=0
-          echo "RUSTFLAGS=--cfg tokio_unstable --cfg tokio_taskdump" >> "$GITHUB_ENV"
+          echo "RUSTFLAGS=--cfg tokio_unstable" >> "$GITHUB_ENV"
+          echo "FEATURES=--features=tokio/taskdump" >> "$GITHUB_ENV"
 
       - name: Build the test
         run: |
-          cargo test -p fogata-ffi --test smoke --no-run --message-format=json-diagnostic-rendered-ansi > build.json ||
+          cargo test -p fogata-ffi ${FEATURES:-} --test smoke --no-run --message-format=json-diagnostic-rendered-ansi > build.json ||
               { jq -r 'select(.reason == "compiler-message") | .message.rendered' build.json; exit 1; }
           bin=$(jq -r 'select(.executable != null and .target.name == "smoke") | .executable' build.json | tail -n 1)
           test -x "$bin"
