@@ -416,6 +416,12 @@ On a Mac, with the Objective-C SDK of webrtc-sdk moved to M158 (`patches/apple`)
    the events that can turn it off (a filter converged, a consistent filter with a short
    delay seen again, its counts reset), so that a headset call whose room noise is held
    down for seconds after an unmute tells why.
+30. `0030-flush-an-audio-receiver-s-jitter-buffer-without-a-renegotiation` (item 40): an
+   audio receiver drops what its jitter buffer holds on demand
+   (`RtpReceiverInterface::FlushJitterBuffer`: its stream's playout stopped and started,
+   which flushes NetEq), with nothing signalled, so the other side keeps recording and
+   sending; the call drops a voice held up by the network that way instead of pausing it
+   by an offer and answer each way.
 
 `patches/apple` (macOS only, after `patches/webrtc`): see `MACOS.md`.
 
@@ -551,6 +557,7 @@ On a Mac, with the Objective-C SDK of webrtc-sdk moved to M158 (`patches/apple`)
 29. the audio state's echo test (`test/echo_restart.test.cc`) counts a restart for other
     devices as a restart, now that WebRTC's patch 0018 mocks
     `RestartEchoControllerForOtherDevices`, as the mock's default did.
+30. `RTCRtpReceiver::FlushJitterBuffer`, through WebRTC's patch 0030 (item 40).
 
 webrtc-sdk/webrtc's m150 branch carries much more (Apple audio engine, Android, H.265,
 per-track audio processing options, the frame cryptor for end-to-end encryption of

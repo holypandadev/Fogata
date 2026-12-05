@@ -1406,6 +1406,32 @@ void FlutterWebRTC::DispatchMethodCall(
           RtpSenderSetTrack(connection, held, rtpSenderId, std::move(answer));
         },
         std::move(result));
+  } else if (method_call.method_name().compare(
+                 "rtpReceiverFlushJitterBuffer") == 0) {
+    // Fogata: drops what the jitter buffer holds of an audio receiver's stream
+    // (voice held up by the network), without a renegotiation.
+    if (!method_call.arguments()) {
+      result->Error("Bad Arguments", "Null constraints arguments received");
+      return;
+    }
+    const EncodableMap params =
+        GetValue<EncodableMap>(*method_call.arguments());
+    const std::string peerConnectionId = findString(params, "peerConnectionId");
+    RTCPeerConnection* pc = PeerConnectionForId(peerConnectionId);
+    if (pc == nullptr) {
+      result->Error("rtpReceiverFlushJitterBuffer",
+                    "rtpReceiverFlushJitterBuffer() peerConnection is null");
+      return;
+    }
+    const std::string rtpReceiverId = findString(params, "rtpReceiverId");
+    auto receiver = GetRtpReceiverById(pc, rtpReceiverId);
+    if (receiver == nullptr) {
+      result->Error("rtpReceiverFlushJitterBuffer",
+                    "rtpReceiverFlushJitterBuffer() receiver is null");
+      return;
+    }
+    receiver->FlushJitterBuffer();
+    result->Success();
   } else if (method_call.method_name().compare("rtpSenderSetStreams") == 0) {
     if (!method_call.arguments()) {
       result->Error("Bad Arguments", "Null constraints arguments received");
