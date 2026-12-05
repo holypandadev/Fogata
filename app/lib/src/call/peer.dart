@@ -267,6 +267,9 @@ class CallPeer {
   /// Their voice as last read (see [Call._flushLateVoice]).
   ({num packets, num delay, num target, num emitted})? _voiceIn;
 
+  /// The last reading found their voice arriving (see [lateVoiceStep]).
+  bool _voiceFlowing = false;
+
   /// The track their voice arrives on, with the connection that receives it, so who talks
   /// is read from that receiver's statistics alone ([Call._readLevelsNow]).
   ({RTCPeerConnection on, MediaStreamTrack track})? _voice;
@@ -274,8 +277,9 @@ class CallPeer {
   set voiceForTests(MediaStreamTrack track) =>
       _voice = (on: connection!, track: track);
 
-  /// A reading found nothing of their voice while their microphone was on; the next five
-  /// look for voice that waited in the network and came all at once.
+  /// A reading found nothing of their voice while their microphone was on, after one that
+  /// found it arriving; the next five look for voice that waited in the network and came
+  /// all at once.
   int _voiceGap = 0;
 
   /// Their voice is not taken for a moment, to drop what was held up (see
