@@ -320,6 +320,7 @@ impl Node {
         }
         self.friends_look_again();
         self.dial_remembered();
+        self.given_afresh();
     }
 
     fn set_hidden(&mut self, hidden: bool) {
