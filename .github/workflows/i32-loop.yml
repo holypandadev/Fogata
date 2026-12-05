@@ -28,11 +28,11 @@ env:
 jobs:
   loop:
     runs-on: ubuntu-24.04
-    timeout-minutes: 150
+    timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
-        leg: [plain-1, plain-2, dump]
+        leg: [dump-1, dump-2, dump-3, dump-4]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -73,7 +73,7 @@ jobs:
           echo "DBUS_SESSION_BUS_ADDRESS=$bus" >> "$GITHUB_ENV"
 
       - name: Add the task dump (dump leg only, not committed)
-        if: matrix.leg == 'dump'
+        if: startsWith(matrix.leg, 'dump')
         run: |
           python3 - <<'EOF'
           import pathlib
@@ -126,7 +126,7 @@ jobs:
 
       - name: Loop the test under load
         env:
-          MINUTES: ${{ inputs.minutes || '60' }}
+          MINUTES: ${{ inputs.minutes || '100' }}
         run: |
           mkdir -p out
           nproc
