@@ -1,0 +1,149 @@
+# Lab loop for item 32: fogata-ffi::smoke a_person_does_the_main_things_through_the_bridge, whose
+# stop of the core once left the data folder held. The test alone, again and again, several at
+# a time beside a CPU and disk load, on GitHub's Linux computers, where it failed once. The
+# `plain` legs run the test as main has it; the `dump` leg builds it with tokio's task dumps and
+# a few lines added at run time (nothing of them is committed) that print every task of the
+# core's runtime when a stop leaves the folder held. Only the logs of failed runs are kept.
+name: Lab loop i32
+
+on:
+  push:
+    branches: ["lab/i32-loop"]
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: Minutes of looping in each leg
+        default: "60"
+      ref:
+        description: Commit or branch whose code is looped
+        default: main
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  FOGATA_UPDATE_WEB: "off"
+
+jobs:
+  loop:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        leg: [plain-1, plain-2, dump]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.ref || 'main' }}
+
+      - name: Make room on the disk
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
+            /usr/share/swift /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - name: Install the system packages
+        timeout-minutes: 20
+        env:
+          CI_APT_SNAPSHOT: 20261201T124517Z
+        run: |
+          tools/ci-apt.sh \
+            clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libstdc++-12-dev \
+            libasound2-dev libpulse-dev libpipewire-0.3-dev dbus-x11 pipewire pipewire-pulse \
+            wireplumber pulseaudio-utils pipewire-alsa libasound2-plugins stress-ng jq
+
+      - name: Start a sound server
+        run: |
+          runtime=$RUNNER_TEMP/xdg-runtime
+          mkdir -p "$runtime" && chmod 700 "$runtime"
+          export XDG_RUNTIME_DIR=$runtime
+          bus=unix:path=$runtime/bus
+          dbus-daemon --session --fork --address="$bus"
+          export DBUS_SESSION_BUS_ADDRESS=$bus
+          nohup pipewire > "$RUNNER_TEMP/pipewire.log" 2>&1 &
+          sleep 1
+          nohup wireplumber > "$RUNNER_TEMP/wireplumber.log" 2>&1 &
+          nohup pipewire-pulse > "$RUNNER_TEMP/pipewire-pulse.log" 2>&1 &
+          for _ in $(seq 30); do pactl info > /dev/null 2>&1 && break; sleep 1; done
+          pactl info
+          echo "XDG_RUNTIME_DIR=$runtime" >> "$GITHUB_ENV"
+          echo "DBUS_SESSION_BUS_ADDRESS=$bus" >> "$GITHUB_ENV"
+
+      - name: Add the task dump (dump leg only, not committed)
+        if: matrix.leg == 'dump'
+        run: |
+          python3 - <<'EOF'
+          import pathlib
+          p = pathlib.Path("crates/fogata-ffi/src/api/app.rs")
+          s = p.read_text()
+          old = '        tracing::warn!("{held} handles or tasks still hold the stopped core");\n    }\n    freed\n}'
+          new = '''        tracing::warn!("{held} handles or tasks still hold the stopped core");
+              }
+              if freed.is_err() {
+                  eprintln!("I32 holders: {:?}", watch.as_ref().map(|w| w.holders()));
+                  match tokio::time::timeout(std::time::Duration::from_secs(20), RUNTIME.handle().dump()).await {
+                      Ok(dump) => {
+                          for (i, task) in dump.tasks().iter().enumerate() {
+                              eprintln!("I32 TASK {i} {:?}:\\n{}", task.id(), task.trace());
+                          }
+                      }
+                      Err(_) => eprintln!("I32 the task dump did not come"),
+                  }
+              }
+              freed
+          }'''
+          assert s.count(old) == 1, "stop_core changed"
+          s = s.replace(old, new)
+          assert s.count("watch.map(|w| w.holders())") == 1
+          p.write_text(s.replace("watch.map(|w| w.holders())", "watch.as_ref().map(|w| w.holders())"))
+          EOF
+          git diff
+          echo "RUSTFLAGS=--cfg tokio_unstable --cfg tokio_taskdump" >> "$GITHUB_ENV"
+
+      - name: Build the test
+        run: |
+          cargo test -p fogata-ffi --test smoke --no-run --message-format=json > build.json
+          bin=$(jq -r 'select(.executable != null and .target.name == "smoke") | .executable' build.json | tail -n 1)
+          test -x "$bin"
+          echo "BIN=$bin" >> "$GITHUB_ENV"
+
+      - name: Loop the test under load
+        env:
+          MINUTES: ${{ inputs.minutes || '60' }}
+        run: |
+          mkdir -p out
+          nproc
+          stress-ng --cpu "$(nproc)" --cpu-load 70 --io 1 --timeout "${MINUTES}m" > out/stress.log 2>&1 &
+          end=$((SECONDS + MINUTES * 60))
+          work() {
+              local w=$1 i=0
+              while (( SECONDS < end )); do
+                  i=$((i + 1))
+                  if RUST_BACKTRACE=1 timeout 300 "$BIN" --exact a_person_does_the_main_things_through_the_bridge \
+                          > "out/w$w-$i.log" 2>&1; then
+                      rm -f "out/w$w-$i.log"
+                      echo "PASS w$w i$i" >> out/results.txt
+                  else
+                      echo "FAIL w$w i$i $(date -u +%T)" >> out/results.txt
+                  fi
+              done
+          }
+          for w in 1 2 3; do work "$w" & done
+          wait
+          pass=$(grep -c '^PASS' out/results.txt || true)
+          fail=$(grep -c '^FAIL' out/results.txt || true)
+          echo "runs: pass $pass fail $fail" | tee -a "$GITHUB_STEP_SUMMARY"
+          grep '^FAIL' out/results.txt || true
+          grep -l "still in use" out/w*.log 2>/dev/null | sed 's/^/lock failure: /' | tee -a "$GITHUB_STEP_SUMMARY" || true
+
+      - name: Keep the failed runs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: i32-loop-${{ matrix.leg }}
+          path: out/
+          if-no-files-found: ignore
+          retention-days: 14
