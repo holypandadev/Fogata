@@ -1544,6 +1544,7 @@ name = "fogata-net"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "either",
  "fogata-crypto",
  "fogata-friends",
  "fogata-proto",
@@ -1555,6 +1556,7 @@ dependencies = [
  "libp2p",
  "libp2p-stream",
  "rustix",
+ "rustls",
  "serde",
  "serde_bytes",
  "thiserror 2.0.21",
@@ -2510,6 +2512,7 @@ dependencies = [
  "libp2p-request-response",
  "libp2p-swarm",
  "libp2p-tcp",
+ "libp2p-tls",
  "libp2p-upnp",
  "libp2p-yamux",
  "multiaddr",

@@ -1,6 +1,6 @@
 //! A TCP connection that never says anything is closed: one machine opening thousands would
 //! otherwise hold a socket for each until the device has none left. From this computer, as
-//! here, after ten seconds (the connection timeout the node puts around every transport);
+//! here, after fifteen seconds (the connection timeout the node puts around every transport);
 //! from a stranger's address after five (see strangers.rs, and the network lab's
 //! `silent-flood`).
 
@@ -72,7 +72,7 @@ async fn a_silent_tcp_connection_is_closed() {
     for after in closed {
         let after = after.expect("a silent connection still open after 30 s");
         assert!(
-            after < Duration::from_secs(13),
+            after < Duration::from_secs(18),
             "closed only after {after:?}"
         );
     }
