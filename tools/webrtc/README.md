@@ -402,6 +402,15 @@ On a Mac, with the Objective-C SDK of webrtc-sdk moved to M158 (`patches/apple`)
    at its minimum for 2 s; a delay found again while they are tried has them tried at it;
    the filters put back follow the delays found after it the same way. Elsewhere nothing
    changes.
+28. `0028-fall-back-to-the-realign-where-a-recording-moved-cannot-be-kept-safely`
+   (patch 0025's review notes): a recording moved less than 0.5 s after the echo filters
+   were reset (a delay change, a restart, a buffer flush), or with fewer than 16 capture
+   frames since the last restart or move (the usual lead of the render over the capture
+   not known well yet), is a restart for recording, the realign of before 0025, at once
+   instead of after the probe; each device restart is marked with its kind in one atomic
+   step (`AudioDeviceRestartKinds`), so a restart marked by another thread between a
+   move's two marks is no longer taken for the move. Also two `-Wshadow` warnings (patches
+   0016 and 0027).
 
 `patches/apple` (macOS only, after `patches/webrtc`): see `MACOS.md`.
 

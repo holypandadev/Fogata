@@ -1,0 +1,709 @@
+Fall back to the realign of before patch 0025 where a recording moved cannot be kept safely
+
+Three cases where patch 0025 kept AEC3's alignment through a recording stream moved by
+the sound server on less than it needs, each of which at worst ended in the realign of
+before 0025 a little later, are now that realign at once:
+
+- Filters reset just before the move. A delay change (or a restart for recording, or a
+  buffer flush) resets the echo remover's filters; a move less than 0.5 s after it
+  (kMovedRecordingMinFilterBlocks, 125 blocks) had the probe judge filters still
+  converging, not the call's: with too little echo estimated it kept the alignment for
+  want of evidence, or kept filters that were then discarded as they converged. Such a
+  move is now a restart for recording (BlockProcessor::CanReadPastLostCaptureBlocks
+  says no, and at the move block itself when the reset came after the move was marked).
+- A second move soon after the first. The capture lost is told from the render's lead
+  over the capture above the usual one, the median of the last 16 frames' leads; right
+  after a move (or a restart) the history starts again, and a second move two frames
+  later took the median of two leads, a frame off where the capture frames come in
+  bursts. A move with fewer than 16 leads seen since the last restart or move
+  (kRenderLeadHistory, 160 ms) is now a restart for recording.
+- A restart taken for a move. The move was marked in one count and its restart in
+  another (AudioStreamsMovedCount, then AudioDeviceRestartsCount), so a restart of
+  another kind marked by another thread between the two (the wrapper marks restarts for
+  another device on its own thread), seen by the audio processing in that window, passed
+  for the move. Each restart is now marked with its kind in one atomic step, in one word
+  (AudioDeviceRestartKinds: moves of the recording stream in the low 32 bits, every other
+  restart in the high ones; MarkAudioDeviceRestartedForMovedRecording for the first), and
+  the audio processing reads only that word: a move is told only when restarts of no
+  other kind were marked since it last looked. AudioDeviceRestartsCount stays, counted as
+  before.
+
+Also two -Wshadow warnings of patch 0027 and patch 0016: the render side's race check
+nested in RestartForRecording and RestartForOtherDevices moves to a function of its own
+(ClearRenderQueueAndRestart), and the echo remover's smoothed error is e_own, no longer
+shadowing the error spectrum e.
+
+Tests: BlockProcessor.MoveRightAfterADelayChangeIsARestart (a move 1, 10, 60 and 124
+blocks after a delay change is a restart, 125 blocks after it is kept);
+EchoCanceller3.SecondRecordingMovedRightAfterTheFirstIsARestart now with 1, 2, 8 and 15
+frames between the moves; AudioProcessingImplTest.RecordingMovedByTheServerKeepsTheEchoController
+with the move and another restart marked in either order.
+diff --git a/api/audio/audio_device.h b/api/audio/audio_device.h
+index 7887bc6..3e8aa7c 100644
+--- a/api/audio/audio_device.h
++++ b/api/audio/audio_device.h
+@@ -50,21 +50,27 @@ inline std::atomic<uint64_t>& AudioDeviceRestartsCount() {
+   static std::atomic<uint64_t> count{0};
+   return count;
+ }
+-inline void MarkAudioDeviceRestarted() {
+-  AudioDeviceRestartsCount().fetch_add(1, std::memory_order_relaxed);
+-}
+ 
+-// Fogata: how many of those restarts (AudioDeviceRestartsCount) were the
+-// recording stream moved by the sound server to another device while it went on
+-// (PulseAudio, patch 0015), each marked just before its restart. The audio
+-// processing tells the echo controller when every restart since it last looked
+-// was one of these (EchoControl::RestartForMovedStream).
+-inline std::atomic<uint64_t>& AudioStreamsMovedCount() {
+-  static std::atomic<uint64_t> count{0};
+-  return count;
++// Fogata: the same restarts by kind in one word, so that one atomic step marks
++// a restart with its kind: the recording stream moved by the sound server to
++// another device while it went on (PulseAudio, patch 0015) in the low 32 bits,
++// every other restart in the high 32 bits. The audio processing tells the echo
++// controller when every restart since it last looked was such a move
++// (EchoControl::RestartForMovedStream). Two counts marked apart let a restart
++// marked by another thread between a move's mark and its restart pass for that
++// move.
++inline constexpr uint64_t kAudioDeviceRestartOtherKind = uint64_t{1} << 32;
++inline std::atomic<uint64_t>& AudioDeviceRestartKinds() {
++  static std::atomic<uint64_t> kinds{0};
++  return kinds;
++}
++inline void MarkAudioDeviceRestarted() {
++  AudioDeviceRestartKinds().fetch_add(kAudioDeviceRestartOtherKind);
++  AudioDeviceRestartsCount().fetch_add(1);
+ }
+-inline void MarkAudioStreamMoved() {
+-  AudioStreamsMovedCount().fetch_add(1, std::memory_order_relaxed);
++inline void MarkAudioDeviceRestartedForMovedRecording() {
++  AudioDeviceRestartKinds().fetch_add(1);
++  AudioDeviceRestartsCount().fetch_add(1);
+ }
+ 
+ // Fogata, patch 0016: the count of changes of devices (AudioDevicesChangedCount) as
+diff --git a/modules/audio_device/linux/audio_device_pulse_linux.cc b/modules/audio_device/linux/audio_device_pulse_linux.cc
+index 94e8b28..aceccfc 100644
+--- a/modules/audio_device/linux/audio_device_pulse_linux.cc
++++ b/modules/audio_device/linux/audio_device_pulse_linux.cc
+@@ -2006,20 +2006,24 @@ void AudioDeviceLinuxPulse::PaStreamMovedCallback(pa_stream* p, void* pThis) {
+   // device (by the user's choice in its mixer, or a device gone): what is played
+   // reaches the microphone by another path, and the echo controller aligns again
+   // at the next recorded block (taken as seen by a start of recording).
+-  // Fogata: the recording stream is marked as moved first: the echo controller
++  // Fogata: the recording stream is marked as moved: the echo controller
+   // may keep its alignment and filters where the echo comes back by the same
+   // path (EchoControl::RestartForMovedStream). A moved playout stream is a
+   // change of path, aligned again as before. The callback runs on PulseAudio's
+   // thread with its main loop locked, as the stream's creation and end do.
+-  if (p && p == static_cast<AudioDeviceLinuxPulse*>(pThis)->_recStream) {
+-    MarkAudioStreamMoved();
+-  }
++  const bool recording_moved =
++      p && p == static_cast<AudioDeviceLinuxPulse*>(pThis)->_recStream;
+   // Fogata (A4): the playout stream moved: the sink it now plays to may be
+   // headphones, or no longer.
+   if (p && p == static_cast<AudioDeviceLinuxPulse*>(pThis)->_playStream) {
+     static_cast<AudioDeviceLinuxPulse*>(pThis)->AskPlayoutSinkKind();
+   }
+-  MarkAudioDeviceRestarted();
++  // The restart is marked with its kind in one step (AudioDeviceRestartKinds).
++  if (recording_moved) {
++    MarkAudioDeviceRestartedForMovedRecording();
++  } else {
++    MarkAudioDeviceRestarted();
++  }
+ }
+ 
+ void AudioDeviceLinuxPulse::PaContextStateCallbackHandler(pa_context* c) {
+diff --git a/modules/audio_processing/aec3/block_processor.cc b/modules/audio_processing/aec3/block_processor.cc
+index 52f6b73..d9731b0 100644
+--- a/modules/audio_processing/aec3/block_processor.cc
++++ b/modules/audio_processing/aec3/block_processor.cc
+@@ -55,6 +55,13 @@ constexpr int kMovedRecordingMaxProbeBlocks = 250;
+ constexpr float kMovedRecordingKeptFit = 0.5f;
+ constexpr float kMovedRecordingEchoEnergy = kBlockSize * 100.f * 100.f;
+ constexpr float kMovedRecordingProbeGain = 0.01f;
++// Fogata: a recording moved less than kMovedRecordingMinFilterBlocks blocks
++// (0.5 s) after the echo remover's filters were last reset (a delay change, a
++// restart for recording, a buffer flush) is a restart for recording, as before
++// the move was kept: those filters are still converging, not the call's, and
++// judged they could keep the alignment of another path for want of an echo
++// estimate, or be discarded for fresh ones as they converge.
++constexpr int kMovedRecordingMinFilterBlocks = kNumBlocksPerSecond / 2;
+ 
+ enum class BlockProcessorApiCall { kCapture, kRender };
+ 
+@@ -124,6 +131,10 @@ class BlockProcessorImpl final : public BlockProcessor {
+   float moved_probe_capture_energy_ = 0.f;
+   float moved_probe_error_energy_ = 0.f;
+   float moved_probe_echo_estimate_energy_ = 0.f;
++  // Fogata: the capture blocks the echo remover processed since it was last
++  // told a delay change (its filters reset), up to
++  // kMovedRecordingMinFilterBlocks.
++  int blocks_since_filters_reset_ = 0;
+   bool render_properly_started_ = false;
+   const size_t sample_rate_hz_;
+   std::unique_ptr<RenderDelayBuffer> render_buffer_;
+@@ -214,13 +225,21 @@ void BlockProcessorImpl::ProcessCapture(bool echo_path_gain_change,
+     moved_recording_lost_blocks_.reset();
+     const bool buffer_reset = echo_path_variability.delay_change !=
+                               EchoPathVariability::DelayAdjustment::kNone;
+-    const size_t taken =
+-        buffer_reset ? 0 : render_buffer_->HandleLostCaptureBlocks(lost);
+-    if (buffer_reset || taken < lost) {
++    // Filters reset since the move was marked (a delay change in between).
++    const bool filters_fresh =
++        blocks_since_filters_reset_ < kMovedRecordingMinFilterBlocks;
++    const size_t taken = buffer_reset || filters_fresh
++                             ? 0
++                             : render_buffer_->HandleLostCaptureBlocks(lost);
++    if (buffer_reset || filters_fresh || taken < lost) {
+       RTC_LOG(LS_INFO) << "AEC3: recording moved at block "
+                        << capture_call_counter_ << ", " << taken << " of "
+                        << lost
+-                       << " capture blocks lost read past, aligned anew";
++                       << " capture blocks lost read past, the filters reset "
++                       << blocks_since_filters_reset_
++                       << (filters_fresh ? " blocks before (too few)"
++                                         : " or more blocks before")
++                       << ", aligned anew";
+       render_buffer_->Reset();
+       if (delay_controller_)
+         delay_controller_->Reset(true);
+@@ -346,6 +365,14 @@ void BlockProcessorImpl::ProcessCapture(bool echo_path_gain_change,
+     moved_probe_hold_left_ = 0;
+   }
+ 
++  // Fogata: see kMovedRecordingMinFilterBlocks.
++  if (echo_path_variability.delay_change !=
++      EchoPathVariability::DelayAdjustment::kNone) {
++    blocks_since_filters_reset_ = 0;
++  } else if (blocks_since_filters_reset_ < kMovedRecordingMinFilterBlocks) {
++    ++blocks_since_filters_reset_;
++  }
++
+   // Remove the echo from the capture signal.
+   if (has_delay_estimator || render_buffer_->HasReceivedBufferDelay()) {
+     echo_remover_->ProcessCapture(
+@@ -478,6 +505,7 @@ bool BlockProcessorImpl::CanReadPastLostCaptureBlocks(
+   return capture_properly_started_ && render_properly_started_ &&
+          !recording_restarted_ && !awaiting_first_delay_after_restart_ &&
+          !restart_echo_remover_on_kept_alignment_ &&
++         blocks_since_filters_reset_ >= kMovedRecordingMinFilterBlocks &&
+          lost_blocks + kNextFrameBlocks <=
+              render_buffer_->RoomForRenderBlocks();
+ }
+diff --git a/modules/audio_processing/aec3/block_processor.h b/modules/audio_processing/aec3/block_processor.h
+index 64f9ae7..4ebe12c 100644
+--- a/modules/audio_processing/aec3/block_processor.h
++++ b/modules/audio_processing/aec3/block_processor.h
+@@ -97,8 +97,9 @@ class BlockProcessor {
+   virtual void SetPlayoutIsHeadphones(bool /* headphones */) {}
+   // Fogata: whether `lost_blocks` capture blocks lost to a recording stream
+   // moved can be read past keeping the alignment and the filters to judge:
+-  // the capture aligned, no restart pending or just made (the filters would be
+-  // fresh, not the call's), and room in the render buffer for the render that
++  // the capture aligned, no restart pending or just made and no filters reset
++  // in the last 0.5 s (the filters would be fresh, not the call's), and room in
++  // the render buffer for the render that
+   // came meanwhile (else it overruns and is reset). When not, the move is
+   // handled as a restart for recording.
+   virtual bool CanReadPastLostCaptureBlocks(size_t /* lost_blocks */) const {
+diff --git a/modules/audio_processing/aec3/block_processor_unittest.cc b/modules/audio_processing/aec3/block_processor_unittest.cc
+index 01d6ca2..252b866 100644
+--- a/modules/audio_processing/aec3/block_processor_unittest.cc
++++ b/modules/audio_processing/aec3/block_processor_unittest.cc
+@@ -540,7 +540,8 @@ TEST(BlockProcessor, RestartsTheEchoRemoverOnTheAlignmentKeptThroughAMove) {
+     }
+     return n;
+   };
+-  run(100);
++  // More than 0.5 s after the delay was found: the filters can be judged.
++  run(200);
+ 
+   // Ten blocks lost while the stream moved, read past; the filters fit.
+   size_t from = seen.size();
+@@ -550,7 +551,7 @@ TEST(BlockProcessor, RestartsTheEchoRemoverOnTheAlignmentKeptThroughAMove) {
+     block_processor->BufferRender(render_block);
+   }
+   block_processor->RestartForMovedRecording(10);
+-  run(100);
++  run(200);
+   EXPECT_EQ(count(from), std::make_pair(1, 0));
+ 
+   // The same where they do not fit: aligned anew, the delay found again.
+@@ -566,6 +567,102 @@ TEST(BlockProcessor, RestartsTheEchoRemoverOnTheAlignmentKeptThroughAMove) {
+   EXPECT_EQ(count(from), std::make_pair(1, 1));
+ }
+ 
++// Fogata: a recording moved less than 0.5 s after the echo remover's filters
++// were reset by a delay change is a restart for recording, even where the
++// filters fit (they are still converging, not the call's): aligned anew, the
++// delay found again; the same move 0.5 s after it keeps the alignment.
++TEST(BlockProcessor, MoveRightAfterADelayChangeIsARestart) {
++  constexpr int kSampleRateHz = 16000;
++  EchoCanceller3Config config;
++  auto delay_controller =
++      std::make_unique<NiceMock<test::MockRenderDelayController>>();
++  size_t delay_blocks = 5;
++  ON_CALL(*delay_controller, GetDelay(_, _, _))
++      .WillByDefault([&delay_blocks](const DownsampledRenderBuffer&, size_t,
++                                     const Block&) {
++        return std::optional<DelayEstimate>(
++            DelayEstimate(DelayEstimate::Quality::kRefined, delay_blocks));
++      });
++  auto echo_remover = std::make_unique<NiceMock<test::MockEchoRemover>>();
++  std::vector<EchoPathVariability> seen;
++  ON_CALL(*echo_remover, ProcessCapture)
++      .WillByDefault([&seen](EchoPathVariability echo_path_variability, bool,
++                             const std::optional<DelayEstimate>&,
++                             RenderBuffer*, Block*, Block*) {
++        seen.push_back(echo_path_variability);
++      });
++  // Filters that fit the echo (fit 1).
++  ON_CALL(*echo_remover, GetLinearFilterEnergies)
++      .WillByDefault([](float* capture, float* error, float* estimate) {
++        constexpr float kEnergy = kBlockSize * 1000.f * 1000.f;
++        *estimate = kEnergy;
++        *capture = kEnergy;
++        *error = 0.f;
++      });
++  std::unique_ptr<BlockProcessor> block_processor(BlockProcessor::Create(
++      config, kSampleRateHz, 1, 1,
++      std::unique_ptr<RenderDelayBuffer>(
++          RenderDelayBuffer::Create(config, kSampleRateHz, 1)),
++      std::move(delay_controller), std::move(echo_remover)));
++  Block render_block(NumBandsForRate(kSampleRateHz), 1);
++  Block capture_block(NumBandsForRate(kSampleRateHz), 1);
++  Random random_generator(42U);
++  auto run = [&](int blocks) {
++    for (int k = 0; k < blocks; ++k) {
++      RandomizeSampleVector(&random_generator,
++                            render_block.View(/*band=*/0, /*channel=*/0));
++      block_processor->BufferRender(render_block);
++      block_processor->ProcessCapture(false, false, nullptr, &capture_block);
++    }
++  };
++  auto move = [&](size_t lost) {
++    for (size_t k = 0; k < lost; ++k) {
++      RandomizeSampleVector(&random_generator,
++                            render_block.View(/*band=*/0, /*channel=*/0));
++      block_processor->BufferRender(render_block);
++    }
++    block_processor->RestartForMovedRecording(lost);
++  };
++  // The echo path changes told as recording started again and the delay
++  // changes in `seen` from `from` on.
++  auto count = [&seen](size_t from) {
++    std::pair<int, int> n = {0, 0};
++    for (size_t k = from; k < seen.size(); ++k) {
++      if (seen[k].delay_change ==
++          EchoPathVariability::DelayAdjustment::kNone) {
++        continue;
++      }
++      n.first += seen[k].recording_restarted ? 1 : 0;
++      n.second += seen[k].delay_change ==
++                          EchoPathVariability::DelayAdjustment::kNewDetectedDelay
++                      ? 1
++                      : 0;
++    }
++    return n;
++  };
++  run(300);
++  for (int after : {1, 10, 60, 124}) {
++    SCOPED_TRACE(after);
++    // A delay change, `after` blocks, then the move: a restart.
++    delay_blocks = delay_blocks == 5 ? 7 : 5;
++    run(1 + after);
++    EXPECT_TRUE(block_processor->CanReadPastLostCaptureBlocks(10) ==
++                (after >= kNumBlocksPerSecond / 2));
++    size_t from = seen.size();
++    move(10);
++    run(300);
++    EXPECT_EQ(count(from), std::make_pair(1, 1));
++  }
++  // 0.5 s after the delay change: the alignment kept.
++  delay_blocks = delay_blocks == 5 ? 7 : 5;
++  run(1 + kNumBlocksPerSecond / 2);
++  EXPECT_TRUE(block_processor->CanReadPastLostCaptureBlocks(10));
++  const size_t from = seen.size();
++  move(10);
++  run(300);
++  EXPECT_EQ(count(from), std::make_pair(1, 0));
++}
++
+ // Verifies that external delay estimator delays are applied correctly when a
+ // call begins with a sequence of capture blocks.
+ TEST(BlockProcessor, ExternalDelayAppliedCorrectlyWithInitialCaptureCalls) {
+diff --git a/modules/audio_processing/aec3/echo_canceller3.cc b/modules/audio_processing/aec3/echo_canceller3.cc
+index 1bec11e..bc1f8dd 100644
+--- a/modules/audio_processing/aec3/echo_canceller3.cc
++++ b/modules/audio_processing/aec3/echo_canceller3.cc
+@@ -1033,6 +1033,23 @@ void EchoCanceller3::SetCaptureOutputUsage(bool capture_output_used) {
+   block_processor_->SetCaptureOutputUsage(capture_output_used);
+ }
+ 
++// Fogata: the render queued is cleared and taken as buffered (no render runs
++// meanwhile: both of AudioProcessingImpl's locks are held), and the block
++// processor restarts for recording (for other devices too with
++// `other_devices`). A function of its own so that its check of the render side
++// does not shadow the caller's of the capture side.
++void EchoCanceller3::ClearRenderQueueAndRestart(bool other_devices) {
++  RTC_DCHECK_RUNS_SERIALIZED(&render_race_checker_);
++  render_transfer_queue_.Clear();
++  render_frames_buffered_ =
++      render_frames_queued_.load(std::memory_order_relaxed);
++  if (other_devices) {
++    block_processor_->RestartForOtherDevices();
++  } else {
++    block_processor_->RestartForRecording();
++  }
++}
++
+ // Fogata: the played sound queued while nothing was recorded is dropped, and the
+ // block processor aligns again from the next recorded block on, as a new
+ // EchoCanceller3 would; the echo remover's state is reset as at a delay change,
+@@ -1044,15 +1061,7 @@ void EchoCanceller3::SetCaptureOutputUsage(bool capture_output_used) {
+ // capture locks held, so that neither side runs meanwhile.
+ bool EchoCanceller3::RestartForRecording() {
+   RTC_DCHECK_RUNS_SERIALIZED(&capture_race_checker_);
+-  // A scope of its own: each check declares a local of the same name.
+-  {
+-    RTC_DCHECK_RUNS_SERIALIZED(&render_race_checker_);
+-    render_transfer_queue_.Clear();
+-    // The frames cleared are taken as buffered (no render runs meanwhile).
+-    render_frames_buffered_ =
+-        render_frames_queued_.load(std::memory_order_relaxed);
+-    block_processor_->RestartForRecording();
+-  }
++  ClearRenderQueueAndRestart(/*other_devices=*/false);
+   // The frames cleared change the lead.
+   num_render_leads_ = 0;
+   recording_moved_ = false;
+@@ -1072,14 +1081,7 @@ void EchoCanceller3::SetPlayoutIsHeadphones(bool headphones) {
+ // block processor forgets the transparent mode too.
+ bool EchoCanceller3::RestartForOtherDevices() {
+   RTC_DCHECK_RUNS_SERIALIZED(&capture_race_checker_);
+-  {
+-    RTC_DCHECK_RUNS_SERIALIZED(&render_race_checker_);
+-    render_transfer_queue_.Clear();
+-    // The frames cleared are taken as buffered (no render runs meanwhile).
+-    render_frames_buffered_ =
+-        render_frames_queued_.load(std::memory_order_relaxed);
+-    block_processor_->RestartForOtherDevices();
+-  }
++  ClearRenderQueueAndRestart(/*other_devices=*/true);
+   num_render_leads_ = 0;
+   recording_moved_ = false;
+   return true;
+@@ -1091,8 +1093,10 @@ bool EchoCanceller3::RestartForOtherDevices() {
+ // above the usual, and the block processor reads past them, keeping its
+ // alignment and its delay while the echo comes back where it was.
+ // Called with both of AudioProcessingImpl's locks held, as RestartForRecording:
+-// the render queued is counted exactly. With no usual lead known yet (just
+-// after a restart or another move), with the render queue full (frames
++// the render queued is counted exactly. With the usual lead not known well
++// yet (fewer than kRenderLeadHistory capture frames since a restart or another
++// move: the median of one or two leads can be a frame off where the capture
++// frames come in bursts), with the render queue full (frames
+ // dropped), or when the block processor cannot read past the capture lost
+ // keeping filters worth judging (see
+ // BlockProcessor::CanReadPastLostCaptureBlocks), the move is a restart for
+@@ -1118,7 +1122,8 @@ bool EchoCanceller3::RestartForMovedStream() {
+       static_cast<size_t>(lost_frames) * AudioBuffer::kSplitBandSize /
+           kBlockSize +
+       1;
+-  if (num_render_leads_ == 0 || queued >= kRenderTransferQueueSizeFrames ||
++  if (num_render_leads_ < kRenderLeadHistory ||
++      queued >= kRenderTransferQueueSizeFrames ||
+       !block_processor_->CanReadPastLostCaptureBlocks(lost_blocks)) {
+     RTC_LOG(LS_INFO) << "AEC3: recording moved, " << lost_frames
+                      << " frames of capture lost, " << queued
+diff --git a/modules/audio_processing/aec3/echo_canceller3.h b/modules/audio_processing/aec3/echo_canceller3.h
+index 9079565..39b0bf5 100644
+--- a/modules/audio_processing/aec3/echo_canceller3.h
++++ b/modules/audio_processing/aec3/echo_canceller3.h
+@@ -154,6 +154,9 @@ class EchoCanceller3 : public EchoControl {
+   }
+ 
+  private:
++  // Fogata: see the definition.
++  void ClearRenderQueueAndRestart(bool other_devices)
++      RTC_EXCLUSIVE_LOCKS_REQUIRED(capture_race_checker_);
+   friend class EchoCanceller3Tester;
+   FRIEND_TEST_ALL_PREFIXES(EchoCanceller3, DetectionOfProperStereo);
+   FRIEND_TEST_ALL_PREFIXES(EchoCanceller3,
+@@ -248,6 +251,8 @@ class EchoCanceller3 : public EchoControl {
+   // how many wait in the queue at a recording moved.
+   std::atomic<int64_t> render_frames_queued_{0};
+   int64_t capture_frames_ RTC_GUARDED_BY(capture_race_checker_) = 0;
++  // Fogata: the leads the usual one is the median of; a recording moved with
++  // fewer seen since the last restart or move is a restart for recording.
+   static constexpr size_t kRenderLeadHistory = 16;
+   std::array<int64_t, kRenderLeadHistory> render_leads_
+       RTC_GUARDED_BY(capture_race_checker_) = {};
+diff --git a/modules/audio_processing/aec3/echo_canceller3_unittest.cc b/modules/audio_processing/aec3/echo_canceller3_unittest.cc
+index 646f95e..131546d 100644
+--- a/modules/audio_processing/aec3/echo_canceller3_unittest.cc
++++ b/modules/audio_processing/aec3/echo_canceller3_unittest.cc
+@@ -1508,28 +1508,33 @@ TEST(EchoCanceller3, RecordingMovedAfterALongPauseIsARestart) {
+   }
+ }
+ 
+-// Fogata: a second move right after the first (one frame recorded between):
+-// the usual lead is not known again yet, so the second is a restart for
+-// recording, exactly.
++// Fogata: a second move soon after the first (1 to 15 frames recorded
++// between): the usual lead is not known well again yet (the median of a few
++// leads, a frame off where the capture frames come in bursts), so the second
++// is a restart for recording, exactly.
+ TEST(EchoCanceller3, SecondRecordingMovedRightAfterTheFirstIsARestart) {
+-  for (int gap_frames : {1, 4}) {
+-    SCOPED_TRACE(gap_frames);
+-    const PausedRecordingResult moved = RunPausedRecording(
+-        gap_frames, 0,
+-        [](EchoCanceller3& aec3) {
+-          EXPECT_TRUE(aec3.RestartForMovedStream());
+-        },
+-        0.f, 2, 1);
+-    int restarts = 0;
+-    const PausedRecordingResult realigned = RunPausedRecording(
+-        gap_frames, 0,
+-        [&restarts](EchoCanceller3& aec3) {
+-          EXPECT_TRUE(restarts++ == 0 ? aec3.RestartForMovedStream()
+-                                      : aec3.RestartForRecording());
+-        },
+-        0.f, 2, 1);
+-    EXPECT_EQ(moved.echo_left_db, realigned.echo_left_db);
+-    EXPECT_EQ(moved.delay_after_ms, realigned.delay_after_ms);
++  for (int frames_between : {1, 2, 8, 15}) {
++    SCOPED_TRACE(frames_between);
++    for (int gap_frames : {1, 4}) {
++      SCOPED_TRACE(gap_frames);
++      const PausedRecordingResult moved = RunPausedRecording(
++          gap_frames, 0,
++          [](EchoCanceller3& aec3) {
++            EXPECT_TRUE(aec3.RestartForMovedStream());
++          },
++          0.f, 2, frames_between);
++      int restarts = 0;
++      const PausedRecordingResult realigned = RunPausedRecording(
++          gap_frames, 0,
++          [&restarts](EchoCanceller3& aec3) {
++            EXPECT_TRUE(restarts++ == 0 ? aec3.RestartForMovedStream()
++                                        : aec3.RestartForRecording());
++          },
++          0.f, 2, frames_between);
++      EXPECT_EQ(moved.echo_left_db, realigned.echo_left_db);
++      EXPECT_EQ(moved.near_kept_db, realigned.near_kept_db);
++      EXPECT_EQ(moved.delay_after_ms, realigned.delay_after_ms);
++    }
+   }
+ }
+ 
+diff --git a/modules/audio_processing/aec3/echo_remover.cc b/modules/audio_processing/aec3/echo_remover.cc
+index a240d84..f47e07e 100644
+--- a/modules/audio_processing/aec3/echo_remover.cc
++++ b/modules/audio_processing/aec3/echo_remover.cc
+@@ -998,12 +998,12 @@ void EchoRemoverImpl::ProcessCapture(
+             reference_G[k] * reference_G[k] *
+             (Y_reference.re[k] * Y_reference.re[k] +
+              Y_reference.im[k] * Y_reference.im[k]);
+-        const float e = error_smoothed_[k];
++        const float e_own = error_smoothed_[k];
+         const float e_reference = reference_error_smoothed_[k];
+-        const bool same_error = e > kLessErrorThanReference * e_reference &&
+-                                e <= kMoreErrorThanReference * e_reference;
++        const bool same_error = e_own > kLessErrorThanReference * e_reference &&
++                                e_own <= kMoreErrorThanReference * e_reference;
+         bool use_reference;
+-        if (reference_only || e > kMoreErrorThanReference * e_reference) {
++        if (reference_only || e_own > kMoreErrorThanReference * e_reference) {
+           use_reference = true;
+         } else if (same_error) {
+           use_reference = p_reference > p;
+diff --git a/modules/audio_processing/audio_processing_impl.cc b/modules/audio_processing/audio_processing_impl.cc
+index c5f5012..7358373 100644
+--- a/modules/audio_processing/audio_processing_impl.cc
++++ b/modules/audio_processing/audio_processing_impl.cc
+@@ -899,7 +899,7 @@ bool AudioProcessingImpl::RuntimeSettingEnqueuer::Enqueue(
+ }
+ 
+ void AudioProcessingImpl::FollowAudioDeviceRestarts() {
+-  if (AudioDeviceRestartsCount().load() == device_restarts_seen_.load()) {
++  if (AudioDeviceRestartKinds().load() == restart_kinds_seen_.load()) {
+     return;
+   }
+   MutexLock lock_render(&mutex_render_);
+@@ -907,8 +907,8 @@ void AudioProcessingImpl::FollowAudioDeviceRestarts() {
+   // Decided again under the locks: a start of recording asked for by the audio
+   // state may have restarted the echo controller meanwhile, taking the count as
+   // seen, and is not followed by another.
+-  const uint64_t restarts = AudioDeviceRestartsCount().load();
+-  if (restarts == device_restarts_seen_.load()) {
++  const uint64_t kinds = AudioDeviceRestartKinds().load();
++  if (kinds == restart_kinds_seen_.load()) {
+     return;
+   }
+   // Fogata, patch 0014: the audio device started recording again by itself in a
+@@ -924,16 +924,17 @@ void AudioProcessingImpl::FollowAudioDeviceRestarts() {
+   const bool same_devices =
+       AudioDevicesChangedCount().load() == devices_seen_.load();
+   // Fogata: every restart since the last look was the recording stream moved
+-  // by the sound server (each marked as moved just before its restart).
+-  const uint64_t moves = AudioStreamsMovedCount().load();
+-  const uint64_t new_restarts = restarts - device_restarts_seen_.load();
++  // by the sound server: restarts of no other kind were marked since, and one
++  // of that kind was. Each restart is marked with its kind in one atomic step
++  // (AudioDeviceRestartKinds), so a restart marked meanwhile by another thread
++  // is never taken for a move.
++  const uint64_t seen = restart_kinds_seen_.load();
+   const bool only_recording_moved =
+-      moves - recording_moves_seen_.load() >= new_restarts;
+-  // A move marked whose restart is not counted yet stays to be seen with it.
+-  recording_moves_seen_ = only_recording_moved
+-                              ? recording_moves_seen_.load() + new_restarts
+-                              : moves;
+-  device_restarts_seen_ = restarts;
++      kinds / kAudioDeviceRestartOtherKind ==
++          seen / kAudioDeviceRestartOtherKind &&
++      kinds % kAudioDeviceRestartOtherKind !=
++          seen % kAudioDeviceRestartOtherKind;
++  restart_kinds_seen_ = kinds;
+   devices_seen_ = AudioDevicesChangedCount().load();
+   // With no echo controller and none wanted (the echo canceller off), there is
+   // nothing to align: the count is taken as seen.
+@@ -1972,9 +1973,8 @@ void AudioProcessingImpl::RestartEchoController() {
+   MutexLock lock_render(&mutex_render_);
+   MutexLock lock_capture(&mutex_capture_);
+   // Fogata, patch 0014: what was seen is taken care of.
+-  device_restarts_seen_ = AudioDeviceRestartsCount().load();
++  restart_kinds_seen_ = AudioDeviceRestartKinds().load();
+   devices_seen_ = AudioDevicesChangedCount().load();
+-  recording_moves_seen_ = AudioStreamsMovedCount().load();
+   RTC_LOG(LS_INFO) << "AudioProcessing: echo controller made anew";
+   InitializeEchoController();
+ }
+@@ -1983,9 +1983,8 @@ void AudioProcessingImpl::RestartEchoControllerForRecording() {
+   MutexLock lock_render(&mutex_render_);
+   MutexLock lock_capture(&mutex_capture_);
+   // Fogata, patch 0014: as above.
+-  device_restarts_seen_ = AudioDeviceRestartsCount().load();
++  restart_kinds_seen_ = AudioDeviceRestartKinds().load();
+   devices_seen_ = AudioDevicesChangedCount().load();
+-  recording_moves_seen_ = AudioStreamsMovedCount().load();
+   // Fogata: AEC3 aligns again and keeps what it learned of the room (patch
+   // 0010); another echo controller is made anew.
+   if (submodules_.echo_controller &&
+@@ -2002,9 +2001,8 @@ void AudioProcessingImpl::RestartEchoControllerForRecording() {
+ void AudioProcessingImpl::RestartEchoControllerForOtherDevices() {
+   MutexLock lock_render(&mutex_render_);
+   MutexLock lock_capture(&mutex_capture_);
+-  device_restarts_seen_ = AudioDeviceRestartsCount().load();
++  restart_kinds_seen_ = AudioDeviceRestartKinds().load();
+   devices_seen_ = AudioDevicesChangedCount().load();
+-  recording_moves_seen_ = AudioStreamsMovedCount().load();
+   // With no echo controller and none wanted (the echo canceller off), nothing is
+   // made, as for a device's own restart.
+   if (!submodules_.echo_controller &&
+diff --git a/modules/audio_processing/audio_processing_impl.h b/modules/audio_processing/audio_processing_impl.h
+index 4aeb2e4..302cd0a 100644
+--- a/modules/audio_processing/audio_processing_impl.h
++++ b/modules/audio_processing/audio_processing_impl.h
+@@ -164,17 +164,14 @@ class AudioProcessingImpl : public AudioProcessing {
+  private:
+   // Fogata, patch 0014: aligns the echo controller again when the audio device
+   // restarted its recording by itself since the last recorded block
+-  // (AudioDeviceRestartsCount), after a change of devices too. Looks at the
++  // (AudioDeviceRestartKinds), after a change of devices too. Looks at the
+   // count without a lock, then takes both and decides again.
+   void FollowAudioDeviceRestarts() RTC_LOCKS_EXCLUDED(mutex_render_,
+                                                       mutex_capture_);
+   // The counts as of the last start of recording or restart of the echo
+   // controller (RestartEchoController, RestartEchoControllerForRecording).
+-  std::atomic<uint64_t> device_restarts_seen_{AudioDeviceRestartsCount().load()};
++  std::atomic<uint64_t> restart_kinds_seen_{AudioDeviceRestartKinds().load()};
+   std::atomic<uint64_t> devices_seen_{AudioDevicesChangedCount().load()};
+-  // Fogata: the count of recording streams moved (AudioStreamsMovedCount) as
+-  // of the same.
+-  std::atomic<uint64_t> recording_moves_seen_{AudioStreamsMovedCount().load()};
+   // Fogata (A4): tells the echo controller when the system's report of
+   // whether the output is headphones (PlayoutIsHeadphonesState) changed since
+   // the last recorded block; looks without a lock, as above.
+diff --git a/modules/audio_processing/audio_processing_impl_unittest.cc b/modules/audio_processing/audio_processing_impl_unittest.cc
+index e6d2143..645ac33 100644
+--- a/modules/audio_processing/audio_processing_impl_unittest.cc
++++ b/modules/audio_processing/audio_processing_impl_unittest.cc
+@@ -307,9 +307,10 @@ TEST(AudioProcessingImplTest,
+       << "Frame should be amplified.";
+ }
+ 
+-// Fogata: the recording stream moved by the sound server (marked as moved just
+-// before its restart, patch 0015) reaches the echo controller as such; any other
+-// restart of the device, alone or with such a move, aligns it again as before.
++// Fogata: the recording stream moved by the sound server (its restart marked as
++// such, patch 0015) reaches the echo controller as such; any other restart of
++// the device, alone or with such a move, aligns it again as before, whichever
++// was marked first.
+ TEST(AudioProcessingImplTest, RecordingMovedByTheServerKeepsTheEchoController) {
+   auto echo_control_factory = std::make_unique<MockEchoControlFactory>();
+   const MockEchoControlFactory* echo_control_factory_ptr =
+@@ -333,8 +334,7 @@ TEST(AudioProcessingImplTest, RecordingMovedByTheServerKeepsTheEchoController) {
+   EXPECT_CALL(*echo_control_mock, RestartForMovedStream()).Times(1);
+   EXPECT_CALL(*echo_control_mock, RestartForRecording()).Times(0);
+   MarkAudioDevicesChanged();
+-  MarkAudioStreamMoved();
+-  MarkAudioDeviceRestarted();
++  MarkAudioDeviceRestartedForMovedRecording();
+   apm->ProcessStream(frame.data(), config, config, frame.data());
+   apm->ProcessStream(frame.data(), config, config, frame.data());
+   testing::Mock::VerifyAndClearExpectations(echo_control_mock);
+@@ -347,19 +347,37 @@ TEST(AudioProcessingImplTest, RecordingMovedByTheServerKeepsTheEchoController) {
+   apm->ProcessStream(frame.data(), config, config, frame.data());
+   testing::Mock::VerifyAndClearExpectations(echo_control_mock);
+ 
+-  // The recording moved and another restart before the next recorded frame.
+-  EXPECT_CALL(*echo_control_mock, RestartForMovedStream()).Times(0);
+-  EXPECT_CALL(*echo_control_mock, RestartForRecording()).Times(1);
+-  MarkAudioStreamMoved();
+-  MarkAudioDeviceRestarted();
+-  MarkAudioDeviceRestarted();
++  // The recording moved and another restart before the next recorded frame,
++  // in either order (the other one marked by another thread).
++  for (bool move_first : {true, false}) {
++    SCOPED_TRACE(move_first);
++    EXPECT_CALL(*echo_control_mock, RestartForMovedStream()).Times(0);
++    EXPECT_CALL(*echo_control_mock, RestartForRecording()).Times(1);
++    if (move_first) {
++      MarkAudioDeviceRestartedForMovedRecording();
++      MarkAudioDeviceRestarted();
++    } else {
++      MarkAudioDeviceRestarted();
++      MarkAudioDeviceRestartedForMovedRecording();
++    }
++    apm->ProcessStream(frame.data(), config, config, frame.data());
++    apm->ProcessStream(frame.data(), config, config, frame.data());
++    testing::Mock::VerifyAndClearExpectations(echo_control_mock);
++  }
++
++  // Two moves before the next recorded frame are one.
++  EXPECT_CALL(*echo_control_mock, RestartForMovedStream()).Times(1);
++  EXPECT_CALL(*echo_control_mock, RestartForRecording()).Times(0);
++  MarkAudioDeviceRestartedForMovedRecording();
++  MarkAudioDeviceRestartedForMovedRecording();
++  apm->ProcessStream(frame.data(), config, config, frame.data());
+   apm->ProcessStream(frame.data(), config, config, frame.data());
+   testing::Mock::VerifyAndClearExpectations(echo_control_mock);
+ 
+-  // A move marked whose restart comes after the frame is taken with it.
++  // A move, a frame, another restart, a frame: each told by its own kind.
+   EXPECT_CALL(*echo_control_mock, RestartForMovedStream()).Times(1);
+-  EXPECT_CALL(*echo_control_mock, RestartForRecording()).Times(0);
+-  MarkAudioStreamMoved();
++  EXPECT_CALL(*echo_control_mock, RestartForRecording()).Times(1);
++  MarkAudioDeviceRestartedForMovedRecording();
+   apm->ProcessStream(frame.data(), config, config, frame.data());
+   MarkAudioDeviceRestarted();
+   apm->ProcessStream(frame.data(), config, config, frame.data());
