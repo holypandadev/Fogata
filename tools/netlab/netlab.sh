@@ -439,6 +439,21 @@ release_setup() {
         linux-flatpak="$WORK/linux.pack" windows-x64="$WORK/windows.pack" > /dev/null
 }
 
+# Seconds since the epoch of `$1`, a time of day (HH:MM:SS, UTC) as the devices write it at
+# the start of their lines, taken as the one nearest `$2` (seconds since the epoch): those
+# lines carry no date, and a scenario can cross midnight. `date -d` would put every time on
+# the day it runs, so a time before midnight would come after the ones that follow it.
+at_time() {
+    local t=$1 ref=$2 s
+    s=$(( ref - ref % 86400 + 10#${t:0:2} * 3600 + 10#${t:3:2} * 60 + 10#${t:6:2} ))
+    if (( s - ref > 43200 )); then
+        s=$(( s - 86400 ))
+    elif (( ref - s > 43200 )); then
+        s=$(( s + 86400 ))
+    fi
+    echo "$s"
+}
+
 # The short form of device $1's key, as notes name it.
 short_id() {
     "$BIN" --data-dir "$WORK/data-$1" id | awk '/Short form/ {print $3}'
@@ -1698,7 +1713,7 @@ EOF2
             first=$(grep -m1 -E "^[0-9:]{8} \+ $other \[[^]]*\] connected" "$WORK/$device.out" |
                 awk '{print $1}' || true)
             after=never
-            [[ -n $first ]] && after=$(( $(date -u -d "$first" +%s) - started ))
+            [[ -n $first ]] && after=$(( $(at_time "$first" "$started") - started ))
             echo "--- $device: $other connected after $after s"
             grep -q "hello from $other" "$WORK/$device.out" || pass=0
             # The answers come again once the first 3 s are over: the next query must not
@@ -1759,7 +1774,7 @@ EOF2
             first=$(grep -m1 -E "^[0-9:]{8} \+ $other \[[^]]*\] connected" "$WORK/$device.out" |
                 awk '{print $1}' || true)
             after=never
-            [[ -n $first ]] && after=$(( $(date -u -d "$first" +%s) - started ))
+            [[ -n $first ]] && after=$(( $(at_time "$first" "$started") - started ))
             echo "--- $device: $taken announcements taken, $left left out, $other connected" \
                 "after $after s"
             grep -q "hello from $other" "$WORK/$device.out" || pass=0
@@ -2180,7 +2195,7 @@ done
 if [[ -n "${MOVE:-}" ]]; then
     # Another public address: masquerading drops the mappings of the old one.
     sleep "$MOVE_AT"
-    date -u +%T > "$WORK/moved-at"
+    date -u +%s > "$WORK/moved-at"
     in_ns "r-$MOVE" ip addr flush dev wan
     in_ns "r-$MOVE" ip addr add 203.0.113.42/24 dev wan
     in_ns "r-$MOVE" ip route replace default dev wan
@@ -2189,7 +2204,7 @@ elif [[ -n "${CUT:-}" ]]; then
     # Drops everything between two routers on the internet's bridge, from CUT_AT to CUT_UNTIL.
     read -r cut1 cut2 <<< "$CUT"
     sleep "$CUT_AT"
-    date -u +%T > "$WORK/cut-at"
+    date -u +%s > "$WORK/cut-at"
     in_ns net nft -f - <<EOF
 table bridge cut {
     chain between {
@@ -2200,7 +2215,7 @@ table bridge cut {
 }
 EOF
     sleep $((CUT_UNTIL - CUT_AT))
-    date -u +%T > "$WORK/cut-until"
+    date -u +%s > "$WORK/cut-until"
     in_ns net nft delete table bridge cut
     sleep $((DURATION - CUT_UNTIL + 2))
 else
@@ -2226,14 +2241,14 @@ done
 [[ $EXPECT_NO_CONTACT == 1 ]] && echo "(expected: no contact without a member in between)"
 if [[ -n "${MOVE:-}" ]]; then
     # How long the others took to have the device that moved again.
-    moved=$(date -u -d "$(cat "$WORK/moved-at")" +%s)
+    moved=$(cat "$WORK/moved-at")
     for device in "${DEVICES[@]}"; do
         [[ $device == "$MOVE" ]] && continue
         # The first connection after its last disconnection since it moved: the old link
         # can still report a connection of its own just before it goes.
         back=never
         while read -r t kind; do
-            s=$(date -u -d "$t" +%s)
+            s=$(at_time "$t" "$moved")
             (( s > moved )) || continue
             if [[ $kind == "-" ]]; then back=never; elif [[ $back == never ]]; then back=$((s - moved)); fi
         done < <(grep -E "^[0-9:]{8} [-+] $MOVE \[[^]]*\] (connected|disconnected)" "$WORK/$device.out" |
@@ -2244,15 +2259,15 @@ fi
 if [[ -n "${CUT:-}" ]]; then
     # How each of the two had the other before the cut, how long it took to have it again
     # through another member, and what way they had at the end.
-    cut_at=$(date -u -d "$(cat "$WORK/cut-at")" +%s)
-    cut_until=$(date -u -d "$(cat "$WORK/cut-until")" +%s)
+    cut_at=$(cat "$WORK/cut-at")
+    cut_until=$(cat "$WORK/cut-until")
     names=("${cut1%%=*}" "${cut2%%=*}")
     for device in "${names[@]}"; do
         other=${names[0]}
         [[ $other == "$device" ]] && other=${names[1]}
         before=none back=never held=no last=none
         while read -r t sign rest; do
-            s=$(date -u -d "$t" +%s)
+            s=$(at_time "$t" "$cut_at")
             path=${rest#*connected (}
             path=${path%)}
             if (( s < cut_at )); then
