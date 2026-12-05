@@ -344,7 +344,7 @@ On a Mac, with the Objective-C SDK of webrtc-sdk moved to M158 (`patches/apple`)
    resource busy)"), which reached only WebRTC's log while the application showed a
    black picture. Wrapper patch 0028 waits for a camera's start with it.
 18. `0018-let-go-of-the-microphone-at-a-mute`: recording pauses as soon as no stream
-   sends sound (every sender's track disabled, or taken away on macOS: the voice engine
+   sends sound (every sender's track disabled or taken away, as a mute does: the voice engine
    tells the audio state, `AudioState::SetRecordingPaused`), so the device stops at the
    mute itself rather than once the app has stopped each connection's stream (28 to 209
    ms after the mute in the Linux call lab, up to about 1 s under load). The streams stay;

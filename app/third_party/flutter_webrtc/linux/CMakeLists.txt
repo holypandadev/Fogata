@@ -26,6 +26,7 @@ add_library(${PLUGIN_NAME} SHARED
   "../common/cpp/src/flutter_webrtc.cc"
   "../common/cpp/src/flutter_webrtc_base.cc"
   "../common/cpp/src/flutter_common.cc"
+  "../common/cpp/src/fogata_mic_silence.cc"
   "loopback_capturer_factory.cc"
   "portal_screen_capturer.cc"
   "desktop_session.cc"

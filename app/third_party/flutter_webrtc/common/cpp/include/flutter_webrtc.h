@@ -54,6 +54,22 @@ class FlutterWebRTC : public FlutterWebRTCBase,
   // Whether getUserMedia with [constraints] should ask for the cameras first.
   bool CameraToAskFor(const EncodableMap& constraints);
 
+  // Fogata: runs [call] on sender_worker_ with [pc] and [track] held there and the
+  // connection [uuid]'s calls waiting until it is answered (flutter_webrtc_base.h);
+  // [call] answers through a DeferredResult, given to [result] on the platform thread.
+  using LaneCall = std::function<void(RTCPeerConnection*, RTCMediaTrack*,
+                                      std::unique_ptr<MethodResultProxy>)>;
+  void OnConnectionLane(const std::string& name, const std::string& uuid,
+                        scoped_refptr<RTCPeerConnection> pc,
+                        scoped_refptr<RTCMediaTrack> track, LaneCall call,
+                        std::unique_ptr<MethodResultProxy> result);
+
+  // Fogata: getStats off the platform thread (stats_worker_), its answers waiting in
+  // stats_readings_.
+  void ReadStats(const std::string& uuid, const std::string& track_id,
+                 scoped_refptr<RTCPeerConnection> pc,
+                 std::unique_ptr<MethodResultProxy> result);
+
   void initLoggerCallback(RTCLoggingSeverity severity);
   RTCLoggingSeverity str2LogSeverity(std::string str);
 };

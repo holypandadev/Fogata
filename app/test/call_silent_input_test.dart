@@ -171,13 +171,20 @@ Future<void> _until(bool Function() done) async {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   late _Engine engine;
+  // The plugin's mute silence as the call last set it ([micSilence]): a mute makes the
+  // microphone's sound silent rather than disabling its track.
+  bool? silent;
+  final silenceBefore = micSilence;
   setUp(() {
     engine = _Engine();
+    silent = null;
+    micSilence = (on, _) => silent = on;
     letGoLimit = const Duration(seconds: 2);
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(_channel, engine.handle);
   });
   tearDown(() {
+    micSilence = silenceBefore;
     letGoLimit = const Duration(seconds: 5);
     pinnedHost = HostSystem.linux;
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
@@ -347,10 +354,11 @@ void main() {
       await call.setShareSound(true);
       unawaited(call.setMic(false));
       await _until(() => engine.asked.contains('select silence'));
-      expect(mic.track.enabled, isFalse);
+      expect(silent, isTrue);
       // The sound server does not answer the choice of the silent input: the unmute
       // does not wait for it.
       final on = call.setMic(true);
+      expect(silent, isFalse);
       expect(mic.track.enabled, isTrue);
       expect(call.mic, isTrue);
       engine.holdSelect!.complete();
@@ -371,14 +379,14 @@ void main() {
     unawaited(call.setMic(false));
     await _until(() => engine.asked.contains('select silence'));
     unawaited(call.setMic(true));
-    expect(mic.track.enabled, isTrue);
+    expect(silent, isFalse);
     unawaited(call.setMic(false));
     // Muted again at once, before anything held is let go of.
-    expect(mic.track.enabled, isFalse);
+    expect(silent, isTrue);
     expect(call.mic, isFalse);
     engine.holdSelect!.complete();
     await call.voiceSettledForTests().timeout(const Duration(seconds: 5));
-    expect(mic.track.enabled, isFalse);
+    expect(silent, isTrue);
     expect(engine.recording, 'silence');
     await call.stop();
   });
@@ -396,8 +404,9 @@ void main() {
     await _until(() => engine.asked.contains('select silence'));
     unawaited(call.setMic(true));
     unawaited(call.setMic(false));
-    expect(mic.track.enabled, isFalse);
+    expect(silent, isTrue);
     final on = call.setMic(true);
+    expect(silent, isFalse);
     expect(mic.track.enabled, isTrue);
     engine.holdSelect!.complete();
     await on.timeout(const Duration(seconds: 5));

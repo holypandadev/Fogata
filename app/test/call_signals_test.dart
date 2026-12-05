@@ -66,6 +66,9 @@ String described(List<String> kinds, {String video = 'VP8'}) => [
 final callKinds = ['audio', 'video', 'video', 'audio'];
 
 void main() {
+  // A call's end tells the plugin of its microphone's silence, through its channel here
+  // (no C function in the tests' process).
+  TestWidgetsFlutterBinding.ensureInitialized();
   test('an answer to an earlier offer is dropped', () async {
     final call = Call(group: 'g', me: me);
     final connection = _Connection();

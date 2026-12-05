@@ -4,8 +4,10 @@
 #include "flutter_common.h"
 #include "fogata_answer_gate.h"
 #include "fogata_audio_worker.h"
+#include "fogata_deferred_result.h"
 #include "fogata_denoise.h"
 #include "fogata_parked_calls.h"
+#include "fogata_stats_readings.h"
 #include "fogata_track_owner.h"
 #include "fogata_worker_fence.h"
 
@@ -245,9 +247,10 @@ class FlutterWebRTCBase {
   // Fogata: whether libwebrtc's log goes to standard error (FOGATA_WEBRTC_LOG), where the
   // plugin's own choices of input are told too.
   bool log_devices_ = false;
-  // Fogata: the microphone's noise suppressor, once made. Never freed: libwebrtc keeps a
-  // plain pointer to it for as long as the factory lives and cannot be given none.
-  FogataDenoiser* denoiser_ = nullptr;
+  // Fogata: the capture post-processing (the noise suppressor, once handed over, and a
+  // mute's silence: fogata_denoise.h), set as libwebrtc starts. Never freed: libwebrtc
+  // keeps a plain pointer to it for as long as the factory lives and cannot be given none.
+  FogataCaptureProcessing* capture_processing_ = nullptr;
   std::map<int64_t, std::shared_ptr<FlutterVideoRenderer>> renders_;
   std::map<std::string, std::shared_ptr<FlutterRTCDataChannelObserver>>
       data_channel_observers_;
@@ -288,6 +291,20 @@ class FlutterWebRTCBase {
   // A desktop capturer's hold given back on the platform thread is let go of here too.
   // FlutterWebRTC's destructor closes it with the others.
   AudioWorker capture_worker_;
+  // Fogata: a mute's calls off the platform thread, in a lane of their own: a sender's
+  // track changed (rtpSenderReplaceTrack, rtpSenderSetTrack) and a connection's
+  // transceivers listed (getTransceivers, which the call reads before each change), all
+  // waiting in libwebrtc for its signalling thread, which another connection's close
+  // can hold; the connection is the lane's until the answer, so the calls naming it wait
+  // and keep their order (FlutterWebRTC::OnConnectionLane). Such a change waits behind
+  // no open, release or capture stop of the plugin's. And statistics readings, in a lane
+  // of their own (stats_readings_). FlutterWebRTC's destructor closes both with the
+  // others.
+  AudioWorker sender_worker_;
+  AudioWorker stats_worker_;
+  // Fogata: the statistics readings waiting (fogata_stats_readings.h). Platform thread
+  // only.
+  StatsReadings<std::shared_ptr<MethodResultProxy>> stats_readings_;
   // Fogata: the streams and connections the audio worker has, and the method calls
   // waiting for them (fogata_parked_calls.h). Platform thread only.
   ParkedCalls<std::function<void()>> parked_calls_;
@@ -304,6 +321,11 @@ class FlutterWebRTCBase {
   // Fogata: runs [task] on the platform thread, later, unless the plugin went
   // meanwhile; from any thread (the audio worker's results).
   void OnPlatform(std::function<void()> task);
+
+  // Fogata: what OnPlatform does, as a function that holds the plugin's gate and task
+  // runner but not the plugin: for a callback libwebrtc may call after the plugin went
+  // (a statistics reading's), which then runs nothing.
+  std::function<void(std::function<void()>)> PlatformPoster();
 
   // Fogata: runs the method calls that waited for what the audio worker gave back.
   void RunParkedCalls();

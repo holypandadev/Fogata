@@ -211,6 +211,12 @@ void FlutterWebRTCBase::EnsureWebRTCInitialized(bool enable_warp,
 #endif
   desktop_device_ = factory_->GetDesktopDevice();
   audio_processing_ = factory_->GetAudioProcessing();
+  // Fogata: from the start, so that a mute's silence (fogata_mic_silence.h) applies
+  // whether or not the noise suppressor is ever handed over.
+  if (audio_processing_) {
+    capture_processing_ = new FogataCaptureProcessing();
+    audio_processing_->SetCapturePostProcessing(capture_processing_);
+  }
 
   audio_device_->OnDeviceChange([&] {
     // Fogata: the chosen input may have moved in the list. Not on the thread
@@ -259,6 +265,22 @@ void FlutterWebRTCBase::OnPlatform(std::function<void()> task) {
       task();
     });
   });
+}
+
+std::function<void(std::function<void()>)> FlutterWebRTCBase::PlatformPoster() {
+  std::shared_ptr<AnswerGate> gate = answer_gate_;
+  TaskRunner* runner = task_runner_;
+  return [gate, runner](std::function<void()> task) {
+    AnswerIfOpen(*gate, [&] {
+      runner->EnqueueTask([gate, task = std::move(task)]() {
+        {
+          std::lock_guard<std::mutex> guard(gate->lock);
+          if (!gate->open) return;
+        }
+        task();
+      });
+    });
+  };
 }
 
 void FlutterWebRTCBase::RunParkedCalls() {
@@ -356,15 +378,12 @@ void FlutterWebRTCBase::KeepVoiceEngine() {
 }
 
 bool FlutterWebRTCBase::SuppressNoise(bool on, int64_t api) {
-  if (denoiser_ == nullptr) {
-    const FogataDenoiseApi* table = FogataDenoiseTable(api);
-    if (table == nullptr || !audio_processing()) {
-      return false;
-    }
-    denoiser_ = new FogataDenoiser(table);
-    audio_processing_->SetCapturePostProcessing(denoiser_);
+  if (capture_processing_ == nullptr) return false;
+  if (!capture_processing_->HasDenoiser() &&
+      !capture_processing_->SetDenoiser(FogataDenoiseTable(api))) {
+    return false;
   }
-  denoiser_->SetOn(on);
+  capture_processing_->SetOn(on);
   return true;
 }
 

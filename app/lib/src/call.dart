@@ -127,11 +127,12 @@ Future<void> closeConnection(RTCPeerConnection connection) async {
   }
 }
 
-/// flutter_webrtc's FogataMicSilence (macOS), set for call [call] ([micSilence]) or held
-/// by it while it stops ([micSilenceHold]): through its C functions FogataMicSilenceSet and
-/// FogataMicSilenceHold when this process has both (the application), called on this
-/// thread and waiting for nothing; else both through the plugin's channel (tests, a build
-/// without them), which still sets it, only later, in the order asked. Changed by tests.
+/// flutter_webrtc's mute silence (FogataMicSilence on macOS, fogata_mic_silence.h on Linux
+/// and Windows), set for call [call] ([micSilence]) or held by it while it stops
+/// ([micSilenceHold]): through its C functions FogataMicSilenceSet and FogataMicSilenceHold
+/// when this process has both (the application), called on this thread and waiting for
+/// nothing; else both through the plugin's channel (tests, a build without them), which
+/// still sets it, only later, in the order asked. Changed by tests.
 @visibleForTesting
 void Function(bool silent, int call) micSilence = (silent, call) =>
     _micSilenceCall(
@@ -163,23 +164,36 @@ bool? get micSilenceDirect =>
 /// null where this process does not have it. For the application's own checks.
 @visibleForTesting
 bool? micSilentNow() {
-  try {
-    return DynamicLibrary.process()
-        .lookupFunction<Bool Function(), bool Function()>(
-          'FogataMicSilenceIsSilent',
-        )();
-  } catch (_) {
-    return null;
+  for (final library in _silenceLibraries()) {
+    try {
+      return library.lookupFunction<Bool Function(), bool Function()>(
+        'FogataMicSilenceIsSilent',
+      )();
+    } catch (_) {}
+  }
+  return null;
+}
+
+/// Where the silence's C functions may be: the process (macOS, where the plugin is linked
+/// into the application, and Linux, where its library is loaded with the application's),
+/// then on Windows the plugin's own library by name, should the process's lookup not
+/// reach into it.
+Iterable<DynamicLibrary> _silenceLibraries() sync* {
+  yield DynamicLibrary.process();
+  if (onWindows) {
+    try {
+      yield DynamicLibrary.open('flutter_webrtc_plugin.dll');
+    } catch (_) {}
   }
 }
 
 /// How many calls that ended still hold the microphone silent because one of their
-/// connections has not closed after [stuckCloseAfter] (macOS): the application tells the
-/// person (AppState), as the next call's voice goes nowhere until they close.
+/// connections has not closed [stuckCloseAfter] after its close began: the application
+/// tells the person (AppState), as the next call's voice goes nowhere until they close.
 final micHeldByStuckCalls = ValueNotifier<int>(0);
 
-/// How long a call's connections may take to close at its end before [micHeldByStuckCalls]
-/// counts it. Changed by tests.
+/// How long a connection's close may take, from its start, before [micHeldByStuckCalls]
+/// counts the call that ended holding the silence for it. Changed by tests.
 @visibleForTesting
 Duration stuckCloseAfter = const Duration(seconds: 10);
 
@@ -197,18 +211,21 @@ void _micSilenceCall(
 ) {
   if (!_micSilenceLooked) {
     _micSilenceLooked = true;
-    try {
-      final process = DynamicLibrary.process();
-      void Function(bool, int) find(String name) => process
-          .lookupFunction<Void Function(Bool, Int64), void Function(bool, int)>(
-            name,
-          );
-      _micSilenceDirect = [
-        find('FogataMicSilenceSet'),
-        find('FogataMicSilenceHold'),
-      ];
-    } catch (_) {
-      _micSilenceDirect = null;
+    for (final library in _silenceLibraries()) {
+      try {
+        void Function(bool, int) find(String name) =>
+            library.lookupFunction<
+              Void Function(Bool, Int64),
+              void Function(bool, int)
+            >(name);
+        _micSilenceDirect = [
+          find('FogataMicSilenceSet'),
+          find('FogataMicSilenceHold'),
+        ];
+        break;
+      } catch (_) {
+        _micSilenceDirect = null;
+      }
     }
   }
   final direct = _micSilenceDirect;
@@ -649,15 +666,50 @@ class Call extends ChangeNotifier {
   final _leaving = <Future<void>>{};
 
   /// The closes of this call's connections with participants still going on
-  /// ([CallPeer.onClosing]): until they end, they may still send the microphone.
-  final _connectionsClosing = <Future<void>>{};
+  /// ([CallPeer.onClosing]), each with the time since it began: until they end, they may
+  /// still send the microphone.
+  final _connectionsClosing = <Future<void>, Stopwatch>{};
+
+  /// [stop] holds the microphone's silence until the closes going on then end.
+  bool _holdWaitsForCloses = false;
+
+  /// This call counts in [micHeldByStuckCalls].
+  bool _countedStuck = false;
 
   void _trackClosing(Future<void> closing) {
+    final since = Stopwatch()..start();
+    // Past the bound from the close's own start, whatever else the call's end waits for.
+    final stuck = Timer(stuckCloseAfter, () {
+      if (_holdWaitsForCloses) _countStuck(since.elapsed);
+    });
     late final Future<void> tracked;
     tracked = closing
-        .catchError((Object _) {})
-        .whenComplete(() => _connectionsClosing.remove(tracked));
-    _connectionsClosing.add(tracked);
+        .catchError((Object e) {
+          // Taken for closed all the same: closeConnection disposes of the connection
+          // after a close that failed, which closes it in the plugin too, and nothing
+          // more can be done with it. Said, as the silence held for it then goes.
+          stderr.writeln(
+            'call: a connection of call $_number failed to close ($e); '
+            'taken for closed after its dispose',
+          );
+        })
+        .whenComplete(() {
+          stuck.cancel();
+          _connectionsClosing.remove(tracked);
+        });
+    _connectionsClosing[tracked] = since;
+  }
+
+  /// Counts this call in [micHeldByStuckCalls], once, and says so: a close of it has gone
+  /// on for [elapsed] while its end holds the silence.
+  void _countStuck(Duration elapsed) {
+    if (_countedStuck) return;
+    _countedStuck = true;
+    micHeldByStuckCalls.value++;
+    stderr.writeln(
+      'call: a connection of call $_number is not closed after '
+      '${elapsed.inSeconds} s: the microphone stays silent until it is',
+    );
   }
 
   /// Runs [work] as a start or a device being opened is run, for tests of [stop].
@@ -743,9 +795,11 @@ class Call extends ChangeNotifier {
     _engine = await createPeerConnection({});
     if (_closed) return;
     await suppressNoise(noiseSuppression);
-    if (onMacOS) {
-      // What an earlier call chose, or saw refused, is not this one's (flutter_webrtc's
-      // FOGATA.md, "The devices chosen, with the microphone").
+    // Every system: the plugin's mute silence follows this call from here
+    // (flutter_webrtc's fogata_mic_silence.h on Linux and Windows, FogataMicSilence.h on
+    // macOS). macOS: what an earlier call chose, or saw refused, is not this one's either
+    // (flutter_webrtc's FOGATA.md, "The devices chosen, with the microphone").
+    {
       // Not for a call stopped meanwhile: its end may be told already.
       if (_closed) return;
       try {
@@ -819,7 +873,7 @@ class Call extends ChangeNotifier {
   Future<void> stop() => _stopping ??= _stop();
   Future<void>? _stopping;
 
-  /// macOS: the plugin was told this call started (`fogataNewCall`).
+  /// The plugin was told this call started (`fogataNewCall`).
   bool _toldNewCall = false;
 
   /// This call's number for the plugin: the end of an earlier call, told after this one
@@ -862,9 +916,9 @@ class Call extends ChangeNotifier {
 
   Future<void> _stop() async {
     _closed = true;
-    // macOS: from here until nothing of this call can still send the microphone, the
+    // From here until nothing of this call can still send the microphone, the
     // microphone stays silent, whatever a call begun meanwhile asks (see the end).
-    if (onMacOS) _sendMicHold(true);
+    _sendMicHold(true);
     // Only a call that started follows the devices (one made for tests never touches them).
     _devicesSoon?.cancel();
     _soundServerAgain?.cancel();
@@ -942,15 +996,16 @@ class Call extends ChangeNotifier {
         _closeEngineWhenReleased();
       }
     }
-    // macOS: this call's own silence is let go of (its start told or not: a call stopped
-    // before it was told), and its hold ([_stop]'s start) too, once this call can no
-    // longer send the microphone: every connection it made closed, whatever its tracks
-    // and microphones still being let go of do. A close that hung (stalled in WebRTC)
-    // keeps the hold until it ends, and meanwhile no later call lifts the silence; past
-    // [stuckCloseAfter] the person is told ([micHeldByStuckCalls]) and it is logged, as
-    // the next call's voice goes nowhere until then.
-    if (onMacOS) {
-      final closes = _connectionsClosing.toList();
+    // This call's own silence is let go of (its start told or not: a call stopped before
+    // it was told), and its hold ([_stop]'s start) too, once this call can no longer send
+    // the microphone: every connection it made closed, whatever its tracks and
+    // microphones still being let go of do. A close that hung (stalled in WebRTC) keeps
+    // the hold until it ends, and meanwhile no later call lifts the silence; once such a
+    // close has gone on for [stuckCloseAfter] from its own start ([_trackClosing]; at
+    // once here for one past it already), the person is told ([micHeldByStuckCalls]) and
+    // it is logged, as the next call's voice goes nowhere until then.
+    {
+      final closes = _connectionsClosing.keys.toList();
       void letGo() {
         _sendMicSilence(false);
         _sendMicHold(false);
@@ -959,20 +1014,19 @@ class Call extends ChangeNotifier {
       if (closes.isEmpty) {
         letGo();
       } else {
-        var counted = false;
-        final stuck = Timer(stuckCloseAfter, () {
-          counted = true;
-          micHeldByStuckCalls.value++;
-          stderr.writeln(
-            'call: a connection of call $_number is not closed after '
-            '${stuckCloseAfter.inSeconds} s: the microphone stays silent until it is',
-          );
-        });
+        _holdWaitsForCloses = true;
+        final longest = _connectionsClosing.values
+            .map((since) => since.elapsed)
+            .reduce((a, b) => a > b ? a : b);
+        if (longest >= stuckCloseAfter) _countStuck(longest);
         unawaited(
           Future.wait(closes).whenComplete(() {
-            stuck.cancel();
+            _holdWaitsForCloses = false;
             letGo();
-            if (counted) micHeldByStuckCalls.value--;
+            if (_countedStuck) {
+              _countedStuck = false;
+              micHeldByStuckCalls.value--;
+            }
           }),
         );
       }
@@ -1398,9 +1452,9 @@ class Call extends ChangeNotifier {
   /// recording then from the silent input ([_quietInput]); on Windows only with the
   /// microphone on; on macOS never (its sound goes on connections of its own).
   ///
-  /// A mute first disables the microphone's track, as it is asked: every sender holding
-  /// it sends silence at once (WebRTC's AudioRtpSender mutes its stream as its track is
-  /// disabled), whatever each connection is busy with. Then the microphone is brought to
+  /// A mute first makes the microphone's sound silent, as it is asked ([_holdMicSilent]),
+  /// and takes its track off every sender ([_silenceSenders]), whatever each connection
+  /// is busy with. Then the microphone is brought to
   /// the last change asked ([_micFollow]): each step reads what is wanted when it runs,
   /// so of the changes asked meanwhile only the last is carried out. The future
   /// completes there, the state signal sent and listeners told. Each participant's voice
@@ -1420,8 +1474,8 @@ class Call extends ChangeNotifier {
     _micAskedAt = callClock();
     _silenceComing = !on && _wantSilence;
     final asked = ++_micAsked;
-    // macOS: the microphone's sound itself held silent at once, or let through again,
-    // before anything else is asked of the plugin (see [_holdMicSilent]).
+    // The microphone's sound itself held silent at once, or let through again, before
+    // anything else is asked of the plugin (see [_holdMicSilent]).
     _holdMicSilent(!on);
     if (!on) {
       _silenceSenders();
@@ -1438,18 +1492,19 @@ class Call extends ChangeNotifier {
     return on ? following : Future.value();
   }
 
-  /// macOS: a mute makes the microphone's sound zero before it is encoded (flutter_webrtc's
-  /// FogataMicSilence), and the unmute lets it through again. Taking the track off the
-  /// senders waits for WebRTC's signalling thread, which a stalled close can hold; this
-  /// waits for nothing: it calls the plugin's FogataMicSilenceSet directly ([micSilence]),
-  /// on this thread, not through a platform channel (macOS's engine has none off the main
-  /// thread). Asked before the senders are. Named after this call ([_number]): the plugin
+  /// A mute makes the microphone's sound zero before it is encoded (flutter_webrtc's
+  /// FogataMicSilence on macOS, fogata_mic_silence.h on Linux and Windows), and the unmute
+  /// lets it through again. Taking the track off the senders waits for WebRTC's
+  /// signalling thread, which a stalled close can hold; this waits for nothing: it calls
+  /// the plugin's FogataMicSilenceSet directly ([micSilence]), on this thread, not through
+  /// a platform channel (macOS's engine has none off the main thread, and the platform
+  /// thread of Linux and Windows may be busy). Asked before the senders are. Named after this call ([_number]): the plugin
   /// takes it only for the current call (one asked before this call's start was told
   /// waits for that start), so a call still stopping never lifts the next one's mute.
   /// [start] sets it to what [mic] asks once the start is told, and [stop] lets the sound
   /// through at its end, once nothing of this call can still send the microphone.
   void _holdMicSilent(bool silent) {
-    if (!onMacOS || _closed) return;
+    if (_closed) return;
     _sendMicSilence(silent);
   }
 
@@ -1469,39 +1524,31 @@ class Call extends ChangeNotifier {
     }
   }
 
-  /// Silences every voice sender at once, as a mute is asked, whatever each connection
-  /// is busy with. On Linux and Windows the microphone's track is disabled: every sender
-  /// holding it then sends silence (AudioRtpSender mutes its stream), and the engine
-  /// only tells its audio processing (tools/webrtc/patches/webrtc/0008). On macOS that
-  /// would have WebRTC-SDK's audio module mute its input (MuteStream calls
-  /// SetMicrophoneMute, voice processing's own mute), a way the call never took: the
-  /// track is taken off every sender instead, as a step does (replaceTrack(null), which
-  /// needs nothing agreed). A step that gives a sender its track computes it and asks
-  /// for it at once, so one asked before this was asked before this, and one after it
-  /// finds the microphone off: none can put the track back.
+  /// Takes the microphone's track off every voice sender at once, as a mute is asked,
+  /// whatever each connection is busy with, as a step does (replaceTrack(null), which
+  /// needs nothing agreed). The voice is silent already ([_holdMicSilent]); this waits
+  /// for WebRTC's signalling thread, which the plugin does off its platform thread on
+  /// every system, so a stalled close never freezes the window. The track is not
+  /// disabled: on Linux and Windows that is a call the platform thread itself makes and
+  /// waits for, on that same signalling thread, and on macOS it would also have
+  /// WebRTC-SDK's audio module mute its input (MuteStream calls SetMicrophoneMute, voice
+  /// processing's own mute). A step that gives a sender its track computes it and asks for
+  /// it at once, so one asked before this was asked before this, and one after it finds
+  /// the microphone off: none can put the track back.
   void _silenceSenders() {
     if (_closed) return;
-    if (onMacOS) {
-      for (final peer in peers.values.toList()) {
-        unawaited(
-          _resendTo(
-            peer,
-            _audio,
-          ).catchError((Object e) => _trace('voice to ${peer.id}: $e')),
-        );
-      }
-      return;
-    }
-    for (final track in _micStream?.getAudioTracks() ?? <MediaStreamTrack>[]) {
-      try {
-        track.enabled = false;
-      } catch (e) {
-        _trace('microphone track: $e');
-      }
+    for (final peer in peers.values.toList()) {
+      unawaited(
+        _resendTo(
+          peer,
+          _audio,
+        ).catchError((Object e) => _trace('voice to ${peer.id}: $e')),
+      );
     }
   }
 
-  /// Enables the microphone's track, disabled by a mute ([_silenceSenders]).
+  /// Enables the microphone's track, should anything have disabled it (a mute no longer
+  /// does: [_silenceSenders]).
   void _enableMic() {
     for (final track in _micStream?.getAudioTracks() ?? <MediaStreamTrack>[]) {
       try {

@@ -330,11 +330,14 @@ Everyone in a room is in its call; there is no separate "join the call" step. Th
   microphone off too, recording then from the silent input; on Windows only with the
   microphone on; on macOS never (its sound goes on connections of its own).
 - **A mute** first silences every sender, as it is asked, whatever each connection is
-  busy with: on Linux and Windows it disables the microphone's track (WebRTC mutes a
-  sender's stream when its track is disabled); on macOS it takes the track off every
-  sender, as the call always did there, since disabling it would have WebRTC-SDK's audio
-  module mute Apple's voice processing input instead (flutter_webrtc's FOGATA.md, "A mute
-  silences every sender at once"). The state message and every participant's step
+  busy with, the same way on every system: the microphone's sound is made zero in the
+  audio processing before it is encoded, through a C function of the plugin the call
+  calls directly (it waits for nothing of WebRTC's, whose signalling thread another
+  connection's close can hold), and the track is taken off every sender, which the
+  plugin does off its platform thread. The track is never disabled: on Linux and Windows
+  that is a call the platform thread waits for, and on macOS it would have WebRTC-SDK's
+  audio module mute Apple's voice processing input instead (flutter_webrtc's FOGATA.md,
+  "A mute silences every sender at once"). The state message and every participant's step
   go out at once too, without waiting for a microphone still opening, which lets go of
   what it opens once it finds the microphone off. The microphone is then closed or
   opened, changes one after the other; an unmute answers its caller once the microphone

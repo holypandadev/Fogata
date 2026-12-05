@@ -1,6 +1,7 @@
 #include "flutter_webrtc.h"
 #include "flutter_data_channel.h"
 #include "flutter_utf8_sanitize.h"
+#include "fogata_mic_silence.h"
 #include "fogata_track_owner.h"
 #include "task_runner.h"
 
@@ -54,6 +55,10 @@ FlutterWebRTC::~FlutterWebRTC() {
   // through the gate closed above, are dropped.
   audio_worker_.Close();
   release_worker_.Close();
+  // A sender's track changed, a connection's transceivers listed and a statistics
+  // reading, the same way (sender_worker_, stats_worker_).
+  sender_worker_.Close();
+  stats_worker_.Close();
   // A camera's or shared screen's capture stop, the same way (capture_worker_).
   capture_worker_.Close();
   // Fogata: a connection's addition still running on a thread of its own (Windows)
@@ -160,6 +165,74 @@ std::vector<std::string> NamedObjects(const MethodCallProxy& call) {
 
 }  // namespace
 
+void FlutterWebRTC::OnConnectionLane(const std::string& name,
+                                     const std::string& uuid,
+                                     scoped_refptr<RTCPeerConnection> pc,
+                                     scoped_refptr<RTCMediaTrack> track,
+                                     LaneCall call,
+                                     std::unique_ptr<MethodResultProxy> result) {
+  // What the lane borrows, let go of there (fogata_audio_worker.h).
+  struct Held {
+    scoped_refptr<RTCPeerConnection> pc;
+    scoped_refptr<RTCMediaTrack> track;
+  };
+  auto held = std::make_shared<Held>();
+  held->pc = pc;
+  held->track = track;
+  const std::string key = ConnectionKey(uuid);
+  parked_calls_.Busy(key);
+  std::shared_ptr<MethodResultProxy> answer(std::move(result));
+  auto lane_call = std::make_shared<LaneCall>(std::move(call));
+  sender_worker_.Post(name, [this, held, key, answer, lane_call, name]() {
+    Outcome outcome = Outcome::Failure(name, "no answer");
+    (*lane_call)(held->pc.get(), held->track.get(),
+                 std::make_unique<DeferredResult>(
+                     [&outcome](Outcome told) { outcome = std::move(told); }));
+    const uint64_t token = sender_worker_.Keep(held);
+    OnPlatform([this, token, key, answer, outcome]() {
+      parked_calls_.Settle(key);
+      outcome.Give(*answer);
+      sender_worker_.Release(token);
+      RunParkedCalls();
+    });
+  });
+}
+
+void FlutterWebRTC::ReadStats(const std::string& uuid,
+                              const std::string& track_id,
+                              scoped_refptr<RTCPeerConnection> pc,
+                              std::unique_ptr<MethodResultProxy> result) {
+  std::shared_ptr<MethodResultProxy> answer(std::move(result));
+  uint64_t reading = 0;
+  switch (stats_readings_.Ask(uuid, track_id, answer, &reading)) {
+    case StatsReadings<std::shared_ptr<MethodResultProxy>>::Asked::kJoined:
+      return;
+    case StatsReadings<std::shared_ptr<MethodResultProxy>>::Asked::kBusy:
+      answer->Error("getStatsFailed", "the statistics are still being read");
+      return;
+    case StatsReadings<std::shared_ptr<MethodResultProxy>>::Asked::kClosing:
+      answer->Error("getStatsFailed", "the connection is being closed");
+      return;
+    case StatsReadings<std::shared_ptr<MethodResultProxy>>::Asked::kRead:
+      break;
+  }
+  const std::string key = StatsReadings<std::shared_ptr<MethodResultProxy>>::Key(
+      uuid, track_id);
+  // libwebrtc answers a reading on its signalling thread, maybe after the plugin went:
+  // the answer goes through the gate, and only then reaches the plugin.
+  auto post = PlatformPoster();
+  auto told = [this, post, key, reading](Outcome outcome) {
+    post([this, key, reading, outcome]() {
+      for (auto& waiting : stats_readings_.Done(key, reading)) {
+        outcome.Give(*waiting);
+      }
+    });
+  };
+  stats_worker_.Post("getStats", [this, pc, track_id, told]() {
+    GetStats(track_id, pc.get(), std::make_unique<DeferredResult>(told));
+  });
+}
+
 void FlutterWebRTC::HandleMethodCall(
     const MethodCallProxy& method_call,
     std::unique_ptr<MethodResultProxy> result) {
@@ -167,6 +240,15 @@ void FlutterWebRTC::HandleMethodCall(
   // (fogata_parked_calls.h). A mute never waits: it reaches only the track, which the
   // worker never changes (FOGATA.md, "The microphone off the platform thread", says
   // what it can still wait for inside libwebrtc).
+  // A statistics reading of a connection being closed is answered at once
+  // (fogata_stats_readings.h): it waits neither for the close nor for a reading.
+  if (method_call.method_name() == "getStats" && method_call.arguments() != nullptr &&
+      TypeIs<EncodableMap>(*method_call.arguments()) &&
+      stats_readings_.IsClosing(findString(
+          GetValue<EncodableMap>(*method_call.arguments()), "peerConnectionId"))) {
+    result->Error("getStatsFailed", "the connection is being closed");
+    return;
+  }
   if (method_call.method_name() != "mediaStreamTrackSetEnable") {
     std::vector<std::string> keys = NamedObjects(method_call);
     if (!keys.empty() && parked_calls_.MustWait(keys)) {
@@ -381,6 +463,34 @@ void FlutterWebRTC::DispatchMethodCall(
         GetValue<EncodableMap>(*method_call.arguments());
     result->Success(EncodableValue(
         SuppressNoise(findBoolean(params, "on"), findLongInt(params, "api"))));
+  } else if (method_call.method_name().compare("fogataNewCall") == 0) {
+    // Fogata: a call starts; a silence it asked for before is applied now
+    // (fogata_mic_silence.h).
+    const EncodableMap params =
+        GetValue<EncodableMap>(*method_call.arguments());
+    MicSilence::Shared().NewCall(findLongInt(params, "call"));
+    result->Success();
+  } else if (method_call.method_name().compare("fogataCallEnded") == 0) {
+    // Fogata: the call is over, if it is the current one (fogata_mic_silence.h).
+    const EncodableMap params =
+        GetValue<EncodableMap>(*method_call.arguments());
+    MicSilence::Shared().CallEnded(findLongInt(params, "call"));
+    result->Success();
+  } else if (method_call.method_name().compare("fogataMicSilence") == 0) {
+    // Fogata: a mute's silence, where the application cannot reach FogataMicSilenceSet
+    // (fogata_mic_silence.cc) directly; it then waits its turn on the platform thread.
+    const EncodableMap params =
+        GetValue<EncodableMap>(*method_call.arguments());
+    MicSilence::Shared().Set(findBoolean(params, "silent"),
+                             findLongInt(params, "call"));
+    result->Success();
+  } else if (method_call.method_name().compare("fogataMicSilenceHold") == 0) {
+    // Fogata: FogataMicSilenceHold the same way.
+    const EncodableMap params =
+        GetValue<EncodableMap>(*method_call.arguments());
+    MicSilence::Shared().Hold(findBoolean(params, "held"),
+                              findLongInt(params, "call"));
+    result->Success();
 #ifdef __linux__
   } else if (method_call.method_name().compare("fogataSilentInput") == 0) {
     // Fogata: the "Fogata silence" input, made or removed. Off the platform
@@ -666,7 +776,8 @@ void FlutterWebRTC::DispatchMethodCall(
       result->Error("getStatsFailed", "getStats() peerConnection is null");
       return;
     }
-    GetStats(track_id, pc, std::move(result));
+    // Fogata: off the platform thread (fogata_stats_readings.h).
+    ReadStats(peerConnectionId, track_id, pc, std::move(result));
   } else if (method_call.method_name().compare("createDataChannel") == 0) {
     if (!method_call.arguments()) {
       result->Error("Bad Arguments", "Null constraints arguments received");
@@ -1156,7 +1267,14 @@ void FlutterWebRTC::DispatchMethodCall(
       return;
     }
 
-    GetTransceivers(pc, std::move(result));
+    // Fogata: off the platform thread, in the sender lane (flutter_webrtc_base.h).
+    OnConnectionLane(
+        "getTransceivers", peerConnectionId, pc, nullptr,
+        [this](RTCPeerConnection* connection, RTCMediaTrack*,
+               std::unique_ptr<MethodResultProxy> answer) {
+          GetTransceivers(connection, std::move(answer));
+        },
+        std::move(result));
   } else if (method_call.method_name().compare("getReceivers") == 0) {
     if (!method_call.arguments()) {
       result->Error("Bad Arguments", "Null constraints arguments received");
@@ -1207,7 +1325,7 @@ void FlutterWebRTC::DispatchMethodCall(
     }
 
     const std::string trackId = findString(params, "trackId");
-    RTCMediaTrack* track = MediaTrackForId(trackId);
+    scoped_refptr<RTCMediaTrack> track = MediaTrackForId(trackId);
 
     const std::string rtpSenderId = findString(params, "rtpSenderId");
     if (rtpSenderId.empty()) {
@@ -1215,7 +1333,14 @@ void FlutterWebRTC::DispatchMethodCall(
                     "rtpSenderSetTrack() rtpSenderId is null or empty");
       return;
     }
-    RtpSenderSetTrack(pc, track, rtpSenderId, std::move(result));
+    // Fogata: off the platform thread, in the sender lane (flutter_webrtc_base.h).
+    OnConnectionLane(
+        "rtpSenderSetTrack", peerConnectionId, pc, track,
+        [this, rtpSenderId](RTCPeerConnection* connection, RTCMediaTrack* held,
+                            std::unique_ptr<MethodResultProxy> answer) {
+          RtpSenderSetTrack(connection, held, rtpSenderId, std::move(answer));
+        },
+        std::move(result));
   } else if (method_call.method_name().compare("rtpSenderSetStreams") == 0) {
     if (!method_call.arguments()) {
       result->Error("Bad Arguments", "Null constraints arguments received");
@@ -1267,7 +1392,7 @@ void FlutterWebRTC::DispatchMethodCall(
     }
 
     const std::string trackId = findString(params, "trackId");
-    RTCMediaTrack* track = MediaTrackForId(trackId);
+    scoped_refptr<RTCMediaTrack> track = MediaTrackForId(trackId);
 
     const std::string rtpSenderId = findString(params, "rtpSenderId");
     if (rtpSenderId.empty()) {
@@ -1275,7 +1400,17 @@ void FlutterWebRTC::DispatchMethodCall(
                     "rtpSenderReplaceTrack() rtpSenderId is null or empty");
       return;
     }
-    RtpSenderReplaceTrack(pc, track, rtpSenderId, std::move(result));
+    // Fogata: off the platform thread, in the sender lane (flutter_webrtc_base.h): a
+    // mute's change of the senders never freezes the window while another connection's
+    // close holds libwebrtc's signalling thread. The voice stops at once all the same:
+    // the application set the microphone's silence first (fogata_mic_silence.h).
+    OnConnectionLane(
+        "rtpSenderReplaceTrack", peerConnectionId, pc, track,
+        [this, rtpSenderId](RTCPeerConnection* connection, RTCMediaTrack* held,
+                            std::unique_ptr<MethodResultProxy> answer) {
+          RtpSenderReplaceTrack(connection, held, rtpSenderId, std::move(answer));
+        },
+        std::move(result));
   } else if (method_call.method_name().compare("rtpSenderSetParameters") == 0) {
     if (!method_call.arguments()) {
       result->Error("Bad Arguments", "Null constraints arguments received");

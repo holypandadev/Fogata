@@ -10,6 +10,9 @@ import 'package:fogata/src/rust/api/types.dart';
 import 'fake_room.dart';
 
 void main() {
+  // A call's end tells the plugin of its microphone's silence, through its channel here
+  // (no C function in the tests' process).
+  TestWidgetsFlutterBinding.ensureInitialized();
   setUpAll(() async {
     // As if this copy had just started again by itself: a stop shows the banner and
     // leaves the restart to the person, so no test starts a new copy of anything.
