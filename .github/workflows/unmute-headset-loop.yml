@@ -6,6 +6,9 @@
 name: Unmute headset loop
 
 on:
+  # A push to this lab branch starts it too (a workflow not on main cannot be started by hand).
+  push:
+    branches: [lab/unmute-loop-15]
   workflow_dispatch:
     inputs:
       runs:
@@ -213,7 +216,7 @@ jobs:
         if: ${{ !cancelled() && steps.debug.outcome == 'success' }}
         timeout-minutes: 150
         env:
-          RUNS: ${{ inputs.runs }}
+          RUNS: ${{ inputs.runs || '5' }}
         run: |
           fails=0
           for n in $(seq 1 "$RUNS"); do
