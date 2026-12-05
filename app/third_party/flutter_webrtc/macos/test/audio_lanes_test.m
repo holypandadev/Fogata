@@ -9,8 +9,9 @@
 //   main thread), the track taken off the sender
 //   (rtpSenderReplaceTrack) returns at once and is answered once the stall ends, a later
 //   call naming that connection after it, its statistics never waiting for it;
-// - the rest of a mute with that thread stalled (a sender's parameters, a direction, an
-//   offer) returns at once, answered in order once the stall ends;
+// - the rest of a mute with that thread stalled (the transceivers, the directions and the
+//   descriptions read, a channel added, a sender's parameters, a direction, an offer)
+//   returns at once, answered in order once the stall ends;
 // - the silence in the audio processing module's real capture post-processing chain: last,
 //   after a processor added later, the buffer made zero; a change for an earlier call, a
 //   late end of an earlier call and a call's start or end lift nothing, a change asked
@@ -484,6 +485,13 @@ static void MuteStepsStalled(void) {
     check(quick, [[NSString stringWithFormat:@"stalled signalling: %@ returns at once", method]
                      UTF8String]);
   }
+  // A channel added, as a first offer adds them (after the reads above, so they list one).
+  __block Answer* added = nil;
+  check(ReturnsAtOnce(^{
+          added = Call(@"addTransceiver",
+                       @{@"peerConnectionId" : connection, @"mediaType" : @"video"});
+        }),
+        "stalled signalling: addTransceiver returns at once");
   __block Answer* encoding = nil;
   __block Answer* direction = nil;
   __block Answer* offer = nil;
@@ -516,6 +524,9 @@ static void MuteStepsStalled(void) {
         "the offer is answered, from the signalling thread");
   check(Answered(senders, 5) && senders.order > direction.order,
         "the call that waited runs after them");
+  check(Answered(added, 5) && [added.value isKindOfClass:[NSDictionary class]] &&
+            [added.value[@"transceiverId"] isKindOfClass:[NSString class]],
+        "the channel added during the stall is answered after it");
   BOOL allRead = YES;
   for (NSString* method in reads) allRead = allRead && Answered(reads[method], 5);
   check(allRead, "the reads asked during the stall answer after it");

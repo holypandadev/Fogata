@@ -1,6 +1,6 @@
 // Answers given from threads of their own while the plugin goes
 // (common/cpp/include/fogata_answer_gate.h), built with ThreadSanitizer by run_tests.sh: as
-// the Windows plugin's addTransceiver and addTrack threads answer when their blocking call
+// the Windows plugin's addTrack thread answers when its blocking call
 // returns, whatever the application did meanwhile. Many threads answer into a queue that
 // stands for the plugin's task runner while the plugin closes the gate and frees the
 // queue: every answer that ran, ran before the close, none after, and none touched the

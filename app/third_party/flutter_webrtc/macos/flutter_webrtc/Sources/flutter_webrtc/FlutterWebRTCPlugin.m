@@ -1818,46 +1818,49 @@ static void FlutterWebRTCApplyFieldTrials(void) {
                 details:nil]);
       return;
     }
-    RTCRtpTransceiver* transceiver = nil;
-    BOOL hasAudio = NO;
-    if (trackId != nil) {
-      RTCMediaStreamTrack* track = [self trackForId:trackId peerConnectionId:nil];
-      if (transceiverInit != nil) {
-        RTCRtpTransceiverInit* init = [self mapToTransceiverInit:transceiverInit];
-        transceiver = [peerConnection addTransceiverWithTrack:track init:init];
-      } else {
-        transceiver = [peerConnection addTransceiverWithTrack:track];
-      }
-      if ([track.kind isEqualToString:@"audio"]) {
-        hasAudio = YES;
-      }
-    } else if (mediaType != nil) {
-      RTCRtpMediaType rtpMediaType = [self stringToRtpMediaType:mediaType];
-      if (transceiverInit != nil) {
-        RTCRtpTransceiverInit* init = [self mapToTransceiverInit:transceiverInit];
-        transceiver = [peerConnection addTransceiverOfType:(rtpMediaType) init:init];
-      } else {
-        transceiver = [peerConnection addTransceiverOfType:rtpMediaType];
-      }
-      if (rtpMediaType == RTCRtpMediaTypeAudio) {
-        hasAudio = YES;
-      }
-    } else {
+    if (trackId == nil && mediaType == nil) {
       result([FlutterError
           errorWithCode:[NSString stringWithFormat:@"%@Failed", call.method]
                 message:[NSString stringWithFormat:@"Error: Incomplete parameters!"]
                 details:nil]);
       return;
     }
-
-    if (transceiver == nil) {
-      result([FlutterError errorWithCode:[NSString stringWithFormat:@"%@Failed", call.method]
-                                 message:[NSString stringWithFormat:@"Error: can't addTransceiver!"]
-                                 details:nil]);
-      return;
-    }
-
-    result([self transceiverToMap:transceiver]);
+    // Fogata: added on the senders' queue (fogataOnSenders:): it waits for WebRTC's
+    // signalling thread, which another connection's close can hold, and a call's first
+    // offer (or a voice connected anew) adds its channels with it. The track is looked up
+    // and the init read here, on the main thread.
+    RTCMediaStreamTrack* track =
+        trackId != nil ? [self trackForId:trackId peerConnectionId:nil] : nil;
+    RTCRtpTransceiverInit* init =
+        transceiverInit != nil ? [self mapToTransceiverInit:transceiverInit] : nil;
+    const RTCRtpMediaType rtpMediaType =
+        trackId == nil ? [self stringToRtpMediaType:mediaType] : RTCRtpMediaTypeAudio;
+    NSString* method = call.method;
+    [self fogataOnSenders:method
+             ofConnection:peerConnectionId
+                      job:^(RTCPeerConnection* connection, FlutterResult answer) {
+                        RTCRtpTransceiver* transceiver = nil;
+                        if (trackId != nil) {
+                          transceiver = init != nil
+                                            ? [connection addTransceiverWithTrack:track init:init]
+                                            : [connection addTransceiverWithTrack:track];
+                        } else {
+                          transceiver =
+                              init != nil
+                                  ? [connection addTransceiverOfType:rtpMediaType init:init]
+                                  : [connection addTransceiverOfType:rtpMediaType];
+                        }
+                        if (transceiver == nil) {
+                          answer([FlutterError
+                              errorWithCode:[NSString stringWithFormat:@"%@Failed", method]
+                                    message:[NSString
+                                                stringWithFormat:@"Error: can't addTransceiver!"]
+                                    details:nil]);
+                          return;
+                        }
+                        answer([self transceiverToMap:transceiver]);
+                      }
+                   result:result];
   } else if ([@"rtpTransceiverSetDirection" isEqualToString:call.method]) {
     NSDictionary* argsMap = call.arguments;
     NSString* peerConnectionId = argsMap[@"peerConnectionId"];

@@ -7,6 +7,8 @@
 
 namespace flutter_webrtc_plugin {
 
+RTCMediaType stringToMediaType(const std::string& mediaType);
+
 class FlutterPeerConnectionObserver : public RTCPeerConnectionObserver {
  public:
   FlutterPeerConnectionObserver(FlutterWebRTCBase* base,
@@ -105,10 +107,12 @@ class FlutterPeerConnection {
   libwebrtc::scoped_refptr<libwebrtc::RTCRtpEncodingParameters> mapToEncoding(
       const EncodableMap& parameters);
 
+  // Fogata: on the sender lane, with the track looked up and the init read on the
+  // platform thread (flutter_webrtc.cc's addTransceiver); [init] null for none.
   void AddTransceiver(RTCPeerConnection* pc,
-                      const std::string& trackId,
-                      const std::string& mediaType,
-                      const EncodableMap& transceiverInit,
+                      RTCMediaTrack* track,
+                      RTCMediaType type,
+                      scoped_refptr<RTCRtpTransceiverInit> init,
                       std::unique_ptr<MethodResultProxy> result);
 
   void GetTransceivers(RTCPeerConnection* pc,

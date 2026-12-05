@@ -44,14 +44,14 @@ TSAN_OPTIONS="halt_on_error=1 exitcode=66" "$out/video_renderer_test"
 "${CXX:-clang++}" -std=c++17 -g -O1 -Wall -Werror -fsanitize=thread -I"$root/common/cpp/include" \
   "$here/remote_tracks_test.cc" -lpthread -o "$out/remote_tracks_test"
 TSAN_OPTIONS="halt_on_error=1 exitcode=66" "$out/remote_tracks_test"
-# Answers given from threads of their own (the Windows connection's addTransceiver and
-# addTrack, the sound server's checks) dropped once the plugin went
+# Answers given from threads of their own (the Windows connection's addTrack, the sound
+# server's checks) dropped once the plugin went
 # (fogata_answer_gate.h): ThreadSanitizer, plain C++.
 "${CXX:-clang++}" -std=c++17 -g -O1 -Wall -Werror -fsanitize=thread -I"$root/common/cpp/include" \
   "$here/answer_gate_test.cc" -lpthread -o "$out/answer_gate_test"
 TSAN_OPTIONS="halt_on_error=1 exitcode=66" "$out/answer_gate_test"
 # The threads of their own that hold libwebrtc's objects (the Windows connection's
-# addTransceiver and addTrack) waited for as the plugin goes, and what one still in its call
+# addTrack) waited for as the plugin goes, and what one still in its call
 # at the limit holds kept, never let go of once libwebrtc ended (fogata_worker_fence.h):
 # ThreadSanitizer, plain C++.
 "${CXX:-clang++}" -std=c++17 -g -O1 -Wall -Werror -fsanitize=thread -I"$root/common/cpp/include" \

@@ -10,8 +10,7 @@
 #include <optional>
 
 #ifdef _WIN32
-// Worker thread for off-platform-thread track publish
-// (see AddTransceiver / AddTrack).
+// Worker thread for off-platform-thread track publish (see AddTrack).
 #include <thread>
 #endif
 
@@ -718,112 +717,30 @@ RTCMediaType stringToMediaType(const std::string& mediaType) {
 
 void FlutterPeerConnection::AddTransceiver(
     RTCPeerConnection* pc,
-    const std::string& trackId,
-    const std::string& mediaType,
-    const EncodableMap& transceiverInit,
+    RTCMediaTrack* track,
+    RTCMediaType type,
+    scoped_refptr<RTCRtpTransceiverInit> init,
     std::unique_ptr<MethodResultProxy> result) {
-  std::shared_ptr<MethodResultProxy> result_ptr(result.release());
-
-  // Hold a ref to the track (base_ owns one in local_tracks_) so it stays alive
-  // for the possibly-deferred worker below. May be null (the mediaType path).
-  scoped_refptr<RTCMediaTrack> track = base_->MediaTrackForId(trackId);
-  RTCMediaType type = stringToMediaType(mediaType);
-
-  // Parse the init on the CALLING thread (cheap, no signaling-thread work) and
-  // capture the refcounted result — so the worker below needs neither the
-  // EncodableMap nor the FlutterPeerConnection instance.
-  const bool has_init = 0 < transceiverInit.size();
-  scoped_refptr<RTCRtpTransceiverInit> init =
-      has_init ? mapToRtpTransceiverInit(transceiverInit)
-               : scoped_refptr<RTCRtpTransceiverInit>();
-
-  // Fogata: held for the call, which may run on a thread of its own (below): the
-  // application can close and dispose of the connection meanwhile, and the map
-  // entry that kept it was its last hold. Everything of libwebrtc's the call holds is
-  // in one place, let go of while the plugin is there or never: the plugin waits for
-  // the call as it goes, before libwebrtc ends, and one still running at its limit
-  // keeps what it holds (fogata_worker_fence.h).
-  struct Held {
-    scoped_refptr<RTCPeerConnection> pc;
-    scoped_refptr<RTCMediaTrack> track;
-    scoped_refptr<RTCRtpTransceiverInit> init;
-    scoped_refptr<RTCRtpTransceiver> transceiver;
-    std::shared_ptr<MethodResultProxy> result;
-  };
-  auto held = std::make_unique<Held>();
-  held->pc = pc;
-  held->track = track;
-  held->init = init;
-  held->result = std::move(result_ptr);
-  // Fogata: answered only while the plugin is there: on Windows the call below runs
-  // on a thread of its own, which the application can outlive (quitting while a
-  // transceiver is being added), and its answer goes through the plugin's task runner.
-  std::shared_ptr<AnswerGate> gate = base_->answer_gate_;
-  std::shared_ptr<WorkerFence> fence = base_->worker_fence_;
-
-  // The actual libwebrtc call + result completion. pc->AddTransceiver() is a
-  // proxy that BLOCKS the caller until the signaling thread finishes it.
-  auto do_add = [held = std::move(held), type, has_init, gate, fence]() mutable {
-    if (!fence->Enter()) {
-      // The plugin is going and libwebrtc may already have ended: no call, and
-      // nothing let go of.
-      WorkerFence::Keep(std::move(held));
-      return;
-    }
-    RTCPeerConnection* pc = held->pc.get();
-    RTCMediaTrack* track = held->track.get();
-    if (has_init) {
-      held->transceiver = track != nullptr ? pc->AddTransceiver(track, held->init)
-                                           : pc->AddTransceiver(type, held->init);
-    } else {
-      held->transceiver =
-          track != nullptr ? pc->AddTransceiver(track) : pc->AddTransceiver(type);
-    }
-    if (!fence->Returned()) {
-      // The plugin stopped waiting for this call: libwebrtc may have ended. Nothing of
-      // it is read or let go of, and nobody is answered.
-      WorkerFence::Keep(std::move(held));
-      return;
-    }
-    // Fogata: the answer's map asks libwebrtc (and waits on its signalling thread),
-    // so it is made before the gate's lock: the plugin closing the gate never waits
-    // for it.
-    std::optional<EncodableValue> answer;
-    if (nullptr != held->transceiver.get()) {
-      answer = EncodableValue(transceiverToMap(held->transceiver));
-    }
-    MethodResultProxy* result = held->result.get();
-    AnswerIfOpen(*gate, [&] {
-      if (answer) {
-        result->Success(std::move(*answer));
-      } else if (has_init) {
-        result->Error("AddTransceiver(track | mediaType, init)",
-                      "AddTransceiver error");
-      } else {
-        result->Error("AddTransceiver(track, mediaType)", "AddTransceiver error");
-      }
-    });
-    fence->Leave(std::move(held));
-  };
-
-#ifdef _WIN32
-  // the FIRST audio transceiver triggers the cold publish
-  // init (RTP audio sender + Opus encoder + APM allocation), ~600ms, and
-  // pc->AddTransceiver() blocks the caller for the whole time. LiveKit publishes
-  // the mic via addTransceiver (engine.dart), so on Flutter Windows — where the
-  // platform thread IS the UI message loop — first voice join froze the mouse
-  // for ~600ms. Run it on a worker and complete the MethodResult from there
-  // (house style, see CreateOffer). The proxy is thread-safe (it marshals to the
-  // signaling thread regardless of caller), and LiveKit awaits this result
-  // before it negotiates (createOffer/setLocalDescription), so ordering holds.
-  // A close is not ordered with it: Fogata closes a connection whose participant
-  // left while an offer to them is being made, so `held` keeps the connection's
-  // object, and libwebrtc answers a call that comes after its close with nothing
-  // (the error in do_add), never one on the connection it is destroying.
-  std::thread(std::move(do_add)).detach();
-#else
-  do_add();
-#endif
+  // Fogata: called on the sender lane (FlutterWebRTC::OnConnectionLane), never on the
+  // platform thread: pc->AddTransceiver() is a proxy that blocks its caller until the
+  // signalling thread finishes it, which another connection's close can hold, and the
+  // first audio transceiver also makes the voice's sender, encoder and audio processing
+  // there (about 600 ms on Windows, which froze the window as a call began). The
+  // transceiver is let go of on the lane, the answer given on the platform thread.
+  scoped_refptr<RTCRtpTransceiver> transceiver;
+  if (init.get() != nullptr) {
+    transceiver = track != nullptr ? pc->AddTransceiver(track, init)
+                                   : pc->AddTransceiver(type, init);
+  } else {
+    transceiver = track != nullptr ? pc->AddTransceiver(track) : pc->AddTransceiver(type);
+  }
+  if (transceiver.get() != nullptr) {
+    result->Success(EncodableValue(transceiverToMap(transceiver)));
+  } else if (init.get() != nullptr) {
+    result->Error("AddTransceiver(track | mediaType, init)", "AddTransceiver error");
+  } else {
+    result->Error("AddTransceiver(track, mediaType)", "AddTransceiver error");
+  }
 }
 
 void FlutterPeerConnection::GetTransceivers(
@@ -1318,8 +1235,12 @@ void FlutterPeerConnection::AddTrack(
   // The actual libwebrtc call + result completion. pc->AddTrack() is a proxy
   // that BLOCKS the caller until the signaling thread finishes it (which, for a
   // first audio track, includes the cold RTP-sender/encoder/APM init).
-  // Fogata: held for the call, and let go of while the plugin is there or never, as
-  // in AddTransceiver.
+  // Fogata: held for the call, which may run on a thread of its own (below): the
+  // application can close and dispose of the connection meanwhile, and the map entry
+  // that kept it was its last hold. Everything of libwebrtc's the call holds is let go
+  // of while the plugin is there or never: the plugin waits for the call as it goes,
+  // before libwebrtc ends, and one still running at its limit keeps what it holds
+  // (fogata_worker_fence.h).
   struct Held {
     scoped_refptr<RTCPeerConnection> pc;
     scoped_refptr<RTCMediaTrack> track;
@@ -1330,7 +1251,9 @@ void FlutterPeerConnection::AddTrack(
   held->pc = pc;
   held->track = track;
   held->result = std::move(result_ptr);
-  // Fogata: answered only while the plugin is there, as in AddTransceiver.
+  // Fogata: answered only while the plugin is there: on Windows the call below runs on
+  // a thread of its own, which the application can outlive, and its answer goes
+  // through the plugin's task runner.
   std::shared_ptr<AnswerGate> gate = base_->answer_gate_;
   std::shared_ptr<WorkerFence> fence = base_->worker_fence_;
   auto do_add = [held = std::move(held), streamIds, gate, fence]() mutable {
@@ -1372,7 +1295,8 @@ void FlutterPeerConnection::AddTrack(
   };
 
 #ifdef _WIN32
-  // same rationale as AddTransceiver — run the blocking
+  // the first audio track makes the voice's sender, encoder and audio processing
+  // (about 600 ms) — run the blocking
   // proxy call off the platform (UI) thread so a track publish can't freeze the
   // mouse. LiveKit uses addTransceiver for publishing, but keep AddTrack off the
   // UI thread too for any code path that goes through it.
