@@ -438,22 +438,29 @@ void FlutterPeerConnection::CreateRTCPeerConnection(
 // waits on that thread waits with it (a connection made, a channel added, a sender's
 // parameters), as when a close stalls in WebRTC, which FOGATA_TEST_STALL (the plugin's own
 // jobs only) does not show. The close goes on once the hold has begun (5 s at most), and
-// itself waits for it to end.
+// itself waits for it to end. A connection closed already (a dispose after its close)
+// answers the offer at once on the asking thread: nothing is held then, the release
+// worker never. Not built into the plugin's release build (FOGATA_NO_TEST_HOOKS).
 static void HoldSignalling(const scoped_refptr<RTCPeerConnection>& pc) {
+#ifdef FOGATA_NO_TEST_HOOKS
+  (void)pc;
+#else
   const std::string release = AudioWorker::Environment("FOGATA_TEST_HOLD_SIGNALLING");
   if (release.empty() || AudioWorker::Exists(release)) return;
+  const std::thread::id asking = std::this_thread::get_id();
   struct Begun {
     std::mutex lock;
     std::condition_variable told;
     bool begun = false;
   };
   auto begun = std::make_shared<Begun>();
-  auto hold = [begun, release]() {
+  auto hold = [begun, release, asking]() {
     {
       std::lock_guard<std::mutex> guard(begun->lock);
       begun->begun = true;
     }
     begun->told.notify_all();
+    if (std::this_thread::get_id() == asking) return;
     std::fprintf(stderr, "Fogata: libwebrtc's signalling thread held until %s exists\n",
                  release.c_str());
     while (!AudioWorker::Exists(release)) {
@@ -464,6 +471,7 @@ static void HoldSignalling(const scoped_refptr<RTCPeerConnection>& pc) {
                   [hold](const char*) { hold(); }, RTCMediaConstraints::Create());
   std::unique_lock<std::mutex> guard(begun->lock);
   (void)begun->told.wait_for(guard, std::chrono::seconds(5), [&] { return begun->begun; });
+#endif
 }
 
 void FlutterPeerConnection::RTCPeerConnectionClose(

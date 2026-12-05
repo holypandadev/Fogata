@@ -134,9 +134,13 @@ void postEvent(FlutterEventSink _Nullable sink, id _Nullable event) {
   // Fogata: an idle connection of the plugin's own, made with the first connection and
   // kept until the plugin goes: see fogataAskKeeper.
   RTCPeerConnection* _voiceEngineKeeper;
-  // Fogata: the keeper asked of the senders' queue (createPeerConnection), once.
+  // Fogata: the keeper asked of the senders' queue (createPeerConnection), asked again
+  // with the next connection when it could not be made.
   BOOL _fogataKeeperAsked;
 #endif
+  // Fogata: set once the engine let the plugin go (detachFromEngineForRegistrar:): a
+  // connection made after that is closed and answers nobody (fogataMade:).
+  BOOL _fogataDetached;
   // Fogata: the statistics asked and not read yet, by connection and track: each answer
   // waiting for that reading (getStats). Main thread only.
   NSMutableDictionary<NSString*, NSMutableArray<FlutterResult>*>* _fogataStatsAsked;
@@ -393,6 +397,7 @@ static void FlutterWebRTCApplyFieldTrials(void) {
 }
 
 - (void)detachFromEngineForRegistrar:(NSObject<FlutterPluginRegistrar>*)registrar {
+  _fogataDetached = YES;
   for (RTCPeerConnection* peerConnection in _peerConnections.allValues) {
     for (RTCDataChannel* dataChannel in peerConnection.dataChannels) {
       dataChannel.eventSink = nil;
@@ -742,7 +747,7 @@ static void FlutterWebRTCApplyFieldTrials(void) {
 #endif
                         dispatch_async(dispatch_get_main_queue(), ^{
 #if TARGET_OS_OSX
-                          if (keeper != nil) [self fogataKeep:keeper];
+                          if (keep) [self fogataKeep:keeper];
 #endif
                           [self fogataMade:made
                                screenSound:screenSound
@@ -2393,6 +2398,18 @@ static void FlutterWebRTCApplyFieldTrials(void) {
 - (void)fogataMade:(RTCPeerConnection*)peerConnection
        screenSound:(BOOL)screenSound
             result:(FlutterResult)result {
+  if (_fogataDetached) {
+    // Made while the engine let the plugin go: its messenger is gone, and nobody waits
+    // for the answer. Closed on the release queue (a close waits for the signalling
+    // thread), never listed.
+    if (peerConnection != nil) {
+      [_fogataLanes release:@"fogataDetached"
+                        job:^{
+                          [peerConnection close];
+                        }];
+    }
+    return;
+  }
   if (peerConnection == nil) {
     result([FlutterError errorWithCode:@"createPeerConnectionFailed"
                                message:@"Error: the connection could not be made"
@@ -2441,7 +2458,8 @@ static void FlutterWebRTCApplyFieldTrials(void) {
 // in or out, and the ones chosen are forgotten, until a connection starts it again.
 // Recording and playing still stop with the last channel that sent or received sound.
 // Made with the first connection (createPeerConnection), on the senders' queue.
-// Main thread: whether the keeper is still to be made; asked once.
+// Main thread: whether the keeper is still to be made; asked once, and again after one that
+// could not be made (fogataKeep:).
 - (BOOL)fogataAskKeeper {
   if (_voiceEngineKeeper != nil || _fogataKeeperAsked || self.peerConnectionFactory == nil) {
     return NO;
@@ -2459,9 +2477,10 @@ static void FlutterWebRTCApplyFieldTrials(void) {
                                                             delegate:nil];
 }
 
-// Main thread: the keeper kept until the plugin goes.
+// Main thread: the keeper kept until the plugin goes; none made is asked for again.
 - (void)fogataKeep:(RTCPeerConnection*)keeper {
   _voiceEngineKeeper = keeper;
+  if (keeper == nil) _fogataKeeperAsked = NO;
 }
 #endif
 
@@ -3753,22 +3772,30 @@ static void FlutterWebRTCApplyFieldTrials(void) {
 // on its signalling thread, waits there. Every call that waits on that thread waits with
 // it (a connection made, a channel added, a sender's parameters), as when a close stalls
 // in WebRTC, which FOGATA_TEST_STALL (the plugin's own jobs only) does not show. The close
-// goes on once the hold has begun (5 s at most), and itself waits for it to end. As
-// common/cpp's HoldSignalling (flutter_peerconnection.cc).
+// goes on once the hold has begun (5 s at most), and itself waits for it to end. An answer
+// given at once on the asking thread holds nothing. As common/cpp's HoldSignalling
+// (flutter_peerconnection.cc). Not built into the release build (FOGATA_NO_TEST_HOOKS,
+// set by flutter_webrtc.podspec).
 static void FogataHoldSignalling(RTCPeerConnection* connection) {
+#ifdef FOGATA_NO_TEST_HOOKS
+  (void)connection;
+#else
   const char* path = getenv("FOGATA_TEST_HOLD_SIGNALLING");
   if (path == NULL || path[0] == 0 || access(path, F_OK) == 0) return;
   NSString* release = [NSString stringWithUTF8String:path];
   dispatch_semaphore_t begun = dispatch_semaphore_create(0);
+  NSThread* asking = [NSThread currentThread];
   RTCMediaConstraints* none = [[RTCMediaConstraints alloc] initWithMandatoryConstraints:@{}
                                                                  optionalConstraints:@{}];
   [connection offerForConstraints:none
                 completionHandler:^(RTCSessionDescription* sdp, NSError* error) {
                   dispatch_semaphore_signal(begun);
+                  if ([NSThread currentThread] == asking) return;
                   NSLog(@"Fogata: WebRTC's signalling thread held until %@ exists", release);
                   while (access(release.UTF8String, F_OK) != 0) usleep(20 * 1000);
                 }];
   dispatch_semaphore_wait(begun, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC));
+#endif
 }
 
 // peerConnectionClose and peerConnectionDispose: the connection is closed (unless closed

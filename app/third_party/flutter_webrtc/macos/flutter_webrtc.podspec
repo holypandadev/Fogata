@@ -19,7 +19,10 @@ A new flutter plugin project.
   s.weak_frameworks = 'ScreenCaptureKit'
   s.dependency 'WebRTC-SDK', '158.8127.14'
   s.osx.deployment_target = '10.15'
+  # Fogata: the test hooks (FOGATA_TEST_STALL, FOGATA_TEST_HOLD_SIGNALLING) are left out of
+  # the release build.
   s.pod_target_xcconfig = {
-    'USER_HEADER_SEARCH_PATHS' => '"${PODS_TARGET_SRCROOT}/flutter_webrtc/Sources/flutter_webrtc/include/flutter_webrtc"'
+    'USER_HEADER_SEARCH_PATHS' => '"${PODS_TARGET_SRCROOT}/flutter_webrtc/Sources/flutter_webrtc/include/flutter_webrtc"',
+    'GCC_PREPROCESSOR_DEFINITIONS[config=Release]' => '$(inherited) FOGATA_NO_TEST_HOOKS=1'
   }
 end

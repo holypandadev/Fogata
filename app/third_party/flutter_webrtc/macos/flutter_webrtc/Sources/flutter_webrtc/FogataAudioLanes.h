@@ -26,7 +26,8 @@ NS_ASSUME_NONNULL_BEGIN
 // For tests only, FOGATA_TEST_STALL=<method>[,<method>...] holds the named jobs before
 // their call until the file FOGATA_TEST_STALL_RELEASE names exists (looked for every
 // 20 ms, with no deadline): a stalled call as WebRTC gives one, with every later job of
-// the same queue waiting behind it.
+// the same queue waiting behind it. Not built into the release build (FOGATA_NO_TEST_HOOKS,
+// set by flutter_webrtc.podspec).
 @interface FogataAudioLanes : NSObject
 
 // The test gate is read from the environment here.

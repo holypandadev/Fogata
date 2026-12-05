@@ -68,6 +68,10 @@
 // or of the call (rejoin, echo, restart);
 // see _micCase. Both are run by tools/call-lab. FOGATA_TEST_MIC_LATE=<seconds> has the
 // microphone open only that long after the room does, so the others connect first.
+// FOGATA_TEST_HOLD_SIGNALLING=<file> (copy a, with a microphone check; the file there from
+// the start) has a, once the check is done, hold libwebrtc's signalling thread through
+// the plugin's test hook and check the platform thread still answers; see
+// _heldSignalling.
 // FOGATA_TEST_MIC_CASE=rejoin (two copies, both with the microphone on, on one computer or
 // on two) has each copy in turn leave the room and enter it again, and both measure how
 // soon the call is back; FOGATA_TEST_REJOIN_TIMES sets how many times; see _rejoin.
@@ -818,6 +822,9 @@ Future<void> _call(WidgetTester tester) async {
   final micCase = _env['FOGATA_TEST_MIC_CASE'];
   if (micCase != null) {
     await _micCase(tester, state, micCase);
+    if (_role == 'a' && _env['FOGATA_TEST_HOLD_SIGNALLING'] != null) {
+      await _heldSignalling(tester);
+    }
     await _say(state, 'done');
     // Measuring many tests or calls (see [_soakTests]) takes a while longer.
     final soaking =
@@ -4919,6 +4926,77 @@ Future<void> _rig(WidgetTester tester, String name, {int seconds = 120}) =>
 /// - noise: see [_noise].
 /// - unmute: see [_unmute].
 /// - restart: see [_soundRestart].
+/// `FOGATA_TEST_HOLD_SIGNALLING=<file>` (copy a, tools/call-lab/mic.sh muted): with the
+/// file taken away, the plugin's own test hook has a connection's close hold libwebrtc's
+/// signalling thread until the file is back (flutter_webrtc's FOGATA.md), as a close
+/// that stalls in WebRTC. a makes two connections of its own, takes the file away and
+/// closes the first; meanwhile a new connection is asked for (every first offer or
+/// answer, a voice connected anew and a call's start make one) and the second's
+/// transceivers are read (a mute's first read). The platform thread must still answer a
+/// request of the engine's own (the clipboard) within 1 s, and the new connection and the
+/// read must still wait (else nothing was held). The file comes back, and all three
+/// answer. A process of its own puts the file back after 30 s whatever happens: a
+/// platform thread that waits would hold the test's own timers too.
+Future<void> _heldSignalling(WidgetTester tester) async {
+  final file = File(_env['FOGATA_TEST_HOLD_SIGNALLING']!);
+  if (!file.existsSync()) {
+    throw StateError(
+      'the hold file must be there from the start: ${file.path}',
+    );
+  }
+  final closing = await createPeerConnection({});
+  final other = await createPeerConnection({});
+  file.deleteSync();
+  final safety = await Process.start('sh', [
+    '-c',
+    'sleep 30; touch "\$1"',
+    'hold',
+    file.path,
+  ], mode: ProcessStartMode.detached);
+  void release() {
+    if (!file.existsSync()) file.createSync();
+  }
+
+  try {
+    _mark('hold-signalling');
+    final closed = closing.close();
+    // The close's job has asked its offer, whose answer now holds the signalling thread.
+    await _wait(tester, const Duration(seconds: 1));
+    var made = false;
+    var read = false;
+    final making = createPeerConnection({}).whenComplete(() => made = true);
+    final reading = other.getTransceivers().whenComplete(() => read = true);
+    final watch = Stopwatch()..start();
+    await Clipboard.hasStrings();
+    final answered = watch.elapsedMilliseconds;
+    _log('held signalling: the clipboard answered in $answered ms');
+    if (answered > 1000) {
+      throw StateError(
+        'the platform thread waited $answered ms with the signalling thread held',
+      );
+    }
+    await _wait(tester, const Duration(milliseconds: 300));
+    if (made || read) {
+      throw StateError(
+        'nothing held the signalling thread: made $made, transceivers read $read',
+      );
+    }
+    release();
+    _mark('hold-released');
+    final again = await making.timeout(const Duration(seconds: 15));
+    await reading.timeout(const Duration(seconds: 15));
+    await closed.timeout(const Duration(seconds: 15));
+    for (final pc in [again, other, closing]) {
+      await pc.close();
+      await pc.dispose();
+    }
+    _log('held signalling: all answered once released');
+  } finally {
+    release();
+    safety.kill();
+  }
+}
+
 Future<void> _micCase(WidgetTester tester, AppState state, String name) async {
   final call = state.callState.call!;
   switch (name) {

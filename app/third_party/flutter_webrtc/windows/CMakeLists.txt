@@ -45,6 +45,9 @@ apply_standard_settings(${PLUGIN_NAME})
 set_target_properties(${PLUGIN_NAME} PROPERTIES
   CXX_VISIBILITY_PRESET hidden)
 target_compile_definitions(${PLUGIN_NAME} PRIVATE FLUTTER_PLUGIN_IMPL)
+# Fogata: the test hooks (FOGATA_TEST_STALL, FOGATA_TEST_HOLD_SIGNALLING) are left out of
+# the release build; debug and profile builds, which the lab's tests use, keep them.
+target_compile_definitions(${PLUGIN_NAME} PRIVATE "$<$<CONFIG:Release>:FOGATA_NO_TEST_HOOKS>")
 target_include_directories(${PLUGIN_NAME} INTERFACE
   "${CMAKE_CURRENT_SOURCE_DIR}"
   "${CMAKE_CURRENT_SOURCE_DIR}/../common/cpp/include"
