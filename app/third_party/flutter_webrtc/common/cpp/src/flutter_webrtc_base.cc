@@ -272,15 +272,16 @@ std::function<void(std::function<void()>)> FlutterWebRTCBase::PlatformPoster() {
   std::shared_ptr<AnswerGate> gate = answer_gate_;
   TaskRunner* runner = task_runner_;
   return [gate, runner](std::function<void()> task) {
-    AnswerIfOpen(*gate, [&] {
-      runner->EnqueueTask([gate, task = std::move(task)]() {
-        {
-          std::lock_guard<std::mutex> guard(gate->lock);
-          if (!gate->open) return;
-        }
-        task();
-      });
-    });
+    // Built before the gate is asked (MSVC rejects an init-capture of an enclosing
+    // lambda's parameter inside a [&] lambda); dropped unrun if the gate is closed.
+    std::function<void()> queued = [gate, task = std::move(task)]() {
+      {
+        std::lock_guard<std::mutex> guard(gate->lock);
+        if (!gate->open) return;
+      }
+      task();
+    };
+    AnswerIfOpen(*gate, [runner, &queued] { runner->EnqueueTask(std::move(queued)); });
   };
 }
 
