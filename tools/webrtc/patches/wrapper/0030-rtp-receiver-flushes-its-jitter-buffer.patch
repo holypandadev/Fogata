@@ -1,0 +1,45 @@
+Let an RTP receiver flush its jitter buffer
+
+RTCRtpReceiver::FlushJitterBuffer, through WebRTC's patch 0030: an audio receiver drops
+what its jitter buffer holds (voice held up by the network) without a renegotiation.
+
+diff --git a/include/rtc_rtp_receiver.h b/include/rtc_rtp_receiver.h
+index a72f2b8..d5a5991 100644
+--- a/include/rtc_rtp_receiver.h
++++ b/include/rtc_rtp_receiver.h
+@@ -45,6 +45,10 @@ class RTCRtpReceiver : public RefCountInterface {
+ 
+   virtual void SetJitterBufferMinimumDelay(double delay_seconds) = 0;
+ 
++  // Drops what the jitter buffer holds of an audio receiver's stream (voice
++  // held up by the network), without a renegotiation. Nothing for video.
++  virtual void FlushJitterBuffer() = 0;
++
+   // virtual Vector<RtpSource> GetSources() const = 0;
+ 
+   // virtual void SetFrameDecryptor(
+diff --git a/src/rtc_rtp_receiver_impl.cc b/src/rtc_rtp_receiver_impl.cc
+index 0298fb1..2a42ca4 100644
+--- a/src/rtc_rtp_receiver_impl.cc
++++ b/src/rtc_rtp_receiver_impl.cc
+@@ -92,4 +92,8 @@ void RTCRtpReceiverImpl::SetJitterBufferMinimumDelay(double delay_seconds) {
+   rtp_receiver_->SetJitterBufferMinimumDelay(delay_seconds);
+ }
+ 
++void RTCRtpReceiverImpl::FlushJitterBuffer() {
++  rtp_receiver_->FlushJitterBuffer();
++}
++
+ }  // namespace libwebrtc
+diff --git a/src/rtc_rtp_receiver_impl.h b/src/rtc_rtp_receiver_impl.h
+index f9fbfac..b73addc 100644
+--- a/src/rtc_rtp_receiver_impl.h
++++ b/src/rtc_rtp_receiver_impl.h
+@@ -23,6 +23,7 @@ class RTCRtpReceiverImpl : public RTCRtpReceiver,
+       scoped_refptr<RTCRtpParameters> parameters) override;
+   virtual void SetObserver(RTCRtpReceiverObserver* observer) override;
+   virtual void SetJitterBufferMinimumDelay(double delay_seconds) override;
++  virtual void FlushJitterBuffer() override;
+   webrtc::scoped_refptr<webrtc::RtpReceiverInterface> rtp_receiver();
+ 
+  private:

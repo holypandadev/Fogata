@@ -1356,9 +1356,9 @@ extension _Fitting on Call {
   /// slowly catches up (over 8 to 10 s in the lab). When a reading with nothing
   /// of someone's voice (their microphone on, and their voice arriving at the reading
   /// before: not an unmute, see [lateVoiceStep]) is followed by one where their voice waits
-  /// [lateVoice] longer than WebRTC aims for, their voice is not taken for a moment,
-  /// which empties what WebRTC holds of it, and taken again: about half a second of
-  /// silence instead.
+  /// [lateVoice] longer than WebRTC aims for, what WebRTC holds of it is dropped
+  /// ([_dropLateVoice]): the jitter buffer emptied, no renegotiation, and what comes next
+  /// plays at once.
   void _flushLateVoice(CallPeer peer, List<StatsReport> reports) {
     final v = reports
         .where(
@@ -1399,8 +1399,42 @@ extension _Fitting on Call {
       'dropped',
     );
     unawaited(
-      _pauseVoiceIn(peer).catchError((Object e) => _trace('voice in: $e')),
+      _dropLateVoice(peer).catchError((Object e) => _trace('voice in: $e')),
     );
+  }
+
+  /// Drops what WebRTC holds of [peer]'s voice: their audio receiver's jitter buffer
+  /// emptied where WebRTC can ([_flushVoiceIn]: no renegotiation, their microphone keeps
+  /// sending, what comes next plays at once), else their voice not taken for a moment
+  /// ([_pauseVoiceIn]).
+  Future<void> _dropLateVoice(CallPeer peer) async {
+    if (await _flushVoiceIn(peer)) {
+      _trace('voice from ${peer.id.substring(0, 8)}: jitter buffer flushed');
+      return;
+    }
+    await _pauseVoiceIn(peer);
+  }
+
+  /// Empties the jitter buffer of [peer]'s voice on their connection; false where this
+  /// WebRTC cannot (macOS) or the connection has no voice receiver.
+  Future<bool> _flushVoiceIn(CallPeer peer) async {
+    final connection = peer.connection;
+    if (connection == null || peers[peer.id] != peer || _closed) return false;
+    final flush = flushVoiceInForTests;
+    if (flush != null) return flush(connection, '$_audio');
+    try {
+      for (final transceiver in await connection.getTransceivers()) {
+        if (transceiver.mid != '$_audio') continue;
+        final receiver = transceiver.receiver;
+        if (receiver is! RTCRtpReceiverNative) return false;
+        await receiver.flushJitterBuffer();
+        return true;
+      }
+    } on Exception catch (e) {
+      // MissingPluginException or PlatformException: not on this platform.
+      _trace('voice in: no jitter buffer flush: $e');
+    }
+    return false;
   }
 
   /// One at a time for a participant: another asked meanwhile would take over what the

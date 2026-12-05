@@ -464,7 +464,23 @@ class Call extends ChangeNotifier {
   /// completes once a description made after the change is agreed ([CallPeer._agreed],
   /// made just before it: an agreement described before it never completes it), or
   /// null when the step started no agreement for it.
+  /// In place of the native flush of a voice's jitter buffer ([Call._flushVoiceIn]):
+  /// given the connection and the voice's mid, says whether it flushed.
+  @visibleForTesting
+  Future<bool> Function(RTCPeerConnection connection, String mid)?
+  flushVoiceInForTests;
+
+  /// What a late voice from [id] sets off ([Call._flushLateVoice]), at once.
+  @visibleForTesting
+  Future<void> dropLateVoiceForTests(String id) => _dropLateVoice(peers[id]!);
+
+  /// Told each time a voice is paused or taken again by agreeing on it with the other
+  /// side ([_setVoicePaused]: an offer and an answer, their microphone stopped meanwhile).
+  @visibleForTesting
+  void Function(String id, bool paused)? voicePausedForTests;
+
   Future<Completer<void>?> _setVoicePaused(CallPeer peer, bool paused) async {
+    voicePausedForTests?.call(peer.id, paused);
     Completer<void>? agreed;
     await peer._inTurn(() async {
       final made = peer._agreed = Completer<void>();
