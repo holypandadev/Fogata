@@ -128,7 +128,9 @@ impl Node {
                 // device stays connected, so its invite is shown to it again now and
                 // then: a manager that let it in meanwhile sends the log in answer, one
                 // still waiting says so again, and one that could not let it in asks its
-                // person again.
+                // person again. One whose parts of the log keep coming is not asked (each
+                // part counts as its word again), nor does showing it again start them
+                // over (see `on_join_commit_request`).
                 if let Some(slot) = self.groups.get_mut(&group) {
                     let again: Vec<PeerId> = slot
                         .join_waited

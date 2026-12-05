@@ -790,8 +790,12 @@ impl Node {
                     .collect();
                 return MemberResponse::JoinAccepted { entries };
             }
-            // Too long for one answer: it goes in parts, as to a device let in now.
-            self.admit(group, peer);
+            // Too long for one answer: it goes in parts, as to a device let in now. Parts
+            // already on their way to it go on: starting again from the first would never
+            // let a log that takes longer than the invite is shown again arrive.
+            if !slot.admitting.contains_key(&peer) {
+                self.admit(group, peer);
+            }
             return MemberResponse::JoinWaiting;
         }
         let Some(name) = slot.ctx.join_valid(&entry, &ticket_id, &heads, now_ms()) else {
@@ -974,6 +978,15 @@ impl Node {
             return MemberResponse::Ack;
         };
         if self.take_admitted_part(group, peer, index, count, entries) {
+            // A manager whose parts keep coming is not waited on: its invite is not shown
+            // to it again meanwhile (see `member_heartbeat`).
+            if let Some(since) = self
+                .groups
+                .get_mut(&group)
+                .and_then(|s| s.join_waited.get_mut(&peer))
+            {
+                *since = Instant::now();
+            }
             MemberResponse::Ack
         } else {
             MemberResponse::Refused
@@ -1171,7 +1184,16 @@ impl Node {
                 }
             }
             (Pending::JoinCommit(group), MemberResponse::JoinAccepted { entries }) => {
-                self.on_admitted(group, peer, entries);
+                // Only while still joining: a log that let this device in may have come
+                // just before (an `Admitted` crossing the invite shown again), and taking
+                // this one too would say it joined twice.
+                if self
+                    .groups
+                    .get(&group)
+                    .is_some_and(|s| s.ctx.joining().is_some())
+                {
+                    self.on_admitted(group, peer, entries);
+                }
             }
             (Pending::Roster(group), MemberResponse::Refused) => self.roster_refused(group, peer),
             (Pending::Leave(group), MemberResponse::Ack) => {

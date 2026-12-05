@@ -524,3 +524,240 @@ async fn a_device_let_in_whose_log_never_came_gets_it_when_it_shows_the_invite_a
         "the log lets Bea in"
     );
 }
+
+/// A group of Ana's, with an invite, whose log takes several parts to send.
+fn long_group_with_invite(ana: &DeviceIdentity) -> (GroupLog, Ticket) {
+    let (mut log, ticket) = group_with_invite(ana);
+    for i in 0..16u64 {
+        let picture = Some(vec![i as u8; fogata_state::MAX_PICTURE_BYTES]);
+        log.append(ana, Body::SetPicture { picture }, 10 + i)
+            .unwrap();
+    }
+    let bytes: usize = log.entries().map(|e| e.encode().len()).sum();
+    assert!(bytes > 2 * 256 * 1024, "{bytes} bytes");
+    (log, ticket)
+}
+
+/// Ana lets Bea in with a log in parts, and Bea shows her invite again between the parts (a
+/// log on a slow link takes longer than she waits before showing it again): the parts go
+/// on where they were, each sent once, and Ana says she is let in already.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_log_in_parts_goes_on_when_the_invite_is_shown_again() {
+    let _one = ONE_AT_A_TIME.lock().await;
+    let ana = Arc::new(DeviceIdentity::generate().unwrap());
+    let bea = DeviceIdentity::generate().unwrap();
+    let (log, ticket) = long_group_with_invite(&ana);
+    let group = log.group_id();
+    let port_a = free_port();
+    let (node_a, mut events_a) = node(ana, GroupSetup::Member(log), port_a);
+    let mut joiner = by_hand(free_port());
+    let ana_peer = node_a.local_peer();
+    two_connections(&mut joiner, ana_peer, port_a).await;
+    let ask = MemberRequest::JoinRequest {
+        ticket: ticket.encode(),
+    };
+    joiner.behaviour_mut().send_request(&ana_peer, ask.clone());
+
+    let mut parts: Vec<(u32, u32)> = Vec::new();
+    let mut answers_again = Vec::new();
+    // The part held while the invite is shown again, answered once Ana answered that.
+    let mut held = None;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+    let done = loop {
+        let event = tokio::select! {
+            event = joiner.select_next_some() => event,
+            Some(event) = events_a.recv() => {
+                if matches!(&event, NodeEvent::JoinAsked { device, .. } if *device == bea.public_key()) {
+                    node_a.answer_join(group, bea.public_key(), true).await.unwrap();
+                }
+                continue;
+            }
+            _ = tokio::time::sleep_until(deadline) => break false,
+        };
+        match event {
+            SwarmEvent::Behaviour(request_response::Event::Message {
+                message: request_response::Message::Response { response, .. },
+                ..
+            }) => match response {
+                MemberResponse::JoinOffer { heads } => {
+                    let heads = heads
+                        .iter()
+                        .map(|h| <[u8; 32]>::try_from(h.as_slice()).unwrap())
+                        .collect();
+                    let body = Body::Join {
+                        ticket: ticket.clone(),
+                        name: "Bea".into(),
+                    };
+                    let entry = Entry::sign(&bea, group, heads, now_ms(), body);
+                    let binding = entry.join_binding(
+                        &bea,
+                        &joiner.local_peer_id().to_bytes(),
+                        &ana_peer.to_bytes(),
+                    );
+                    joiner.behaviour_mut().send_request(
+                        &ana_peer,
+                        MemberRequest::JoinCommit {
+                            entry: entry.encode(),
+                            binding: Some(binding.to_vec().into()),
+                        },
+                    );
+                }
+                other => {
+                    if let Some(channel) = held.take() {
+                        answers_again
+                            .push(format!("{other:?}").chars().take(20).collect::<String>());
+                        let _ = joiner
+                            .behaviour_mut()
+                            .send_response(channel, MemberResponse::Ack);
+                    }
+                }
+            },
+            SwarmEvent::Behaviour(request_response::Event::Message {
+                message:
+                    request_response::Message::Request {
+                        request, channel, ..
+                    },
+                ..
+            }) => match request {
+                MemberRequest::Admitted { part, .. } => {
+                    let (index, count) = part.expect("a log in parts");
+                    parts.push((index, count));
+                    if index + 1 == count {
+                        let _ = joiner
+                            .behaviour_mut()
+                            .send_response(channel, MemberResponse::Ack);
+                        break true;
+                    }
+                    // Shown again before this part is answered.
+                    held = Some(channel);
+                    joiner.behaviour_mut().send_request(&ana_peer, ask.clone());
+                }
+                _ => {
+                    let _ = joiner
+                        .behaviour_mut()
+                        .send_response(channel, MemberResponse::Refused);
+                }
+            },
+            _ => {}
+        }
+    };
+    assert!(done, "the log never came whole: parts {parts:?}");
+    let count = parts[0].1;
+    let indexes: Vec<u32> = parts.iter().map(|p| p.0).collect();
+    assert_eq!(
+        indexes,
+        (0..count).collect::<Vec<_>>(),
+        "{} parts sent, the first {:?}",
+        parts.len(),
+        &parts[..parts.len().min(12)]
+    );
+    assert!(count >= 3, "{count} parts");
+    assert_eq!(answers_again.len() as u32, count - 1, "{answers_again:?}");
+    assert!(
+        answers_again.iter().all(|a| a.starts_with("JoinWaiting")),
+        "{answers_again:?}"
+    );
+}
+
+/// A manager that said Bea waits, and then lets her in with a log whose parts come slowly
+/// (a slow link), is not shown the invite again while they keep coming: that would have it
+/// start them over.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_manager_whose_parts_keep_coming_is_not_shown_the_invite_again() {
+    let _one = ONE_AT_A_TIME.lock().await;
+    let ana = DeviceIdentity::generate().unwrap();
+    let bea = Arc::new(DeviceIdentity::generate().unwrap());
+    let (log, ticket) = group_with_invite(&ana);
+    let group = ticket.group_id;
+    let port_m = free_port();
+    let mut manager = by_hand(port_m);
+    let (node_b, _events_b) = node(bea, joining(&ticket), 0);
+    let bea_peer = node_b.local_peer();
+    let to_m = loopback(port_m).with(Protocol::P2p(*manager.local_peer_id()));
+    node_b.dial(vec![to_m], Some(group)).await.unwrap();
+
+    let heads: Vec<serde_bytes::ByteBuf> = log
+        .heads()
+        .iter()
+        .map(|h| serde_bytes::ByteBuf::from(h.to_vec()))
+        .collect();
+    // Never all of them: a log taken whole would end the join.
+    const COUNT: u32 = 12;
+    const SENT: u32 = 11;
+    const EVERY: Duration = Duration::from_secs(3);
+    let mut asks = 0;
+    let mut acks = 0;
+    let mut sent = 0;
+    // Parts start a moment after Bea was told she waits, past when she would show the
+    // invite again were nothing coming.
+    let mut next_part: Option<tokio::time::Instant> = None;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(90);
+    let asked_again = loop {
+        let at = next_part.unwrap_or(deadline).min(deadline);
+        let event = tokio::select! {
+            event = manager.select_next_some() => event,
+            () = tokio::time::sleep_until(at) => {
+                if tokio::time::Instant::now() >= deadline {
+                    panic!("Bea never answered the parts ({acks} answers, {asks} asks)");
+                }
+                if sent == SENT {
+                    next_part = None;
+                    continue;
+                }
+                manager.behaviour_mut().send_request(
+                    &bea_peer,
+                    MemberRequest::Admitted {
+                        group_id: group.as_bytes().to_vec(),
+                        entries: vec![serde_bytes::ByteBuf::from(vec![sent as u8; 64])],
+                        part: Some((sent, COUNT)),
+                    },
+                );
+                sent += 1;
+                next_part = Some(tokio::time::Instant::now() + EVERY);
+                continue;
+            }
+        };
+        match event {
+            SwarmEvent::Behaviour(request_response::Event::Message {
+                message:
+                    request_response::Message::Request {
+                        request, channel, ..
+                    },
+                ..
+            }) => {
+                let answer = match request {
+                    MemberRequest::JoinRequest { .. } => {
+                        asks += 1;
+                        if asks > 1 {
+                            break true;
+                        }
+                        MemberResponse::JoinOffer {
+                            heads: heads.clone(),
+                        }
+                    }
+                    MemberRequest::JoinCommit { .. } => {
+                        next_part = Some(tokio::time::Instant::now() + Duration::from_secs(6));
+                        MemberResponse::JoinWaiting
+                    }
+                    _ => MemberResponse::Refused,
+                };
+                let _ = manager.behaviour_mut().send_response(channel, answer);
+            }
+            SwarmEvent::Behaviour(request_response::Event::Message {
+                message: request_response::Message::Response { response, .. },
+                ..
+            }) => {
+                assert!(matches!(response, MemberResponse::Ack), "{response:?}");
+                acks += 1;
+                if acks == SENT {
+                    break false;
+                }
+            }
+            _ => {}
+        }
+    };
+    assert!(
+        !asked_again,
+        "the invite was shown again while the parts came ({acks} of {SENT} taken)"
+    );
+}
