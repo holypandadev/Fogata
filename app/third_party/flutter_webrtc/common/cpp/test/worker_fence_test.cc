@@ -1,7 +1,7 @@
 // The plugin waiting, as it goes, for the threads of their own that hold libwebrtc's
 // objects (common/cpp/include/fogata_worker_fence.h), built with ThreadSanitizer by
-// run_tests.sh: as the Windows plugin's addTransceiver and addTrack threads hold the
-// connection while their blocking call runs, whatever the application did meanwhile.
+// run_tests.sh: as the Windows plugin's addTrack thread holds the
+// connection while its blocking call runs, whatever the application did meanwhile.
 // A library stands for libwebrtc, ended once the plugin's wait returns: no thread reads
 // from it or lets go of what it made after it ended. Plain C++.
 

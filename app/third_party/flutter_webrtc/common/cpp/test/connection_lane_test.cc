@@ -7,7 +7,8 @@
 // long as the test says (a close that stalls). The plugin itself (flutter_webrtc.cc) needs
 // libwebrtc's Linux or Windows library and Flutter's engine for those systems, so it is not
 // linked here: which method goes to which lane is the plugin's, and is not tested here.
-// - a mute's calls (the transceivers and the voice channel's current direction read, a
+// - a call's calls (a transceiver added, the transceivers and the voice channel's
+//   current direction read, a
 //   sender's parameters, a direction, an offer, the local description read) wait on the
 //   lane, never on the platform thread, which meanwhile answers a mute, a statistics
 //   reading at once once four wait for one reading, and parks the calls naming the
@@ -386,8 +387,9 @@ void LaneHeldPlatformAnswers() {
   check(library.on_platform == 0, "no library call on the platform thread");
 }
 
-// What a mute and its renegotiation read (the transceivers, the voice channel's current
-// direction, the local description) with the library's signalling thread held: the
+// A transceiver added (a first offer) and what a mute and its renegotiation read (the
+// transceivers, the voice channel's current direction, the local description) with the
+// library's signalling thread held: the
 // platform thread answers a mute meanwhile, and the reads answer in order after.
 void MuteReadsOnLane() {
   Library library;
@@ -396,6 +398,7 @@ void MuteReadsOnLane() {
     Plugin plugin(&library, &runner);
     plugin.Add("a");
     library.Hold();
+    plugin.Handle("addTransceiver", "a", "added");
     plugin.Handle("getTransceivers", "a", "channels");
     plugin.Handle("rtpTransceiverGetCurrentDirection", "a", "current");
     plugin.Handle("getLocalDescription", "a", "local");
@@ -406,7 +409,8 @@ void MuteReadsOnLane() {
     library.Let();
     check(PumpUntil(runner, [&] { return Has(plugin.answers, "local=ok"); }),
           "the reads answer once the stall ends");
-    check(IndexOf(plugin.answers, "channels=ok") < IndexOf(plugin.answers, "current=ok") &&
+    check(IndexOf(plugin.answers, "added=ok") < IndexOf(plugin.answers, "channels=ok") &&
+              IndexOf(plugin.answers, "channels=ok") < IndexOf(plugin.answers, "current=ok") &&
               IndexOf(plugin.answers, "current=ok") < IndexOf(plugin.answers, "local=ok"),
           "the reads answer in the order asked");
   }

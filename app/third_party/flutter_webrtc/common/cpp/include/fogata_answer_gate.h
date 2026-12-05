@@ -3,8 +3,8 @@
 
 // Fogata: whether a method's answer may still be given from a thread of its own. The
 // plugin answers some calls from threads of their own (the sound server's checks; on
-// Windows a connection's addTransceiver and addTrack, which block for the first audio
-// sender's set-up), through the task runner and channel that go with the plugin. When
+// Windows a connection's addTrack, which blocks for the first audio sender's set-up),
+// through the task runner and channel that go with the plugin. When
 // the plugin goes (the application quitting) it closes the gate, under its lock, and an
 // answer that comes later is dropped instead of reaching a task runner already freed.
 // An answer given under the lock is queued before the plugin can go: it waits on the

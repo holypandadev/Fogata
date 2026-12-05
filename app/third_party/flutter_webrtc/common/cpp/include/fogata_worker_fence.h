@@ -2,8 +2,9 @@
 #define FOGATA_WORKER_FENCE_H_
 
 // Fogata: the plugin waits, as it goes, for the threads of their own that hold
-// libwebrtc's objects. On Windows a connection's addTransceiver and addTrack run on such
-// a thread (the first audio sender's set-up blocks for about 600 ms), holding the
+// libwebrtc's objects. On Windows a connection's addTrack runs on such a thread (the first
+// audio sender's set-up blocks for about 600 ms; addTransceiver ran there too, and now
+// runs on the sender lane, FlutterWebRTC::OnConnectionLane), holding the
 // connection, the track and what the call returns. When the application quit while one
 // was still in its call, the plugin went and libwebrtc ended (~FlutterWebRTCBase) under
 // it, and the thread went on with those objects afterwards: it read what its call

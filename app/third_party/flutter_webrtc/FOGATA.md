@@ -861,8 +861,7 @@ device lists alone (the network thread, asked from the plugin's worker) leaves e
 answered. Still on the platform thread and waiting for the signalling or network thread:
 the chosen input followed after a device change (`KeepRecordingDevice`), `getSources`,
 `selectAudioOutput`, and the calls about a connection that no lane takes: `addTrack`,
-`addTransceiver` (a connection's first offer makes its channels with it, never a mute
-or a renegotiation), `rtpSenderSetStreams`, `rtpTransceiverStop`, the codec
+`rtpSenderSetStreams`, `rtpTransceiverStop`, the codec
 preferences, a data channel's. Every call the application makes during a mute, an unmute
 or a renegotiation goes through a lane (`app/lib/src/call.dart`, `call/media.dart`,
 `call/signalling.dart`, `call/fitting.dart`, `call/screen_sound.dart`, swept for the plugin's
@@ -910,8 +909,10 @@ the window froze and the others heard the voice until the stall ended. As on mac
   at each mute of a connection that has been up), `rtpTransceiverSetDirection`, the
   agreement after it (`createOffer`, `createAnswer`, `setLocalDescription`,
   `setRemoteDescription`, `addCandidate`, and `getLocalDescription` and
-  `getRemoteDescription`, read after each offer or answer), and `getSenders` and
-  `getReceivers` with them. The steps are written once, in
+  `getRemoteDescription`, read after each offer or answer), `addTransceiver` (a
+  connection's first offer makes its channels with it, and a voice that did not start
+  connects anew that way; on Windows it ran on a thread of its own before), and
+  `getSenders` and `getReceivers` with them. The steps are written once, in
   `common/cpp/include/fogata_connection_lane.h` (new: `OnLane`, `ReadOnStatsLane`,
   `CloseOnWorker`), for the plugin and its test. The package's own functions run there
   unchanged and answer a `DeferredResult` (`common/cpp/include/fogata_deferred_result.h`,
@@ -1004,7 +1005,7 @@ call waited behind it, as on Linux and Windows before.
   order). A track the plugin does not own as before. The rest of a mute and the
   agreement after it go the same way (`fogataOnSenders:`): `rtpSenderSetParameters`,
   `rtpTransceiverSetDirection`, `createOffer`, `createAnswer`, `setLocalDescription`,
-  `setRemoteDescription`, `addCandidate`, and the reads: `getTransceivers` (the first
+  `setRemoteDescription`, `addCandidate`, `addTransceiver`, and the reads: `getTransceivers` (the first
   thing a mute asks), `rtpTransceiverGetCurrentDirection`, `rtpTransceiverGetDirection`,
   `getLocalDescription`, `getRemoteDescription`, `getSenders` and `getReceivers`, the
   connection held while the queue is in the call; an answer WebRTC tells later from its signalling thread (an offer, a
@@ -1071,7 +1072,7 @@ takes the track off the sender off the main thread, a later call naming that con
 after it, while past four of that connection's readings are answered at once; a sender's
 parameters, a direction and an offer return at once and answer in order once the stall
 ends, and so do the transceivers, both directions, both descriptions, the senders and the
-receivers read; the silence, in the module's real capture post-processing adapter, zeroes the
+receivers read, and a transceiver added; the silence, in the module's real capture post-processing adapter, zeroes the
 sound after a processor added later; a late end of an earlier call or a change for another
 call leave the current call's silence and input choice, a mute asked before its call's
 start applies at that start, and the engine's background task queue is never asked for; with the test gate holding the releases, the microphone opened again
@@ -2076,7 +2077,10 @@ access violation in `WebRtcVideoSendChannel`'s constructor, once in some 30 call
   sound to/from …: closed`); nothing else follows from them.
 
 Linux and macOS call the connection on the platform thread only, where a close cannot
-come in the middle of a call.
+come in the middle of a call. `addTransceiver` has since moved to the sender lane on every
+system ("A mute that waits for nothing (Linux, Windows)"), which holds the connection and
+the track until the call is done and keeps the connection's later calls, its close among
+them, waiting behind it; `addTrack` keeps its thread on Windows.
 
 Those two Windows threads answer only while the plugin is there: the application may quit
 while one waits (the first audio sender's set-up), and its answer went through the

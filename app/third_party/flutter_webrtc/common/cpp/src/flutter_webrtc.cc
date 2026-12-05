@@ -1285,7 +1285,21 @@ void FlutterWebRTC::DispatchMethodCall(
                     "addTransceiver() peerConnection is null");
       return;
     }
-    AddTransceiver(pc, trackId, mediaType, transceiverInit, std::move(result));
+    // Fogata: in the sender lane (OnConnectionLane), as every call a call makes about
+    // a connection: a first offer, a voice connected anew. The track is looked up and
+    // the init read here, on the platform thread; the track is held by the lane.
+    scoped_refptr<RTCMediaTrack> track = MediaTrackForId(trackId);
+    const RTCMediaType type = stringToMediaType(mediaType);
+    scoped_refptr<RTCRtpTransceiverInit> init =
+        transceiverInit.empty() ? scoped_refptr<RTCRtpTransceiverInit>()
+                                : mapToRtpTransceiverInit(transceiverInit);
+    OnConnectionLane(
+        "addTransceiver", peerConnectionId, pc, track,
+        [this, type, init](RTCPeerConnection* connection, RTCMediaTrack* held,
+                           std::unique_ptr<MethodResultProxy> answer) {
+          AddTransceiver(connection, held, type, init, std::move(answer));
+        },
+        std::move(result));
   } else if (method_call.method_name().compare("getTransceivers") == 0) {
     if (!method_call.arguments()) {
       result->Error("Bad Arguments", "Null constraints arguments received");
