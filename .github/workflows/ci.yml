@@ -20,7 +20,9 @@
 #                 tools/ci-leg.sh macos, then the release build of the application, universal
 #                 (the native plugins, the macOS WebRTC.xcframework, the Rust library for
 #                 both Macs) with its updater helper, checked as tools/beta/release.py checks
-#                 it; then the macOS plugin's native tests against the framework it unpacked.
+#                 it; then that build started once, which must come up and keep running
+#                 (a crash at the start fails here); then the macOS plugin's native tests
+#                 against the framework it unpacked.
 #   windows       tools/ci-leg.ps1, without the smoke test, which needs virtual sound
 #                 devices, then the release build of the application (the native plugins
 #                 with the release-only mitigations, the Windows libwebrtc, which flutter
@@ -531,6 +533,59 @@ jobs:
         run: |
           (cd app && flutter build macos --release)
           tools/beta/macos-updater.sh
+
+      # The build just made, started as a person starts it, with a data folder of its own:
+      # nothing else on this job ever runs the application, so a crash at the start would
+      # pass. It has started when the core has made the new profile's key (identity.key,
+      # once the window's start has reached the core) and a window of its own is on the
+      # screen; it passes when it is still running 5 s after that. It fails when it quits
+      # first (its crash report is shown) or has not started in 90 s.
+      - name: Start the application
+        run: |
+          set +e -uo pipefail
+          app=$PWD/app/build/macos/Build/Products/Release/Fogata.app
+          work=$RUNNER_TEMP/launch
+          mkdir -p "$work/data"
+          # How many windows of process $1 are on the screen (no permission needed for that).
+          cat > "$work/windows.swift" <<'EOF'
+          import CoreGraphics
+          let pid = Int(CommandLine.arguments[1])!
+          let all = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+          print(all.filter { ($0[kCGWindowOwnerPID as String] as? Int) == pid && ($0[kCGWindowLayer as String] as? Int) == 0 }.count)
+          EOF
+          xcrun swiftc -O -o "$work/windows" "$work/windows.swift" || exit 1
+          FOGATA_DATA_DIR=$work/data "$app/Contents/MacOS/Fogata" > "$work/out" 2>&1 &
+          pid=$!
+          started='' why="it had not started in 90 s"
+          for second in $(seq 90); do
+            sleep 1
+            if ! kill -0 "$pid" 2> /dev/null; then
+              wait "$pid"
+              why="it quit $second s after starting, status $?"
+              break
+            fi
+            if [[ -e $work/data/identity.key && $("$work/windows" "$pid") -gt 0 ]]; then
+              started=$second
+              sleep 5
+              if ! kill -0 "$pid" 2> /dev/null; then
+                wait "$pid"
+                why="it quit 5 s after starting, status $?"
+                started=
+              fi
+              break
+            fi
+          done
+          kill "$pid" 2> /dev/null
+          if [[ -n $started ]]; then
+            echo "Fogata started in $started s (its key made, a window showing) and was running 5 s later"
+            exit 0
+          fi
+          echo "::error::Fogata did not start: $why"
+          echo "--- its output"; tail -n 60 "$work/out"
+          echo "--- its data folder"; ls -la "$work/data"
+          report=$(find "$HOME/Library/Logs/DiagnosticReports" -name 'Fogata*' -newer "$work/windows" 2> /dev/null | head -n 1)
+          [[ -n $report ]] && { echo "--- $report"; head -n 120 "$report"; }
+          exit 1
 
       # The macOS plugin's own tests (tools/check.sh runs them where a store of the framework
       # is; this computer has none before the build): against the framework the build
