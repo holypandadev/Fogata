@@ -15,6 +15,11 @@ use crate::NodeEvent;
 /// theirs decide, and may be behind.
 const JOIN_GRACE_MS: u64 = 24 * 3600 * 1000;
 
+/// How long after a manager last said its person is asked about this device's join the
+/// invite may be shown to it again, at a heartbeat: not at one that comes just after, so
+/// that it goes at most every heartbeat, within two of the answer lost.
+const JOIN_SHOWN_AGAIN: Duration = Duration::from_secs(5);
+
 /// The capability level that brought [`MemberRequest::KeyProblem`]; older managers are not
 /// sent it.
 const KEY_PROBLEM_LEVEL: u32 = 2;
@@ -117,6 +122,24 @@ impl Node {
             if ran_out {
                 self.emit(NodeEvent::JoinExpired { group });
             } else if joining {
+                // A manager that said its person is asked sends the answer, and sends it
+                // again only a few times, at once, when it is lost: on a connection that
+                // closes, all of them may be. Nothing else would ask again while this
+                // device stays connected, so its invite is shown to it again now and
+                // then: a manager that let it in meanwhile sends the log in answer, one
+                // still waiting says so again, and one that could not let it in asks its
+                // person again.
+                if let Some(slot) = self.groups.get_mut(&group) {
+                    let again: Vec<PeerId> = slot
+                        .join_waited
+                        .iter()
+                        .filter(|(_, since)| since.elapsed() >= JOIN_SHOWN_AGAIN)
+                        .map(|(peer, _)| *peer)
+                        .collect();
+                    for peer in again {
+                        slot.join_sent.remove(&peer);
+                    }
+                }
                 let peers: Vec<PeerId> = self
                     .interesting
                     .iter()

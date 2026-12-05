@@ -1156,7 +1156,7 @@ impl Node {
                 }
             }
             (Pending::JoinCommit(group), MemberResponse::JoinWaiting) => {
-                self.on_join_waiting(group)
+                self.on_join_waiting(peer, group)
             }
             (Pending::Join(group), MemberResponse::JoinDeclined) => {
                 // Unsigned, so anyone could say it: an updated manager sends its signed
@@ -1368,17 +1368,22 @@ impl Node {
         }
     }
 
-    /// Takes a manager's word that its person is asked about this device's join.
-    fn on_join_waiting(&mut self, group: GroupId) {
+    /// Takes the word of the manager on `peer` that its person is asked about this
+    /// device's join.
+    fn on_join_waiting(&mut self, peer: PeerId, group: GroupId) {
         // This manager asks its person; it answers with `Admitted` or `JoinDeclined`.
         // The others are still asked, so any manager can let the device in. Only
         // while still joining: the answer can come after the `Admitted` that let
-        // this device in, and would say it still waits.
-        if self
+        // this device in, and would say it still waits. Told once for each manager:
+        // the invite is shown to it again while it waits (see `member_heartbeat`).
+        let Some(slot) = self
             .groups
-            .get(&group)
-            .is_some_and(|s| s.ctx.joining().is_some())
-        {
+            .get_mut(&group)
+            .filter(|s| s.ctx.joining().is_some())
+        else {
+            return;
+        };
+        if slot.join_waited.insert(peer, Instant::now()).is_none() {
             self.emit(NodeEvent::JoinWaiting { group });
         }
     }

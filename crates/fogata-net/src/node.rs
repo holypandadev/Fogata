@@ -845,6 +845,9 @@ struct GroupSlot {
     join_sent: HashSet<PeerId>,
     /// Managers we sent our signed join to: only they may let this device in.
     join_committed: HashSet<PeerId>,
+    /// Managers that said their person is asked about our join, and when they last said
+    /// so: shown the invite again now and then while it waits (see `member_heartbeat`).
+    join_waited: HashMap<PeerId, Instant>,
     /// Devices let in that are being sent a long log, part after part.
     admitting: HashMap<PeerId, Admitting>,
     /// Refusals on their way to devices that showed an invite: the `Revoke` that goes along,
@@ -986,6 +989,7 @@ impl GroupSlot {
     /// log goes with it.
     fn stop_join_with(&mut self, peer: &PeerId) {
         self.join_committed.remove(peer);
+        self.join_waited.remove(peer);
         self.parts_in.remove(peer);
     }
 
@@ -1012,6 +1016,7 @@ impl GroupSlot {
             join_waiting: HashMap::new(),
             join_sent: HashSet::new(),
             join_committed: HashSet::new(),
+            join_waited: HashMap::new(),
             admitting: HashMap::new(),
             refusing: HashMap::new(),
             parts_in: HashMap::new(),
