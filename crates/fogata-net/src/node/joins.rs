@@ -242,6 +242,9 @@ impl Node {
         let Some(slot) = self.groups.get_mut(&group) else {
             return;
         };
+        // A second log judged while the first let this device in (both were on their way)
+        // is taken as any batch: it joined once.
+        let was_joining = slot.ctx.joining().is_some();
         if !taken {
             tracing::debug!("{peer} sent a log that is not the invited group's");
             slot.join_sent.remove(&peer);
@@ -271,7 +274,7 @@ impl Node {
         self.refused_entries(&refused);
         self.forget_ended_join(group);
         let slot = self.groups.get_mut(&group).expect("checked above");
-        if slot.ctx.joining().is_none() && slot.ctx.current().is_some() {
+        if was_joining && slot.ctx.joining().is_none() && slot.ctx.current().is_some() {
             let name = slot.ctx.name().to_string();
             self.provided.1 = None;
             self.emit(NodeEvent::GroupChanged(group));

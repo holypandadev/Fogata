@@ -688,8 +688,8 @@ async fn a_manager_whose_parts_keep_coming_is_not_shown_the_invite_again() {
     let mut asks = 0;
     let mut acks = 0;
     let mut sent = 0;
-    // Parts start a moment after Bea was told she waits, past when she would show the
-    // invite again were nothing coming.
+    // Parts start a moment after Bea was told she waits, and keep coming past when she
+    // would show the invite again were nothing coming.
     let mut next_part: Option<tokio::time::Instant> = None;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(90);
     let asked_again = loop {
@@ -736,7 +736,7 @@ async fn a_manager_whose_parts_keep_coming_is_not_shown_the_invite_again() {
                         }
                     }
                     MemberRequest::JoinCommit { .. } => {
-                        next_part = Some(tokio::time::Instant::now() + Duration::from_secs(6));
+                        next_part = Some(tokio::time::Instant::now() + Duration::from_secs(3));
                         MemberResponse::JoinWaiting
                     }
                     _ => MemberResponse::Refused,
