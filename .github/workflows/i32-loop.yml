@@ -84,14 +84,21 @@ jobs:
               }
               if freed.is_err() {
                   eprintln!("I32 holders: {:?}", watch.as_ref().map(|w| w.holders()));
-                  match tokio::time::timeout(std::time::Duration::from_secs(20), RUNTIME.handle().dump()).await {
-                      Ok(dump) => {
-                          for (i, task) in dump.tasks().iter().enumerate() {
-                              eprintln!("I32 TASK {i} {:?}:\\n{}", task.id(), task.trace());
+                  // On a thread of its own: the dump waits for the runtime's workers.
+                  let _ = std::thread::spawn(|| {
+                      let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+                      rt.block_on(async {
+                          match tokio::time::timeout(std::time::Duration::from_secs(20), RUNTIME.handle().dump()).await {
+                              Ok(dump) => {
+                                  for (i, task) in dump.tasks().iter().enumerate() {
+                                      eprintln!("I32 TASK {i} {:?}:\\n{}", task.id(), task.trace());
+                                  }
+                              }
+                              Err(_) => eprintln!("I32 the task dump did not come"),
                           }
-                      }
-                      Err(_) => eprintln!("I32 the task dump did not come"),
-                  }
+                      });
+                  })
+                  .join();
               }
               freed
           }'''
@@ -105,7 +112,8 @@ jobs:
 
       - name: Build the test
         run: |
-          cargo test -p fogata-ffi --test smoke --no-run --message-format=json > build.json
+          cargo test -p fogata-ffi --test smoke --no-run --message-format=json-diagnostic-rendered-ansi > build.json ||
+              { jq -r 'select(.reason == "compiler-message") | .message.rendered' build.json; exit 1; }
           bin=$(jq -r 'select(.executable != null and .target.name == "smoke") | .executable' build.json | tail -n 1)
           test -x "$bin"
           echo "BIN=$bin" >> "$GITHUB_ENV"
