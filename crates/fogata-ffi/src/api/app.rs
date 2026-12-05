@@ -569,15 +569,17 @@ const STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
 /// its lock goes with the last of its tasks. Fails if it is still held after
 /// [`FREE_WAIT`].
 fn wait_until_free(dir: &Path) -> Result<()> {
-    let tries = FREE_WAIT.as_millis() / 100;
-    let mut held = anyhow!("not tried");
-    for _ in 0..tries {
+    // By the clock: each try that finds the folder held takes a moment itself (the lock is
+    // tried again for a while before it is said to be held), so a count of tries waited
+    // several times what it said.
+    let until = std::time::Instant::now() + FREE_WAIT;
+    let held = loop {
         match Store::open(dir.to_path_buf()).and_then(|store| store.hold_running().map(drop)) {
             Ok(()) => return Ok(()),
-            Err(e) => held = e,
+            Err(e) if std::time::Instant::now() >= until => break e,
+            Err(_) => std::thread::sleep(std::time::Duration::from_millis(100)),
         }
-        std::thread::sleep(std::time::Duration::from_millis(100));
-    }
+    };
     Err(held.context(format!(
         "the data folder {} is still in use {}s after Fogata stopped: try again in a moment",
         dir.display(),
