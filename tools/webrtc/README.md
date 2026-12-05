@@ -411,6 +411,11 @@ On a Mac, with the Objective-C SDK of webrtc-sdk moved to M158 (`patches/apple`)
    step (`AudioDeviceRestartKinds`), so a restart marked by another thread between a
    move's two marks is no longer taken for the move. Also two `-Wshadow` warnings (patches
    0016 and 0027).
+29. `0029-tell-what-turns-aec3-s-transparent-mode-on-and-off` (item 24, log only): each
+   change of AEC3's (legacy) transparent mode is logged with what decided it, and so are
+   the events that can turn it off (a filter converged, a consistent filter with a short
+   delay seen again, its counts reset), so that a headset call whose room noise is held
+   down for seconds after an unmute tells why.
 
 `patches/apple` (macOS only, after `patches/webrtc`): see `MACOS.md`.
 
