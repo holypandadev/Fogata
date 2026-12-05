@@ -860,9 +860,13 @@ whatever else asks for it, and waits there for the signalling thread). A stall i
 device lists alone (the network thread, asked from the plugin's worker) leaves everything
 answered. Still on the platform thread and waiting for the signalling or network thread:
 the chosen input followed after a device change (`KeepRecordingDevice`), `getSources`,
-`selectAudioOutput`, and the calls about a connection that no lane takes (`getSenders`,
-`getReceivers`, `addTrack`, `addTransceiver`, `rtpSenderSetStreams`, a data channel's),
-none of which a mute makes. A connection's dispose closes it on the release worker, as
+`selectAudioOutput`, and the calls about a connection that no lane takes: `addTrack`,
+`addTransceiver` (a connection's first offer makes its channels with it, never a mute
+or a renegotiation), `rtpSenderSetStreams`, `rtpTransceiverStop`, the codec
+preferences, a data channel's. Every call the application makes during a mute, an unmute
+or a renegotiation goes through a lane (`app/lib/src/call.dart`, `call/media.dart`,
+`call/signalling.dart`, `call/fitting.dart`, `call/screen_sound.dart`, swept for the plugin's
+methods they reach: below). A connection's dispose closes it on the release worker, as
 its close does, and lets go of its observer and the factory's entry on the platform
 thread afterwards, when the connection is closed and letting go of it waits for nothing.
 Tested with ThreadSanitizer by
@@ -901,9 +905,15 @@ the window froze and the others heard the voice until the stall ended. As on mac
   own, so such a change waits behind no open, release or capture stop of the plugin's:
   `rtpSenderReplaceTrack`, `rtpSenderSetTrack`, `getTransceivers` (which the call reads
   before each change of a sender, the senders' parameters with it),
-  `rtpSenderSetParameters` (an encoding stopped or started), `rtpTransceiverSetDirection`
-  and the agreement after it (`createOffer`, `createAnswer`, `setLocalDescription`,
-  `setRemoteDescription`, `addCandidate`). The package's own functions run there
+  `rtpSenderSetParameters` (an encoding stopped or started),
+  `rtpTransceiverGetCurrentDirection` (whether the voice channel is agreed to send, read
+  at each mute of a connection that has been up), `rtpTransceiverSetDirection`, the
+  agreement after it (`createOffer`, `createAnswer`, `setLocalDescription`,
+  `setRemoteDescription`, `addCandidate`, and `getLocalDescription` and
+  `getRemoteDescription`, read after each offer or answer), and `getSenders` and
+  `getReceivers` with them. The steps are written once, in
+  `common/cpp/include/fogata_connection_lane.h` (new: `OnLane`, `ReadOnStatsLane`,
+  `CloseOnWorker`), for the plugin and its test. The package's own functions run there
   unchanged and answer a `DeferredResult` (`common/cpp/include/fogata_deferred_result.h`,
   new), handed to the platform thread, which answers. The connection and the track are
   held by the lane and let go of there; the connection is the lane's while it is in the
@@ -937,8 +947,11 @@ after its close began). Tested with ThreadSanitizer by `common/cpp/test/mic_sile
 thread), `common/cpp/test/mic_silence_export_test.cc` (the exported C functions, looked
 up in the process by name as dart:ffi does, from a shared library linked with hidden
 symbols as the plugin's is), `common/cpp/test/stats_readings_test.cc` and
-`common/cpp/test/connection_lane_test.cc` (a lane held as by a stalled close while the
-platform thread answers the readings, a stalled close and dispose; all in
+`common/cpp/test/connection_lane_test.cc` (`fogata_connection_lane.h`'s steps with a
+plugin made for the test: a lane held as by a stalled close while the platform thread
+answers a mute and the readings, a mute's reads, a late answer, a stalled close and
+dispose; the plugin itself needs libwebrtc's Linux or Windows library, so which method
+goes to which lane is not tested there; all in
 `run_tests.sh`). `app/test/mic_silence_lookup_test.dart` runs the application's own
 lookup (`DynamicLibrary.process()`) against the exported functions, built for the test
 (macOS only, where a library opened by dart:ffi is reachable from the process lookup).
@@ -991,8 +1004,10 @@ call waited behind it, as on Linux and Windows before.
   order). A track the plugin does not own as before. The rest of a mute and the
   agreement after it go the same way (`fogataOnSenders:`): `rtpSenderSetParameters`,
   `rtpTransceiverSetDirection`, `createOffer`, `createAnswer`, `setLocalDescription`,
-  `setRemoteDescription` and `addCandidate`, the connection held while the queue is in
-  the call; an answer WebRTC tells later from its signalling thread (an offer, a
+  `setRemoteDescription`, `addCandidate`, and the reads: `getTransceivers` (the first
+  thing a mute asks), `rtpTransceiverGetCurrentDirection`, `rtpTransceiverGetDirection`,
+  `getLocalDescription`, `getRemoteDescription`, `getSenders` and `getReceivers`, the
+  connection held while the queue is in the call; an answer WebRTC tells later from its signalling thread (an offer, a
   description set) goes on its own, as the package always gave it.
 - `getStats` (which the application asks of every connection every 600 ms): the
   connection's senders, receivers and statistics are asked on a fourth queue, answered on
@@ -1055,7 +1070,8 @@ then return at once, and a mute holds the microphone silent within 50 ms through
 takes the track off the sender off the main thread, a later call naming that connection
 after it, while past four of that connection's readings are answered at once; a sender's
 parameters, a direction and an offer return at once and answer in order once the stall
-ends; the silence, in the module's real capture post-processing adapter, zeroes the
+ends, and so do the transceivers, both directions, both descriptions, the senders and the
+receivers read; the silence, in the module's real capture post-processing adapter, zeroes the
 sound after a processor added later; a late end of an earlier call or a change for another
 call leave the current call's silence and input choice, a mute asked before its call's
 start applies at that start, and the engine's background task queue is never asked for; with the test gate holding the releases, the microphone opened again

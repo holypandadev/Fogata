@@ -461,6 +461,29 @@ static void MuteStepsStalled(void) {
   check(senderId != nil && transceivers.count == 1, "a connection with one channel");
   NSString* transceiverId = transceivers.count > 0 ? transceivers[0][@"transceiverId"] : @"";
   Stall();
+  // What a mute reads first (the transceivers, the voice channel's current direction) and
+  // what a renegotiation reads after each offer or answer (the descriptions), with every
+  // other read of a connection's senders, receivers or a channel's direction: none waits on
+  // the main thread.
+  NSDictionary* names = @{
+    @"getTransceivers" : @{@"peerConnectionId" : connection},
+    @"rtpTransceiverGetCurrentDirection" :
+        @{@"peerConnectionId" : connection, @"transceiverId" : transceiverId},
+    @"rtpTransceiverGetDirection" :
+        @{@"peerConnectionId" : connection, @"transceiverId" : transceiverId},
+    @"getLocalDescription" : @{@"peerConnectionId" : connection},
+    @"getRemoteDescription" : @{@"peerConnectionId" : connection},
+    @"getSenders" : @{@"peerConnectionId" : connection},
+    @"getReceivers" : @{@"peerConnectionId" : connection},
+  };
+  NSMutableDictionary<NSString*, Answer*>* reads = [NSMutableDictionary new];
+  for (NSString* method in names) {
+    const BOOL quick = ReturnsAtOnce(^{
+      reads[method] = Call(method, names[method]);
+    });
+    check(quick, [[NSString stringWithFormat:@"stalled signalling: %@ returns at once", method]
+                     UTF8String]);
+  }
   __block Answer* encoding = nil;
   __block Answer* direction = nil;
   __block Answer* offer = nil;
@@ -493,6 +516,12 @@ static void MuteStepsStalled(void) {
         "the offer is answered, from the signalling thread");
   check(Answered(senders, 5) && senders.order > direction.order,
         "the call that waited runs after them");
+  BOOL allRead = YES;
+  for (NSString* method in reads) allRead = allRead && Answered(reads[method], 5);
+  check(allRead, "the reads asked during the stall answer after it");
+  check([reads[@"getTransceivers"].value isKindOfClass:[NSDictionary class]] &&
+            ((NSArray*)reads[@"getTransceivers"].value[@"transceivers"]).count == 1,
+        "the transceivers read during the stall are listed");
   if ([offer.value isKindOfClass:[NSDictionary class]]) {
     Answer* set = Call(@"setLocalDescription",
                        @{@"peerConnectionId" : connection, @"description" : offer.value});

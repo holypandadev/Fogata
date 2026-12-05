@@ -143,8 +143,8 @@ TSAN_OPTIONS="halt_on_error=1 exitcode=66" "$out/mic_silence_test"
 "$out/stats_readings_test"
 # A connection's calls on the sender lane, its statistics readings and its close and
 # dispose on the release worker, while a close stalls libwebrtc's signalling thread: the
-# platform thread keeps answering (fogata_lane_answer.h, fogata_parked_calls.h,
-# fogata_stats_readings.h): ThreadSanitizer, plain C++.
+# platform thread keeps answering (the plugin's own steps, fogata_connection_lane.h):
+# ThreadSanitizer, plain C++.
 "${CXX:-clang++}" -std=c++17 -g -O1 -Wall -Werror -fsanitize=thread -I"$root/common/cpp/include" \
   "$here/connection_lane_test.cc" -lpthread -o "$out/connection_lane_test"
 env -u FOGATA_TEST_STALL -u FOGATA_TEST_STALL_RELEASE \

@@ -1693,13 +1693,20 @@ static void FlutterWebRTCApplyFieldTrials(void) {
     NSString* peerConnectionId = argsMap[@"peerConnectionId"];
     RTCPeerConnection* peerConnection = self.peerConnections[peerConnectionId];
     if (peerConnection) {
-      RTCSessionDescription* sdp = peerConnection.localDescription;
-      if (nil == sdp) {
-        result(nil);
-      } else {
-        NSString* type = [RTCSessionDescription stringForType:sdp.type];
-        result(@{@"sdp" : sdp.sdp, @"type" : type});
-      }
+      // Fogata: read on the senders' queue (fogataOnSenders:): it waits for WebRTC's
+      // signalling thread, and a renegotiation reads it after each offer or answer.
+      [self fogataOnSenders:call.method
+               ofConnection:peerConnectionId
+                        job:^(RTCPeerConnection* connection, FlutterResult answer) {
+                          RTCSessionDescription* sdp = connection.localDescription;
+                          if (nil == sdp) {
+                            answer(nil);
+                          } else {
+                            NSString* type = [RTCSessionDescription stringForType:sdp.type];
+                            answer(@{@"sdp" : sdp.sdp, @"type" : type});
+                          }
+                        }
+                     result:result];
     } else {
       result([FlutterError
           errorWithCode:[NSString stringWithFormat:@"%@Failed", call.method]
@@ -1711,13 +1718,20 @@ static void FlutterWebRTCApplyFieldTrials(void) {
     NSString* peerConnectionId = argsMap[@"peerConnectionId"];
     RTCPeerConnection* peerConnection = self.peerConnections[peerConnectionId];
     if (peerConnection) {
-      RTCSessionDescription* sdp = peerConnection.remoteDescription;
-      if (nil == sdp) {
-        result(nil);
-      } else {
-        NSString* type = [RTCSessionDescription stringForType:sdp.type];
-        result(@{@"sdp" : sdp.sdp, @"type" : type});
-      }
+      // Fogata: read on the senders' queue (fogataOnSenders:): it waits for WebRTC's
+      // signalling thread, and a renegotiation reads it after each offer or answer.
+      [self fogataOnSenders:call.method
+               ofConnection:peerConnectionId
+                        job:^(RTCPeerConnection* connection, FlutterResult answer) {
+                          RTCSessionDescription* sdp = connection.remoteDescription;
+                          if (nil == sdp) {
+                            answer(nil);
+                          } else {
+                            NSString* type = [RTCSessionDescription stringForType:sdp.type];
+                            answer(@{@"sdp" : sdp.sdp, @"type" : type});
+                          }
+                        }
+                     result:result];
     } else {
       result([FlutterError
           errorWithCode:[NSString stringWithFormat:@"%@Failed", call.method]
@@ -1891,25 +1905,37 @@ static void FlutterWebRTCApplyFieldTrials(void) {
                 details:nil]);
       return;
     }
-    RTCRtpTransceiver* transcevier = [self getRtpTransceiverById:peerConnection Id:transceiverId];
-    if (transcevier == nil) {
-      result([FlutterError
-          errorWithCode:[NSString stringWithFormat:@"%@Failed", call.method]
-                message:[NSString stringWithFormat:@"Error: transcevier not found!"]
-                details:nil]);
-      return;
-    }
-
-    if ([@"rtpTransceiverGetDirection" isEqualToString:call.method]) {
-      result(@{@"result" : [self transceiverDirectionString:transcevier.direction]});
-    } else if ([@"rtpTransceiverGetCurrentDirection" isEqualToString:call.method]) {
-      RTCRtpTransceiverDirection directionOut = transcevier.direction;
-      if ([transcevier currentDirection:&directionOut]) {
-        result(@{@"result" : [self transceiverDirectionString:directionOut]});
-      } else {
-        result(nil);
-      }
-    }
+    // Fogata: read on the senders' queue (fogataOnSenders:): the transceiver found and its
+    // direction read there, each waiting for WebRTC's signalling thread; a mute reads the
+    // voice channel's current direction.
+    NSString* method = call.method;
+    [self fogataOnSenders:method
+             ofConnection:peerConnectionId
+                      job:^(RTCPeerConnection* connection, FlutterResult answer) {
+                        RTCRtpTransceiver* transcevier = [self getRtpTransceiverById:connection
+                                                                                  Id:transceiverId];
+                        if (transcevier == nil) {
+                          answer([FlutterError
+                              errorWithCode:[NSString stringWithFormat:@"%@Failed", method]
+                                    message:[NSString
+                                                stringWithFormat:@"Error: transcevier not found!"]
+                                    details:nil]);
+                          return;
+                        }
+                        if ([@"rtpTransceiverGetDirection" isEqualToString:method]) {
+                          answer(@{
+                            @"result" : [self transceiverDirectionString:transcevier.direction]
+                          });
+                        } else {
+                          RTCRtpTransceiverDirection directionOut = transcevier.direction;
+                          if ([transcevier currentDirection:&directionOut]) {
+                            answer(@{@"result" : [self transceiverDirectionString:directionOut]});
+                          } else {
+                            answer(nil);
+                          }
+                        }
+                      }
+                   result:result];
   } else if ([@"rtpTransceiverStop" isEqualToString:call.method]) {
     NSDictionary* argsMap = call.arguments;
     NSString* peerConnectionId = argsMap[@"peerConnectionId"];
@@ -2083,12 +2109,18 @@ static void FlutterWebRTCApplyFieldTrials(void) {
       return;
     }
 
-    NSMutableArray* senders = [NSMutableArray array];
-    for (RTCRtpSender* sender in peerConnection.senders) {
-      [senders addObject:[self rtpSenderToMap:sender]];
-    }
-
-    result(@{@"senders" : senders});
+    // Fogata: listed on the senders' queue (fogataOnSenders:): it waits for WebRTC's
+    // signalling thread, and a mute lists the transceivers before each change.
+    [self fogataOnSenders:call.method
+             ofConnection:peerConnectionId
+                      job:^(RTCPeerConnection* connection, FlutterResult answer) {
+                        NSMutableArray* senders = [NSMutableArray array];
+                        for (RTCRtpSender* sender in connection.senders) {
+                          [senders addObject:[self rtpSenderToMap:sender]];
+                        }
+                        answer(@{@"senders" : senders});
+                      }
+                   result:result];
   } else if ([@"getReceivers" isEqualToString:call.method]) {
     NSDictionary* argsMap = call.arguments;
     NSString* peerConnectionId = argsMap[@"peerConnectionId"];
@@ -2101,12 +2133,18 @@ static void FlutterWebRTCApplyFieldTrials(void) {
       return;
     }
 
-    NSMutableArray* receivers = [NSMutableArray array];
-    for (RTCRtpReceiver* receiver in peerConnection.receivers) {
-      [receivers addObject:[self receiverToMap:receiver]];
-    }
-
-    result(@{@"receivers" : receivers});
+    // Fogata: listed on the senders' queue (fogataOnSenders:): it waits for WebRTC's
+    // signalling thread, and a mute lists the transceivers before each change.
+    [self fogataOnSenders:call.method
+             ofConnection:peerConnectionId
+                      job:^(RTCPeerConnection* connection, FlutterResult answer) {
+                        NSMutableArray* receivers = [NSMutableArray array];
+                        for (RTCRtpReceiver* receiver in connection.receivers) {
+                          [receivers addObject:[self receiverToMap:receiver]];
+                        }
+                        answer(@{@"receivers" : receivers});
+                      }
+                   result:result];
   } else if ([@"getTransceivers" isEqualToString:call.method]) {
     NSDictionary* argsMap = call.arguments;
     NSString* peerConnectionId = argsMap[@"peerConnectionId"];
@@ -2119,12 +2157,18 @@ static void FlutterWebRTCApplyFieldTrials(void) {
       return;
     }
 
-    NSMutableArray* transceivers = [NSMutableArray array];
-    for (RTCRtpTransceiver* transceiver in peerConnection.transceivers) {
-      [transceivers addObject:[self transceiverToMap:transceiver]];
-    }
-
-    result(@{@"transceivers" : transceivers});
+    // Fogata: listed on the senders' queue (fogataOnSenders:): it waits for WebRTC's
+    // signalling thread, and a mute lists the transceivers before each change.
+    [self fogataOnSenders:call.method
+             ofConnection:peerConnectionId
+                      job:^(RTCPeerConnection* connection, FlutterResult answer) {
+                        NSMutableArray* transceivers = [NSMutableArray array];
+                        for (RTCRtpTransceiver* transceiver in connection.transceivers) {
+                          [transceivers addObject:[self transceiverToMap:transceiver]];
+                        }
+                        answer(@{@"transceivers" : transceivers});
+                      }
+                   result:result];
   } else if ([@"getDesktopSources" isEqualToString:call.method]) {
     NSDictionary* argsMap = call.arguments;
     [self getDesktopSources:argsMap result:result];

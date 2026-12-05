@@ -1,14 +1,17 @@
-// A connection's calls off the platform thread (FlutterWebRTC::OnConnectionLane, ReadStats,
-// RTCPeerConnectionClose, RTCPeerConnectionDispose), built with ThreadSanitizer by
-// run_tests.sh. A plugin made for the test does what the plugin does with the same parts
-// (fogata_audio_worker.h, fogata_parked_calls.h, fogata_stats_readings.h,
-// fogata_lane_answer.h), against a library of the test's own whose every call waits for
-// its signalling thread, which a close of another connection holds as long as the test
-// says (a close that stalls):
-// - a mute's calls (a sender's parameters, a direction, an offer) wait on the lane, never
-//   on the platform thread, which meanwhile answers a mute, a statistics reading at once
-//   once four wait for one reading, and parks the calls naming the connection, run in
-//   order once the lane gives it back;
+// A connection's calls off the platform thread, built with ThreadSanitizer by run_tests.sh.
+// The plugin's own steps (fogata_connection_lane.h: OnLane, ReadOnStatsLane,
+// CloseOnWorker, the functions FlutterWebRTC::OnConnectionLane, ReadStats and
+// FlutterPeerConnection::RTCPeerConnectionClose and RTCPeerConnectionDispose run) run here
+// with a plugin made for the test around them, against a library of the test's own whose
+// every call waits for its signalling thread, which a close of another connection holds as
+// long as the test says (a close that stalls). The plugin itself (flutter_webrtc.cc) needs
+// libwebrtc's Linux or Windows library and Flutter's engine for those systems, so it is not
+// linked here: which method goes to which lane is the plugin's, and is not tested here.
+// - a mute's calls (the transceivers and the voice channel's current direction read, a
+//   sender's parameters, a direction, an offer, the local description read) wait on the
+//   lane, never on the platform thread, which meanwhile answers a mute, a statistics
+//   reading at once once four wait for one reading, and parks the calls naming the
+//   connection, run in order once the lane gives it back;
 // - an answer told while the lane is in the call is given before the calls that waited;
 //   one told later from the library's signalling thread (an offer) is given on its own,
 //   and the calls after it are not held for it;
@@ -32,14 +35,13 @@
 #include <thread>
 #include <vector>
 
-#include "fogata_audio_worker.h"
-#include "fogata_lane_answer.h"
-#include "fogata_parked_calls.h"
-#include "fogata_stats_readings.h"
+#include "fogata_connection_lane.h"
 
 using flutter_webrtc_plugin::AudioWorker;
-using flutter_webrtc_plugin::LaneAnswer;
+using flutter_webrtc_plugin::CloseOnWorker;
 using flutter_webrtc_plugin::ParkedCalls;
+using flutter_webrtc_plugin::PlatformTask;
+using flutter_webrtc_plugin::ReadOnStatsLane;
 using flutter_webrtc_plugin::StatsReadings;
 using std::chrono::milliseconds;
 
@@ -226,94 +228,73 @@ class Plugin {
 
   using LaneCall = std::function<void(Connection*, std::function<void(Outcome)>)>;
 
-  // As FlutterWebRTC::OnConnectionLane.
+  PlatformTask Poster() {
+    Runner* runner = runner_;
+    return [runner](std::function<void()> task) { runner->Post(std::move(task)); };
+  }
+
+  // FlutterWebRTC::OnConnectionLane's steps (fogata_connection_lane.h).
   void OnLane(const std::string& name, const std::string& id,
               std::shared_ptr<Connection> pc, const std::string& tag, LaneCall call) {
-    parked_.Busy(id);
-    sender_worker_.Post(name, [this, id, pc, tag, call]() {
-      auto handoff = std::make_shared<LaneAnswer<Outcome>>();
-      call(pc.get(), [this, handoff, tag](Outcome told) {
-        if (handoff->Told(told)) return;
-        runner_->Post([this, tag, told]() { Answer(tag, told.value); });
-      });
-      auto outcome = std::make_shared<Outcome>();
-      const bool answered = handoff->Returned(outcome.get());
-      const uint64_t token = sender_worker_.Keep(pc);
-      runner_->Post([this, id, tag, token, outcome, answered]() {
-        parked_.Settle(id);
-        if (answered) Answer(tag, outcome->value);
-        sender_worker_.Release(token);
-        RunParked();
-      });
-    });
+    flutter_webrtc_plugin::OnLane<Outcome, Connection>(
+        sender_worker_, parked_, name, id, std::move(pc),
+        [call](Connection& lent, std::function<void(Outcome)> told) {
+          call(&lent, std::move(told));
+        },
+        [this, tag](const Outcome& outcome) { Answer(tag, outcome.value); }, Poster(),
+        Poster(), [this]() { RunParked(); });
   }
 
-  // As FlutterWebRTC::ReadStats.
+  // FlutterWebRTC::ReadStats's steps.
   void ReadStats(const std::string& id, std::shared_ptr<Connection> pc,
                  const std::string& tag) {
-    uint64_t reading = 0;
-    switch (readings_.Ask(id, "", tag, &reading)) {
-      case StatsReadings<std::string>::Asked::kJoined:
-        return;
-      case StatsReadings<std::string>::Asked::kBusy:
-        return Answer(tag, "busy");
-      case StatsReadings<std::string>::Asked::kClosing:
-        return Answer(tag, "closing");
-      case StatsReadings<std::string>::Asked::kRead:
-        break;
-    }
-    const std::string key = StatsReadings<std::string>::Key(id, "");
-    stats_worker_.Post("getStats", [this, pc, key, reading]() {
-      library_->Call("getStats");
-      runner_->Post([this, key, reading]() {
-        for (auto& waiting : readings_.Done(key, reading)) Answer(waiting, "stats");
-      });
-    });
+    ReadOnStatsLane<Outcome, std::string, Connection>(
+        readings_, stats_worker_, id, "", tag, std::move(pc),
+        [this](Connection&, std::function<void(Outcome)> told) {
+          library_->Call("getStats");
+          told(Outcome{"stats"});
+        },
+        [this](const std::string& waiting, const Outcome& outcome) {
+          Answer(waiting, outcome.value);
+        },
+        [this](const std::string& waiting, const std::string& why) {
+          Answer(waiting, why == "the connection is being closed" ? "closing" : "busy");
+        },
+        Poster());
   }
 
-  // As FlutterPeerConnection::RTCPeerConnectionClose: the close stalls as long as the
-  // library's signalling thread is held.
+  // FlutterPeerConnection::RTCPeerConnectionClose's steps: the close stalls as long as
+  // the library's signalling thread is held.
   void Close(const std::string& id, std::shared_ptr<Connection> pc, const std::string& tag) {
     if (pc == nullptr) return Answer(tag, "ok");
-    parked_.Busy(id);
-    for (auto& waiting : readings_.Closing(id)) Answer(waiting, "closing");
-    release_worker_.Post("peerConnectionClose", [this, pc, id, tag]() {
-      library_->Call("close " + id);
-      const uint64_t token = release_worker_.Keep(pc);
-      Connection* done = pc.get();
-      runner_->Post([this, id, tag, token, done]() {
-        auto entry = connections_.find(id);
-        if (entry != connections_.end() && entry->second.get() == done) {
-          connections_.erase(entry);
-        }
-        parked_.Settle(id);
-        readings_.Closed(id);
-        Answer(tag, "ok");
-        release_worker_.Release(token);
-        RunParked();
-      });
-    });
+    CloseOnWorker<std::string, Connection>(
+        release_worker_, parked_, readings_, "peerConnectionClose", id, id, std::move(pc),
+        [this, id](Connection&) { library_->Call("close " + id); },
+        [this, id, tag](Connection& closed) {
+          auto entry = connections_.find(id);
+          if (entry != connections_.end() && entry->second.get() == &closed) {
+            connections_.erase(entry);
+          }
+          Answer(tag, "ok");
+        },
+        [this](const std::string& waiting) { Answer(waiting, "closing"); }, Poster(),
+        [this]() { RunParked(); });
   }
 
-  // As FlutterPeerConnection::RTCPeerConnectionDispose.
+  // FlutterPeerConnection::RTCPeerConnectionDispose's steps.
   void Dispose(const std::string& id, std::shared_ptr<Connection> pc,
                const std::string& tag) {
     if (observers_.count(id) == 0) return Answer(tag, "ok");
     if (pc == nullptr) pc = std::make_shared<Connection>(id);  // found by its observer
-    parked_.Busy(id);
-    for (auto& waiting : readings_.Closing(id)) Answer(waiting, "closing");
-    release_worker_.Post("peerConnectionDispose", [this, pc, id, tag]() {
-      library_->Call("dispose " + id);
-      const uint64_t token = release_worker_.Keep(pc);
-      runner_->Post([this, id, tag, token]() {
-        observers_.erase(id);
-        parked_.Settle(id);
-        readings_.Closed(id);
-        Answer(tag, "ok");
-        release_worker_.Release(token);
-        RunParked();
-      });
-    });
+    CloseOnWorker<std::string, Connection>(
+        release_worker_, parked_, readings_, "peerConnectionDispose", id, id, std::move(pc),
+        [this, id](Connection&) { library_->Call("dispose " + id); },
+        [this, id, tag](Connection&) {
+          observers_.erase(id);
+          Answer(tag, "ok");
+        },
+        [this](const std::string& waiting) { Answer(waiting, "closing"); }, Poster(),
+        [this]() { RunParked(); });
   }
 
   void RunParked() {
@@ -405,6 +386,34 @@ void LaneHeldPlatformAnswers() {
   check(library.on_platform == 0, "no library call on the platform thread");
 }
 
+// What a mute and its renegotiation read (the transceivers, the voice channel's current
+// direction, the local description) with the library's signalling thread held: the
+// platform thread answers a mute meanwhile, and the reads answer in order after.
+void MuteReadsOnLane() {
+  Library library;
+  Runner runner;
+  {
+    Plugin plugin(&library, &runner);
+    plugin.Add("a");
+    library.Hold();
+    plugin.Handle("getTransceivers", "a", "channels");
+    plugin.Handle("rtpTransceiverGetCurrentDirection", "a", "current");
+    plugin.Handle("getLocalDescription", "a", "local");
+    plugin.Handle("mediaStreamTrackSetEnable", "a", "mute");
+    PumpFor(runner, 50);
+    check(Has(plugin.answers, "mute=ok") && plugin.answers.size() == 1,
+          "a mute is answered while the reads wait for the held library");
+    library.Let();
+    check(PumpUntil(runner, [&] { return Has(plugin.answers, "local=ok"); }),
+          "the reads answer once the stall ends");
+    check(IndexOf(plugin.answers, "channels=ok") < IndexOf(plugin.answers, "current=ok") &&
+              IndexOf(plugin.answers, "current=ok") < IndexOf(plugin.answers, "local=ok"),
+          "the reads answer in the order asked");
+  }
+  library.Join();
+  check(library.on_platform == 0, "no read on the platform thread");
+}
+
 // An offer answered from the library's signalling thread after the lane left the call:
 // the call after it is not held for the answer, and both are answered.
 void LateAnswerOnItsOwn() {
@@ -487,6 +496,7 @@ void StalledCloseAndDispose() {
 int main() {
   platform_thread = std::this_thread::get_id();
   LaneHeldPlatformAnswers();
+  MuteReadsOnLane();
   LateAnswerOnItsOwn();
   StalledCloseAndDispose();
   if (failures != 0) {
