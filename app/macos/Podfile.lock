@@ -56,7 +56,7 @@ EXTERNAL SOURCES:
 SPEC CHECKSUMS:
   desktop_drop: 10a3e6a7fa9dbe350541f2574092fecfa345a07b
   file_selector_macos: 3af0fddc391c32a6a3956a7d3898ca3a86057a4f
-  flutter_webrtc: 269145c4415fc5ca20887316679a20d08f045518
+  flutter_webrtc: fb78f073b7dad0574d2c4bfb8195837ea4a3e220
   FlutterMacOS: c232990155153907050900a2e175c7773903ba4e
   fogata_video: 89e3192743b16158d379d0090f4140328c4f34c6
   rust_lib_fogata: 7aa5873c9ebf2611ee60b6befc45dc719b64572f
