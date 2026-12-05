@@ -1,0 +1,85 @@
+Tell what turns AEC3's transparent mode on and off
+
+Item 24: once in about 20 runs of the unmute check with a headset (no echo path, the other
+side holding a tone), the room's noise a sent was held down by about 10 dB for some 30 s
+of a call (an unmute and the start of the next), in the low bands most, then came back:
+AEC3's suppressor working as if there were an echo, its transparent mode (legacy) off.
+What turned it off is not in the log. Each change of the mode is now told with what
+decided it (an echo path with a finite ERL seen, a sane filter seen recently, a recent
+convergence, the strong render blocks counted), and so are the events that can turn it
+off: a filter converged when none had (or the 51st converged block), a consistent filter
+with a short delay seen again after a second without one, and a reset of its counts. The
+echo controller's behaviour is unchanged.
+diff --git a/modules/audio_processing/aec3/transparent_mode.cc b/modules/audio_processing/aec3/transparent_mode.cc
+index 84316ac..22ca7c9 100644
+--- a/modules/audio_processing/aec3/transparent_mode.cc
++++ b/modules/audio_processing/aec3/transparent_mode.cc
+@@ -136,6 +136,10 @@ class LegacyTransparentModeImpl : public TransparentMode {
+   bool Active() const override { return transparency_activated_; }
+ 
+   void Reset() override {
++    // Fogata (item 24): told, to explain a transparent mode lost in a call.
++    RTC_LOG(LS_INFO) << "AEC3: transparent mode counts reset at capture block "
++                     << capture_block_counter_
++                     << (transparency_activated_ ? " (mode on)" : " (mode off)");
+     non_converged_sequence_size_ = kBlocksSinceConvergencedFilterInit;
+     diverged_sequence_size_ = 0;
+     strong_not_saturated_render_blocks_ = 0;
+@@ -156,6 +160,15 @@ class LegacyTransparentModeImpl : public TransparentMode {
+         active_render && !saturated_capture ? 1 : 0;
+ 
+     if (any_filter_consistent && filter_delay_blocks < 5) {
++      // Fogata (item 24): a sane filter seen again after a second or more
++      // without one (or for the first time) is told.
++      if (!sane_filter_observed_ ||
++          active_blocks_since_sane_filter_ >= kNumBlocksPerSecond) {
++        RTC_LOG(LS_INFO) << "AEC3: transparent mode: a consistent filter at "
++                         << filter_delay_blocks
++                         << " blocks seen at capture block "
++                         << capture_block_counter_;
++      }
+       sane_filter_observed_ = true;
+       active_blocks_since_sane_filter_ = 0;
+     } else if (active_render) {
+@@ -172,6 +185,13 @@ class LegacyTransparentModeImpl : public TransparentMode {
+     }
+ 
+     if (any_filter_converged) {
++      // Fogata (item 24): told when it starts to count.
++      if (!recent_convergence_during_activity_ || num_converged_blocks_ == 50) {
++        RTC_LOG(LS_INFO) << "AEC3: transparent mode: a filter converged at "
++                            "capture block "
++                         << capture_block_counter_ << " ("
++                         << num_converged_blocks_ << " converged before)";
++      }
+       recent_convergence_during_activity_ = true;
+       active_non_converged_sequence_size_ = 0;
+       non_converged_sequence_size_ = 0;
+@@ -202,6 +222,7 @@ class LegacyTransparentModeImpl : public TransparentMode {
+       finite_erl_recently_detected_ = true;
+     }
+ 
++    const bool was_activated = transparency_activated_;
+     if (finite_erl_recently_detected_) {
+       transparency_activated_ = false;
+     } else if (sane_filter_recently_seen &&
+@@ -212,6 +233,19 @@ class LegacyTransparentModeImpl : public TransparentMode {
+           strong_not_saturated_render_blocks_ > 6 * kNumBlocksPerSecond;
+       transparency_activated_ = filter_should_have_converged;
+     }
++    // Fogata (item 24): each change of the mode told with what decided it.
++    if (transparency_activated_ != was_activated) {
++      RTC_LOG(LS_INFO) << "AEC3: transparent mode "
++                       << (transparency_activated_ ? "on" : "off")
++                       << " at capture block " << capture_block_counter_
++                       << ": finite ERL seen " << finite_erl_recently_detected_
++                       << ", sane filter recently seen "
++                       << sane_filter_recently_seen
++                       << ", recent convergence "
++                       << recent_convergence_during_activity_
++                       << ", strong render blocks "
++                       << strong_not_saturated_render_blocks_;
++    }
+   }
+ 
+  private:
