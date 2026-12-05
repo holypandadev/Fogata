@@ -1,0 +1,130 @@
+# Item 39: fogata-net's signals tests that dial a member over TCP and QUIC, run again and again
+# on GitHub's Windows computers (and a Linux control), with a probe of whether a UDP port the
+# tests take as free can be listened on over TCP too. Only on this branch.
+name: i39 signals loop
+
+on:
+  push:
+    branches: ["lab/i39-signals"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  FOGATA_UPDATE_WEB: "off"
+  ROUNDS: "25"
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    steps:
+      - name: Keep line endings as committed
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Ports Windows keeps from TCP and UDP
+        shell: pwsh
+        run: |
+          netsh int ipv4 show dynamicport tcp
+          netsh int ipv4 show dynamicport udp
+          netsh int ipv4 show excludedportrange protocol=tcp
+          netsh int ipv4 show excludedportrange protocol=udp
+
+      - name: Probe - a free UDP port, listened on over TCP (as the tests do)
+        shell: pwsh
+        run: |
+          $fail = 0; $bad = @()
+          $n = 3000
+          for ($i = 0; $i -lt $n; $i++) {
+            $u = New-Object System.Net.Sockets.UdpClient (New-Object System.Net.IPEndPoint ([System.Net.IPAddress]::Loopback, 0))
+            $p = $u.Client.LocalEndPoint.Port
+            $u.Close()
+            $t = New-Object System.Net.Sockets.Socket ([System.Net.Sockets.AddressFamily]::InterNetwork, [System.Net.Sockets.SocketType]::Stream, [System.Net.Sockets.ProtocolType]::Tcp)
+            $t.SetSocketOption([System.Net.Sockets.SocketOptionLevel]::Socket, [System.Net.Sockets.SocketOptionName]::ReuseAddress, $true)
+            try {
+              $t.Bind((New-Object System.Net.IPEndPoint ([System.Net.IPAddress]::Any, $p)))
+              $t.Listen(16)
+            } catch {
+              $fail++
+              $bad += "$p $($_.Exception.InnerException.SocketErrorCode)"
+            }
+            $t.Close()
+          }
+          "probe: $fail of $n free UDP ports could not be listened on over TCP"
+          $bad | Select-Object -First 40
+
+      - name: Install the Rust of rust-toolchain.toml
+        shell: pwsh
+        run: |
+          rustup show active-toolchain
+          if ($LASTEXITCODE -ne 0) { rustup toolchain install }
+          exit $LASTEXITCODE
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-bin: "false"
+          save-if: "false"
+
+      - name: Have the two-way tests say their port
+        shell: pwsh
+        run: |
+          $f = 'crates/fogata-net/tests/signals.rs'
+          $s = Get-Content -Raw $f
+          $s = $s.Replace('    let tcp = format!("/ip4/127.0.0.1/tcp/{port_a}").parse().unwrap();', '    println!("port_a {port_a}"); eprintln!("port_a {port_a}");' + "`n" + '    let tcp = format!("/ip4/127.0.0.1/tcp/{port_a}").parse().unwrap();')
+          Set-Content -NoNewline $f $s
+          git diff --stat
+
+      - name: Build the test
+        shell: pwsh
+        run: |
+          cargo test -p fogata-net --test signals --no-run
+          exit $LASTEXITCODE
+
+      - name: Run it again and again
+        shell: pwsh
+        run: |
+          $rounds = [int]$env:ROUNDS
+          $failed = 0
+          for ($r = 1; $r -le $rounds; $r++) {
+            $out = cargo test -p fogata-net --test signals -q -- --test-threads=2 2>&1 | Out-String
+            $code = $LASTEXITCODE
+            $res = ($out -split "`n" | Where-Object { $_ -match 'test result:' }) -join ' '
+            "round $r exit $code $res"
+            if ($code -ne 0) {
+              $failed++
+              $out -split "`n" | Where-Object { $_ -match 'port_a|panicked|Elapsed|FAILED|failures:' -or $_ -match '^    [a-z_]+$' }
+              netsh int ipv4 show excludedportrange protocol=tcp
+            }
+          }
+          "rounds failed: $failed of $rounds"
+
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-bin: "false"
+          save-if: "false"
+      - name: Build the test
+        run: cargo test -p fogata-net --test signals --no-run
+      - name: Run it again and again
+        run: |
+          failed=0
+          for r in $(seq 1 "$ROUNDS"); do
+            if out=$(cargo test -p fogata-net --test signals -q -- --test-threads=2 2>&1); then code=0; else code=$?; fi
+            echo "round $r exit $code $(echo "$out" | grep 'test result:' | tr '\n' ' ')"
+            if [ "$code" != 0 ]; then failed=$((failed+1)); echo "$out" | grep -E 'panicked|Elapsed|FAILED' ; fi
+          done
+          echo "rounds failed: $failed of $ROUNDS"
