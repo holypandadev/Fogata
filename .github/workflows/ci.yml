@@ -536,16 +536,24 @@ jobs:
 
       # The build just made, started as a person starts it, with a data folder of its own:
       # nothing else on this job ever runs the application, so a crash at the start would
-      # pass. It has started when a window of its own is on the screen; it passes when it
-      # is still running 5 s after that (whether the core has made the new profile's key,
-      # identity.key, is said, and warned when not). It fails when it quits first (its
-      # crash report is shown) or has not started in 90 s.
+      # pass. It has started when the core has made the new profile's key (identity.key,
+      # once the window's start has reached the core) and a window of its own is on the
+      # screen; it passes when it is still running 5 s after that. It fails when it quits
+      # first (its crash report is shown) or has not started in 90 s.
       - name: Start the application
         run: |
           set +e -uo pipefail
           app=$PWD/app/build/macos/Build/Products/Release/Fogata.app
           work=$RUNNER_TEMP/launch
-          mkdir -p "$work/data"
+          mkdir -p "$work"
+          # The release build is sandboxed (Release.entitlements): it may write only inside
+          # its own container, which macOS makes at its first start. A data folder anywhere
+          # else is refused, and the window shows that it cannot start, with nothing written
+          # and the core never reached (the runs of Dec 5: a window up, the folder empty).
+          # So the folder is in the container, and not made here: the application makes it.
+          id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist") || exit 1
+          data=$HOME/Library/Containers/$id/Data/ci-launch
+          echo "its rights: $(codesign -d --entitlements - --xml "$app" 2> /dev/null | plutil -convert json -o - - 2> /dev/null)"
           # How many windows of process $1 are on the screen (no permission needed for that).
           cat > "$work/windows.swift" <<'EOF'
           import CoreGraphics
@@ -555,13 +563,14 @@ jobs:
           EOF
           xcrun swiftc -O -o "$work/windows" "$work/windows.swift" || exit 1
           # A keychain of its own, unlocked and the default: the runner's login keychain is
-          # locked, and the core's first secret waits on it (seen on the first run, Dec 5).
+          # locked, and a new profile's data key goes to the keychain, whose calls may wait
+          # 120 s for it to be unlocked (vault::KEYCHAIN_WAIT).
           security create-keychain -p ci "$work/ci.keychain-db" &&
             security set-keychain-settings "$work/ci.keychain-db" &&
             security unlock-keychain -p ci "$work/ci.keychain-db" &&
             security list-keychains -d user -s "$work/ci.keychain-db" &&
             security default-keychain -d user -s "$work/ci.keychain-db" || exit 1
-          FOGATA_DATA_DIR=$work/data "$app/Contents/MacOS/Fogata" > "$work/out" 2>&1 &
+          FOGATA_DATA_DIR=$data "$app/Contents/MacOS/Fogata" > "$work/out" 2>&1 &
           pid=$!
           started='' why="it had not started in 90 s"
           for second in $(seq 90); do
@@ -571,7 +580,7 @@ jobs:
               why="it quit $second s after starting, status $?"
               break
             fi
-            if [[ $("$work/windows" "$pid") -gt 0 ]]; then
+            if [[ -e $data/identity.key && $("$work/windows" "$pid") -gt 0 ]]; then
               started=$second
               sleep 5
               if ! kill -0 "$pid" 2> /dev/null; then
@@ -585,15 +594,14 @@ jobs:
           wins=$("$work/windows" "$pid" 2> /dev/null)
           kill "$pid" 2> /dev/null
           if [[ -n $started ]]; then
-            echo "Fogata started in $started s (a window showing) and was running 5 s later"
-            if [[ -e $work/data/identity.key ]]; then echo "its core made the profile's key"
-            else echo "::warning::its core had not made the profile's key yet"; tail -n 30 "$work/out"; fi
+            echo "Fogata started in $started s (its key made, a window showing) and was running 5 s later"
             exit 0
           fi
           echo "::error::Fogata did not start: $why"
           echo "windows of it on the screen at the end: ${wins:-none}"
           echo "--- its output"; tail -n 60 "$work/out"
-          echo "--- its data folder"; ls -la "$work/data"
+          echo "--- its data folder, $data"; ls -la "$data"
+          for log in "$data"/logs/*; do [[ -f $log ]] && { echo "--- $log"; tail -n 40 "$log"; }; done
           report=$(find "$HOME/Library/Logs/DiagnosticReports" -name 'Fogata*' -newer "$work/windows" 2> /dev/null | head -n 1)
           [[ -n $report ]] && { echo "--- $report"; head -n 120 "$report"; }
           exit 1
