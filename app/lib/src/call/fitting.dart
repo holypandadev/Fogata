@@ -837,6 +837,37 @@ class StreamQuality {
 /// the network before what waits is dropped (see [Call._flushLateVoice]).
 const lateVoice = Duration(milliseconds: 400);
 
+/// One reading of someone's voice for [Call._flushLateVoice], from the one before: the
+/// readings left to look for voice held up by the network (`gap`, 5 after a stall),
+/// whether this one found their voice arriving (`flowing`), and whether what waits is
+/// dropped now (`drop`).
+///
+/// A stall is a reading with nothing of their voice, their microphone on, after one that
+/// found it arriving. Not one after none arrived: their microphone just turned on (an
+/// unmute) sends nothing for a moment, and the voice that follows waits as it starts,
+/// which is no network's backlog to drop.
+@visibleForTesting
+({int gap, bool flowing, bool drop}) lateVoiceStep({
+  required ({num packets, num delay, num target, num emitted}) before,
+  required ({num packets, num delay, num target, num emitted}) now,
+  required int gap,
+  required bool flowing,
+  required bool mic,
+}) {
+  if (now.packets == before.packets) {
+    // What waited comes over the next seconds, not always at once.
+    return (gap: mic && flowing ? 5 : gap, flowing: false, drop: false);
+  }
+  final emitted = now.emitted - before.emitted;
+  if (gap == 0 || emitted <= 0) return (gap: gap, flowing: true, drop: false);
+  final late =
+      (now.delay - before.delay - (now.target - before.target)) / emitted;
+  if (late * 1000 < lateVoice.inMilliseconds) {
+    return (gap: gap - 1, flowing: true, drop: false);
+  }
+  return (gap: 0, flowing: true, drop: true);
+}
+
 /// How a call fits what it sends to each connection and to this device's processor, as the
 /// connections' statistics tell it, and drops a voice held up by the network.
 extension _Fitting on Call {
@@ -1323,7 +1354,8 @@ extension _Fitting on Call {
   /// After a stall of the network, the voice sent meanwhile may have waited in a queue on
   /// the way and comes all at once; WebRTC then plays all of it, seconds late, and only
   /// slowly catches up (over 8 to 10 s in the lab). When a reading with nothing
-  /// of someone's voice (their microphone on) is followed by one where their voice waits
+  /// of someone's voice (their microphone on, and their voice arriving at the reading
+  /// before: not an unmute, see [lateVoiceStep]) is followed by one where their voice waits
   /// [lateVoice] longer than WebRTC aims for, their voice is not taken for a moment,
   /// which empties what WebRTC holds of it, and taken again: about half a second of
   /// silence instead.
@@ -1344,19 +1376,24 @@ extension _Fitting on Call {
     );
     final before = peer._voiceIn;
     peer._voiceIn = now;
-    if (before == null || peer._voicePaused) return;
-    final emitted = now.emitted - before.emitted;
-    if (now.packets == before.packets) {
-      // What waited comes over the next seconds, not always at once.
-      if (peer.mic) peer._voiceGap = 5;
+    if (before == null) return;
+    if (peer._voicePaused) {
+      peer._voiceFlowing = false;
       return;
     }
-    if (peer._voiceGap == 0 || emitted <= 0) return;
-    peer._voiceGap--;
+    final step = lateVoiceStep(
+      before: before,
+      now: now,
+      gap: peer._voiceGap,
+      flowing: peer._voiceFlowing,
+      mic: peer.mic,
+    );
+    peer._voiceGap = step.gap;
+    peer._voiceFlowing = step.flowing;
+    if (!step.drop) return;
     final late =
-        (now.delay - before.delay - (now.target - before.target)) / emitted;
-    if (late * 1000 < lateVoice.inMilliseconds) return;
-    peer._voiceGap = 0;
+        (now.delay - before.delay - (now.target - before.target)) /
+        (now.emitted - before.emitted);
     _trace(
       'voice from ${peer.id.substring(0, 8)} ${(late * 1000).round()} ms late: '
       'dropped',
