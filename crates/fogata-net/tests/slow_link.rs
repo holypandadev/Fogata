@@ -18,8 +18,8 @@ use tokio::{
 /// only to peers it chose to reach: Bea's shows to Ana, whom Bea dialled.
 const MEMBER: StreamProtocol = StreamProtocol::new("/fogata/member/1");
 
-/// How long each byte takes from one end to the other: a TCP connection's setup (Noise and
-/// the negotiations) is a few of these each way, more than five seconds in all here.
+/// How long each byte takes from one end to the other: a TCP connection's setup (TLS and
+/// the negotiations) is a few of these each way, more than ten seconds in all here.
 const ONE_WAY: Duration = Duration::from_millis(2600);
 
 fn node(listen_port: u16, peers: Vec<fogata_net::Multiaddr>) -> NodeHandle {

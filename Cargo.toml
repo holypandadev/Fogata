@@ -66,6 +66,7 @@ libp2p = { version = "0.57.1", default-features = false, features = [
     "request-response",
     "rsa",
     "tcp",
+    "tls",
     "tokio",
     "yamux",
 ] }

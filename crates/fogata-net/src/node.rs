@@ -62,8 +62,8 @@ use fogata_proto::{MemberRequest, WireMessage};
 use fogata_state::{RoomTracker, VoiceRoomId};
 use libp2p::{
     Multiaddr, PeerId, Swarm, SwarmBuilder,
+    core::muxing::StreamMuxerBox,
     kad::{self, RecordKey},
-    noise,
     request_response::OutboundRequestId,
     swarm::ConnectionId,
     tcp, yamux,
@@ -77,6 +77,7 @@ use crate::{
     caps,
     group::{GroupContext, GroupSetup},
     lan::{self, LanKeys},
+    security,
     strangers::{self, StrangerDials, Wanted},
 };
 
@@ -96,12 +97,14 @@ const PUNCH_SLOT: Duration = Duration::from_secs(10);
 /// How long one connection attempt may take; shorter than a slot.
 const PUNCH_ATTEMPT: Duration = Duration::from_secs(7);
 /// How long any connection may take to set up, in or out, before it is closed: a TCP
-/// connection takes about five round trips (TCP, Noise and the two negotiations), a QUIC one
-/// two, and one through a member's relay a few more, and a slow or lossy link (a satellite,
-/// a crowded mobile network) loses a packet or two on the way. It bounds each punch's
-/// attempt too, which must have its whole [`PUNCH_ATTEMPT`]. An incoming TCP connection from
-/// a stranger gets less ([`strangers::STRANGER_SETUP`]).
-pub(crate) const CONNECTION_TIMEOUT: Duration = Duration::from_secs(10);
+/// connection takes about five round trips (TCP, the negotiation of TLS, which waits for its
+/// answer since Noise may follow, TLS and the negotiation of yamux), a QUIC one two, and one
+/// through a member's relay a few more, and a slow or lossy link (a satellite, a crowded
+/// mobile network) loses a packet or two on the way. TLS on TCP (see security.rs) takes one
+/// round trip more than Noise did, so this is half again what it was then. It bounds each
+/// punch's attempt too, which must have its whole [`PUNCH_ATTEMPT`]. An incoming TCP
+/// connection from a stranger gets less ([`strangers::STRANGER_SETUP`]).
+pub(crate) const CONNECTION_TIMEOUT: Duration = Duration::from_secs(15);
 const _: () = assert!(PUNCH_ATTEMPT.as_millis() < CONNECTION_TIMEOUT.as_millis());
 /// Incoming QUIC connections being set up past which a new one must prove its address
 /// first (see vendor/libp2p-quic, `Config::retry_above`): a few dozen is more than a busy
@@ -205,21 +208,15 @@ pub(crate) fn start_with(
         })
         // TCP as the builder's own, with a shorter time for strangers' incoming connections.
         .with_other_transport(|key| {
-            use libp2p::core::{Transport as _, muxing::StreamMuxerBox, upgrade::Version};
-            let tcp = tcp::tokio::Transport::new(tcp::Config::default().nodelay(true))
-                .upgrade(Version::V1Lazy)
-                .authenticate(noise::Config::new(key).map_err(Box::new)?)
-                .multiplex(yamux_config())
-                .map(|(peer, muxer), _| (peer, StreamMuxerBox::new(muxer)))
-                .boxed();
-            Ok::<_, Box<dyn std::error::Error + Send + Sync>>(strangers::StrangerSetup::new(
-                tcp,
+            Ok::<_, security::SetupError>(strangers::StrangerSetup::new(
+                tcp_transport(key)?,
                 wanted.clone(),
             ))
         })
         .map_err(|e| setup(&e))?
         .with_dns_config(dns.config, dns.opts)
-        .with_relay_client(noise::Config::new, yamux_config)
+        // Relayed connections are secured end to end as TCP ones are (see security.rs).
+        .with_relay_client(security::upgrade, yamux_config)
         .map_err(|e| setup(&e))?
         .with_behaviour(|key, relay_client| {
             Behaviour::new(key, relay_client, options)
@@ -506,6 +503,22 @@ pub(crate) fn start_with(
 /// Streams at once on one TCP or relayed connection, as on a QUIC one: yamux takes 512 by
 /// default, and each stream of a member's can hold a task (and, for a file, a file) here.
 const MAX_STREAMS: usize = 256;
+
+/// TCP as the node has it: TLS 1.3 with the post-quantum key exchange first, Noise for
+/// older versions (see security.rs), then yamux.
+pub(crate) fn tcp_transport(
+    key: &libp2p::identity::Keypair,
+) -> Result<libp2p::core::transport::Boxed<(PeerId, StreamMuxerBox)>, security::SetupError> {
+    use libp2p::core::{Transport as _, upgrade::Version};
+    Ok(
+        tcp::tokio::Transport::new(tcp::Config::default().nodelay(true))
+            .upgrade(Version::V1Lazy)
+            .authenticate(security::upgrade(key)?)
+            .multiplex(yamux_config())
+            .map(|(peer, muxer), _| (peer, StreamMuxerBox::new(muxer)))
+            .boxed(),
+    )
+}
 
 fn yamux_config() -> yamux::Config {
     let mut config = yamux::Config::default();

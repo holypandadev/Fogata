@@ -196,6 +196,7 @@ make clearer.
 | Purpose | Primitive |
 |---------|-----------|
 | Device identity, signatures | Ed25519 |
+| Connections between devices | TLS 1.3 (libp2p-tls, rustls with aws-lc-rs) with the hybrid X25519MLKEM768 key exchange first, X25519 with a peer that lacks it: QUIC always; TCP and relayed connections offer it first and Noise (X25519) after it, for versions before it (`fogata-net` `security.rs`) |
 | Group key schedule | HKDF-SHA256 from the epoch secret and group id: `auth_key`, `message_key`, rendezvous keys |
 | Membership proof | HMAC-SHA256 + Ed25519 signature |
 | Group messages | XChaCha20-Poly1305, then Ed25519 signature |
