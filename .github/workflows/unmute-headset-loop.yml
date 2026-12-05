@@ -22,6 +22,10 @@ env:
   FLUTTER_VERSION: 3.47.8
   CARGO_TERM_COLOR: never
   FOGATA_UPDATE_WEB: "off"
+  # Item 24 candidate 1: lab/i24-c1 (15375742, patch 0030) built by AEC3 sims run 47569679675.
+  LIB_URL: https://github.com/holypandadev/fogata-libwebrtc/releases/download/fogata-libwebrtc.m158.8127.15-i24c1/libwebrtc-linux-x64-release.zip
+  LIB_SHA256: b39302362464c5f3c7c7eb09b50fe16a24177eefaef2a74c472a29ea168bbebc
+  LIB_PATCH: webrtc/0030-limit-the-echo-path-gain
 
 defaults:
   run:
@@ -66,6 +70,29 @@ jobs:
 
       - name: Check that the libwebrtc named holds this commit's patches
         run: python3 -I -B tools/webrtc/check-own-library.py --cache "$RUNNER_TEMP/libwebrtc-checked"
+
+      # A candidate's Linux libwebrtc in place of the published one (LIB_URL, refused unless
+      # its SHA-256 is LIB_SHA256 and its PATCHES.txt names LIB_PATCH): the ini's Linux SHA-256
+      # is set to it here, in this job only, and FOGATA_LIBWEBRTC_ARCHIVE names it.
+      # Empty LIB_URL: the library the ini names.
+      - name: Use the candidate's libwebrtc
+        if: env.LIB_URL != ''
+        run: |
+          zip=$RUNNER_TEMP/cand-lib/libwebrtc-linux-x64-release.zip
+          mkdir -p "$(dirname "$zip")"
+          curl -fsSL --retry 3 -o "$zip" "$LIB_URL"
+          sha=$(sha256sum "$zip" | cut -d' ' -f1)
+          [[ $sha == "$LIB_SHA256" ]] || { echo "::error::$LIB_URL has SHA-256 $sha, not $LIB_SHA256"; exit 1; }
+          list=$(unzip -Z1 "$zip")
+          patches=$(grep -m 1 'PATCHES.txt$' <<< "$list")
+          unzip -p "$zip" "$patches" > "$RUNNER_TEMP/cand-patches.txt"
+          grep -F "$LIB_PATCH" "$RUNNER_TEMP/cand-patches.txt" ||
+            { echo "::error::the candidate's library has no $LIB_PATCH"; exit 1; }
+          ini=app/third_party/flutter_webrtc/third_party/libwebrtc_version.ini
+          sed -i "s/^sha256_linux-x64 .*/sha256_linux-x64   = $sha/" "$ini"
+          grep '^sha256_linux-x64' "$ini"
+          echo "FOGATA_LIBWEBRTC_ARCHIVE=$zip" >> "$GITHUB_ENV"
+          echo "### libwebrtc: $LIB_URL, sha256 $sha" >> "$GITHUB_STEP_SUMMARY"
 
       # Where the lab writes its run folders, and one line a part:
       # <part>|<pass, fail or ran>|<what it found, or a call's run folder>.
