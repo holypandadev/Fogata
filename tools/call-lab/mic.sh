@@ -3,7 +3,11 @@
 # their own (session.sh) where only virtual devices exist, and judges each check from what
 # the sound server saw each copy record (recordings.log), not only from what the app says:
 #   muted    b enters muted and records nothing until it unmutes, and nothing again a
-#            moment after it mutes; a hears it only meanwhile
+#            moment after it mutes; a hears it only meanwhile. Then a holds libwebrtc's
+#            signalling thread through the plugin's test hook (FOGATA_TEST_HOLD_SIGNALLING,
+#            its file there from the start): its platform thread must still answer, a new
+#            connection and a read must wait until the hold ends (call_test.dart's
+#            _heldSignalling)
 #   switch   a changes its input to a silent one and back; its recording follows
 #   quiet-switch
 #            a shares its display with the other applications' sound (the lab's, from
@@ -201,7 +205,12 @@ if [ "${1:-}" = --inside ]; then
   # How the sound server moves the sound along, once a second (ECHO_TIMING=0 for none).
   [ "$CHECK" = echo ] && [ "${ECHO_TIMING:-1}" = 1 ] && lab_timing
   case "$CHECK" in
-    muted) lab_copy a 2 1 FOGATA_TEST_MIC_CASE=muted; lab_copy b 2 off FOGATA_TEST_MIC_CASE=muted ;;
+    muted)
+      # The signalling hold's file there from the start: nothing is held until a takes it.
+      touch "$M/hold-signalling"
+      lab_copy a 2 1 FOGATA_TEST_MIC_CASE=muted FOGATA_TEST_HOLD_SIGNALLING="$M/hold-signalling"
+      lab_copy b 2 off FOGATA_TEST_MIC_CASE=muted
+      ;;
     broken | alsa) lab_copy a 2 broken FOGATA_TEST_MIC_CASE="$CHECK"; lab_copy b 2 off FOGATA_TEST_MIC_CASE="$CHECK" ;;
     hang)
       lab_hanging_server

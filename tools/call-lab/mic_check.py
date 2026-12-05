@@ -125,6 +125,15 @@ if check == "muted":
         if stopped is not None:
             notes.append(f"recording ended {1000 * (stopped - mute):.0f} ms after muting")
         notes.append(f"muted for {unmute - joined:.0f} s at the start with no recording")
+    # Then a held libwebrtc's signalling thread (mic.sh sets FOGATA_TEST_HOLD_SIGNALLING;
+    # call_test.dart's _heldSignalling judges it and fails a's result if it waited).
+    held, released = moment("mark-a-hold-signalling"), moment("mark-a-hold-released")
+    if held is None or released is None:
+        problems.append(f"a did not hold the signalling thread through: {result('a')}")
+    else:
+        answered = re.search(r"held signalling: the clipboard answered in (\d+) ms", log("a"))
+        notes.append(f"signalling held {released - held:.1f} s; the platform thread answered in "
+                     f"{answered.group(1) + ' ms' if answered else '(not logged)'}")
 elif check == "switch":
     quiet, tone = moment("mark-a-to-quiet"), moment("mark-a-to-tone")
     if None in (quiet, tone):

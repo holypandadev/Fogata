@@ -27,7 +27,9 @@
 // For tests only, FOGATA_TEST_STALL=<method>[,<method>...] holds the named jobs before
 // their call until the file FOGATA_TEST_STALL_RELEASE names exists (looked for every
 // 20 ms, with no deadline; released at once as the plugin goes): a stalled call as
-// libwebrtc gives one, with every later job waiting behind it.
+// libwebrtc gives one, with every later job waiting behind it. Built only outside release
+// builds: the plugin's release build defines FOGATA_NO_TEST_HOOKS (linux/ and windows/
+// CMakeLists.txt), and there the variables are not read.
 //
 // Header only, with no libwebrtc, so that its test (test/audio_worker_test.cc) builds
 // anywhere.
@@ -55,6 +57,7 @@ class AudioWorker {
 
   // The test stall gate from the environment (none unless FOGATA_TEST_STALL is set).
   AudioWorker() {
+#ifndef FOGATA_NO_TEST_HOOKS
     const std::string names = Environment("FOGATA_TEST_STALL");
     const std::string release = Environment("FOGATA_TEST_STALL_RELEASE");
     if (names.empty()) return;
@@ -73,6 +76,7 @@ class AudioWorker {
       if (end > start) stalled_.insert(list.substr(start, end - start));
       start = end + 1;
     }
+#endif
   }
 
   ~AudioWorker() { Close(); }

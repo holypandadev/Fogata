@@ -642,8 +642,10 @@ static void HeldSignalling(void) {
         "held signalling: a mute's and a renegotiation's calls on another connection return "
         "at once");
   Spin(0.3);
-  check(close.count == 0 && made.count == 0 && encoding.count == 0,
-        "held signalling: the close, the new connection and the parameters answer only after");
+  check(close.count == 0 && made.count == 0 && encoding.count == 0 && channels.count == 0 &&
+            added.count == 0,
+        "held signalling: the close, the new connection, the transceivers, the channel added "
+        "and the parameters answer only after");
   atomic_store(&done, 1);
   [[NSFileManager defaultManager] createFileAtPath:holdFile contents:nil attributes:nil];
   check(Answered(close, 5), "held signalling: the close answers once the hold ends");

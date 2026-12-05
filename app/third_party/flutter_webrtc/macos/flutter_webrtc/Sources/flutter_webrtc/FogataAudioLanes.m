@@ -38,6 +38,7 @@
     _stats = dispatch_queue_create("fogata.stats", DISPATCH_QUEUE_SERIAL);
     _held = [NSCountedSet new];
     _waiting = [NSMutableArray new];
+#ifndef FOGATA_NO_TEST_HOOKS
     const char* names = getenv("FOGATA_TEST_STALL");
     const char* release = getenv("FOGATA_TEST_STALL_RELEASE");
     if (names != NULL && names[0] != '\0') {
@@ -52,6 +53,7 @@
         _stallRelease = @(release);
       }
     }
+#endif
   }
   return self;
 }

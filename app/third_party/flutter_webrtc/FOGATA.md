@@ -831,7 +831,16 @@ behind it.
   release worker) first asks an offer of the connection, whose answer, given on the
   signalling thread, waits there until the file exists (every 20 ms, no deadline); the
   close goes on once the hold has begun (5 s at most) and waits for it, as a close that
-  stalls in WebRTC. Off unless set, and nothing is held while the file exists.
+  stalls in WebRTC. Off unless set, and nothing is held while the file exists, nor for a
+  connection closed already (its offer is answered at once on the asking thread: the
+  release worker is never held). `tools/call-lab/mic.sh muted` (in Call checks) runs it
+  on Linux: copy a holds the thread once the check is done, and its platform thread
+  must answer within 1 s while a new connection and a read wait
+  (`app/integration_test/call_test.dart`, `_heldSignalling`). Both test hooks
+  (`FOGATA_TEST_STALL`, `FOGATA_TEST_HOLD_SIGNALLING`) are left out of the plugin's
+  release build (`FOGATA_NO_TEST_HOOKS`, set for the Release configuration by
+  `linux/CMakeLists.txt`, `windows/CMakeLists.txt` and `macos/flutter_webrtc.podspec`);
+  the lab's integration tests build debug (or profile), which keep them.
 - `common/cpp/include/fogata_parked_calls.h` (new): while the release worker has a stream
   (an audio dispose) or a connection (its close), a method call naming it (`streamId`,
   `streamIds`, `peerConnectionId`) waits on the platform thread, and so does every later
@@ -1029,7 +1038,9 @@ call waited behind it, as on Linux and Windows before.
   `rtpTransceiverSetDirection`, `createOffer`, `createAnswer`, `setLocalDescription`,
   `setRemoteDescription`, `addCandidate`, `addTransceiver`, `createPeerConnection` (the
   connection made there, then listed, its event channel made and answered on the main
-  thread; the voice engine's keeper made with the first one), and the reads: `getTransceivers` (the first
+  thread; the voice engine's keeper made with the first one, and asked for again with
+  the next if it could not be made; one made after the engine let the plugin go is
+  closed on the release queue and answers nobody), and the reads: `getTransceivers` (the first
   thing a mute asks), `rtpTransceiverGetCurrentDirection`, `rtpTransceiverGetDirection`,
   `getLocalDescription`, `getRemoteDescription`, `getSenders` and `getReceivers`, the
   connection held while the queue is in the call; an answer WebRTC tells later from its signalling thread (an offer, a
