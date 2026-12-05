@@ -823,7 +823,15 @@ behind it.
   (`getUserMedia`, `selectAudioInput`, `trackDispose`, `streamDispose`,
   `peerConnectionClose`) on the worker, before their call, until the file
   `FOGATA_TEST_STALL_RELEASE` names exists (looked for every 20 ms, no deadline), with
-  every later job of the same worker behind them; off unless set.
+  every later job of the same worker behind them; off unless set. That gate holds the
+  plugin's own jobs only, never libwebrtc's signalling thread, so a call that waits for
+  that thread on the platform thread goes unseen with it. `FOGATA_TEST_HOLD_SIGNALLING=
+  <file>` (`HoldSignalling`, `common/cpp/src/flutter_peerconnection.cc`) holds that thread
+  itself: each connection's close (`peerConnectionClose`'s and the dispose's, on the
+  release worker) first asks an offer of the connection, whose answer, given on the
+  signalling thread, waits there until the file exists (every 20 ms, no deadline); the
+  close goes on once the hold has begun (5 s at most) and waits for it, as a close that
+  stalls in WebRTC. Off unless set, and nothing is held while the file exists.
 - `common/cpp/include/fogata_parked_calls.h` (new): while the release worker has a stream
   (an audio dispose) or a connection (its close), a method call naming it (`streamId`,
   `streamIds`, `peerConnectionId`) waits on the platform thread, and so does every later
@@ -866,8 +874,9 @@ preferences, a data channel's. Every call the application makes during a mute, a
 or a renegotiation goes through a lane (`app/lib/src/call.dart`, `call/media.dart`,
 `call/signalling.dart`, `call/fitting.dart`, `call/screen_sound.dart`, swept for the plugin's
 methods they reach: below). A connection's dispose closes it on the release worker, as
-its close does, and lets go of its observer and the factory's entry on the platform
-thread afterwards, when the connection is closed and letting go of it waits for nothing.
+its close does, and takes it out of the factory's list there too (under `factory_lock_`,
+below); its observer is let go of on the platform thread afterwards, when the connection
+is closed.
 Tested with ThreadSanitizer by
 `common/cpp/test/audio_worker_test.cc` (in `run_tests.sh`).
 
@@ -937,7 +946,20 @@ the window froze and the others heard the voice until the stall ended. As on mac
   a reading on its signalling thread, maybe after the plugin went: the answer goes through
   the plugin's gate (`PlatformPoster`), and a late one, after the close answered, answers
   nobody.
-- `FlutterWebRTC`'s destructor closes both lanes with the others, before libwebrtc ends.
+- `createPeerConnection` (every first offer or answer, a voice connected anew, a call's
+  start, the settings' microphone test) runs on `connect_worker_`, a worker of its own:
+  libwebrtc's factory makes the connection on its signalling thread, a blocking call
+  that another connection's stalled close would hold. The configuration and the
+  constraints are read on the platform thread; the connection is made, and the voice
+  engine's keeper with the first one (`KeepVoiceEngine`), on the worker; then, on the
+  platform thread, listed with its observer and answered (`createPeerConnectionFailed`
+  when it could not be made). Nothing can name it before: its id is the answer. The
+  factory lists its connections with no lock of its own (`Create` adds, `Delete`
+  removes), so both are called under `factory_lock_` (`flutter_webrtc_base.h`): `Create`
+  on `connect_worker_`, `Delete` on the release worker (a dispose), and the keeper's at
+  the plugin's end.
+- `FlutterWebRTC`'s destructor closes both lanes and `connect_worker_` with the other
+  workers, before libwebrtc ends.
 
 `app/lib/src/call.dart` sets the silence first at a mute and lets it through at the
 unmute, takes the track off every sender at once, tells the plugin each call's start and
@@ -1005,7 +1027,9 @@ call waited behind it, as on Linux and Windows before.
   order). A track the plugin does not own as before. The rest of a mute and the
   agreement after it go the same way (`fogataOnSenders:`): `rtpSenderSetParameters`,
   `rtpTransceiverSetDirection`, `createOffer`, `createAnswer`, `setLocalDescription`,
-  `setRemoteDescription`, `addCandidate`, `addTransceiver`, and the reads: `getTransceivers` (the first
+  `setRemoteDescription`, `addCandidate`, `addTransceiver`, `createPeerConnection` (the
+  connection made there, then listed, its event channel made and answered on the main
+  thread; the voice engine's keeper made with the first one), and the reads: `getTransceivers` (the first
   thing a mute asks), `rtpTransceiverGetCurrentDirection`, `rtpTransceiverGetDirection`,
   `getLocalDescription`, `getRemoteDescription`, `getSenders` and `getReceivers`, the
   connection held while the queue is in the call; an answer WebRTC tells later from its signalling thread (an offer, a
@@ -1072,7 +1096,12 @@ takes the track off the sender off the main thread, a later call naming that con
 after it, while past four of that connection's readings are answered at once; a sender's
 parameters, a direction and an offer return at once and answer in order once the stall
 ends, and so do the transceivers, both directions, both descriptions, the senders and the
-receivers read, and a transceiver added; the silence, in the module's real capture post-processing adapter, zeroes the
+receivers read, and a transceiver added. With `FOGATA_TEST_HOLD_SIGNALLING=<file>` (the
+plugin's own test hold, `FogataHoldSignalling` in `FlutterWebRTCPlugin.m`, as on Linux and
+Windows: a connection's close first holds the signalling thread with an offer's answer
+until the file exists), a new connection, and another connection's transceivers, channel
+added and sender's parameters, return at once and answer once the hold ends (it fails with
+`createPeerConnection` on the main thread, as before); the silence, in the module's real capture post-processing adapter, zeroes the
 sound after a processor added later; a late end of an earlier call or a change for another
 call leave the current call's silence and input choice, a mute asked before its call's
 start applies at that start, and the engine's background task queue is never asked for; with the test gate holding the releases, the microphone opened again

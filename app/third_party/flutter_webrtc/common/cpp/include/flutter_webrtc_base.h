@@ -127,7 +127,7 @@ class FlutterWebRTCBase {
   // has started (made first, without a sound server it would end the application). The
   // engine stops when the last connection is freed, and the audio device with it: it
   // then lists no microphone and no speaker, forgets the ones chosen, and follows no
-  // device plugged in or out, until a connection starts it again.
+  // device plugged in or out, until a connection starts it again. On connect_worker_.
   void KeepVoiceEngine();
 
   // Fogata: turns the microphone's noise suppression on or off, from the next 10 ms.
@@ -305,6 +305,15 @@ class FlutterWebRTCBase {
   // others.
   AudioWorker sender_worker_;
   AudioWorker stats_worker_;
+  // Fogata: a connection made off the platform thread (createPeerConnection, and the
+  // voice engine's keeper with the first one): libwebrtc's factory makes it on its
+  // signalling thread, which another connection's close can hold. FlutterWebRTC's
+  // destructor closes it with the others.
+  AudioWorker connect_worker_;
+  // Fogata: libwebrtc's factory lists every connection it made (Create adds, Delete
+  // removes) with no lock of its own; both are called under this one, from the
+  // workers (connect_worker_, release_worker_) and as the plugin goes.
+  std::mutex factory_lock_;
   // Fogata: the statistics readings waiting (fogata_stats_readings.h). Platform thread
   // only.
   StatsReadings<std::shared_ptr<MethodResultProxy>> stats_readings_;

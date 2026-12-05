@@ -60,6 +60,8 @@ FlutterWebRTC::~FlutterWebRTC() {
   // reading, the same way (sender_worker_, stats_worker_).
   sender_worker_.Close();
   stats_worker_.Close();
+  // A connection being made, the same way (connect_worker_).
+  connect_worker_.Close();
   // A camera's or shared screen's capture stop, the same way (capture_worker_).
   capture_worker_.Close();
   // Fogata: a connection's addition still running on a thread of its own (Windows)

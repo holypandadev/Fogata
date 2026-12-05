@@ -177,6 +177,8 @@ class AudioWorker {
     return false;
   }
 
+ public:
+  // Also for flutter_peerconnection.cc's signalling hold (FOGATA_TEST_HOLD_SIGNALLING).
   // MSVC refuses getenv and fopen (C4996, an error with /WX).
   static std::string Environment(const char* name) {
 #ifdef _WIN32
@@ -204,6 +206,7 @@ class AudioWorker {
     return true;
   }
 
+ private:
   mutable std::mutex lock_;
   std::condition_variable wake_;
   std::deque<Queued> queue_;
