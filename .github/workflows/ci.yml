@@ -554,22 +554,43 @@ jobs:
           id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist") || exit 1
           data=$HOME/Library/Containers/$id/Data/ci-launch
           echo "its rights: $(codesign -d --entitlements - --xml "$app" 2> /dev/null | plutil -convert json -o - - 2> /dev/null)"
-          # How many windows of process $1 are on the screen (no permission needed for that).
+          # How many windows of process $1 are on the screen (no permission needed for that);
+          # with "all", the owner and layer of every window on the screen (a system dialog
+          # waiting for a click shows there).
           cat > "$work/windows.swift" <<'EOF'
           import CoreGraphics
-          let pid = Int(CommandLine.arguments[1])!
           let all = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
-          print(all.filter { ($0[kCGWindowOwnerPID as String] as? Int) == pid && ($0[kCGWindowLayer as String] as? Int) == 0 }.count)
+          if CommandLine.arguments[1] == "all" {
+            for w in all { print("\(w[kCGWindowOwnerName as String] ?? "?") pid \(w[kCGWindowOwnerPID as String] ?? "?") layer \(w[kCGWindowLayer as String] ?? "?")") }
+          } else {
+            let pid = Int(CommandLine.arguments[1])!
+            print(all.filter { ($0[kCGWindowOwnerPID as String] as? Int) == pid && ($0[kCGWindowLayer as String] as? Int) == 0 }.count)
+          }
           EOF
           xcrun swiftc -O -o "$work/windows" "$work/windows.swift" || exit 1
-          # A keychain of its own, unlocked and the default: the runner's login keychain is
-          # locked, and a new profile's data key goes to the keychain, whose calls may wait
-          # 120 s for it to be unlocked (vault::KEYCHAIN_WAIT).
-          security create-keychain -p ci "$work/ci.keychain-db" &&
-            security set-keychain-settings "$work/ci.keychain-db" &&
-            security unlock-keychain -p ci "$work/ci.keychain-db" &&
-            security list-keychains -d user -s "$work/ci.keychain-db" &&
-            security default-keychain -d user -s "$work/ci.keychain-db" || exit 1
+          # On a new folder the welcome page first has the keychain keep the data key
+          # (keychain_problem, vault::try_create_with), and only then makes identity.key
+          # (device_fingerprint). Each keychain call may wait 120 s (vault::KEYCHAIN_WAIT)
+          # for a person to unlock it, and a keychain that keeps nothing gets a question that
+          # waits for a click. The runner's login keychain is locked, its password unknown,
+          # and a keychain of another name set as the default did not help (run 47526350857:
+          # running.lock made, as the key is looked for, then nothing for 90 s, not even
+          # sealing.json): the sandboxed application still asks the login one. So the login
+          # keychain is made anew, with a password known here, and unlocked, as a person's
+          # is once they have logged in.
+          login=$HOME/Library/Keychains/login.keychain-db
+          echo "keychains before: $(security list-keychains -d user | xargs) (default $(security default-keychain -d user | xargs))"
+          security delete-keychain "$login" 2> /dev/null
+          security create-keychain -p ci "$login" &&
+            security set-keychain-settings "$login" &&
+            security unlock-keychain -p ci "$login" &&
+            security list-keychains -d user -s "$login" &&
+            security default-keychain -d user -s "$login" &&
+            security login-keychain -d user -s "$login" || exit 1
+          # The keychain answers this process before the application asks it.
+          perl -e 'alarm 20; exec @ARGV' security add-generic-password -s fogata-ci-probe -a probe -w probe &&
+            echo "probe kept in $(security find-generic-password -s fogata-ci-probe 2>&1 | sed -n 's/^keychain: //p')" &&
+            security delete-generic-password -s fogata-ci-probe > /dev/null || exit 1
           FOGATA_DATA_DIR=$data "$app/Contents/MacOS/Fogata" > "$work/out" 2>&1 &
           pid=$!
           started='' why="it had not started in 90 s"
@@ -592,16 +613,23 @@ jobs:
             fi
           done
           wins=$("$work/windows" "$pid" 2> /dev/null)
-          kill "$pid" 2> /dev/null
           if [[ -n $started ]]; then
+            kill "$pid" 2> /dev/null
             echo "Fogata started in $started s (its key made, a window showing) and was running 5 s later"
             exit 0
           fi
           echo "::error::Fogata did not start: $why"
           echo "windows of it on the screen at the end: ${wins:-none}"
           echo "--- its output"; tail -n 60 "$work/out"
-          echo "--- its data folder, $data"; ls -la "$data"
+          echo "--- its data folder, $data"; ls -laR "$data"
+          echo "--- windows on the screen"; "$work/windows" all
+          echo "--- keychain prompts running: $(pgrep -l SecurityAgent | xargs)"
+          echo "--- where its keychain calls wait"
+          sample "$pid" 2 -file "$work/sample" > /dev/null 2>&1
+          grep -n -A25 'Thread.*keychain' "$work/sample" | head -n 80
+          log show --last 3m --style compact --predicate 'process == "securityd" OR process == "SecurityAgent" OR (process == "Fogata" AND subsystem == "com.apple.securityd")' 2> /dev/null | tail -n 30
           for log in "$data"/logs/*; do [[ -f $log ]] && { echo "--- $log"; tail -n 40 "$log"; }; done
+          kill "$pid" 2> /dev/null
           report=$(find "$HOME/Library/Logs/DiagnosticReports" -name 'Fogata*' -newer "$work/windows" 2> /dev/null | head -n 1)
           [[ -n $report ]] && { echo "--- $report"; head -n 120 "$report"; }
           exit 1
