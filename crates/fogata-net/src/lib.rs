@@ -445,6 +445,27 @@ pub(crate) async fn next_until_stopped(
     }
 }
 
+/// Sends `command` and waits for its answer, or for the node to stop. A command that took
+/// its place in the queue just as the node closed it is neither answered nor dropped until
+/// the queue itself goes, which a caller holding the handle can keep from happening: so the
+/// wait also ends when the node stops (item 32, Dec 5: a stop held 10 s by such a wait).
+pub(crate) async fn ask_until_stopped<T>(
+    commands: &Commands,
+    stopped: &Stopped,
+    command: impl FnOnce(tokio::sync::oneshot::Sender<T>) -> Command,
+) -> Result<T, NetError> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    commands.send(command(tx)).await?;
+    let mut stopped = stopped.clone();
+    tokio::select! {
+        // An answer given before the node stopped wins over the stop.
+        biased;
+        answer = rx => answer.map_err(|_| NetError::Stopped),
+        // Nothing is ever sent: it ends only when the node drops the sender.
+        _ = stopped.changed() => Err(NetError::Stopped),
+    }
+}
+
 /// Errors when starting a node.
 
 #[derive(Debug, thiserror::Error)]
@@ -1271,7 +1292,12 @@ impl NodeHandle {
     /// device go at once instead of after the connections time out. For when the
     /// application quits: the node takes no commands after it.
     pub async fn shutdown(&self) -> Result<(), NetError> {
-        self.ask(Command::Shutdown).await
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.commands.send(Command::Shutdown(tx)).await?;
+        // Not ask_until_stopped: the answer comes after the node stopped, once its tasks
+        // ended and its closes left, which a restart on the same port needs. The run task
+        // answers or drops it as it ends, whatever stopped it.
+        rx.await.map_err(|_| NetError::Stopped)
     }
 
     /// Tells the people of a chat who are connected now that this device is typing there,
@@ -1350,9 +1376,7 @@ impl NodeHandle {
         &self,
         command: impl FnOnce(tokio::sync::oneshot::Sender<T>) -> Command,
     ) -> Result<T, NetError> {
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        self.commands.send(command(tx)).await?;
-        rx.await.map_err(|_| NetError::Stopped)
+        ask_until_stopped(&self.commands, &self.stopped, command).await
     }
 
     async fn tell(&self, command: Command) -> Result<(), NetError> {
@@ -1668,4 +1692,48 @@ pub fn task_failed(e: tokio::task::JoinError) -> std::io::Error {
 pub fn short_peer(peer: &PeerId) -> String {
     let text = peer.to_base58();
     text[text.len().saturating_sub(8)..].to_string()
+}
+
+#[cfg(test)]
+mod ask_tests {
+    use super::*;
+
+    /// A command left in the queue unanswered (the node took no more) ends with the stop,
+    /// not when the queue goes (item 32).
+    #[tokio::test]
+    async fn an_unanswered_question_ends_when_the_node_stops() {
+        let (queue, _kept_queue) = mpsc::channel(4);
+        let (stop, stopped) = tokio::sync::watch::channel(());
+        let commands = Commands::Keeps(queue);
+        let asking = tokio::spawn(async move {
+            ask_until_stopped(&commands, &stopped, Command::MemberPeers).await
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(
+            !asking.is_finished(),
+            "nothing answered and nothing stopped yet"
+        );
+        drop(stop);
+        let answer = tokio::time::timeout(std::time::Duration::from_secs(5), asking)
+            .await
+            .expect("the stop ends the wait")
+            .expect("the task ends");
+        assert!(matches!(answer, Err(NetError::Stopped)));
+    }
+
+    /// An answer given before the stop is kept.
+    #[tokio::test]
+    async fn an_answer_before_the_stop_is_kept() {
+        let (queue, mut taken) = mpsc::channel(4);
+        let (_stop, stopped) = tokio::sync::watch::channel(());
+        let commands = Commands::Keeps(queue);
+        let answering = tokio::spawn(async move {
+            if let Some(Command::MemberPeers(reply)) = taken.recv().await {
+                let _ = reply.send(Vec::new());
+            }
+        });
+        let answer = ask_until_stopped(&commands, &stopped, Command::MemberPeers).await;
+        assert!(matches!(answer, Ok(peers) if peers.is_empty()));
+        answering.await.unwrap();
+    }
 }
