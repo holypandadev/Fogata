@@ -694,6 +694,25 @@ pub struct Core {
     inner: Arc<Inner>,
 }
 
+/// What still holds a core that was let go of: the data folder stays held until nothing
+/// does ([`Core::watch`]).
+pub struct CoreWatch(std::sync::Weak<Inner>);
+
+impl std::fmt::Debug for CoreWatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CoreWatch")
+            .field("holders", &self.holders())
+            .finish()
+    }
+}
+
+impl CoreWatch {
+    /// How many handles or tasks still hold the core.
+    pub fn holders(&self) -> usize {
+        self.0.strong_count()
+    }
+}
+
 impl std::fmt::Debug for Core {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Core")
@@ -1281,6 +1300,11 @@ impl Core {
         updater.install().await
     }
 
+    /// Follows this core once it is let go of: how many still hold it.
+    pub fn watch(&self) -> CoreWatch {
+        CoreWatch(Arc::downgrade(&self.inner))
+    }
+
     pub fn me(&self) -> DevicePublicKey {
         self.inner.identity.public_key()
     }
@@ -1750,6 +1774,34 @@ mod save_tests {
         assert_eq!(log.picture(), Some(png));
         core.shutdown().await.unwrap();
         drop(core);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A core that stopped and was let go of is held by nothing: its data folder is free.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_core_stopped_and_let_go_of_is_held_by_nothing() {
+        let dir = std::env::temp_dir().join(format!("fogata-let-go-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        Core::create_profile(&dir, "Ana", None).unwrap();
+        let options = NetOptions {
+            listen_port: 0,
+            use_dht: false,
+            use_mdns: false,
+            ..Default::default()
+        };
+        let (core, _events) = Core::start(dir.clone(), options).unwrap();
+        core.create_group("crew", 0, &[]).await.unwrap();
+        let watch = core.watch();
+        let other = core.clone();
+        assert!(watch.holders() >= 2);
+        drop(other);
+        core.shutdown().await.unwrap();
+        drop(core);
+        assert_eq!(watch.holders(), 0);
+        crate::store::Store::open(dir.clone())
+            .unwrap()
+            .hold_running()
+            .unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
