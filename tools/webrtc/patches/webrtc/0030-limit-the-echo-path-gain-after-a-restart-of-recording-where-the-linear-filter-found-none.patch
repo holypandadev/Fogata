@@ -1,0 +1,151 @@
+Limit the echo path gain after a restart of recording where the linear filter found none
+
+Item 24: in the unmute check with a headset (no echo path, the other side holding a tone),
+2 runs in 100 failed on 8127.15: the room's noise a sent was held down by about 7 dB for
+a second some 3 s after an unmute, then came back as a step; the low bands most, 4-8 kHz
+not at all. Each unmute starts recording again (patch 0018), and the realign resets the
+echo filters: until the linear filter is usable again, AEC3 estimates the echo left from
+the render's power at full strength (the general echo path gain), so the other side's
+tone (220 and 660 Hz) is taken for echo and the suppressor takes the low bands down. In
+both failing calls AEC3's transparent mode, which would have estimated it 40 dB weaker,
+never turned on (a filter counted converged early in the call).
+
+The room did not change at such a restart, only the alignment. Where a usable linear
+filter had found the echo path at least 30 dB under the render (its largest tap; a
+headset), a restart of recording on the same devices now limits the echo path gain of
+that estimate to 20 dB over what the filter had found, until the linear filter is usable
+again (through the first delay found after the restart, which resets the filters once
+more). Speakers, and a restart after a change of devices, are as before. Logged at each
+restart on the same devices, and when the limit ends.
+diff --git a/modules/audio_processing/aec3/aec_state.cc b/modules/audio_processing/aec3/aec_state.cc
+index ee8d0ee..b413516 100644
+--- a/modules/audio_processing/aec3/aec_state.cc
++++ b/modules/audio_processing/aec3/aec_state.cc
+@@ -18,6 +18,7 @@
+ #include <numeric>
+ #include <optional>
+ #include <span>
++#include <string>
+ #include <vector>
+ 
+ #include "api/audio/echo_canceller3_config.h"
+@@ -34,6 +35,7 @@
+ #include "modules/audio_processing/aec3/transparent_mode.h"
+ #include "modules/audio_processing/logging/apm_data_dumper.h"
+ #include "rtc_base/checks.h"
++#include "rtc_base/logging.h"
+ 
+ namespace webrtc {
+ namespace {
+@@ -145,6 +147,12 @@ namespace {
+ // As many as the filters kept (Subtractor::KeepFilters); the index after them
+ // is the filters moved with a delay change (Subtractor::kMovedFilters).
+ constexpr size_t kMaxKeptErle = 2;
++// Fogata (item 24): a usable linear filter whose largest tap stayed under
++// -30 dB (amplitude 0.0316) found no echo path worth the name; after a
++// restart of recording on the same devices, the echo left without a usable
++// linear filter is estimated with at most 20 dB more than that gain.
++constexpr float kNoEchoPathPeakGain2 = 1e-3f;
++constexpr float kEchoPathGainLimitMargin = 100.f;
+ }  // namespace
+ 
+ std::unique_ptr<ErleEstimator> AecState::CopyOfErle() const {
+@@ -206,6 +214,29 @@ void AecState::HandleEchoPathChange(
+ 
+   if (echo_path_variability.delay_change !=
+       EchoPathVariability::DelayAdjustment::kNone) {
++    // Fogata (item 24): see EchoPathGainLimit. Kept through the first delay
++    // found after the restart (the filters reset again there).
++    if (echo_path_variability.recording_restarted) {
++      const bool no_echo_path = usable_peak_gain2_ >= 0.f &&
++                                usable_peak_gain2_ <= kNoEchoPathPeakGain2;
++      echo_path_gain_limit_ =
++          no_echo_path ? kEchoPathGainLimitMargin * usable_peak_gain2_ : -1.f;
++      RTC_LOG(LS_INFO) << "AEC3: recording started again on the same devices; "
++                       << (usable_peak_gain2_ < 0.f
++                               ? std::string("no usable linear filter before")
++                               : "the linear filter's peak gain before " +
++                                     std::to_string(static_cast<int>(
++                                         10.f * std::log10(std::max(
++                                                    usable_peak_gain2_,
++                                                    1e-10f)))) +
++                                     " dB")
++                       << (no_echo_path ? ": the echo path gain limited until "
++                                          "the linear filter is usable again"
++                                        : "");
++    } else if (!echo_path_variability.first_delay_after_restart) {
++      echo_path_gain_limit_ = -1.f;
++    }
++    usable_peak_gain2_ = -1.f;
+     full_reset();
+     if (echo_path_variability.delay_change ==
+         EchoPathVariability::DelayAdjustment::kBufferFlush) {
+@@ -354,6 +385,17 @@ void AecState::Update(
+                                SaturatedCapture(), external_delay,
+                                any_filter_converged);
+ 
++  // Fogata (item 24): see EchoPathGainLimit.
++  if (UsableLinearEstimate()) {
++    usable_peak_gain2_ =
++        std::max(usable_peak_gain2_, max_echo_path_gain * max_echo_path_gain);
++    if (echo_path_gain_limit_ >= 0.f) {
++      RTC_LOG(LS_INFO) << "AEC3: the linear filter usable again: the echo path "
++                          "gain no longer limited";
++      echo_path_gain_limit_ = -1.f;
++    }
++  }
++
+   // Update the reverb estimate.
+   const bool stationary_block =
+       config_.echo_audibility.use_stationarity_properties &&
+diff --git a/modules/audio_processing/aec3/aec_state.h b/modules/audio_processing/aec3/aec_state.h
+index aec12f1..fea643d 100644
+--- a/modules/audio_processing/aec3/aec_state.h
++++ b/modules/audio_processing/aec3/aec_state.h
+@@ -65,6 +65,15 @@ class AecState {
+            config_.filter.use_linear_filter;
+   }
+ 
++  // Fogata (item 24): the most the echo path gain (power) of the estimate of the
++  // echo left without a usable linear filter may be, or a negative value for
++  // no limit. Set when recording starts again on the same devices after a
++  // usable linear filter found the echo path at least kNoEchoPathPeakGain2
++  // under the render (a headset: no echo path), until the linear filter is
++  // usable again: the room did not change, only the alignment, so the render
++  // is not taken for echo at full strength meanwhile.
++  float EchoPathGainLimit() const { return echo_path_gain_limit_; }
++
+   // Returns whether the echo subtractor output should be used as output.
+   bool UseLinearFilterOutput() const {
+     return filter_quality_state_.LinearFilterUsable() &&
+@@ -290,6 +299,11 @@ class AecState {
+   // Classifier for toggling transparent mode when there is no echo.
+   std::unique_ptr<TransparentMode> transparent_state_;
+ 
++  // Fogata (item 24): see EchoPathGainLimit. The largest peak gain (squared)
++  // of the linear filters while usable since they were last reset, or -1.
++  float usable_peak_gain2_ = -1.f;
++  float echo_path_gain_limit_ = -1.f;
++
+   // Fogata (A4): see AssumeNoEchoPath and EchoEvidence.
+   bool no_echo_path_assumed_ = false;
+   bool delay_found_ = false;
+diff --git a/modules/audio_processing/aec3/residual_echo_estimator.cc b/modules/audio_processing/aec3/residual_echo_estimator.cc
+index 44e6015..e416e31 100644
+--- a/modules/audio_processing/aec3/residual_echo_estimator.cc
++++ b/modules/audio_processing/aec3/residual_echo_estimator.cc
+@@ -449,7 +449,13 @@ float ResidualEchoEstimator::GetEchoPathGain(
+                          ? early_reflections_general_gain_
+                          : late_reflections_general_gain_;
+   }
+-  return gain_amplitude * gain_amplitude;
++  float gain = gain_amplitude * gain_amplitude;
++  // Fogata (item 24): see AecState::EchoPathGainLimit.
++  const float limit = aec_state.EchoPathGainLimit();
++  if (limit >= 0.f && !aec_state.UsableLinearEstimate()) {
++    gain = std::min(gain, limit);
++  }
++  return gain;
+ }
+ 
+ }  // namespace webrtc

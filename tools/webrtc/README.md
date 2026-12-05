@@ -416,6 +416,14 @@ On a Mac, with the Objective-C SDK of webrtc-sdk moved to M158 (`patches/apple`)
    the events that can turn it off (a filter converged, a consistent filter with a short
    delay seen again, its counts reset), so that a headset call whose room noise is held
    down for seconds after an unmute tells why.
+30. `0030-limit-the-echo-path-gain-after-a-restart-of-recording-where-the-linear-filter-found-none`
+   (item 24): after a restart of recording on the same devices (an unmute, patch 0018),
+   where a usable linear filter had found the echo path at least 30 dB under the render
+   (a headset), the estimate of the echo left without a usable linear filter takes the
+   render with at most 20 dB more than that gain, until the linear filter is usable
+   again, instead of at full strength: the other side's sound no longer holds the room's
+   noise down in the low bands for seconds after an unmute when the transparent mode is
+   off.
 
 `patches/apple` (macOS only, after `patches/webrtc`): see `MACOS.md`.
 
