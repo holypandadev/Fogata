@@ -1927,8 +1927,10 @@ EOF2
         PIDS+=($!)
         sleep 87
         echo "=== $SCENARIO"
-        # %N's nine digits cut to three: `+%s%3N` is not the first three of them with every
-        # `date` (uutils' 0.10 leaves out leading zeros).
+        # Both times come from the log lines' own stamps, which carry the date (RFC 3339,
+        # unlike the time of day the chat prints), so `date -d` reads them right across
+        # midnight. %N's nine digits cut to three: `+%s%3N` is not the first three of them
+        # with every `date` (uutils' 0.10 leaves out leading zeros).
         ms() { date -u -d "$1" +%s%N | cut -c1-13; }
         found=$(grep -m1 'dialling a peer mDNS found' "$WORK/A.out" | awk '{print $1}' || true)
         connected=$(grep 'Connection established' "$WORK/A.out" | grep -m1 '192\.168\.60\.2' |
@@ -1941,7 +1943,7 @@ EOF2
             "$after ms later"
         grep -m1 -E "\+ C \[[^]]*\] connected" "$WORK/A.out" || true
         # What mDNS and the dials to C did, when it took long or never happened.
-        if [[ $after == never ]] || (( after > 3000 )); then
+        if [[ $after == never ]] || (( after < 0 || after > 3000 )); then
             echo "--- A: $(grep -c 'discovered' "$WORK/A.out" || true) mDNS findings; first:"
             grep -m3 -E 'discovered|mDNS|mdns' "$WORK/A.out" | cut -c1-240 || true
             echo "--- A: dials at 192.168.60.2:"
@@ -1950,7 +1952,8 @@ EOF2
             echo "--- C, last lines:"
             tail -5 "$WORK/C.out" | cut -c1-240
         fi
-        if [[ $after != never ]] && (( after <= 3000 )); then
+        # A connection before the finding is not one the finding made: never a pass.
+        if [[ $after != never ]] && (( after >= 0 && after <= 3000 )); then
             echo "result: PASS   logs: $WORK"
             exit 0
         fi
