@@ -552,13 +552,14 @@ pub async fn stop_core(data_dir: String) -> Result<()> {
             .await?;
     }
     let freed = blocking(move || wait_until_free(Path::new(&data_dir))).await?;
-    // Held still: by what, the core's own warnings of its stop and this count tell.
-    match watch.map(|w| w.holders()) {
-        Some(held) if held > 0 && freed.is_err() => {
-            freed.with_context(|| format!("{held} parts of the stopped core still hold it"))
-        }
-        _ => freed,
+    // Held still: by what, the core's own warnings of its stop and this count tell, in the
+    // log only (the screens say what to do, as ever).
+    if freed.is_err()
+        && let Some(held) = watch.map(|w| w.holders()).filter(|held| *held > 0)
+    {
+        tracing::warn!("{held} handles or tasks still hold the stopped core");
     }
+    freed
 }
 
 /// Longest a core takes to stop for a move.
