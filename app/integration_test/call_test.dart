@@ -1292,10 +1292,14 @@ Future<void> _video(WidgetTester tester, AppState state) async {
     await _wait(tester, const Duration(seconds: 1));
     _log('the video opened');
     await _shot(tester, 'video-b-opened');
+    // Played two seconds or more: the time is read every 200 ms, and the screen stays at
+    // `0:04 / 0:04` once the clip ends, so a busy computer that shows no picture for a
+    // second would never show `0:02` itself.
     await _until(
       tester,
       'the video playing',
-      () => find.textContaining('0:02 / 0:04').evaluate().isNotEmpty,
+      () =>
+          find.textContaining(RegExp(r'0:0[234] / 0:04')).evaluate().isNotEmpty,
       seconds: 120,
     );
     await _shot(tester, 'video-b-playing');
