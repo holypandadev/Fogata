@@ -642,8 +642,11 @@ static void FlutterWebRTCApplyFieldTrials(void) {
   }
   // Fogata: a call naming a stream or a connection the release queue has waits until it
   // is given back, and so does every later call naming what a waiting call names
-  // (FogataAudioLanes.h). A mute never waits.
+  // (FogataAudioLanes.h). A mute never waits, nor a statistics reading: answered at once
+  // for a connection being closed (above), with at most four answers waiting for one
+  // reading (below), whatever the queues hold.
   if (![@"mediaStreamTrackSetEnable" isEqualToString:call.method] &&
+      ![@"getStats" isEqualToString:call.method] &&
       [_fogataLanes park:^{
         [self handleMethodCall:call result:result];
       }
@@ -894,7 +897,15 @@ static void FlutterWebRTCApplyFieldTrials(void) {
     NSString* peerConnectionId = argsMap[@"peerConnectionId"];
     RTCPeerConnection* peerConnection = self.peerConnections[peerConnectionId];
     if (peerConnection) {
-      [self peerConnectionCreateOffer:constraints peerConnection:peerConnection result:result];
+      // Fogata: on the senders' queue (fogataOnSenders:).
+      [self fogataOnSenders:call.method
+               ofConnection:peerConnectionId
+                        job:^(RTCPeerConnection* connection, FlutterResult answer) {
+                          [self peerConnectionCreateOffer:constraints
+                                           peerConnection:connection
+                                                   result:answer];
+                        }
+                     result:result];
     } else {
       result([FlutterError
           errorWithCode:[NSString stringWithFormat:@"%@Failed", call.method]
@@ -907,7 +918,15 @@ static void FlutterWebRTCApplyFieldTrials(void) {
     NSString* peerConnectionId = argsMap[@"peerConnectionId"];
     RTCPeerConnection* peerConnection = self.peerConnections[peerConnectionId];
     if (peerConnection) {
-      [self peerConnectionCreateAnswer:constraints peerConnection:peerConnection result:result];
+      // Fogata: on the senders' queue (fogataOnSenders:).
+      [self fogataOnSenders:call.method
+               ofConnection:peerConnectionId
+                        job:^(RTCPeerConnection* connection, FlutterResult answer) {
+                          [self peerConnectionCreateAnswer:constraints
+                                            peerConnection:connection
+                                                    result:answer];
+                        }
+                     result:result];
     } else {
       result([FlutterError
           errorWithCode:[NSString stringWithFormat:@"%@Failed", call.method]
@@ -982,9 +1001,15 @@ static void FlutterWebRTCApplyFieldTrials(void) {
     RTCSessionDescription* description = [[RTCSessionDescription alloc] initWithType:sdpType
                                                                                  sdp:sdp];
     if (peerConnection) {
-      [self peerConnectionSetLocalDescription:description
-                               peerConnection:peerConnection
-                                       result:result];
+      // Fogata: on the senders' queue (fogataOnSenders:).
+      [self fogataOnSenders:call.method
+               ofConnection:peerConnectionId
+                        job:^(RTCPeerConnection* connection, FlutterResult answer) {
+                          [self peerConnectionSetLocalDescription:description
+                                                   peerConnection:connection
+                                                           result:answer];
+                        }
+                     result:result];
     } else {
       result([FlutterError
           errorWithCode:[NSString stringWithFormat:@"%@Failed", call.method]
@@ -1002,9 +1027,15 @@ static void FlutterWebRTCApplyFieldTrials(void) {
                                                                                  sdp:sdp];
 
     if (peerConnection) {
-      [self peerConnectionSetRemoteDescription:description
-                                peerConnection:peerConnection
-                                        result:result];
+      // Fogata: on the senders' queue (fogataOnSenders:).
+      [self fogataOnSenders:call.method
+               ofConnection:peerConnectionId
+                        job:^(RTCPeerConnection* connection, FlutterResult answer) {
+                          [self peerConnectionSetRemoteDescription:description
+                                                    peerConnection:connection
+                                                            result:answer];
+                        }
+                     result:result];
     } else {
       result([FlutterError
           errorWithCode:[NSString stringWithFormat:@"%@Failed", call.method]
@@ -1063,7 +1094,15 @@ static void FlutterWebRTCApplyFieldTrials(void) {
     RTCPeerConnection* peerConnection = self.peerConnections[peerConnectionId];
 
     if (peerConnection) {
-      [self peerConnectionAddICECandidate:candidate peerConnection:peerConnection result:result];
+      // Fogata: on the senders' queue (fogataOnSenders:).
+      [self fogataOnSenders:call.method
+               ofConnection:peerConnectionId
+                        job:^(RTCPeerConnection* connection, FlutterResult answer) {
+                          [self peerConnectionAddICECandidate:candidate
+                                               peerConnection:connection
+                                                       result:answer];
+                        }
+                     result:result];
     } else {
       result([FlutterError
           errorWithCode:[NSString stringWithFormat:@"%@Failed", call.method]
@@ -1818,16 +1857,27 @@ static void FlutterWebRTCApplyFieldTrials(void) {
                 details:nil]);
       return;
     }
-    RTCRtpTransceiver* transcevier = [self getRtpTransceiverById:peerConnection Id:transceiverId];
-    if (transcevier == nil) {
-      result([FlutterError
-          errorWithCode:[NSString stringWithFormat:@"%@Failed", call.method]
-                message:[NSString stringWithFormat:@"Error: transcevier not found!"]
-                details:nil]);
-      return;
-    }
-    [transcevier setDirection:[self stringToTransceiverDirection:direction] error:nil];
-    result(nil);
+    // Fogata: on the senders' queue (fogataOnSenders:): the transceiver found and its
+    // direction set there, both calls that wait for WebRTC's signalling thread.
+    NSString* method = call.method;
+    [self fogataOnSenders:method
+             ofConnection:peerConnectionId
+                      job:^(RTCPeerConnection* connection, FlutterResult answer) {
+                        RTCRtpTransceiver* transcevier = [self getRtpTransceiverById:connection
+                                                                                  Id:transceiverId];
+                        if (transcevier == nil) {
+                          answer([FlutterError
+                              errorWithCode:[NSString stringWithFormat:@"%@Failed", method]
+                                    message:[NSString
+                                                stringWithFormat:@"Error: transcevier not found!"]
+                                    details:nil]);
+                          return;
+                        }
+                        [transcevier setDirection:[self stringToTransceiverDirection:direction]
+                                            error:nil];
+                        answer(nil);
+                      }
+                   result:result];
   } else if ([@"rtpTransceiverGetCurrentDirection" isEqualToString:call.method] ||
              [@"rtpTransceiverGetDirection" isEqualToString:call.method]) {
     NSDictionary* argsMap = call.arguments;
@@ -1895,16 +1945,26 @@ static void FlutterWebRTCApplyFieldTrials(void) {
                 details:nil]);
       return;
     }
-    RTCRtpSender* sender = [self getRtpSenderById:peerConnection Id:senderId];
-    if (sender == nil) {
-      result([FlutterError errorWithCode:[NSString stringWithFormat:@"%@Failed", call.method]
-                                 message:[NSString stringWithFormat:@"Error: sender not found!"]
-                                 details:nil]);
-      return;
-    }
-    [sender setParameters:[self updateRtpParameters:sender.parameters with:parameters]];
-
-    result(@{@"result" : @(YES)});
+    // Fogata: on the senders' queue (fogataOnSenders:): the sender found, its parameters
+    // read and set there, all calls that wait for WebRTC's signalling thread.
+    NSString* method = call.method;
+    [self fogataOnSenders:method
+             ofConnection:peerConnectionId
+                      job:^(RTCPeerConnection* connection, FlutterResult answer) {
+                        RTCRtpSender* sender = [self getRtpSenderById:connection Id:senderId];
+                        if (sender == nil) {
+                          answer([FlutterError
+                              errorWithCode:[NSString stringWithFormat:@"%@Failed", method]
+                                    message:[NSString
+                                                stringWithFormat:@"Error: sender not found!"]
+                                    details:nil]);
+                          return;
+                        }
+                        [sender setParameters:[self updateRtpParameters:sender.parameters
+                                                                   with:parameters]];
+                        answer(@{@"result" : @(YES)});
+                      }
+                   result:result];
   } else if ([@"rtpSenderReplaceTrack" isEqualToString:call.method]) {
     NSDictionary* argsMap = call.arguments;
     NSString* peerConnectionId = argsMap[@"peerConnectionId"];
@@ -3419,6 +3479,58 @@ static void FlutterWebRTCApplyFieldTrials(void) {
                              message:[NSString stringWithFormat:@"Error: sender not found!"]
                              details:nil]);
                  }
+                 [lanes giveBack:names];
+                 [lanes letGoOf:kept];
+               });
+             }];
+}
+
+// A connection's call that waits for WebRTC's signalling thread, made on the senders' queue
+// as fogataSetTrack: makes a sender's track change: the rest of a mute (a sender's
+// parameters, a channel's direction) and the agreement after it (an offer or answer made,
+// a description set, a candidate added), so none freezes the window while another
+// connection's close holds that thread. The connection is the queue's while `job` runs: a
+// later call naming it waits, so its calls keep their order. An answer told while `job`
+// runs is given on the main thread as the connection is given back, before the calls that
+// waited; one WebRTC tells later, from its signalling thread (an offer, a description
+// set), goes on its own, as the package always gave it.
+- (void)fogataOnSenders:(NSString*)method
+           ofConnection:(NSString*)peerConnectionId
+                    job:(void (^)(RTCPeerConnection* connection, FlutterResult answer))job
+                 result:(FlutterResult)result {
+  FogataAudioLanes* lanes = _fogataLanes;
+  NSMutableArray* kept = [NSMutableArray arrayWithObject:self.peerConnections[peerConnectionId]];
+  NSArray<NSString*>* names = @[ FogataConnectionName(peerConnectionId) ];
+  [lanes hold:names];
+  [lanes senders:method
+             job:^{
+               NSObject* lock = [NSObject new];
+               __block BOOL inJob = YES;
+               __block BOOL told = NO;
+               __block id outcome = nil;
+               FlutterResult answer = ^(id value) {
+                 @synchronized(lock) {
+                   if (inJob) {
+                     told = YES;
+                     outcome = value;
+                     return;
+                   }
+                 }
+                 result(value);
+               };
+               @autoreleasepool {
+                 job(kept[0], answer);
+               }
+               BOOL answered;
+               id value;
+               @synchronized(lock) {
+                 inJob = NO;
+                 answered = told;
+                 value = outcome;
+                 outcome = nil;
+               }
+               dispatch_async(dispatch_get_main_queue(), ^{
+                 if (answered) result(value);
                  [lanes giveBack:names];
                  [lanes letGoOf:kept];
                });

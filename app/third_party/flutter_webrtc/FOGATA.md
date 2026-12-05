@@ -860,9 +860,12 @@ whatever else asks for it, and waits there for the signalling thread). A stall i
 device lists alone (the network thread, asked from the plugin's worker) leaves everything
 answered. Still on the platform thread and waiting for the signalling or network thread:
 the chosen input followed after a device change (`KeepRecordingDevice`), `getSources`,
-`selectAudioOutput`, a connection's dispose (its close, a no-op once closed, and the
-release of its observer), and every call about a connection that names it while no lane
-has it (a sender's parameters, a direction, a description). Tested with ThreadSanitizer by
+`selectAudioOutput`, and the calls about a connection that no lane takes (`getSenders`,
+`getReceivers`, `addTrack`, `addTransceiver`, `rtpSenderSetStreams`, a data channel's),
+none of which a mute makes. A connection's dispose closes it on the release worker, as
+its close does, and lets go of its observer and the factory's entry on the platform
+thread afterwards, when the connection is closed and letting go of it waits for nothing.
+Tested with ThreadSanitizer by
 `common/cpp/test/audio_worker_test.cc` (in `run_tests.sh`).
 
 ## A mute that waits for nothing (Linux, Windows)
@@ -894,23 +897,32 @@ the window froze and the others heard the voice until the stall ended. As on mac
   patch 0011) and hands the post-processing that channel's whole band; a shared screen's
   sound never goes through the module.
 - `common/cpp/src/flutter_webrtc.cc` (`OnConnectionLane`), `flutter_webrtc_base.h`:
-  `rtpSenderReplaceTrack`, `rtpSenderSetTrack` and `getTransceivers` (which the call reads
-  before each change of a sender) run on `sender_worker_`, a lane of their own, so such a
-  change waits behind no open, release or capture stop of the plugin's. The package's own
-  functions run there unchanged and answer a `DeferredResult`
-  (`common/cpp/include/fogata_deferred_result.h`, new), handed to the platform thread,
-  which answers. The connection and the track are held by the lane and let go of there;
-  the connection is the lane's until the answer (`parked_calls_`), so the calls naming it
-  wait and keep their order, and a close cannot come in the middle of the change. A track
-  asked for is held from its lookup (it was a plain pointer from a lookup that may make
-  it).
+  every call a mute makes about a connection runs on `sender_worker_`, a lane of their
+  own, so such a change waits behind no open, release or capture stop of the plugin's:
+  `rtpSenderReplaceTrack`, `rtpSenderSetTrack`, `getTransceivers` (which the call reads
+  before each change of a sender, the senders' parameters with it),
+  `rtpSenderSetParameters` (an encoding stopped or started), `rtpTransceiverSetDirection`
+  and the agreement after it (`createOffer`, `createAnswer`, `setLocalDescription`,
+  `setRemoteDescription`, `addCandidate`). The package's own functions run there
+  unchanged and answer a `DeferredResult` (`common/cpp/include/fogata_deferred_result.h`,
+  new), handed to the platform thread, which answers. The connection and the track are
+  held by the lane and let go of there; the connection is the lane's while it is in the
+  call (`parked_calls_`), so the calls naming it wait and keep their order, and a close
+  cannot come in the middle of the change. An answer told while the lane is in the call
+  goes with the lane's step that settles the connection, before the calls that waited;
+  one libwebrtc tells later from its signalling thread (an offer, an answer, a
+  description set) goes on its own, through the plugin's gate
+  (`common/cpp/include/fogata_lane_answer.h`, new). A track asked for is held from its
+  lookup (it was a plain pointer from a lookup that may make it).
 - `getStats` (asked of every connection every 600 ms) runs on `stats_worker_`, its
   answers waiting on the platform thread (`common/cpp/include/fogata_stats_readings.h`,
   new): a reading asked again while one of the same connection and track waits is
   answered with that one, at most four wait (the others are told at once it is still
   being read), and from the start of a connection's close until its end every reading of
   it is answered at once that it is being closed, those already waiting included
-  (`RTCPeerConnectionClose`, and in `HandleMethodCall` before any wait). libwebrtc answers
+  (`RTCPeerConnectionClose`, `RTCPeerConnectionDispose`). A reading never waits behind
+  the lane or a close (`HandleMethodCall` parks none), so these rules hold for every
+  reading. libwebrtc answers
   a reading on its signalling thread, maybe after the plugin went: the answer goes through
   the plugin's gate (`PlatformPoster`), and a late one, after the close answered, answers
   nobody.
@@ -922,8 +934,14 @@ end, and at a call's end holds the silence until every connection it made with t
 participants is closed, as on macOS (and tells the person when one has not closed 10 s
 after its close began). Tested with ThreadSanitizer by `common/cpp/test/mic_silence_test.cc`
 (the rules, the zeroing after the suppressor, the application's thread against the audio
-thread) and by `common/cpp/test/stats_readings_test.cc` (both in `run_tests.sh`); the lanes
-are `AudioWorker`s and `ParkedCalls`, as `audio_worker_test.cc` tests them.
+thread), `common/cpp/test/mic_silence_export_test.cc` (the exported C functions, looked
+up in the process by name as dart:ffi does, from a shared library linked with hidden
+symbols as the plugin's is), `common/cpp/test/stats_readings_test.cc` and
+`common/cpp/test/connection_lane_test.cc` (a lane held as by a stalled close while the
+platform thread answers the readings, a stalled close and dispose; all in
+`run_tests.sh`). `app/test/mic_silence_lookup_test.dart` runs the application's own
+lookup (`DynamicLibrary.process()`) against the exported functions, built for the test
+(macOS only, where a library opened by dart:ffi is reachable from the process lookup).
 `app/test/call_mute_test.dart` checks the call's side on every system, and
 `integration_test/call_test.dart` with `FOGATA_TEST_SILENCE=1` checks in the built
 application that a mute goes through the C functions and is silent at once.
@@ -970,7 +988,12 @@ call waited behind it, as on Linux and Windows before.
   `FogataAudioLanes` (each waits for the signalling thread), so the window never freezes
   and the mute waits behind no open and no release of the plugin's; answered once done,
   the connection held meanwhile (a later call naming it waits, so its calls keep their
-  order). A track the plugin does not own as before.
+  order). A track the plugin does not own as before. The rest of a mute and the
+  agreement after it go the same way (`fogataOnSenders:`): `rtpSenderSetParameters`,
+  `rtpTransceiverSetDirection`, `createOffer`, `createAnswer`, `setLocalDescription`,
+  `setRemoteDescription` and `addCandidate`, the connection held while the queue is in
+  the call; an answer WebRTC tells later from its signalling thread (an offer, a
+  description set) goes on its own, as the package always gave it.
 - `getStats` (which the application asks of every connection every 600 ms): the
   connection's senders, receivers and statistics are asked on a fourth queue, answered on
   the main thread once read, so a stalled close never has a reading freeze the window; a
@@ -979,7 +1002,8 @@ call waited behind it, as on Linux and Windows before.
   and from the start of a connection's close until its end every reading of it is
   answered at once (`_fogataClosing`, by connection id, read before any wait in
   `handleMethodCall:result:`), those still waiting as it starts told it is gone, so a
-  stall piles up no readings and none waits for a close.
+  stall piles up no readings and none waits for a close. A reading never parks behind a
+  queue that holds its connection, so these rules hold for every reading.
 - `macos/flutter_webrtc/Sources/flutter_webrtc/FogataMicSilence.{h,m}` (new) and its C
   function `FogataMicSilenceSet(silent, call)`, which `app/lib/src/call.dart` calls
   directly through dart:ffi (looked up in the process), on its own thread: macOS's engine
@@ -1029,7 +1053,9 @@ returns at once and answers once the stall ends; another connection's statistics
 then return at once, and a mute holds the microphone silent within 50 ms through
 `FogataMicSilenceSet` (looked up in the process by name, called off the main thread) and
 takes the track off the sender off the main thread, a later call naming that connection
-after it; the silence, in the module's real capture post-processing adapter, zeroes the
+after it, while past four of that connection's readings are answered at once; a sender's
+parameters, a direction and an offer return at once and answer in order once the stall
+ends; the silence, in the module's real capture post-processing adapter, zeroes the
 sound after a processor added later; a late end of an earlier call or a change for another
 call leave the current call's silence and input choice, a mute asked before its call's
 start applies at that start, and the engine's background task queue is never asked for; with the test gate holding the releases, the microphone opened again

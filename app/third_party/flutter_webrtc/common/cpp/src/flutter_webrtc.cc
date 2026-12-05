@@ -1,6 +1,7 @@
 #include "flutter_webrtc.h"
 #include "flutter_data_channel.h"
 #include "flutter_utf8_sanitize.h"
+#include "fogata_lane_answer.h"
 #include "fogata_mic_silence.h"
 #include "fogata_track_owner.h"
 #include "task_runner.h"
@@ -183,15 +184,24 @@ void FlutterWebRTC::OnConnectionLane(const std::string& name,
   parked_calls_.Busy(key);
   std::shared_ptr<MethodResultProxy> answer(std::move(result));
   auto lane_call = std::make_shared<LaneCall>(std::move(call));
-  sender_worker_.Post(name, [this, held, key, answer, lane_call, name]() {
-    Outcome outcome = Outcome::Failure(name, "no answer");
+  // An answer told after the lane left the call (libwebrtc's signalling thread answers an
+  // offer, an answer or a description set) reaches the platform thread through the gate,
+  // maybe after the plugin went (fogata_lane_answer.h).
+  auto post = PlatformPoster();
+  sender_worker_.Post(name, [this, held, key, answer, lane_call, post]() {
+    auto handoff = std::make_shared<LaneAnswer<Outcome>>();
     (*lane_call)(held->pc.get(), held->track.get(),
                  std::make_unique<DeferredResult>(
-                     [&outcome](Outcome told) { outcome = std::move(told); }));
+                     [handoff, answer, post](Outcome told) {
+                       if (handoff->Told(told)) return;
+                       post([answer, told]() { told.Give(*answer); });
+                     }));
+    auto outcome = std::make_shared<Outcome>();
+    const bool answered = handoff->Returned(outcome.get());
     const uint64_t token = sender_worker_.Keep(held);
-    OnPlatform([this, token, key, answer, outcome]() {
+    OnPlatform([this, token, key, answer, outcome, answered]() {
       parked_calls_.Settle(key);
-      outcome.Give(*answer);
+      if (answered) outcome->Give(*answer);
       sender_worker_.Release(token);
       RunParkedCalls();
     });
@@ -240,16 +250,11 @@ void FlutterWebRTC::HandleMethodCall(
   // (fogata_parked_calls.h). A mute never waits: it reaches only the track, which the
   // worker never changes (FOGATA.md, "The microphone off the platform thread", says
   // what it can still wait for inside libwebrtc).
-  // A statistics reading of a connection being closed is answered at once
-  // (fogata_stats_readings.h): it waits neither for the close nor for a reading.
-  if (method_call.method_name() == "getStats" && method_call.arguments() != nullptr &&
-      TypeIs<EncodableMap>(*method_call.arguments()) &&
-      stats_readings_.IsClosing(findString(
-          GetValue<EncodableMap>(*method_call.arguments()), "peerConnectionId"))) {
-    result->Error("getStatsFailed", "the connection is being closed");
-    return;
-  }
-  if (method_call.method_name() != "mediaStreamTrackSetEnable") {
+  // A statistics reading never waits either: ReadStats answers it, at once for a
+  // connection being closed, and with at most StatsReadings::kMaxWaiting answers waiting
+  // for one reading (fogata_stats_readings.h), whatever the lane or a close holds.
+  if (method_call.method_name() != "mediaStreamTrackSetEnable" &&
+      method_call.method_name() != "getStats") {
     std::vector<std::string> keys = NamedObjects(method_call);
     if (!keys.empty() && parked_calls_.MustWait(keys)) {
       auto call = std::make_shared<KeptCall>(method_call);
@@ -613,7 +618,18 @@ void FlutterWebRTC::DispatchMethodCall(
                     "createOffer() peerConnection is null");
       return;
     }
-    CreateOffer(constraints, pc, std::move(result));
+    // Fogata: off the platform thread, in the sender lane (flutter_webrtc_base.h): a
+    // mute's steps (its senders' encodings and channels' directions changed, then the
+    // offer that agrees them) never freeze the window while another connection's close
+    // holds libwebrtc's signalling thread. The answer may come later, from that thread
+    // (fogata_lane_answer.h).
+    OnConnectionLane(
+        "createOffer", peerConnectionId, pc, nullptr,
+        [this, constraints](RTCPeerConnection* connection, RTCMediaTrack*,
+                            std::unique_ptr<MethodResultProxy> answer) {
+          CreateOffer(constraints, connection, std::move(answer));
+        },
+        std::move(result));
   } else if (method_call.method_name().compare("createAnswer") == 0) {
     if (!method_call.arguments()) {
       result->Error("Bad Arguments", "Null constraints arguments received");
@@ -629,7 +645,14 @@ void FlutterWebRTC::DispatchMethodCall(
                     "createAnswer() peerConnection is null");
       return;
     }
-    CreateAnswer(constraints, pc, std::move(result));
+    // Fogata: in the sender lane, as createOffer.
+    OnConnectionLane(
+        "createAnswer", peerConnectionId, pc, nullptr,
+        [this, constraints](RTCPeerConnection* connection, RTCMediaTrack*,
+                            std::unique_ptr<MethodResultProxy> answer) {
+          CreateAnswer(constraints, connection, std::move(answer));
+        },
+        std::move(result));
   } else if (method_call.method_name().compare("addStream") == 0) {
     if (!method_call.arguments()) {
       result->Error("Bad Arguments", "Null arguments received");
@@ -698,7 +721,14 @@ void FlutterWebRTC::DispatchMethodCall(
                                       &error);
 
     if (description.get() != nullptr) {
-      SetLocalDescription(description.get(), pc, std::move(result));
+      // Fogata: in the sender lane, as createOffer.
+      OnConnectionLane(
+          "setLocalDescription", peerConnectionId, pc, nullptr,
+          [this, description](RTCPeerConnection* connection, RTCMediaTrack*,
+                              std::unique_ptr<MethodResultProxy> answer) {
+            SetLocalDescription(description.get(), connection, std::move(answer));
+          },
+          std::move(result));
     } else {
       result->Error("setLocalDescriptionFailed", "Invalid type or sdp");
     }
@@ -725,7 +755,14 @@ void FlutterWebRTC::DispatchMethodCall(
                                       &error);
 
     if (description.get() != nullptr) {
-      SetRemoteDescription(description.get(), pc, std::move(result));
+      // Fogata: in the sender lane, as createOffer.
+      OnConnectionLane(
+          "setRemoteDescription", peerConnectionId, pc, nullptr,
+          [this, description](RTCPeerConnection* connection, RTCMediaTrack*,
+                              std::unique_ptr<MethodResultProxy> answer) {
+            SetRemoteDescription(description.get(), connection, std::move(answer));
+          },
+          std::move(result));
     } else {
       result->Error("setRemoteDescriptionFailed", "Invalid type or sdp");
     }
@@ -758,7 +795,14 @@ void FlutterWebRTC::DispatchMethodCall(
         sdpMLineIndex == -1 ? 0 : sdpMLineIndex, &error);
 
     if (rtc_candidate.get() != nullptr) {
-      AddIceCandidate(rtc_candidate.get(), pc, std::move(result));
+      // Fogata: in the sender lane, as createOffer, after the descriptions set before it.
+      OnConnectionLane(
+          "addCandidate", peerConnectionId, pc, nullptr,
+          [this, rtc_candidate](RTCPeerConnection* connection, RTCMediaTrack*,
+                                std::unique_ptr<MethodResultProxy> answer) {
+            AddIceCandidate(rtc_candidate.get(), connection, std::move(answer));
+          },
+          std::move(result));
     } else {
       result->Error("addCandidateFailed", "Invalid candidate");
     }
@@ -1441,7 +1485,15 @@ void FlutterWebRTC::DispatchMethodCall(
       return;
     }
 
-    RtpSenderSetParameters(pc, rtpSenderId, parameters, std::move(result));
+    // Fogata: in the sender lane, as createOffer.
+    OnConnectionLane(
+        "rtpSenderSetParameters", peerConnectionId, pc, nullptr,
+        [this, rtpSenderId, parameters](RTCPeerConnection* connection, RTCMediaTrack*,
+                                        std::unique_ptr<MethodResultProxy> answer) {
+          RtpSenderSetParameters(connection, rtpSenderId, parameters,
+                                 std::move(answer));
+        },
+        std::move(result));
   } else if (method_call.method_name().compare("rtpTransceiverStop") == 0) {
     if (!method_call.arguments()) {
       result->Error("Bad Arguments", "Null constraints arguments received");
@@ -1525,7 +1577,15 @@ void FlutterWebRTC::DispatchMethodCall(
       return;
     }
 
-    RtpTransceiverSetDirection(pc, transceiverId, direction, std::move(result));
+    // Fogata: in the sender lane, as createOffer.
+    OnConnectionLane(
+        "rtpTransceiverSetDirection", peerConnectionId, pc, nullptr,
+        [this, transceiverId, direction](RTCPeerConnection* connection, RTCMediaTrack*,
+                                         std::unique_ptr<MethodResultProxy> answer) {
+          RtpTransceiverSetDirection(connection, transceiverId, direction,
+                                     std::move(answer));
+        },
+        std::move(result));
   } else if (method_call.method_name().compare("setConfiguration") == 0) {
     if (!method_call.arguments()) {
       result->Error("Bad Arguments", "Null constraints arguments received");

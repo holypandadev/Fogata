@@ -40,10 +40,13 @@ namespace flutter_webrtc_plugin {
 
 class MicSilence {
  public:
-  // The process's own, which the C functions and the capture processing use.
+  // The process's own, which the C functions and the capture processing use. Never
+  // destroyed: the application may still call the C functions while the process exits
+  // (a call stopping as it quits), and WebRTC's audio thread, never stopped, still reads
+  // it; a static object would be gone by then.
   static MicSilence& Shared() {
-    static MicSilence shared;
-    return shared;
+    static MicSilence* shared = new MicSilence;
+    return *shared;
   }
 
   void NewCall(int64_t number) {

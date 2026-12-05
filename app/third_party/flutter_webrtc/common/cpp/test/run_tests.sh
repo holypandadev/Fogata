@@ -7,8 +7,9 @@
 # an event channel's, a desktop capture's end, a camera's or shared screen's capture
 # stopped off the platform thread and the Windows screen sound's start
 # with ThreadSanitizer, the check of the
-# noise suppression table, a mute's silence in the capture processing, the statistics
-# readings a connection's close answers, the order the system's
+# noise suppression table, a mute's silence in the capture processing and its C functions
+# looked up in the process, the statistics readings a connection's close answers, a
+# connection's calls on the sender lane while a close stalls, the order the system's
 # default microphone and speaker are listed in, the error for a camera through the
 # Camera portal that gave no picture, which outputs a shared
 # screen's sound takes, the portal's frame conversion, and libwebrtc
@@ -140,6 +141,24 @@ TSAN_OPTIONS="halt_on_error=1 exitcode=66" "$out/mic_silence_test"
 "${CXX:-clang++}" -std=c++17 -g -O1 -Wall -Werror -I"$root/common/cpp/include" \
   "$here/stats_readings_test.cc" -o "$out/stats_readings_test"
 "$out/stats_readings_test"
+# A connection's calls on the sender lane, its statistics readings and its close and
+# dispose on the release worker, while a close stalls libwebrtc's signalling thread: the
+# platform thread keeps answering (fogata_lane_answer.h, fogata_parked_calls.h,
+# fogata_stats_readings.h): ThreadSanitizer, plain C++.
+"${CXX:-clang++}" -std=c++17 -g -O1 -Wall -Werror -fsanitize=thread -I"$root/common/cpp/include" \
+  "$here/connection_lane_test.cc" -lpthread -o "$out/connection_lane_test"
+env -u FOGATA_TEST_STALL -u FOGATA_TEST_STALL_RELEASE \
+  TSAN_OPTIONS="halt_on_error=1 exitcode=66" "$out/connection_lane_test"
+# The silence's C functions looked up by name in the process, as dart:ffi does, from a
+# shared library with hidden symbols linked to the program as the plugin's is
+# (fogata_mic_silence.cc): plain C++.
+"${CXX:-clang++}" -std=c++17 -g -O1 -Wall -Werror -fPIC -shared -fvisibility=hidden \
+  -fvisibility-inlines-hidden -I"$root/common/cpp/include" \
+  "$root/common/cpp/src/fogata_mic_silence.cc" -o "$out/libfogata_silence.so"
+"${CXX:-clang++}" -std=c++17 -g -O1 -Wall -Werror "$here/mic_silence_export_test.cc" \
+  -L"$out" -Wl,--no-as-needed -lfogata_silence -Wl,-rpath,"$out" -ldl \
+  -o "$out/mic_silence_export_test"
+"$out/mic_silence_export_test"
 # What a track's id stands for by its owner (fogata_track_owner.h): plain C++.
 "${CXX:-clang++}" -std=c++17 -g -O1 -Wall -Werror -I"$root/common/cpp/include" \
   "$here/track_owner_test.cc" -o "$out/track_owner_test"
