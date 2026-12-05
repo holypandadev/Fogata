@@ -19,6 +19,19 @@ sha256() { { sha256sum 2> /dev/null || shasum -a 256; } | cut -d' ' -f1; }
 while read -r local_ref local_sha remote_ref remote_sha; do
     [[ $local_sha == "$zero" ]] && continue # a deletion pushes no commit
     sha=$(git rev-parse --verify "$local_sha^{commit}" 2> /dev/null) || continue
+    # A lab branch whose changes since main (or since what the remote has) touch only GitHub's
+    # workflow files needs no record: tools/ci.sh does not run those files, GitHub does (Lab
+    # checks on the push, the rest when started), and main still takes only a commit whose
+    # gates all passed (ff-chain.sh). Owner's decision, Dec 5 2026.
+    if [[ $remote_ref == refs/heads/lab/* ]]; then
+        base=$remote_sha
+        [[ $base == "$zero" ]] && base=$(git merge-base "$sha" refs/remotes/origin/main 2> /dev/null || true)
+        if [[ -n $base ]] && changed=$(git diff --name-only "$base" "$sha" 2> /dev/null) &&
+            [[ -n $changed ]] && ! grep -qv '^\.github/workflows/' <<< "$changed"; then
+            echo "pre-push: $local_ref ($sha) changes only .github/workflows/ since ${base:0:8}: let through" >&2
+            continue
+        fi
+    fi
     record="$records/$sha"
     if [[ ! -f $record ]]; then
         echo "pre-push: $local_ref ($sha) has not passed tools/ci.sh; run tools/ci.sh $sha first" >&2
