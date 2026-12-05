@@ -351,3 +351,176 @@ async fn a_refusal_lost_on_a_connection_that_closed_is_sent_again() {
     let _one = ONE_AT_A_TIME.lock().await;
     answer_lost_and_sent_again(false).await;
 }
+
+/// A manager that said its person is asked about Bea's join, and whose answer never comes
+/// (lost every time it was sent, on a connection that closed while another stays), is
+/// shown the invite again while Bea stays connected: nothing else would ask it again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_join_waiting_on_an_answer_that_never_comes_is_shown_again() {
+    let _one = ONE_AT_A_TIME.lock().await;
+    let ana = DeviceIdentity::generate().unwrap();
+    let bea = Arc::new(DeviceIdentity::generate().unwrap());
+    let (log, ticket) = group_with_invite(&ana);
+    let group = ticket.group_id;
+    let port_m = free_port();
+    let mut manager = by_hand(port_m);
+    let (node_b, mut events_b) = node(bea, joining(&ticket), 0);
+    let to_m = loopback(port_m).with(Protocol::P2p(*manager.local_peer_id()));
+    node_b.dial(vec![to_m], Some(group)).await.unwrap();
+
+    let heads: Vec<serde_bytes::ByteBuf> = log
+        .heads()
+        .iter()
+        .map(|h| serde_bytes::ByteBuf::from(h.to_vec()))
+        .collect();
+    let mut asks = 0;
+    let mut commits = 0;
+    let found = timeout(Duration::from_secs(60), async {
+        loop {
+            let SwarmEvent::Behaviour(request_response::Event::Message {
+                message:
+                    request_response::Message::Request {
+                        request, channel, ..
+                    },
+                ..
+            }) = manager.select_next_some().await
+            else {
+                continue;
+            };
+            let answer = match request {
+                MemberRequest::JoinRequest { .. } => {
+                    asks += 1;
+                    if asks == 2 {
+                        return;
+                    }
+                    MemberResponse::JoinOffer {
+                        heads: heads.clone(),
+                    }
+                }
+                MemberRequest::JoinCommit { .. } => {
+                    commits += 1;
+                    MemberResponse::JoinWaiting
+                }
+                _ => MemberResponse::Refused,
+            };
+            let _ = manager.behaviour_mut().send_response(channel, answer);
+        }
+    })
+    .await;
+    assert!(
+        found.is_ok(),
+        "the invite is not shown again ({asks} asks, {commits} signed joins)"
+    );
+    assert_eq!(commits, 1);
+    assert!(
+        seen(
+            &mut events_b,
+            1,
+            |e| matches!(e, NodeEvent::JoinWaiting { group: g } if *g == group)
+        )
+        .await,
+        "Bea is told she waits"
+    );
+}
+
+/// Ana lets Bea in, and every time she sends the log it is lost; Bea, still connected,
+/// shows the invite again and signs her join anew: Ana answers with the log.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_let_in_whose_log_never_came_gets_it_when_it_shows_the_invite_again() {
+    let _one = ONE_AT_A_TIME.lock().await;
+    let ana = Arc::new(DeviceIdentity::generate().unwrap());
+    let bea = DeviceIdentity::generate().unwrap();
+    let (log, ticket) = group_with_invite(&ana);
+    let group = log.group_id();
+    let port_a = free_port();
+    let (node_a, mut events_a) = node(ana, GroupSetup::Member(log), port_a);
+    let mut joiner = by_hand(free_port());
+    let ana_peer = node_a.local_peer();
+    two_connections(&mut joiner, ana_peer, port_a).await;
+    let ask = MemberRequest::JoinRequest {
+        ticket: ticket.encode(),
+    };
+    joiner.behaviour_mut().send_request(&ana_peer, ask.clone());
+
+    let mut lost = 0;
+    let mut asked = false;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(40);
+    let accepted = loop {
+        let event = tokio::select! {
+            event = joiner.select_next_some() => event,
+            Some(event) = events_a.recv() => {
+                if matches!(&event, NodeEvent::JoinAsked { device, .. } if *device == bea.public_key()) {
+                    asked = true;
+                    node_a.answer_join(group, bea.public_key(), true).await.unwrap();
+                }
+                continue;
+            }
+            _ = tokio::time::sleep_until(deadline) => break None,
+        };
+        match event {
+            SwarmEvent::Behaviour(request_response::Event::Message {
+                message: request_response::Message::Response { response, .. },
+                ..
+            }) => match response {
+                MemberResponse::JoinOffer { heads } => {
+                    let heads = heads
+                        .iter()
+                        .map(|h| <[u8; 32]>::try_from(h.as_slice()).unwrap())
+                        .collect();
+                    let body = Body::Join {
+                        ticket: ticket.clone(),
+                        name: "Bea".into(),
+                    };
+                    let entry = Entry::sign(&bea, group, heads, now_ms(), body);
+                    let binding = entry.join_binding(
+                        &bea,
+                        &joiner.local_peer_id().to_bytes(),
+                        &ana_peer.to_bytes(),
+                    );
+                    joiner.behaviour_mut().send_request(
+                        &ana_peer,
+                        MemberRequest::JoinCommit {
+                            entry: entry.encode(),
+                            binding: Some(binding.to_vec().into()),
+                        },
+                    );
+                }
+                MemberResponse::JoinAccepted { entries } => break Some(entries),
+                _ => {}
+            },
+            // Every log Ana sends is lost.
+            SwarmEvent::Behaviour(request_response::Event::Message {
+                message:
+                    request_response::Message::Request {
+                        request, channel, ..
+                    },
+                ..
+            }) => {
+                if matches!(request, MemberRequest::Admitted { .. }) {
+                    lost += 1;
+                    drop(channel);
+                    // Sent and sent again until Ana gives up: Bea shows the invite again.
+                    if lost == 4 {
+                        joiner.behaviour_mut().send_request(&ana_peer, ask.clone());
+                    }
+                } else {
+                    let _ = joiner
+                        .behaviour_mut()
+                        .send_response(channel, MemberResponse::Refused);
+                }
+            }
+            _ => {}
+        }
+    };
+    assert!(asked, "Ana is asked");
+    assert_eq!(lost, 4, "the log was sent {lost} times");
+    let entries = accepted.expect("Ana answers the invite shown again with the log");
+    let me = bea.public_key();
+    assert!(
+        entries
+            .iter()
+            .filter_map(|e| Entry::decode(e).ok())
+            .any(|e| matches!(e.body, Body::Welcome { member, .. } if member == me)),
+        "the log lets Bea in"
+    );
+}

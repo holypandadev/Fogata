@@ -223,6 +223,7 @@ impl Node {
         {
             slot.parts_in.clear();
             slot.join_committed.clear();
+            slot.join_waited.clear();
         }
     }
 
@@ -351,8 +352,8 @@ impl Node {
     /// Sends a device let in the log: in one message, or, when it is long, in parts of at
     /// most `SYNC_BYTES` one after the other, each sent once the one before arrived, so that
     /// each arrives within a request's time also over a slow link. A message lost on the way
-    /// (its connection closed while another stays, or no answer in time) is sent again, as
-    /// the device asks no more while it is connected.
+    /// (its connection closed while another stays, or no answer in time) is sent again: the
+    /// device shows its invite again only at its heartbeat (see `member_heartbeat`).
     pub(super) fn admit(&mut self, group: GroupId, peer: PeerId) {
         let Some(slot) = self.groups.get_mut(&group) else {
             return;
