@@ -585,6 +585,27 @@ sys.exit(int(os.environ.get("CHECK_BUILD_EXIT", "0")))
         self.record.unlink()
         self.assertEqual(self.push().returncode, 1)
 
+    def test_a_lab_branch_that_changes_only_workflows_needs_no_record(self):
+        def commit(path):
+            (self.repo_dir / path).parent.mkdir(parents=True, exist_ok=True)
+            (self.repo_dir / path).write_text(path + "\n")
+            self.git(self.repo_dir, "add", path)
+            self.git(self.repo_dir, "commit", "-qm", path)
+            return self.git(self.repo_dir, "rev-parse", "HEAD")
+
+        def push(sha, ref):
+            line = f"refs/heads/x {sha} {ref} {self.sha}\n"
+            return self.run_in(self.repo_dir, self.repo_dir / "tools/hooks/pre-push", "origin",
+                               "url", stdin=line)
+
+        workflows = commit(".github/workflows/ci.yml")
+        result = push(workflows, "refs/heads/lab/x")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("changes only .github/workflows/", result.stderr)
+        # Not for main, and not when anything else changed.
+        self.assertEqual(push(workflows, "refs/heads/main").returncode, 1)
+        self.assertEqual(push(commit("crates/a.rs"), "refs/heads/lab/x").returncode, 1)
+
     def test_each_half_runs_its_own_steps_and_is_never_a_pass(self):
         legs = {"FOGATA_CI_MAC": MAC_SAYS, "FOGATA_CI_WINDOWS": WINDOWS_SAYS}
         app_steps = ["flutter build linux", "check-build", "native tests", "gen-l10n",
