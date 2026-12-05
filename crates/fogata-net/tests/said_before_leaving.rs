@@ -27,7 +27,7 @@ use std::{
 use fogata_crypto::{
     DeviceIdentity, DevicePublicKey, GroupId, MembershipProof, SealedMessage, at_rest::DataKey,
 };
-use fogata_net::{GroupSetup, Multiaddr, NodeConfig, NodeEvents, NodeHandle};
+use fogata_net::{GroupSetup, Multiaddr, NodeConfig, NodeEvent, NodeEvents, NodeHandle};
 use fogata_proto::{
     GroupPayload, MEMBER_PROTOCOL, MemberRequest, MemberResponse, WireMessage, WireProof,
 };
@@ -133,12 +133,23 @@ fn kept_file() -> std::path::PathBuf {
     dir.join("lines")
 }
 
+/// A port free here for both UDP and TCP, on every address, as the node listens on it. A
+/// free UDP port is not always free over TCP (Windows keeps ranges of TCP ports from
+/// programs), and the node then listens over TCP on another port: what is dialled over TCP
+/// at this one reaches nothing.
 fn free_port() -> u16 {
-    std::net::UdpSocket::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
+    loop {
+        let port = std::net::UdpSocket::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        if std::net::TcpListener::bind(("0.0.0.0", port)).is_ok()
+            && std::net::UdpSocket::bind(("0.0.0.0", port)).is_ok()
+        {
+            return port;
+        }
+    }
 }
 
 fn loopback(port: u16) -> Multiaddr {
@@ -153,13 +164,52 @@ fn quic(address: SocketAddr) -> Multiaddr {
 
 /// A node of `log`'s group whose events are read and dropped as they come: the application
 /// is never behind (see events.rs), so nothing is refused for that.
+/// Where a node listens on the loopback interface, over TCP and over QUIC, as its `events`
+/// tell: on the port it was given, or on another when that one was taken over either
+/// protocol (node.rs listens on another free port then), so a dial never goes where the
+/// node is not.
+async fn listening_here(events: &mut NodeEvents) -> (Multiaddr, Multiaddr) {
+    let (mut tcp, mut quic) = (None, None);
+    timeout(Duration::from_secs(10), async {
+        while tcp.is_none() || quic.is_none() {
+            match events.recv().await {
+                Some(NodeEvent::Listening(address)) => {
+                    let text = address.to_string();
+                    if text.starts_with("/ip4/127.0.0.1/tcp/") {
+                        tcp = Some(address);
+                    } else if text.starts_with("/ip4/127.0.0.1/udp/") && text.ends_with("/quic-v1")
+                    {
+                        quic = Some(address);
+                    }
+                }
+                Some(_) => {}
+                None => panic!("the node stopped"),
+            }
+        }
+    })
+    .await
+    .expect("the node listens on the loopback interface");
+    (tcp.unwrap(), quic.unwrap())
+}
+
 fn node(
     identity: Arc<DeviceIdentity>,
     log: GroupLog,
     port: u16,
     peers: Vec<Multiaddr>,
 ) -> NodeHandle {
-    let (handle, events) = fogata_net::start(NodeConfig {
+    let (handle, events) = node_and_events(identity, log, port, peers);
+    drain(events);
+    handle
+}
+
+fn node_and_events(
+    identity: Arc<DeviceIdentity>,
+    log: GroupLog,
+    port: u16,
+    peers: Vec<Multiaddr>,
+) -> (NodeHandle, NodeEvents) {
+    fogata_net::start(NodeConfig {
         identity,
         groups: vec![GroupSetup::Member(log)],
         friends: None,
@@ -173,9 +223,7 @@ fn node(
         hidden: false,
         spill_dir: None,
     })
-    .unwrap();
-    drain(events);
-    handle
+    .unwrap()
 }
 
 fn drain(mut events: NodeEvents) {
@@ -799,13 +847,14 @@ async fn a_line_lost_with_its_connection_goes_again_on_another() {
     log.add(&ana, identity.public_key(), "bea", 2).unwrap();
     let group = log.group_id();
     let port_a = free_port();
-    let node_a = node(ana, log.clone(), port_a, Vec::new());
+    let (node_a, mut events_a) = node_and_events(ana, log.clone(), port_a, Vec::new());
     let ana_peer = node_a.local_peer();
     let mut bea = Bea::new(identity, log);
     let device = bea.identity.public_key();
-    let tcp = format!("/ip4/127.0.0.1/tcp/{port_a}").parse().unwrap();
+    let (tcp, quic) = listening_here(&mut events_a).await;
+    drain(events_a);
     let first = bea.connect(ana_peer, tcp).await;
-    let second = bea.connect(ana_peer, loopback(port_a)).await;
+    let second = bea.connect(ana_peer, quic).await;
     let counted = timeout(Duration::from_secs(20), async {
         while !connected(&node_a, group, &[device]).await {
             bea.until(1, |_| false).await;

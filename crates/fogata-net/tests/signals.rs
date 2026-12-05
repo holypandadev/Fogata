@@ -24,12 +24,23 @@ use libp2p::{
 };
 use tokio::time::timeout;
 
+/// A port free here for both UDP and TCP, on every address, as the node listens on it. A
+/// free UDP port is not always free over TCP (Windows keeps ranges of TCP ports from
+/// programs), and the node then listens over TCP on another port: what is dialled over TCP
+/// at this one reaches nothing.
 fn free_port() -> u16 {
-    std::net::UdpSocket::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
+    loop {
+        let port = std::net::UdpSocket::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        if std::net::TcpListener::bind(("0.0.0.0", port)).is_ok()
+            && std::net::UdpSocket::bind(("0.0.0.0", port)).is_ok()
+        {
+            return port;
+        }
+    }
 }
 
 fn node(
@@ -59,6 +70,34 @@ fn loopback(port: u16) -> Multiaddr {
     format!("/ip4/127.0.0.1/udp/{port}/quic-v1")
         .parse()
         .unwrap()
+}
+
+/// Where a node listens on the loopback interface, over TCP and over QUIC, as its `events`
+/// tell: on the port it was given, or on another when that one was taken over either
+/// protocol (node.rs listens on another free port then), so a dial never goes where the
+/// node is not.
+async fn listening_here(events: &mut NodeEvents) -> (Multiaddr, Multiaddr) {
+    let (mut tcp, mut quic) = (None, None);
+    timeout(Duration::from_secs(10), async {
+        while tcp.is_none() || quic.is_none() {
+            match events.recv().await {
+                Some(NodeEvent::Listening(address)) => {
+                    let text = address.to_string();
+                    if text.starts_with("/ip4/127.0.0.1/tcp/") {
+                        tcp = Some(address);
+                    } else if text.starts_with("/ip4/127.0.0.1/udp/") && text.ends_with("/quic-v1")
+                    {
+                        quic = Some(address);
+                    }
+                }
+                Some(_) => {}
+                None => panic!("the node stopped"),
+            }
+        }
+    })
+    .await
+    .expect("the node listens on the loopback interface");
+    (tcp.unwrap(), quic.unwrap())
 }
 
 /// Waits until `device` is connected as a member on the node of `events`, dialling again now
@@ -410,9 +449,9 @@ async fn ana_and_bea_two_ways() -> (
         hold_banners: false,
         held: Vec::new(),
     };
-    let tcp = format!("/ip4/127.0.0.1/tcp/{port_a}").parse().unwrap();
+    let (tcp, quic) = listening_here(&mut events_a).await;
     let tcp = bea.connect(ana_peer, tcp).await;
-    let quic = bea.connect(ana_peer, loopback(port_a)).await;
+    let quic = bea.connect(ana_peer, quic).await;
     let device = bea.identity.public_key();
     let member = timeout(Duration::from_secs(20), async {
         loop {
