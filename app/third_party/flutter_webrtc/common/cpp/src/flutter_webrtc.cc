@@ -1,7 +1,7 @@
 #include "flutter_webrtc.h"
 #include "flutter_data_channel.h"
 #include "flutter_utf8_sanitize.h"
-#include "fogata_lane_answer.h"
+#include "fogata_connection_lane.h"
 #include "fogata_mic_silence.h"
 #include "fogata_track_owner.h"
 #include "task_runner.h"
@@ -172,7 +172,7 @@ void FlutterWebRTC::OnConnectionLane(const std::string& name,
                                      scoped_refptr<RTCMediaTrack> track,
                                      LaneCall call,
                                      std::unique_ptr<MethodResultProxy> result) {
-  // What the lane borrows, let go of there (fogata_audio_worker.h).
+  // What the lane borrows, let go of there (fogata_connection_lane.h).
   struct Held {
     scoped_refptr<RTCPeerConnection> pc;
     scoped_refptr<RTCMediaTrack> track;
@@ -180,67 +180,44 @@ void FlutterWebRTC::OnConnectionLane(const std::string& name,
   auto held = std::make_shared<Held>();
   held->pc = pc;
   held->track = track;
-  const std::string key = ConnectionKey(uuid);
-  parked_calls_.Busy(key);
   std::shared_ptr<MethodResultProxy> answer(std::move(result));
   auto lane_call = std::make_shared<LaneCall>(std::move(call));
-  // An answer told after the lane left the call (libwebrtc's signalling thread answers an
-  // offer, an answer or a description set) reaches the platform thread through the gate,
-  // maybe after the plugin went (fogata_lane_answer.h).
-  auto post = PlatformPoster();
-  sender_worker_.Post(name, [this, held, key, answer, lane_call, post]() {
-    auto handoff = std::make_shared<LaneAnswer<Outcome>>();
-    (*lane_call)(held->pc.get(), held->track.get(),
-                 std::make_unique<DeferredResult>(
-                     [handoff, answer, post](Outcome told) {
-                       if (handoff->Told(told)) return;
-                       post([answer, told]() { told.Give(*answer); });
-                     }));
-    auto outcome = std::make_shared<Outcome>();
-    const bool answered = handoff->Returned(outcome.get());
-    const uint64_t token = sender_worker_.Keep(held);
-    OnPlatform([this, token, key, answer, outcome, answered]() {
-      parked_calls_.Settle(key);
-      if (answered) outcome->Give(*answer);
-      sender_worker_.Release(token);
-      RunParkedCalls();
-    });
-  });
+  OnLane<Outcome, Held>(
+      sender_worker_, parked_calls_, name, ConnectionKey(uuid), std::move(held),
+      [lane_call](Held& lent, std::function<void(Outcome)> told) {
+        (*lane_call)(lent.pc.get(), lent.track.get(),
+                     std::make_unique<DeferredResult>(std::move(told)));
+      },
+      [answer](const Outcome& outcome) { outcome.Give(*answer); },
+      [this](std::function<void()> task) { OnPlatform(std::move(task)); },
+      PlatformPoster(), [this]() { RunParkedCalls(); });
 }
 
 void FlutterWebRTC::ReadStats(const std::string& uuid,
                               const std::string& track_id,
                               scoped_refptr<RTCPeerConnection> pc,
                               std::unique_ptr<MethodResultProxy> result) {
-  std::shared_ptr<MethodResultProxy> answer(std::move(result));
-  uint64_t reading = 0;
-  switch (stats_readings_.Ask(uuid, track_id, answer, &reading)) {
-    case StatsReadings<std::shared_ptr<MethodResultProxy>>::Asked::kJoined:
-      return;
-    case StatsReadings<std::shared_ptr<MethodResultProxy>>::Asked::kBusy:
-      answer->Error("getStatsFailed", "the statistics are still being read");
-      return;
-    case StatsReadings<std::shared_ptr<MethodResultProxy>>::Asked::kClosing:
-      answer->Error("getStatsFailed", "the connection is being closed");
-      return;
-    case StatsReadings<std::shared_ptr<MethodResultProxy>>::Asked::kRead:
-      break;
-  }
-  const std::string key = StatsReadings<std::shared_ptr<MethodResultProxy>>::Key(
-      uuid, track_id);
+  struct Held {
+    scoped_refptr<RTCPeerConnection> pc;
+  };
+  auto held = std::make_shared<Held>();
+  held->pc = pc;
   // libwebrtc answers a reading on its signalling thread, maybe after the plugin went:
   // the answer goes through the gate, and only then reaches the plugin.
-  auto post = PlatformPoster();
-  auto told = [this, post, key, reading](Outcome outcome) {
-    post([this, key, reading, outcome]() {
-      for (auto& waiting : stats_readings_.Done(key, reading)) {
+  ReadOnStatsLane<Outcome, std::shared_ptr<MethodResultProxy>, Held>(
+      stats_readings_, stats_worker_, uuid, track_id,
+      std::shared_ptr<MethodResultProxy>(std::move(result)), std::move(held),
+      [this, track_id](Held& lent, std::function<void(Outcome)> told) {
+        GetStats(track_id, lent.pc.get(),
+                 std::make_unique<DeferredResult>(std::move(told)));
+      },
+      [](const std::shared_ptr<MethodResultProxy>& waiting, const Outcome& outcome) {
         outcome.Give(*waiting);
-      }
-    });
-  };
-  stats_worker_.Post("getStats", [this, pc, track_id, told]() {
-    GetStats(track_id, pc.get(), std::make_unique<DeferredResult>(told));
-  });
+      },
+      [](const std::shared_ptr<MethodResultProxy>& waiting, const std::string& why) {
+        waiting->Error("getStatsFailed", why);
+      },
+      PlatformPoster());
 }
 
 void FlutterWebRTC::HandleMethodCall(
@@ -1124,7 +1101,14 @@ void FlutterWebRTC::DispatchMethodCall(
       return;
     }
 
-    GetLocalDescription(pc, std::move(result));
+    // Fogata: read in the sender lane, as a renegotiation reads it after each offer or answer and it waits for libwebrtc's signalling thread (OnConnectionLane).
+    OnConnectionLane(
+        "getLocalDescription", peerConnectionId, pc, nullptr,
+        [this](RTCPeerConnection* connection, RTCMediaTrack*,
+               std::unique_ptr<MethodResultProxy> answer) {
+          GetLocalDescription(connection, std::move(answer));
+        },
+        std::move(result));
   } else if (method_call.method_name().compare("getRemoteDescription") == 0) {
     if (!method_call.arguments()) {
       result->Error("Bad Arguments", "Null constraints arguments received");
@@ -1141,7 +1125,14 @@ void FlutterWebRTC::DispatchMethodCall(
       return;
     }
 
-    GetRemoteDescription(pc, std::move(result));
+    // Fogata: read in the sender lane, as getLocalDescription (OnConnectionLane).
+    OnConnectionLane(
+        "getRemoteDescription", peerConnectionId, pc, nullptr,
+        [this](RTCPeerConnection* connection, RTCMediaTrack*,
+               std::unique_ptr<MethodResultProxy> answer) {
+          GetRemoteDescription(connection, std::move(answer));
+        },
+        std::move(result));
   } else if (method_call.method_name().compare("mediaStreamAddTrack") == 0) {
     if (!method_call.arguments()) {
       result->Error("Bad Arguments", "Null constraints arguments received");
@@ -1334,7 +1325,14 @@ void FlutterWebRTC::DispatchMethodCall(
       return;
     }
 
-    GetReceivers(pc, std::move(result));
+    // Fogata: listed in the sender lane, as getTransceivers (OnConnectionLane).
+    OnConnectionLane(
+        "getReceivers", peerConnectionId, pc, nullptr,
+        [this](RTCPeerConnection* connection, RTCMediaTrack*,
+               std::unique_ptr<MethodResultProxy> answer) {
+          GetReceivers(connection, std::move(answer));
+        },
+        std::move(result));
 
   } else if (method_call.method_name().compare("getSenders") == 0) {
     if (!method_call.arguments()) {
@@ -1351,7 +1349,14 @@ void FlutterWebRTC::DispatchMethodCall(
       return;
     }
 
-    GetSenders(pc, std::move(result));
+    // Fogata: listed in the sender lane, as getTransceivers (OnConnectionLane).
+    OnConnectionLane(
+        "getSenders", peerConnectionId, pc, nullptr,
+        [this](RTCPeerConnection* connection, RTCMediaTrack*,
+               std::unique_ptr<MethodResultProxy> answer) {
+          GetSenders(connection, std::move(answer));
+        },
+        std::move(result));
   } else if (method_call.method_name().compare("rtpSenderSetTrack") == 0) {
     if (!method_call.arguments()) {
       result->Error("Bad Arguments", "Null constraints arguments received");
@@ -1544,7 +1549,15 @@ void FlutterWebRTC::DispatchMethodCall(
       return;
     }
 
-    RtpTransceiverGetCurrentDirection(pc, transceiverId, std::move(result));
+    // Fogata: read in the sender lane (OnConnectionLane): a mute reads the voice
+    // channel's current direction, and it waits for libwebrtc's signalling thread.
+    OnConnectionLane(
+        "rtpTransceiverGetCurrentDirection", peerConnectionId, pc, nullptr,
+        [this, transceiverId](RTCPeerConnection* connection, RTCMediaTrack*,
+                              std::unique_ptr<MethodResultProxy> answer) {
+          RtpTransceiverGetCurrentDirection(connection, transceiverId, std::move(answer));
+        },
+        std::move(result));
   } else if (method_call.method_name().compare("rtpTransceiverSetDirection") ==
              0) {
     if (!method_call.arguments()) {
