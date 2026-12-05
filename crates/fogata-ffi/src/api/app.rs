@@ -537,6 +537,7 @@ pub async fn stop_core(data_dir: String) -> Result<()> {
     }
     // A core of an earlier run waiting for room hears it is over.
     TAKEN.notify_waiters();
+    let watch = core.as_ref().map(Core::watch);
     if let Some(core) = core {
         // Never more than a moment: a core whose node stopped by itself says so at once.
         RUNTIME
@@ -550,7 +551,14 @@ pub async fn stop_core(data_dir: String) -> Result<()> {
             })
             .await?;
     }
-    blocking(move || wait_until_free(Path::new(&data_dir))).await?
+    let freed = blocking(move || wait_until_free(Path::new(&data_dir))).await?;
+    // Held still: by what, the core's own warnings of its stop and this count tell.
+    match watch.map(|w| w.holders()) {
+        Some(held) if held > 0 && freed.is_err() => {
+            freed.with_context(|| format!("{held} parts of the stopped core still hold it"))
+        }
+        _ => freed,
+    }
 }
 
 /// Longest a core takes to stop for a move.
