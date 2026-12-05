@@ -14,7 +14,11 @@
 //! request is shown once in a while at most ([`MEMBER_ASK_EVERY`]), so one that was declined
 //! cannot be asked again and again; the requester is not told it was let go, as with a link
 //! nobody answers. Older devices cannot read the request, so it goes only to those that
-//! advertise [`MEMBER_FRIEND_MARKER`].
+//! advertise [`MEMBER_FRIEND_MARKER`]. What a member advertises comes with identify, on a
+//! stream of its own, and a device lists it only to peers it chose or that proved
+//! themselves: a member can be connected, and proven, a moment before this device learns
+//! it. A request asked for in that moment waits for it ([`MEMBER_ASK_WAIT`] at most) rather
+//! than being refused as one to an older copy.
 
 use std::time::{Duration, Instant};
 
@@ -22,7 +26,7 @@ use fogata_crypto::DevicePublicKey;
 use fogata_proto::{MEMBER_FRIEND_MARKER, MemberRequest, MemberResponse};
 use libp2p::{PeerId, StreamProtocol};
 
-use super::{Node, Pending};
+use super::{Node, Pending, now_ms};
 use crate::{Command, NodeEvent};
 
 /// See [`MEMBER_FRIEND_MARKER`].
@@ -32,12 +36,19 @@ pub(super) const MEMBER_FRIEND_PROTOCOL: StreamProtocol = StreamProtocol::new(ME
 /// (one declined a moment ago, say) is acknowledged and let go.
 pub(super) const MEMBER_ASK_EVERY: Duration = Duration::from_secs(60 * 60);
 
+/// How long a friend request to a member waits for the member's device to say what it
+/// takes: more than the moment after which a device tells a peer that just proved itself
+/// its protocols again (`PUSH_AGAIN`, shown.rs), as a first telling can be lost.
+pub(super) const MEMBER_ASK_WAIT: Duration = Duration::from_secs(12);
+
 impl Node {
-    /// Whether `peer` takes [`MemberRequest::FriendAsk`] (it said so when it connected).
-    fn takes_member_friend(&self, peer: &PeerId) -> bool {
+    /// Whether `peer` takes [`MemberRequest::FriendAsk`]: `None` until it listed Fogata's
+    /// protocols to this device at all, as a member's identify can come after its proof.
+    fn takes_member_friend(&self, peer: &PeerId) -> Option<bool> {
         crate::locked(&self.advertised)
             .get(peer)
-            .is_some_and(|set| set.contains(&MEMBER_FRIEND_PROTOCOL))
+            .filter(|set| !set.is_empty())
+            .map(|set| set.contains(&MEMBER_FRIEND_PROTOCOL))
     }
 
     fn member_ask_failed(&self, reason: &str) {
@@ -46,6 +57,58 @@ impl Node {
 
     /// Sends a friend request to member `device`, listed as `name` until it is answered.
     pub(super) fn ask_member(&mut self, device: DevicePublicKey, name: String, now: u64) {
+        self.ask_member_since(device, name, now, Instant::now());
+    }
+
+    /// A friend request waiting for what member `peer` takes (see `ask_member_since`) goes
+    /// on once it said so.
+    pub(super) fn member_identified(&mut self, peer: PeerId) {
+        let Some(device) = self.members.get(&peer).map(|m| m.device) else {
+            return;
+        };
+        let Some(waiting) = self
+            .friends
+            .as_mut()
+            .and_then(|f| f.asks_waiting.remove(&device))
+        else {
+            return;
+        };
+        self.ask_member_since(device, waiting.0, now_ms(), waiting.1);
+    }
+
+    /// Friend requests that waited [`MEMBER_ASK_WAIT`] for what the member takes are sent
+    /// now, or told failed.
+    pub(super) fn member_asks_overdue(&mut self) {
+        let Some(f) = self.friends.as_mut() else {
+            return;
+        };
+        let due: Vec<DevicePublicKey> = f
+            .asks_waiting
+            .iter()
+            .filter(|(_, (_, asked))| asked.elapsed() >= MEMBER_ASK_WAIT)
+            .map(|(device, _)| *device)
+            .collect();
+        for device in due {
+            let Some(waiting) = self
+                .friends
+                .as_mut()
+                .and_then(|f| f.asks_waiting.remove(&device))
+            else {
+                continue;
+            };
+            self.ask_member_since(device, waiting.0, now_ms(), waiting.1);
+        }
+    }
+
+    /// [`Node::ask_member`] for a request first asked for at `asked`: while the member's
+    /// device has not said yet what it takes, it waits, [`MEMBER_ASK_WAIT`] at most.
+    fn ask_member_since(
+        &mut self,
+        device: DevicePublicKey,
+        name: String,
+        now: u64,
+        asked: Instant,
+    ) {
         let Some(f) = self.friends.as_ref() else {
             return;
         };
@@ -73,7 +136,17 @@ impl Node {
                 "this member is not connected now; try again when they are online",
             );
         }
-        let Some(peer) = peers.into_iter().find(|p| self.takes_member_friend(p)) else {
+        let said: Vec<(PeerId, Option<bool>)> = peers
+            .into_iter()
+            .map(|p| (p, self.takes_member_friend(&p)))
+            .collect();
+        let taker = said.iter().find(|(_, takes)| *takes == Some(true));
+        let Some(&(peer, _)) = taker else {
+            if said.iter().any(|(_, takes)| takes.is_none()) && asked.elapsed() < MEMBER_ASK_WAIT {
+                let f = self.friends.as_mut().expect("checked above");
+                f.asks_waiting.insert(device, (name, asked));
+                return;
+            }
             return self.member_ask_failed(
                 "this member's copy of Fogata is too old to take friend requests from a group; \
                  send them a friend link instead",
@@ -276,6 +349,150 @@ mod tests {
         })
         .await;
         assert_eq!(outcome, "ok");
+        node.shutdown().await.unwrap();
+    }
+
+    /// A member's device can be connected, and proven, a moment before this device learns
+    /// what it takes (identify comes on a stream of its own, and a device lists Fogata's
+    /// protocols only to peers it chose or that proved themselves). A friend request asked
+    /// for in that moment waits for it, and goes once the member lists the request among
+    /// them; a member that lists Fogata's protocols without it is an older copy, told so at
+    /// once; one that never says goes on as an older copy after the wait.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_request_to_a_member_not_identified_yet_waits_for_what_it_takes() {
+        use std::time::{Duration, Instant};
+
+        use libp2p::{StreamProtocol, identify, identity::Keypair, swarm::SwarmEvent};
+
+        use fogata_proto::{MEMBER_FRIEND_MARKER, MEMBER_PROTOCOL};
+
+        use super::MEMBER_ASK_WAIT;
+        use crate::{NodeEvent, behaviour::BehaviourEvent};
+
+        let ana = Arc::new(DeviceIdentity::generate().unwrap());
+        let log = GroupLog::create(&ana, "g", 1).unwrap();
+        let group = log.group_id();
+        let (node, mut events) = start(NodeConfig {
+            identity: ana.clone(),
+            groups: vec![GroupSetup::Member(log)],
+            friends: Some(FriendBook::new(&ana, "Ana", 1).unwrap()),
+            listen_port: 0,
+            bootstrap: Vec::new(),
+            use_dht: false,
+            use_mdns: false,
+            bridge: false,
+            peers: Vec::new(),
+            remembered: Vec::new(),
+            hidden: false,
+            spill_dir: None,
+        })
+        .unwrap();
+        // What identify brings of a member that lists `protocols`.
+        fn identified(key: &Keypair, protocols: &[&'static str]) -> SwarmEvent<BehaviourEvent> {
+            SwarmEvent::Behaviour(BehaviourEvent::Identify(identify::Event::Received {
+                connection_id: libp2p::swarm::ConnectionId::new_unchecked(7),
+                peer_id: key.public().to_peer_id(),
+                info: identify::Info {
+                    public_key: key.public(),
+                    protocol_version: "fogata".into(),
+                    agent_version: "fogata".into(),
+                    listen_addrs: Vec::new(),
+                    protocols: protocols.iter().map(|p| StreamProtocol::new(p)).collect(),
+                    observed_addr: "/ip4/127.0.0.1/udp/4001/quic-v1".parse().unwrap(),
+                    signed_peer_record: None,
+                },
+            }))
+        }
+        // A member of the group, connected and proven, whose identify has not come.
+        let member = move |n: &mut Node| {
+            let key = Keypair::generate_ed25519();
+            let device = DeviceIdentity::generate().unwrap().public_key();
+            add_member(n, group, key.public().to_peer_id());
+            n.members
+                .get_mut(&key.public().to_peer_id())
+                .unwrap()
+                .device = device;
+            (key, device)
+        };
+        let asked = |n: &Node, device| {
+            n.friends
+                .as_ref()
+                .unwrap()
+                .book
+                .outgoing
+                .contains_key(&device)
+        };
+        // Every failure the screens were told of so far, but that of a request that went: a
+        // made-up member cannot be reached, so one sent to it comes back undelivered.
+        async fn failures(events: &mut crate::NodeEvents) -> Vec<String> {
+            let mut told = Vec::new();
+            while let Ok(Some(event)) =
+                tokio::time::timeout(Duration::from_millis(300), events.recv()).await
+            {
+                if let NodeEvent::FriendRequestFailed(reason) = event
+                    && !reason.contains("did not reach")
+                {
+                    told.push(reason);
+                }
+            }
+            told
+        }
+
+        // Asked for before identify: nothing is refused, and it goes once identify lists it.
+        let (bea, waited) = inspect(&node, move |n| {
+            let (key, device) = member(n);
+            n.ask_member(device, "Bea".into(), 2);
+            (key, !asked(n, device))
+        })
+        .await;
+        let failed = failures(&mut events).await;
+        assert!(
+            failed.is_empty(),
+            "refused before identify came: {failed:?}"
+        );
+        assert!(waited, "sent before the member said it takes it");
+        let sent = inspect(&node, move |n| {
+            let device = n.members[&bea.public().to_peer_id()].device;
+            // Identify from before the member was shown them: nothing listed yet.
+            n.on_swarm_event_of(identified(&bea, &[]));
+            let early = asked(n, device);
+            n.on_swarm_event_of(identified(&bea, &[MEMBER_PROTOCOL, MEMBER_FRIEND_MARKER]));
+            (early, asked(n, device))
+        })
+        .await;
+        let failed = failures(&mut events).await;
+        assert!(failed.is_empty(), "refused: {failed:?}");
+        assert_eq!(
+            sent,
+            (false, true),
+            "(sent before listed, sent once listed)"
+        );
+
+        // A member listing Fogata's protocols without it: an older copy, told at once.
+        inspect(&node, move |n| {
+            let (key, device) = member(n);
+            n.on_swarm_event_of(identified(&key, &[MEMBER_PROTOCOL]));
+            n.ask_member(device, "Cai".into(), 3);
+        })
+        .await;
+        let failed = failures(&mut events).await;
+        assert!(
+            failed.len() == 1 && failed[0].contains("too old"),
+            "an older copy was told {failed:?}"
+        );
+
+        // One that never says: after the wait, as an older copy.
+        inspect(&node, move |n| {
+            let (_key, device) = member(n);
+            let long_ago = Instant::now().checked_sub(MEMBER_ASK_WAIT).unwrap();
+            n.ask_member_since(device, "Dan".into(), 4, long_ago);
+        })
+        .await;
+        let failed = failures(&mut events).await;
+        assert!(
+            failed.len() == 1 && failed[0].contains("too old"),
+            "a member that never said was told {failed:?}"
+        );
         node.shutdown().await.unwrap();
     }
 }

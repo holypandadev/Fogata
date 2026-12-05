@@ -464,6 +464,7 @@ impl Node {
                     .collect();
                 crate::locked(&self.advertised).insert(peer_id, ours);
                 self.note_level(peer_id);
+                self.member_identified(peer_id);
                 // A bootstrap peer known by name is dialled at its plain addresses from now
                 // on, without asking DNS again at each dial (see strangers.rs).
                 if self.named_bootstrap.contains(&peer_id)

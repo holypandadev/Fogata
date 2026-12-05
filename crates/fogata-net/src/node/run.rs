@@ -514,6 +514,7 @@ impl Node {
                 self.kept_lines.follow(false);
                 self.answer_waiting_addresses();
                 self.push_shown_again();
+                self.member_asks_overdue();
                 self.retry_mdns_dials();
                 self.check_member_links();
                 self.send_lost_records();

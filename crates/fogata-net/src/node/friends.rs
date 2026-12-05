@@ -260,6 +260,9 @@ pub(super) struct FriendContext {
     /// Members whose friend request made from a group came lately, and when (see
     /// member_friends.rs).
     pub(super) member_asks: HashMap<DevicePublicKey, Instant>,
+    /// Friend requests to members asked for before the member's device said what it takes,
+    /// with the name to list each under and when it was asked (see member_friends.rs).
+    pub(super) asks_waiting: HashMap<DevicePublicKey, (String, Instant)>,
 }
 
 impl FriendContext {
@@ -297,6 +300,7 @@ impl FriendContext {
             acked: HashSet::new(),
             pairs: HashMap::new(),
             member_asks: HashMap::new(),
+            asks_waiting: HashMap::new(),
             away: HashMap::new(),
             away_reset: Instant::now(),
             gone_at: HashMap::new(),
