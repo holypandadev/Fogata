@@ -297,7 +297,13 @@ extension _Signalling on Call {
           peer._stateIn = (call: call, number: number);
         }
         final shared = peer.cam || peer.sharing;
+        // Their microphone on again after a state of theirs said off: an unmute. Not the
+        // first state taken (the default off is no mute), nor an older one (dropped
+        // above), nor the same state again.
+        final unmuted = peer._micKnown && !peer.mic && message['mic'] == true;
+        peer._micKnown = true;
         peer.mic = message['mic'] == true;
+        if (unmuted) _flushAfterUnmute(peer);
         peer.cam = message['cam'] == true;
         peer.sharing = message['screen'] == true;
         peer.sound = message['sound'] == true;

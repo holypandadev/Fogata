@@ -183,17 +183,6 @@ void main() {
     });
   });
 
-  test('a backlog that builds with no stall is dropped (item 45)', () {
-    // Run 47630697239, unmute-headset-12 run 2: no stall, nothing concealed, and the
-    // delay grew 0.24 -> 0.91 s at an even rate while WebRTC's own target did not.
-    final steps = _plain([
-      (1000, 0), (1100, 20), (1200, 40), (1300, 150), (1400, 300),
-      (1500, 450), // past the target by 400 ms: once
-      (1600, 520), // twice in a row
-    ]);
-    expect(_drops(steps), [6]);
-  });
-
   test('normal speech with steady arrival never drops', () {
     // Jitter moving WebRTC's target up and down with the delay a little either side,
     // a few losses concealed, one of them over 100 ms, and the target rising with the
@@ -231,8 +220,7 @@ void main() {
 
   test('the target jumping with the jitter is no backlog', () {
     // A burst of jitter: WebRTC's target goes from 60 to 480 ms within a reading and the
-    // delay with it, nothing concealed. Only the delay past the current target counts
-    // without a stall.
+    // delay with it, nothing concealed: no stall, nothing dropped.
     final steps = [
       for (var p = 1000; p <= 1500; p += 100) _Step(p),
       const _Step(1600, target: 480, late: 20),
