@@ -1,0 +1,100 @@
+# Lab loop for item 46: fogata-net::animations a_members_picture_moves_for_the_other_members timed
+# out once on the macOS leg of CI (animations.rs:91, "timed out waiting for Ana's animation").
+# Every leg builds the test with i46-trace.patch (lines on stderr, with I46_TRACE set, of the
+# connections, the challenges' and profiles' answers and the requests lost) and runs it again and
+# again, two at a time, beside a CPU load (`load-*`) or none (`calm-*`). Legs `fix-*` also apply
+# i46-fix.patch when it is there. Only the logs of failed runs are kept.
+name: Lab loop i46
+
+on:
+  push:
+    branches: ["lab/i46-loop"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  FOGATA_UPDATE_WEB: "off"
+
+jobs:
+  loop:
+    runs-on: macos-15
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        leg: [load-1, load-2, load-3, load-4, calm-1]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the Rust of rust-toolchain.toml
+        run: rustup show active-toolchain || rustup toolchain install
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-bin: "false"
+          save-if: "false"
+
+      - name: Apply the changes
+        env:
+          LEG: ${{ matrix.leg }}
+        run: |
+          git apply --index .github/workflows/i46-trace.patch
+          if [[ $LEG == fix-* ]]; then git apply --index .github/workflows/i46-fix.patch; fi
+          git diff --cached --stat
+
+      - name: Build the test
+        run: |
+          cargo test -p fogata-net --test animations --no-run --message-format=json > build.json
+          bin=$(jq -r 'select(.executable != null and .target.name == "animations") | .executable' build.json | tail -n 1)
+          test -x "$bin"
+          echo "BIN=$bin" >> "$GITHUB_ENV"
+
+      - name: Loop the test
+        env:
+          LEG: ${{ matrix.leg }}
+          MINUTES: "75"
+        run: |
+          mkdir -p out
+          sysctl -n hw.ncpu
+          hogs=()
+          if [[ $LEG != calm-* ]]; then
+              for _ in $(seq "$(sysctl -n hw.ncpu)"); do yes > /dev/null & hogs+=($!); done
+          fi
+          end=$((SECONDS + MINUTES * 60))
+          work() {
+              local w=$1 i=0
+              while (( SECONDS < end )); do
+                  i=$((i + 1))
+                  if I46_TRACE=1 "$BIN" --exact a_members_picture_moves_for_the_other_members --nocapture \
+                          > "out/w$w-$i.log" 2>&1; then
+                      rm -f "out/w$w-$i.log"
+                      echo "PASS w$w i$i" >> out/results.txt
+                  else
+                      echo "FAIL w$w i$i $(date -u +%T)" >> out/results.txt
+                  fi
+              done
+          }
+          work 1 & work 2 &
+          wait %1 %2 || true
+          kill "${hogs[@]}" 2> /dev/null || true
+          pass=$(grep -c '^PASS' out/results.txt || true)
+          fail=$(grep -c '^FAIL' out/results.txt || true)
+          echo "$LEG: pass $pass fail $fail" | tee -a "$GITHUB_STEP_SUMMARY"
+          for f in out/w*.log; do
+              [[ -f $f ]] || continue
+              echo "== $f" | tee -a "$GITHUB_STEP_SUMMARY"
+              grep -E 'I46|panicked|timed out' "$f" | cut -c1-200 | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+
+      - name: Keep the failed runs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: i46-${{ matrix.leg }}
+          path: out/
+          if-no-files-found: ignore
+          retention-days: 14
