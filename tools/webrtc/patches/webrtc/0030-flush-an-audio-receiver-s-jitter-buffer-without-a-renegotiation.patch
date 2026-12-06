@@ -8,10 +8,16 @@ and 1.3 s of silence in the unmute loop's job 20 instead of the half second mean
 
 RtpReceiverInterface::FlushJitterBuffer (proxied to the worker thread, a no-op by
 default) lets an audio receiver drop what NetEq holds of its stream at once: the voice
-media channel stops and starts the stream's playout, which flushes NetEq's buffers and
-the NACK list (ChannelReceive::StopPlayout), only if it plays out. Nothing is signalled,
-so the sender keeps recording and sending; what arrives next plays at once. With its
-test (pc/audio_rtp_receiver_unittest.cc) and the mock's method.
+media channel asks the stream's AudioReceiveStream, which asks its ChannelReceive, to
+flush NetEq's buffers and the NACK list, as ChannelReceive::StopPlayout does, and nothing
+else. Not a stop and start of the stream's playout: that takes the stream out of the
+AudioState and back, and with it the only stream playing out (a call of two), the audio
+device's playout is stopped and started again (a PulseAudio stream made anew, 55 ms on
+the network thread, in item 40's loop at every flush). Nothing is signalled, so the
+sender keeps recording and sending; what arrives next plays at once. With its tests
+(pc/audio_rtp_receiver_unittest.cc: the receiver reaches the stream;
+audio/audio_receive_stream_unittest.cc: the stream flushes its channel and keeps playing,
+never stopped nor taken out of the mixer) and the mocks' methods.
 diff --git a/api/rtp_receiver_interface.h b/api/rtp_receiver_interface.h
 index 20facbf..36cd032 100644
 --- a/api/rtp_receiver_interface.h
@@ -28,6 +34,150 @@ index 20facbf..36cd032 100644
    // TODO(zhihuang): Remove the default implementation once the subclasses
    // implement this. Currently, the only relevant subclass is the
    // content::FakeRtpReceiver in Chromium.
+diff --git a/audio/audio_receive_stream.cc b/audio/audio_receive_stream.cc
+index 717833a..0228362 100644
+--- a/audio/audio_receive_stream.cc
++++ b/audio/audio_receive_stream.cc
+@@ -186,6 +186,13 @@ void AudioReceiveStreamImpl::Stop() {
+   audio_state()->RemoveReceivingStream(this);
+ }
+ 
++void AudioReceiveStreamImpl::FlushJitterBuffer() {
++  RTC_DCHECK_RUN_ON(&worker_thread_checker_);
++  RTC_LOG(LS_INFO) << "AudioReceiveStreamImpl::FlushJitterBuffer: "
++                   << remote_ssrc();
++  channel_receive_->FlushJitterBuffer();
++}
++
+ bool AudioReceiveStreamImpl::IsRunning() const {
+   RTC_DCHECK_RUN_ON(&worker_thread_checker_);
+   return playing_;
+diff --git a/audio/audio_receive_stream.h b/audio/audio_receive_stream.h
+index 7001f8d..e9f0cbf 100644
+--- a/audio/audio_receive_stream.h
++++ b/audio/audio_receive_stream.h
+@@ -91,6 +91,7 @@ class AudioReceiveStreamImpl final : public webrtc::AudioReceiveStreamInterface,
+   void Start() override;
+   void Stop() override;
+   bool IsRunning() const override;
++  void FlushJitterBuffer() override;
+   void SetDepacketizerToDecoderFrameTransformer(
+       scoped_refptr<webrtc::FrameTransformerInterface> frame_transformer)
+       override;
+diff --git a/audio/audio_receive_stream_unittest.cc b/audio/audio_receive_stream_unittest.cc
+index 8a197bb..eeaea53 100644
+--- a/audio/audio_receive_stream_unittest.cc
++++ b/audio/audio_receive_stream_unittest.cc
+@@ -400,6 +400,39 @@ TEST(AudioReceiveStreamTest, StreamsShouldBeAddedToMixerOnceOnStart) {
+   }
+ }
+ 
++// Fogata: a flush empties the channel's jitter buffer and nothing else. The
++// stream keeps playing and stays in the mixer: no StopPlayout, and the stream
++// is not taken out of the AudioState, which would stop the audio device's
++// playout when it was the last one playing.
++TEST(AudioReceiveStreamTest, FlushJitterBufferKeepsTheStreamPlaying) {
++  test::RunLoop loop;
++  for (bool use_null_audio_processing : {false, true}) {
++    ConfigHelper helper(loop.task_queue(), loop.task_queue(),
++                        use_null_audio_processing);
++    auto recv_stream = helper.CreateAudioReceiveStream();
++    ::testing::Sequence sequence;
++    EXPECT_CALL(*helper.channel_receive(), StartPlayout()).Times(1);
++    EXPECT_CALL(*helper.audio_mixer(), AddSource(recv_stream.get()))
++        .WillOnce(Return(true));
++    EXPECT_CALL(*helper.channel_receive(), FlushJitterBuffer())
++        .Times(1)
++        .InSequence(sequence);
++    // Once, at the Stop() below.
++    EXPECT_CALL(*helper.channel_receive(), StopPlayout())
++        .Times(1)
++        .InSequence(sequence);
++    EXPECT_CALL(*helper.audio_mixer(), RemoveSource(recv_stream.get()))
++        .Times(1);
++
++    recv_stream->Start();
++    recv_stream->FlushJitterBuffer();
++    EXPECT_TRUE(recv_stream->IsRunning());
++
++    recv_stream->Stop();
++    recv_stream->UnregisterFromTransport();
++  }
++}
++
+ TEST(AudioReceiveStreamTest, ReconfigureWithUpdatedConfig) {
+   test::RunLoop loop;
+   for (bool use_null_audio_processing : {false, true}) {
+diff --git a/audio/channel_receive.cc b/audio/channel_receive.cc
+index 875de92..911b217 100644
+--- a/audio/channel_receive.cc
++++ b/audio/channel_receive.cc
+@@ -170,6 +170,7 @@ class ChannelReceive : public ChannelReceiveInterface,
+ 
+   void StartPlayout() override;
+   void StopPlayout() override;
++  void FlushJitterBuffer() override;
+ 
+   // Codecs
+   std::optional<std::pair<int, SdpAudioFormat>> GetReceiveCodec()
+@@ -678,6 +679,15 @@ void ChannelReceive::StopPlayout() {
+   }
+ }
+ 
++void ChannelReceive::FlushJitterBuffer() {
++  RTC_DCHECK_RUN_ON(&worker_thread_checker_);
++  MutexLock lock(&neteq_mutex_);
++  neteq_->FlushBuffers();
++  if (nack_tracker_) {
++    nack_tracker_->Reset();
++  }
++}
++
+ uint32_t ChannelReceive::remote_ssrc() const {
+   return remote_ssrc_;
+ }
+diff --git a/audio/channel_receive.h b/audio/channel_receive.h
+index f8572e0..72247ef 100644
+--- a/audio/channel_receive.h
++++ b/audio/channel_receive.h
+@@ -102,6 +102,9 @@ class ChannelReceiveInterface : public RtpPacketSinkInterface {
+ 
+   virtual void StartPlayout() = 0;
+   virtual void StopPlayout() = 0;
++  // Fogata: drops what NetEq holds (and the NACK list), as StopPlayout does,
++  // and nothing else: the channel keeps playing out what arrives next.
++  virtual void FlushJitterBuffer() {}
+ 
+   // Payload type and format of last received RTP packet, if any.
+   virtual std::optional<std::pair<int, SdpAudioFormat>> GetReceiveCodec()
+diff --git a/audio/mock_voe_channel_proxy.h b/audio/mock_voe_channel_proxy.h
+index e2f61ba..d95d07c 100644
+--- a/audio/mock_voe_channel_proxy.h
++++ b/audio/mock_voe_channel_proxy.h
+@@ -113,6 +113,7 @@ class MockChannelReceive : public voe::ChannelReceiveInterface {
+               (override));
+   MOCK_METHOD(void, StartPlayout, (), (override));
+   MOCK_METHOD(void, StopPlayout, (), (override));
++  MOCK_METHOD(void, FlushJitterBuffer, (), (override));
+   MOCK_METHOD(void,
+               SetDepacketizerToDecoderFrameTransformer,
+               (webrtc::scoped_refptr<webrtc::FrameTransformerInterface>
+diff --git a/call/audio_receive_stream.h b/call/audio_receive_stream.h
+index 2f4565b..7643e90 100644
+--- a/call/audio_receive_stream.h
++++ b/call/audio_receive_stream.h
+@@ -199,6 +199,11 @@ class AudioReceiveStreamInterface : public MediaReceiveStreamInterface {
+   // Returns true if the stream has been started.
+   virtual bool IsRunning() const = 0;
+ 
++  // Fogata: drops what the jitter buffer holds (voice held up by the network),
++  // without stopping the stream: it stays in the mixer and the audio device's
++  // playout is left alone; what arrives next plays at once.
++  virtual void FlushJitterBuffer() {}
++
+   virtual Stats GetStats(bool get_and_clear_legacy_stats) const = 0;
+   Stats GetStats() { return GetStats(/*get_and_clear_legacy_stats=*/true); }
+ 
 diff --git a/media/base/media_channel.h b/media/base/media_channel.h
 index 8ed0e52..bde1bf2 100644
 --- a/media/base/media_channel.h
@@ -45,10 +195,22 @@ index 8ed0e52..bde1bf2 100644
    virtual void EnableSframe() = 0;
  };
 diff --git a/media/engine/webrtc_voice_engine.cc b/media/engine/webrtc_voice_engine.cc
-index b384d9d..86a4c37 100644
+index b384d9d..618e48b 100644
 --- a/media/engine/webrtc_voice_engine.cc
 +++ b/media/engine/webrtc_voice_engine.cc
-@@ -2702,6 +2702,32 @@ bool WebRtcVoiceReceiveChannel::SetBaseMinimumPlayoutDelayMs(uint32_t ssrc,
+@@ -2242,6 +2242,11 @@ class WebRtcVoiceReceiveChannel::WebRtcAudioReceiveStream {
+     }
+   }
+ 
++  void FlushJitterBuffer() {
++    RTC_DCHECK_RUN_ON(&worker_thread_checker_);
++    stream_->FlushJitterBuffer();
++  }
++
+   bool SetBaseMinimumPlayoutDelayMs(int delay_ms) {
+     RTC_DCHECK_RUN_ON(&worker_thread_checker_);
+     if (stream_->SetBaseMinimumPlayoutDelayMs(delay_ms))
+@@ -2702,6 +2707,30 @@ bool WebRtcVoiceReceiveChannel::SetBaseMinimumPlayoutDelayMs(uint32_t ssrc,
    return true;
  }
  
@@ -65,15 +227,13 @@ index b384d9d..86a4c37 100644
 +    if (it == recv_streams_.end()) {
 +      continue;
 +    }
-+    // Stopping the playout flushes NetEq's buffers (ChannelReceive::
-+    // StopPlayout); started again at once, the stream plays what comes next.
-+    if (playout_) {
-+      it->second->SetPlayout(false);
-+      it->second->SetPlayout(true);
-+    }
++    // Only NetEq's buffers and the NACK list: not a stop and start of the
++    // stream's playout, which takes the last stream playing out of the
++    // AudioState and so stops and starts the audio device's playout.
++    it->second->FlushJitterBuffer();
 +    flushed = true;
 +    RTC_LOG(LS_INFO) << "FlushJitterBuffer() for recv stream with ssrc "
-+                     << recv_ssrc << (playout_ ? "" : " (not playing out)");
++                     << recv_ssrc;
 +  }
 +  return flushed;
 +}
