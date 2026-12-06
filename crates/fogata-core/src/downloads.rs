@@ -136,13 +136,17 @@ const ROOM_CHECK: std::time::Duration = std::time::Duration::from_millis(500);
 async fn out_of_room(inner: &Inner, group: GroupId) {
     let left = inner.lock().left_room.clone();
     loop {
-        tokio::select! {
-            () = tokio::time::sleep(ROOM_CHECK) => {}
-            () = left.notified() => {}
-        }
+        // Waiting for the word from before the look: a leave made while the node answers
+        // (its answer from before the leave) wakes the wait after it, rather than going
+        // unheard until the next look.
+        let leaving = left.notified();
         match inner.node.rooms(group).await {
             Ok(rooms) if rooms.iter().any(|(_, room)| room.joined) => {}
             _ => return,
+        }
+        tokio::select! {
+            () = tokio::time::sleep(ROOM_CHECK) => {}
+            () = leaving => {}
         }
     }
 }
