@@ -423,6 +423,11 @@ On a Mac, with the Objective-C SDK of webrtc-sdk moved to M158 (`patches/apple`)
    running), with nothing signalled, so the other side keeps recording and sending; the
    call drops a voice held up by the network that way instead of pausing it by an offer
    and answer each way.
+31. `0031-move-the-rtp-timestamp-on-by-the-time-a-mute-stopped-the-recording` (item 45):
+   after a gap of at least 200 ms in the recorded frames (a mute, patch 0018, stops
+   recording while sending goes on), the send stream's RTP timestamp moves on by the time
+   the gap took, in whole frames, so the other side's jitter buffer sees a pause, not 1-2
+   s of network delay; while frames flow, nothing changes.
 
 `patches/apple` (macOS only, after `patches/webrtc`): see `MACOS.md`.
 
