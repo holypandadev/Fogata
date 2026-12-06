@@ -105,8 +105,10 @@ WebRTC (flutter_webrtc in the app, any libwebrtc engine in tests) carries the me
 - WebRTC keeps echo cancellation, codecs, jitter buffering and congestion control.
 - Each side's description limits the camera it receives to 1500 kbit/s (WebRTC would let it
   take about 2500 per member, which a mesh of four cannot upload; with three people or
-  more the sender keeps it lower still, 4.3) and lets voice use Opus
-  DTX, so a silent participant sends next to nothing. The members' transport identities
+  more the sender keeps it lower still, 4.3). Voice goes without Opus DTX: its comfort
+  noise, made up on the receiving side, came out as a hiss at every pause after speech
+  (item 24); a real microphone in a quiet room sends about the same with or without it,
+  and digital silence costs about 39 kbit/s instead of 1.5. The members' transport identities
   are fetched again at once when a packet finds none for its member, so a call that starts
   just after a member connected does not lose its first checks.
 - Lab results with a browser's WebRTC engine (audio tone plus 30 fps video): with 2 % loss and 30 ms
@@ -408,8 +410,7 @@ Everyone in a room is in its call; there is no separate "join the call" step. Th
   leaves RED out (an older version) gets plain Opus, and RED only goes to a side that
   listed it and can decode it: between a new and an older version, the older one still
   sends RED when the new one made the offer, and both send plain Opus when the older one
-  made it. Opus DTX keeps working (a silent microphone sent 18 packets, 54 bytes, in
-  4 s). The screen's sound stays plain Opus. In the lab (two copies, 40 ms ±5 ms each
+  made it. Silence goes out in full (no DTX, 50 packets a second). The screen's sound stays plain Opus. In the lab (two copies, 40 ms ±5 ms each
   way): voice concealed went from 5.1 to 0.2 % at 5 % loss and from 1.3 to 0.3 % at
   10 % (where Opus's own FEC already helps), for 32 to 67 kbit/s per person sent and
   20 to 30 ms more in the jitter buffer (a recovered packet comes one packet late).

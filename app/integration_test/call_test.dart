@@ -2140,8 +2140,8 @@ Future<void> _voice(WidgetTester tester, AppState state) async {
     final mode = said.split(' ').last;
     if (mode == 'muted') continue;
     final peer = _peer(state, other);
-    // A tone keeps packets flowing; a real microphone in a quiet room sends one now and
-    // then (Opus DTX).
+    // A tone keeps packets flowing; so does a real microphone in a quiet room (no Opus DTX,
+    // item 24), but it may still be on its way in, hence the lower bar.
     final least = mode == 'tone' ? 150 : 10;
     final start = await _received(
       state,
@@ -2215,7 +2215,8 @@ Future<void> _voice(WidgetTester tester, AppState state) async {
     await _until(tester, '$name silent', silent, seconds: 15);
     await _wait(tester, const Duration(seconds: 2));
     if (!silent()) throw StateError('$name heard on the silent microphone');
-    // Silence goes out as a packet now and then (Opus DTX), not 50 a second.
+    // Silence goes out in full, 50 packets a second, as the room's own sound and not comfort
+    // noise made up on the other side (no Opus DTX: item 24).
     final packets = await _received(
       state,
       'audio',
@@ -2233,8 +2234,8 @@ Future<void> _voice(WidgetTester tester, AppState state) async {
       'audio from $name while silent: $quietPackets packets, '
       '$quietBytes bytes in 4 s',
     );
-    if (quietPackets > 50) {
-      throw StateError('$name sends silence in full: $quietPackets packets');
+    if (quietPackets < 150) {
+      throw StateError('$name sends silence in gaps: $quietPackets packets');
     }
     await _say(state, 'saw quiet');
     await _hearFrom(tester, state, ana.key, 'tone');

@@ -180,7 +180,7 @@ Future<MediaStream> openMicStream(String? input) =>
 /// voice channel only received while muted waits for the new description at an unmute,
 /// which may take a resend), from what the device gives (the seconds of sound read, the
 /// `media-source`'s `totalSamplesDuration`) and what goes out (each such connection's
-/// voice packets; silence still goes out now and then, Opus DTX): [after] with neither
+/// voice packets; silence goes out too, no Opus DTX): [after] with neither
 /// growing, from one reading to the next, reads nothing. So a device that stops later
 /// (another input chosen that cannot be opened) is caught too. Told once until the
 /// microphone is turned off and on again ([reset]).
