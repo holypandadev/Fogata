@@ -1,0 +1,505 @@
+diff --git a/crates/fogata-net/src/node.rs b/crates/fogata-net/src/node.rs
+index 66df8b9..f080848 100644
+--- a/crates/fogata-net/src/node.rs
++++ b/crates/fogata-net/src/node.rs
+@@ -379,7 +379,8 @@ pub(crate) fn start_with(
+         kept_lines: kept::KeptLines::default(),
+         stopping: None,
+         outbox: HashMap::new(),
+-        presence: presence::PresenceWays::default(),
++        presence: presence::Ways::default(),
++        profile: presence::Ways::default(),
+         farewell: HashSet::new(),
+         sessions: sessions::Sessions::default(),
+         call_routes: call_sessions::CallRoutes::default(),
+@@ -556,7 +557,8 @@ enum Pending {
+     AdmittedPart(GroupId),
+     Join(GroupId),
+     JoinCommit(GroupId),
+-    Profile,
++    /// This device's profile, under the number it went with (see `presence::Ways`).
++    Profile(u64),
+     /// The room's events of a group, from the event given.
+     RoomSync(GroupId, u32),
+     /// Room events of a group asked for by id.
+@@ -565,7 +567,7 @@ enum Pending {
+     /// Log entries that carry this device's leave of the group (see `GroupSlot::leaving`).
+     Leave(GroupId),
+     Addresses,
+-    /// This device's presence, under the number it went with (see `presence::PresenceWays`).
++    /// This device's presence, under the number it went with (see `presence::Ways`).
+     Presence(u64),
+     /// A refusal sent to a device that showed an invite (see `GroupSlot::refusing`).
+     Refusal(GroupId),
+@@ -1223,7 +1225,9 @@ struct Node {
+     /// Member requests to each peer, sent a few at a time (see `outbox::IN_FLIGHT`).
+     outbox: HashMap<PeerId, Outbox>,
+     /// This device's presence on its way to each member, one at a time to each.
+-    presence: presence::PresenceWays,
++    presence: presence::Ways,
++    /// This device's profile on its way to each member, one at a time to each.
++    profile: presence::Ways,
+     /// Peers just removed from a group, disconnected once what is on its way to them (the
+     /// log that tells them) has gone.
+     farewell: HashSet<PeerId>,
+diff --git a/crates/fogata-net/src/node/heartbeat.rs b/crates/fogata-net/src/node/heartbeat.rs
+index 4015cee..50d6f5b 100644
+--- a/crates/fogata-net/src/node/heartbeat.rs
++++ b/crates/fogata-net/src/node/heartbeat.rs
+@@ -1,6 +1,6 @@
+ //! The member heartbeat, every other punch slot: joins tried again, rosters asked for,
+-//! presence sent where it was lost, and managers told when this device's box of the
+-//! current key does not open.
++//! presence and profile sent where they were lost, and managers told when this device's box
++//! of the current key does not open.
+ 
+ use std::time::{Duration, Instant};
+ 
+@@ -55,6 +55,11 @@ impl Node {
+                 self.send_presence(peer);
+             }
+         }
++        for peer in std::mem::take(&mut self.profile.lost) {
++            if self.members.contains_key(&peer) {
++                self.send_profile_to_member(peer);
++            }
++        }
+         let groups: Vec<GroupId> = self.groups.keys().copied().collect();
+         for group in groups {
+             let slot = self.groups.get_mut(&group).expect("listed above");
+diff --git a/crates/fogata-net/src/node/members.rs b/crates/fogata-net/src/node/members.rs
+index 398a273..11ee79a 100644
+--- a/crates/fogata-net/src/node/members.rs
++++ b/crates/fogata-net/src/node/members.rs
+@@ -154,6 +154,7 @@ impl Node {
+                 let Some((to, kind)) = self.pending.remove(&request_id) else {
+                     return;
+                 };
++                if std::env::var_os("I46_TRACE").is_some() { eprintln!("I46 {} fail {:?} to {} on {:?}: {:?}", self.local_peer().to_string().chars().rev().take(4).collect::<String>(), kind, to.to_string().chars().rev().take(4).collect::<String>(), connection_id, error); }
+                 // Those after a direct chat's request that did not get there wait for the
+                 // application to send everything not confirmed again, in its order.
+                 if matches!(kind, Pending::Direct)
+@@ -346,7 +347,10 @@ impl Node {
+                 self.on_presence_request(peer, hidden, away)
+             }
+             MemberRequest::Profile { profile, animation } => {
+-                self.on_profile_request(peer, profile, animation)
++                let member = self.members.contains_key(&peer);
++                let r = self.on_profile_request(peer, profile, animation);
++                if std::env::var_os("I46_TRACE").is_some() { eprintln!("I46 {} profile from {} member={} -> {:?}", self.local_peer().to_string().chars().rev().take(4).collect::<String>(), peer.to_string().chars().rev().take(4).collect::<String>(), member, r); }
++                r
+             }
+         }
+     }
+@@ -1108,6 +1112,7 @@ impl Node {
+     }
+ 
+     pub(super) fn on_response(&mut self, peer: PeerId, kind: Pending, response: MemberResponse) {
++        if std::env::var_os("I46_TRACE").is_some() && matches!(kind, Pending::Profile(_) | Pending::Challenge(..) | Pending::Presence(_)) { eprintln!("I46 {} answer {:?} from {}: {}", self.local_peer().to_string().chars().rev().take(4).collect::<String>(), kind, peer.to_string().chars().rev().take(4).collect::<String>(), match &response { MemberResponse::Ack => "Ack", MemberResponse::Refused => "Refused", MemberResponse::Proof(_) => "Proof", _ => "other" }); }
+         // Whatever the answer, the next sync with that member may go.
+         if let Pending::Sync(group) = kind
+             && let Some(slot) = self.groups.get_mut(&group)
+@@ -1231,6 +1236,9 @@ impl Node {
+             (Pending::Presence(sent), response) => {
+                 self.presence_done(peer, sent, matches!(response, MemberResponse::Ack))
+             }
++            (Pending::Profile(sent), response) => {
++                self.profile_done(peer, sent, matches!(response, MemberResponse::Ack))
++            }
+             // Taken or refused, it got there (see own.rs); a line is let go only once taken
+             // (see kept.rs).
+             (Pending::Own(_, id, _), response) => {
+@@ -1242,7 +1250,6 @@ impl Node {
+             (
+                 Pending::Deliver
+                 | Pending::Push
+-                | Pending::Profile
+                 | Pending::Signal
+                 | Pending::Addresses
+                 | Pending::Direct
+diff --git a/crates/fogata-net/src/node/outbox.rs b/crates/fogata-net/src/node/outbox.rs
+index 4bba47a..e9c81f0 100644
+--- a/crates/fogata-net/src/node/outbox.rs
++++ b/crates/fogata-net/src/node/outbox.rs
+@@ -158,6 +158,7 @@ impl Node {
+     /// later as after a refusal; a banner or picture record dropped before it left goes
+     /// again unasked once the peer's outbox has room (see `request_unsent`).
+     pub(super) fn request_dropped(&mut self, peer: PeerId, kind: Pending) {
++        if std::env::var_os("I46_TRACE").is_some() { eprintln!("I46 {} dropped {:?} to {}", self.local_peer().to_string().chars().rev().take(4).collect::<String>(), kind, peer.to_string().chars().rev().take(4).collect::<String>()); }
+         match kind {
+             Pending::Challenge(group, challenge) => {
+                 if let Some(slot) = self.groups.get_mut(&group) {
+@@ -181,6 +182,7 @@ impl Node {
+                 }
+             }
+             Pending::Presence(sent) => self.presence_done(peer, sent, false),
++            Pending::Profile(sent) => self.profile_done(peer, sent, false),
+             Pending::FriendAsk(device, fresh) => self.member_ask_answered(device, fresh, false),
+             Pending::Join(group) | Pending::JoinCommit(group) => {
+                 if let Some(slot) = self.groups.get_mut(&group) {
+@@ -254,7 +256,7 @@ impl Node {
+     }
+ 
+     /// `peer`'s last connection closed: the member requests waiting for it are dropped,
+-    /// and this device's presence is sent anew when it is a member again.
++    /// and this device's presence and profile are sent anew when it is a member again.
+     pub(super) fn requests_peer_gone(&mut self, peer: PeerId) {
+         let waiting = self
+             .outbox
+@@ -270,8 +272,8 @@ impl Node {
+         if let Some(outbox) = self.outbox.get_mut(&peer) {
+             outbox.direct.clear();
+         }
+-        self.presence.on_its_way.remove(&peer);
+-        self.presence.lost.remove(&peer);
++        self.presence.gone(&peer);
++        self.profile.gone(&peer);
+     }
+ 
+     /// Sends a direct chat's messages to `peer` once those sent before them got there (see
+diff --git a/crates/fogata-net/src/node/presence.rs b/crates/fogata-net/src/node/presence.rs
+index 3653d45..77fe0c0 100644
+--- a/crates/fogata-net/src/node/presence.rs
++++ b/crates/fogata-net/src/node/presence.rs
+@@ -1,4 +1,4 @@
+-//! This device's profile and presence sent to members: the presence one at a time to each,
++//! This device's profile and presence sent to members: each one at a time to each member,
+ //! so an older one never arrives after a newer, and again when one was not taken.
+ 
+ use std::collections::{HashMap, HashSet};
+@@ -8,12 +8,13 @@ use libp2p::PeerId;
+ 
+ use super::{Node, Pending};
+ 
+-/// This device's presence on its way to each member ([`Node::send_presence`]).
++/// This device's presence, or its profile, on its way to each member ([`Node::send_presence`],
++/// [`Node::send_profile_to_member`]).
+ #[derive(Default)]
+-pub(super) struct PresenceWays {
++pub(super) struct Ways {
+     /// Members one is on its way to, one at a time to each: the number it went under, and
+     /// whether a newer one waits for it.
+-    pub(super) on_its_way: HashMap<PeerId, (u64, bool)>,
++    on_its_way: HashMap<PeerId, (u64, bool)>,
+     /// Members the last one did not get to, sent it again at the next heartbeat.
+     pub(super) lost: HashSet<PeerId>,
+     /// The number the next one goes under: the answer to one sent before a member went and
+@@ -21,28 +22,92 @@ pub(super) struct PresenceWays {
+     next: u64,
+ }
+ 
+-impl PresenceWays {
++impl Ways {
+     #[cfg(test)]
+     pub(super) fn is_on_its_way(&self, peer: &PeerId) -> bool {
+         self.on_its_way.contains_key(peer)
+     }
++
++    /// The number one going to `peer` now goes under, or none while another is on its way to
++    /// it: that one is followed by a newer once answered.
++    fn start(&mut self, peer: PeerId) -> Option<u64> {
++        if let Some((_, newer)) = self.on_its_way.get_mut(&peer) {
++            *newer = true;
++            return None;
++        }
++        let sent = self.next;
++        self.next += 1;
++        self.on_its_way.insert(peer, (sent, false));
++        self.lost.remove(&peer);
++        Some(sent)
++    }
++
++    /// The one `sent` to `peer` was answered, `taken` or not, or did not get there, or was
++    /// dropped before it went: whether a newer one goes now. One not taken goes again at the
++    /// next heartbeat while `peer` is still a `member` (not at once, so that a member refusing
++    /// it cannot keep this device sending). One sent before `peer` went counts no more.
++    fn done(&mut self, peer: PeerId, sent: u64, taken: bool, member: bool) -> bool {
++        if self.on_its_way.get(&peer).map(|(n, _)| *n) != Some(sent) {
++            return false;
++        }
++        let newer = self
++            .on_its_way
++            .remove(&peer)
++            .is_some_and(|(_, newer)| newer);
++        if !taken {
++            if member {
++                self.lost.insert(peer);
++            }
++            return false;
++        }
++        newer
++    }
++
++    /// `peer`'s last connection closed: one goes anew when it is a member again.
++    pub(super) fn gone(&mut self, peer: &PeerId) {
++        self.on_its_way.remove(peer);
++        self.lost.remove(peer);
++    }
+ }
+ 
+ impl Node {
+     /// Sends this device's profile to every member connected now: a changed name or picture
+     /// shows on the other devices without waiting for them to reconnect.
+     pub(super) fn send_profile_to_members(&mut self) {
++        let peers: Vec<PeerId> = self.members.keys().copied().collect();
++        for peer in peers {
++            self.send_profile_to_member(peer);
++        }
++    }
++
++    /// Sends member `peer` this device's profile, with its picture's animation. One at a
++    /// time, as the presence (see [`Self::send_presence`]): a member keeps whichever comes
++    /// last. One not taken goes again at the next heartbeat: it is sent once when a member
++    /// connects and once when it changes, and a member that missed it would otherwise show
++    /// an older picture, or none, for as long as it stays connected.
++    pub(super) fn send_profile_to_member(&mut self, peer: PeerId) {
+         let Some(profile) = self.own_profile().map(|p| p.encode()) else {
+             return;
+         };
+-        let animation = self.own_photo_animation().map(serde_bytes::ByteBuf::from);
+-        let peers: Vec<PeerId> = self.members.keys().copied().collect();
+-        for peer in peers {
+-            let request = MemberRequest::Profile {
+-                profile: profile.clone(),
+-                animation: animation.clone(),
+-            };
+-            self.request(peer, request, Pending::Profile);
++        let Some(sent) = self.profile.start(peer) else {
++            return;
++        };
++        let request = MemberRequest::Profile {
++            profile,
++            animation: self.own_photo_animation().map(serde_bytes::ByteBuf::from),
++        };
++        self.request(peer, request, Pending::Profile(sent));
++    }
++
++    /// The profile `sent` to `peer` was answered, `taken` or not, or was lost (see
++    /// [`Ways::done`]).
++    pub(super) fn profile_done(&mut self, peer: PeerId, sent: u64, taken: bool) {
++        let member = self.members.contains_key(&peer);
++        if !taken && member {
++            tracing::debug!(%peer, "profile not taken, sent again at the next heartbeat");
++        }
++        if self.profile.done(peer, sent, taken, member) {
++            self.send_profile_to_member(peer);
+         }
+     }
+ 
+@@ -59,14 +124,9 @@ impl Node {
+     /// say showing online a device that appears offline. A change meanwhile goes, as it is
+     /// then, once the one on its way is answered.
+     pub(super) fn send_presence(&mut self, peer: PeerId) {
+-        if let Some((_, newer)) = self.presence.on_its_way.get_mut(&peer) {
+-            *newer = true;
++        let Some(sent) = self.presence.start(peer) else {
+             return;
+-        }
+-        let sent = self.presence.next;
+-        self.presence.next += 1;
+-        self.presence.on_its_way.insert(peer, (sent, false));
+-        self.presence.lost.remove(&peer);
++        };
+         let request = MemberRequest::Presence {
+             hidden: self.hidden,
+             away: self.shown_away(),
+@@ -74,24 +134,11 @@ impl Node {
+         self.request(peer, request, Pending::Presence(sent));
+     }
+ 
+-    /// The presence `sent` to `peer` was answered, `taken` or not, or did not get there, or
+-    /// was dropped before it went: a newer one goes now, and one not taken goes again at the
+-    /// next heartbeat while `peer` is still a member (not at once, so that a member refusing
+-    /// it cannot keep this device sending). One sent before `peer` went counts no more.
++    /// The presence `sent` to `peer` was answered, `taken` or not, or was lost (see
++    /// [`Ways::done`]).
+     pub(super) fn presence_done(&mut self, peer: PeerId, sent: u64, taken: bool) {
+-        if self.presence.on_its_way.get(&peer).map(|(n, _)| *n) != Some(sent) {
+-            return;
+-        }
+-        let newer = self
+-            .presence
+-            .on_its_way
+-            .remove(&peer)
+-            .is_some_and(|(_, newer)| newer);
+-        if !taken {
+-            if self.members.contains_key(&peer) {
+-                self.presence.lost.insert(peer);
+-            }
+-        } else if newer {
++        let member = self.members.contains_key(&peer);
++        if self.presence.done(peer, sent, taken, member) {
+             self.send_presence(peer);
+         }
+     }
+@@ -173,6 +220,87 @@ mod tests {
+         node.shutdown().await.unwrap();
+     }
+ 
++    /// This device's profile, with its picture's animation, goes to a member one at a time
++    /// as its presence does, and again at the next heartbeat when the member did not take it
++    /// or it was lost on its way: it goes when the member connects and when it changes, and
++    /// nothing else sends it, so a member that missed it would show an older picture, or
++    /// none, for as long as it stays connected.
++    #[tokio::test(flavor = "multi_thread")]
++    async fn a_profile_a_member_did_not_take_goes_again_at_the_next_heartbeat() {
++        use fogata_friends::FriendBook;
++        use fogata_proto::MemberResponse;
++        let ana = Arc::new(DeviceIdentity::generate().unwrap());
++        let log = GroupLog::create(&ana, "g", 1).unwrap();
++        let (node, _events) = start(NodeConfig {
++            identity: ana.clone(),
++            groups: vec![GroupSetup::Member(log)],
++            friends: Some(FriendBook::new(&ana, "Ana", 1).unwrap()),
++            listen_port: 0,
++            bootstrap: Vec::new(),
++            use_dht: false,
++            use_mdns: false,
++            bridge: false,
++            peers: Vec::new(),
++            remembered: Vec::new(),
++            hidden: false,
++            spill_dir: None,
++        })
++        .unwrap();
++        let found = inspect(&node, |n| {
++            let bea = PeerId::random();
++            n.members.insert(
++                bea,
++                Member {
++                    device: DeviceIdentity::generate().unwrap().public_key(),
++                    path: Path::Direct,
++                    address: "/ip4/198.51.100.7/udp/4001/quic-v1".parse().unwrap(),
++                    told: Path::Direct,
++                    worse_since: None,
++                },
++            );
++            let on_its_way = |n: &Node| -> Vec<OutboundRequestId> {
++                n.pending
++                    .iter()
++                    .filter(|(_, (p, kind))| *p == bea && matches!(kind, Pending::Profile(_)))
++                    .map(|(id, _)| *id)
++                    .collect()
++            };
++            let answer = |n: &mut Node, response: MemberResponse| {
++                let id = on_its_way(n)[0];
++                let (to, kind) = n.pending.remove(&id).unwrap();
++                n.on_response(to, kind, response);
++            };
++            let lose = |n: &mut Node| {
++                let request_id = on_its_way(n)[0];
++                n.on_member_event(request_response::Event::OutboundFailure {
++                    peer: bea,
++                    connection_id: ConnectionId::new_unchecked(1),
++                    request_id,
++                    error: request_response::OutboundFailure::Timeout,
++                });
++            };
++            let mut found = Vec::new();
++            n.send_profile_to_member(bea);
++            n.send_profile_to_member(bea);
++            found.push(on_its_way(n).len());
++            answer(n, MemberResponse::Refused);
++            found.push(on_its_way(n).len());
++            n.member_heartbeat();
++            found.push(on_its_way(n).len());
++            lose(n);
++            found.push(on_its_way(n).len());
++            n.member_heartbeat();
++            found.push(on_its_way(n).len());
++            answer(n, MemberResponse::Ack);
++            n.member_heartbeat();
++            found.push(on_its_way(n).len());
++            found
++        })
++        .await;
++        assert_eq!(found, [1, 0, 1, 0, 1, 0]);
++        node.shutdown().await.unwrap();
++    }
++
+     /// This device's presence goes again to a member whose last connection closed once it
+     /// is back, whether one was on its way to it then or waiting its turn. The failure of
+     /// one that was on its way, which comes after, does not count for the one going now:
+diff --git a/crates/fogata-net/src/node/proofs.rs b/crates/fogata-net/src/node/proofs.rs
+index a5af7fa..4dd4c15 100644
+--- a/crates/fogata-net/src/node/proofs.rs
++++ b/crates/fogata-net/src/node/proofs.rs
+@@ -357,14 +357,8 @@ impl Node {
+             },
+             Pending::Roster(group),
+         );
+-        if new_peer && let Some(profile) = self.own_profile() {
+-            let request = MemberRequest::Profile {
+-                profile: profile.encode(),
+-                animation: self.own_photo_animation().map(serde_bytes::ByteBuf::from),
+-            };
+-            self.request(peer, request, Pending::Profile);
+-        }
+         if new_peer {
++            self.send_profile_to_member(peer);
+             self.send_presence(peer);
+         }
+         // Exchange log entries so both ends know the same members and keys.
+diff --git a/crates/fogata-net/src/node/swarm_events.rs b/crates/fogata-net/src/node/swarm_events.rs
+index 7520774..c828d6a 100644
+--- a/crates/fogata-net/src/node/swarm_events.rs
++++ b/crates/fogata-net/src/node/swarm_events.rs
+@@ -103,13 +103,19 @@ impl Node {
+                 connection_id,
+                 endpoint,
+                 ..
+-            } => self.on_connection_established(peer_id, connection_id, &endpoint),
++            } => {
++                if std::env::var_os("I46_TRACE").is_some() { eprintln!("I46 {} conn+ {} {:?} {:?}", self.local_peer().to_string().chars().rev().take(4).collect::<String>(), peer_id.to_string().chars().rev().take(4).collect::<String>(), connection_id, endpoint); }
++                self.on_connection_established(peer_id, connection_id, &endpoint)
++            }
+             SwarmEvent::ConnectionClosed {
+                 peer_id,
+                 connection_id,
+                 num_established,
+                 ..
+-            } => self.on_connection_closed(peer_id, connection_id, num_established),
++            } => {
++                if std::env::var_os("I46_TRACE").is_some() { eprintln!("I46 {} conn- {} {:?} left={}", self.local_peer().to_string().chars().rev().take(4).collect::<String>(), peer_id.to_string().chars().rev().take(4).collect::<String>(), connection_id, num_established); }
++                self.on_connection_closed(peer_id, connection_id, num_established)
++            }
+             SwarmEvent::OutgoingConnectionError {
+                 peer_id: None,
+                 connection_id,
+diff --git a/crates/fogata-net/tests/animations.rs b/crates/fogata-net/tests/animations.rs
+index 7dc6455..1916aad 100644
+--- a/crates/fogata-net/tests/animations.rs
++++ b/crates/fogata-net/tests/animations.rs
+@@ -72,6 +72,16 @@ fn node(
+     .unwrap()
+ }
+ 
++/// Traces with FOGATA_TRACE set (an env filter), shown with a failing test's output.
++fn trace() {
++    if let Ok(filter) = std::env::var("FOGATA_TRACE") {
++        let _ = tracing_subscriber::fmt()
++            .with_env_filter(tracing_subscriber::EnvFilter::new(filter))
++            .with_test_writer()
++            .try_init();
++    }
++}
++
+ async fn wait_for(
+     events: &mut NodeEvents,
+     seconds: u64,
+@@ -93,6 +103,7 @@ async fn wait_for(
+ 
+ #[tokio::test(flavor = "multi_thread")]
+ async fn a_members_picture_moves_for_the_other_members() {
++    trace();
+     let _one = ONE_AT_A_TIME.lock().await;
+     let ana = Arc::new(DeviceIdentity::generate().unwrap());
+     let bea = Arc::new(DeviceIdentity::generate().unwrap());
+@@ -153,6 +164,7 @@ async fn a_members_picture_moves_for_the_other_members() {
+ 
+ #[tokio::test(flavor = "multi_thread")]
+ async fn a_friends_banner_moves_for_its_friends() {
++    trace();
+     let _one = ONE_AT_A_TIME.lock().await;
+     let ana = Arc::new(DeviceIdentity::generate().unwrap());
+     let bea = Arc::new(DeviceIdentity::generate().unwrap());
