@@ -419,13 +419,34 @@ Everyone in a room is in its call; there is no separate "join the call" step. Th
   all of it, seconds late, and catches up only slowly (in the lab, after a 5 s stall on a
   satellite-like link: up to 1.2 to 4 s late, back to normal 8 to 10 s after the network
   was). Its jitter buffer target is not the cause (it stays at 60 to 100 ms), nor do
-  NetEq's field trials for that target help. So after a reading (every 2 s) with nothing
-  of someone's voice while their microphone is on, the next five look at how long their
-  voice waits beyond what WebRTC aims for; past 400 ms this device stops taking their
-  voice for a moment (the voice channel goes send-only, one more agreement each way),
-  which empties WebRTC's buffer, and takes it again: 0.3 to 0.5 s of silence, and the
-  delay was back to normal 4 s after the network instead of 8 to 10. Readings with
-  normal jitter or loss never come near it.
+  NetEq's field trials for that target help. So after a stall, the next five readings
+  (every 2 s) look at how long their voice waits beyond what WebRTC aims for; past
+  400 ms this device empties the jitter buffer of their voice (the library's flush, from
+  libwebrtc 8127.16: no renegotiation, what comes next plays at once). Where the library
+  cannot flush, it stops taking their voice for a moment instead (the voice channel goes
+  send-only, one more agreement each way), which empties WebRTC's buffer too, and takes it
+  again: 0.3 to 0.5 s of silence, and the delay was back to normal 4 s after the network
+  instead of 8 to 10.
+  A stall is a reading with nothing of someone's voice, or one with over 100 ms of it
+  concealed (a stall shorter than a reading: in the lab, packets up to 0.7 s late and then
+  all at once, 0.78 s concealed, left the voice 0.85 s late for over 10 s), while their
+  microphone is on and their voice arrived at the reading before (an unmute is no stall:
+  the voice that follows waits as it starts). A clump after a stall raises WebRTC's target
+  along with the delay, which would hide the backlog, so the lateness after a stall
+  counts how much WebRTC's estimate of what the network needs (its minimum delay, else
+  its target) rose since the last steady reading; the minimum leaves out the delay WebRTC
+  adds on purpose for lip sync with the picture. Without a stall, their voice waiting
+  400 ms past WebRTC's own current target in two readings in a row (after three with
+  their voice arriving) is dropped too: a backlog built by a receiver too busy to play on
+  time (in the lab, at 98 to 100 % of the processor, the delay grew from 0.24 to 0.91 s
+  with the network steady); the target rising with the jitter never counts there, as the
+  delay follows it. After a drop, concealment or a backlog leads to no other for 20 s
+  (emptying the buffer conceals a moment itself) and the steady target is read again.
+  Readings with normal jitter or loss never come near it; a stall followed by the
+  network's jitter raising WebRTC's target by over 400 ms costs one drop of what waited.
+  With the call's log on, each 2 s voice line also gives the jitter buffer's delay,
+  target, minimum delay, samples emitted, and samples added or removed to slow down or
+  catch up.
 - **Who is talking** comes from WebRTC's audio levels, read every 600 ms (this device's
   own level once, from the first connection). Each is read from the statistics of what
   carries it alone: a speaking participant's voice receiver, and the sender the microphone

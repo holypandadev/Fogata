@@ -324,7 +324,10 @@ extension _Measuring on Call {
 
   /// With the call's log on, the voice each way with [peer] every 2 s: what the microphone
   /// reads, what goes out, what comes in and what is played, so a voice that is lost on
-  /// the way can be told from one never sent.
+  /// the way can be told from one never sent; and what the jitter buffer held (its delay,
+  /// target and minimum delay summed over the samples emitted, and the samples it added
+  /// or removed to slow down or catch up), so a voice played late can be told from one
+  /// sent late (see [Call._flushLateVoice]).
   void _traceVoice(CallPeer peer, List<StatsReport> reports) {
     if (!_verbose) return;
     final parts = <String>[];
@@ -339,7 +342,10 @@ extension _Measuring on Call {
       } else if (r.type == 'inbound-rtp' && '${v['mid']}' == '$_audio') {
         parts.add(
           'in ${v['packetsReceived']} packets level ${v['audioLevel']} '
-          'played ${v['totalSamplesReceived']} concealed ${v['concealedSamples']}',
+          'played ${v['totalSamplesReceived']} concealed ${v['concealedSamples']} '
+          'jb delay ${v['jitterBufferDelay']} target ${v['jitterBufferTargetDelay']} '
+          'least ${v['jitterBufferMinimumDelay']} emitted ${v['jitterBufferEmittedCount']} '
+          'inserted ${v['insertedSamplesForDeceleration']} removed ${v['removedSamplesForAcceleration']}',
         );
       }
     }

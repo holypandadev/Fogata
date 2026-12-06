@@ -837,35 +837,214 @@ class StreamQuality {
 /// the network before what waits is dropped (see [Call._flushLateVoice]).
 const lateVoice = Duration(milliseconds: 400);
 
-/// One reading of someone's voice for [Call._flushLateVoice], from the one before: the
-/// readings left to look for voice held up by the network (`gap`, 5 after a stall),
-/// whether this one found their voice arriving (`flowing`), and whether what waits is
-/// dropped now (`drop`).
+/// What a reading of someone's voice keeps for [lateVoiceStep], each counted since their
+/// voice started arriving, from the inbound audio statistics: packets received; the jitter
+/// buffer's delay, target and minimum delay, in seconds summed over every sample emitted
+/// (`jitterBufferDelay`, `jitterBufferTargetDelay`, `jitterBufferMinimumDelay`); samples
+/// emitted from it (`jitterBufferEmittedCount`); and seconds concealed (`concealedSamples`
+/// over the playout rate).
+typedef VoiceReading = ({
+  num packets,
+  num delay,
+  num target,
+  num minimum,
+  num emitted,
+  num concealed,
+});
+
+/// What [lateVoiceStep] carries from one reading to the next: the readings left to look
+/// for voice held up by the network (`gap`, 5 after a stall); the readings in a row that
+/// found their voice arriving (`run`); the readings left before a drop may follow from
+/// concealment or a backlog again (`rest`); the readings in a row whose voice waited
+/// [lateVoice] past WebRTC's target without a stall (`over`); and the target and minimum
+/// delay, in seconds, of the last steady reading (`target`, `minimum`; null before one).
+typedef LateVoiceWatch = ({
+  int gap,
+  int run,
+  int rest,
+  int over,
+  num? target,
+  num? minimum,
+});
+
+/// A participant's [LateVoiceWatch] before their first reading.
+const LateVoiceWatch lateVoiceStart = (
+  gap: 0,
+  run: 0,
+  rest: 0,
+  over: 0,
+  target: null,
+  minimum: null,
+);
+
+/// Concealment within one reading that is taken for a stall of the network (see
+/// [lateVoiceStep]): a stall shorter than a reading still leaves packets in it.
+const lateVoiceConcealed = Duration(milliseconds: 100);
+
+/// After a drop, readings in which neither concealment nor a backlog leads to another
+/// (see [lateVoiceStep]): emptying the jitter buffer conceals a moment itself.
+const lateVoiceRest = 10;
+
+/// One reading of someone's voice for [Call._flushLateVoice], from the one before ([watch]
+/// carried from reading to reading): what is carried to the next, whether what waits is
+/// dropped now (`drop`), whether this reading started looking for voice held up (`armed`),
+/// and how late their voice was, in seconds (`late`, 0 when not measured).
 ///
-/// A stall is a reading with nothing of their voice, their microphone on, after one that
-/// found it arriving. Not one after none arrived: their microphone just turned on (an
-/// unmute) sends nothing for a moment, and the voice that follows waits as it starts,
-/// which is no network's backlog to drop.
+/// A stall is a reading with nothing of their voice, or one whose voice was concealed
+/// over [lateVoiceConcealed] (a stall shorter than a reading, the voice sent meanwhile
+/// coming all at once after it), their microphone on, after one that found their voice
+/// arriving. Not one after none arrived: their microphone just turned on (an unmute)
+/// sends nothing for a moment, and the voice that follows waits as it starts, which is no
+/// network's backlog to drop. Over the five readings after a stall, their voice is late
+/// by how long it waited past WebRTC's target, plus how much WebRTC's estimate of what
+/// the network needs (the minimum delay, else the target) rose since the last steady
+/// reading: a clump of packets after a stall raises the target with the delay and would
+/// hide the backlog it left. The minimum leaves out what WebRTC adds on purpose (the
+/// picture's lip sync), so that is never taken for a backlog.
+///
+/// Without a stall, their voice waiting [lateVoice] past WebRTC's own current target in
+/// two readings in a row, after three that found it arriving, is a backlog too (a
+/// receiver too busy to play on time): WebRTC aims lower and has not caught up. The
+/// target rising with the network's jitter never counts there, as the delay follows it.
+///
+/// After a drop, concealment and a backlog lead to no other for [lateVoiceRest] readings,
+/// and the steady target is read again, so one drop never sets off the next.
 @visibleForTesting
-({int gap, bool flowing, bool drop}) lateVoiceStep({
-  required ({num packets, num delay, num target, num emitted}) before,
-  required ({num packets, num delay, num target, num emitted}) now,
-  required int gap,
-  required bool flowing,
+({LateVoiceWatch watch, bool drop, bool armed, num late}) lateVoiceStep({
+  required VoiceReading before,
+  required VoiceReading now,
+  required LateVoiceWatch watch,
   required bool mic,
 }) {
+  final rest = math.max(0, watch.rest - 1);
   if (now.packets == before.packets) {
-    // What waited comes over the next seconds, not always at once.
-    return (gap: mic && flowing ? 5 : gap, flowing: false, drop: false);
+    // What waited comes over the next seconds, not always at once. Their microphone
+    // off ends the look: what waited plays out meanwhile, and the voice after an unmute
+    // waits as it starts.
+    final armed = mic && watch.run > 0;
+    return (
+      watch: (
+        gap: armed ? 5 : (mic ? watch.gap : 0),
+        run: 0,
+        rest: rest,
+        over: 0,
+        target: watch.target,
+        minimum: watch.minimum,
+      ),
+      drop: false,
+      armed: armed,
+      late: 0,
+    );
   }
+  final run = watch.run + 1;
   final emitted = now.emitted - before.emitted;
-  if (gap == 0 || emitted <= 0) return (gap: gap, flowing: true, drop: false);
-  final late =
-      (now.delay - before.delay - (now.target - before.target)) / emitted;
-  if (late * 1000 < lateVoice.inMilliseconds) {
-    return (gap: gap - 1, flowing: true, drop: false);
+  if (emitted <= 0) {
+    return (
+      watch: (
+        gap: watch.gap,
+        run: run,
+        rest: rest,
+        over: 0,
+        target: watch.target,
+        minimum: watch.minimum,
+      ),
+      drop: false,
+      armed: false,
+      late: 0,
+    );
   }
-  return (gap: 0, flowing: true, drop: true);
+  final delay = (now.delay - before.delay) / emitted;
+  final target = (now.target - before.target) / emitted;
+  final minimum = (now.minimum - before.minimum) / emitted;
+  final steadyMinimum = watch.minimum;
+  final steadyTarget = watch.target;
+  final num rise = steadyMinimum != null && minimum > 0
+      ? math.max(0, minimum - steadyMinimum)
+      : steadyTarget != null
+      ? math.max(0, target - steadyTarget)
+      : 0;
+  final past = delay - target;
+  final late = lateVoice.inMilliseconds / 1000;
+  final concealed =
+      now.concealed - before.concealed >
+      lateVoiceConcealed.inMilliseconds / 1000;
+  final stalled = mic && watch.run > 0 && concealed;
+  ({LateVoiceWatch watch, bool drop, bool armed, num late}) dropped(num by) => (
+    watch: (
+      gap: 0,
+      run: run,
+      rest: lateVoiceRest,
+      over: 0,
+      target: null,
+      minimum: null,
+    ),
+    drop: true,
+    armed: false,
+    late: by,
+  );
+  if (watch.gap > 0) {
+    if (past + rise >= late) return dropped(past + rise);
+    return (
+      watch: (
+        gap: stalled && rest == 0 ? 5 : watch.gap - 1,
+        run: run,
+        rest: rest,
+        over: 0,
+        target: watch.target,
+        minimum: watch.minimum,
+      ),
+      drop: false,
+      armed: false,
+      late: past + rise,
+    );
+  }
+  if (stalled && rest == 0) {
+    return (
+      watch: (
+        gap: 5,
+        run: run,
+        rest: rest,
+        over: 0,
+        target: watch.target,
+        minimum: watch.minimum,
+      ),
+      drop: false,
+      armed: true,
+      late: past,
+    );
+  }
+  if (past >= late && mic && !concealed && watch.run >= 3 && rest == 0) {
+    if (watch.over + 1 >= 2) return dropped(past);
+    return (
+      watch: (
+        gap: 0,
+        run: run,
+        rest: rest,
+        over: watch.over + 1,
+        target: watch.target,
+        minimum: watch.minimum,
+      ),
+      drop: false,
+      armed: false,
+      late: past,
+    );
+  }
+  // A steady reading (their voice arriving before too, nothing concealed to speak of, not
+  // late) gives the target and minimum a later stall is measured from.
+  final steady = watch.run > 0 && !concealed && past < late;
+  return (
+    watch: (
+      gap: 0,
+      run: run,
+      rest: rest,
+      over: 0,
+      target: steady ? target : watch.target,
+      minimum: steady ? (minimum > 0 ? minimum : null) : watch.minimum,
+    ),
+    drop: false,
+    armed: false,
+    late: past,
+  );
 }
 
 /// How a call fits what it sends to each connection and to this device's processor, as the
@@ -1353,12 +1532,14 @@ extension _Fitting on Call {
 
   /// After a stall of the network, the voice sent meanwhile may have waited in a queue on
   /// the way and comes all at once; WebRTC then plays all of it, seconds late, and only
-  /// slowly catches up (over 8 to 10 s in the lab). When a reading with nothing
-  /// of someone's voice (their microphone on, and their voice arriving at the reading
-  /// before: not an unmute, see [lateVoiceStep]) is followed by one where their voice waits
-  /// [lateVoice] longer than WebRTC aims for, what WebRTC holds of it is dropped
-  /// ([_dropLateVoice]): the jitter buffer emptied, no renegotiation, and what comes next
-  /// plays at once.
+  /// slowly catches up (over 8 to 10 s in the lab, and a stall under a second left 0.85 s
+  /// for over 10 s). When a stall (a reading with nothing of someone's voice, or with
+  /// over [lateVoiceConcealed] of it concealed; their microphone on, and their voice
+  /// arriving at the reading before: not an unmute, see [lateVoiceStep]) is followed by a
+  /// reading where their voice waits [lateVoice] longer than WebRTC aimed for before the
+  /// stall, or their voice waits that much past WebRTC's target two readings in a row
+  /// without one, what WebRTC holds of it is dropped ([_dropLateVoice]): the jitter buffer
+  /// emptied, no renegotiation, and what comes next plays at once.
   void _flushLateVoice(CallPeer peer, List<StatsReport> reports) {
     final v = reports
         .where(
@@ -1368,35 +1549,50 @@ extension _Fitting on Call {
         ?.values;
     if (v == null) return;
     num n(String key) => v[key] as num? ?? 0;
+    // Samples a second of what is played, from what was played so far; WebRTC plays
+    // at 48 kHz where it does not say.
+    final played = n('totalSamplesReceived');
+    final seconds = n('totalSamplesDuration');
+    final rate = played > 0 && seconds > 0 ? played / seconds : 48000;
     final now = (
       packets: n('packetsReceived'),
       delay: n('jitterBufferDelay'),
       target: n('jitterBufferTargetDelay'),
+      minimum: n('jitterBufferMinimumDelay'),
       emitted: n('jitterBufferEmittedCount'),
+      concealed: n('concealedSamples') / rate,
     );
     final before = peer._voiceIn;
     peer._voiceIn = now;
     if (before == null) return;
     if (peer._voicePaused) {
-      peer._voiceFlowing = false;
+      peer._voiceWatch = (
+        gap: peer._voiceWatch.gap,
+        run: 0,
+        rest: peer._voiceWatch.rest,
+        over: 0,
+        target: peer._voiceWatch.target,
+        minimum: peer._voiceWatch.minimum,
+      );
       return;
     }
     final step = lateVoiceStep(
       before: before,
       now: now,
-      gap: peer._voiceGap,
-      flowing: peer._voiceFlowing,
+      watch: peer._voiceWatch,
       mic: peer.mic,
     );
-    peer._voiceGap = step.gap;
-    peer._voiceFlowing = step.flowing;
+    peer._voiceWatch = step.watch;
+    if (step.armed) {
+      _trace(
+        'voice from ${peer.id.substring(0, 8)}: stalled, '
+        '${((now.concealed - before.concealed) * 1000).round()} ms concealed',
+      );
+    }
     if (!step.drop) return;
-    final late =
-        (now.delay - before.delay - (now.target - before.target)) /
-        (now.emitted - before.emitted);
     _trace(
-      'voice from ${peer.id.substring(0, 8)} ${(late * 1000).round()} ms late: '
-      'dropped',
+      'voice from ${peer.id.substring(0, 8)} ${(step.late * 1000).round()} ms '
+      'late: dropped',
     );
     unawaited(
       _dropLateVoice(peer).catchError((Object e) => _trace('voice in: $e')),
