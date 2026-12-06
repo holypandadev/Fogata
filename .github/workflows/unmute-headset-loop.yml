@@ -8,7 +8,7 @@ name: Unmute headset loop
 on:
   # A push to this lab branch starts it too (a workflow not on main cannot be started by hand).
   push:
-    branches: [lab/i45-loop4]
+    branches: [lab/i45-loop5]
   workflow_dispatch:
     inputs:
       runs:
@@ -246,7 +246,9 @@ jobs:
           edits = {
               'tools/call-lab/mic.sh': [(
                   'lab_copy b "$copies" "$bmic" FOGATA_TEST_MIC_CASE=unmute "${steps[@]}"',
-                  'lab_copy b "$copies" "$bmic" FOGATA_TEST_MIC_CASE=unmute "${steps[@]}" FOGATA_WEBRTC_LOG=info')],
+                  'lab_copy b "$copies" "$bmic" FOGATA_TEST_MIC_CASE=unmute "${steps[@]}" FOGATA_WEBRTC_LOG=info'),
+                  # Item 45: a first mute of 1.5 s, under NetEq's 2 s arrival history, to make the target jump.
+                  ('UNMUTE_OFFS="2 10 30"', 'UNMUTE_OFFS="1.5 10 30"')],
           }
           for path, pairs in edits.items():
               p = pathlib.Path(path); s = p.read_text()
@@ -257,6 +259,7 @@ jobs:
               p.write_text(s)
           EOF
           grep -n 'FOGATA_WEBRTC_LOG=info$' tools/call-lab/mic.sh
+          grep -n 'UNMUTE_OFFS="1.5 10 30"' tools/call-lab/mic.sh
           grep -n "jb delay" app/lib/src/call/measuring.dart
 
       - name: Debug build of the call test
