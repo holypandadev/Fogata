@@ -49,8 +49,8 @@ bool swapRecordingLost(SwapSegment segment, {required bool startFailed}) =>
 /// FOGATA_TEST_OUTPUT_SWAP's verdict (call_test.dart's _OutputSwap): why the copy lost its
 /// microphone across the changes of output or its own off and on, or recorded with it
 /// off, or null when neither. A voice engine that loses the microphone sends no voice from
-/// then on, and a microphone recording from a dead input still sends packets in silence
-/// (Opus DTX) and counts the samples it reads, zeros included: so in every stretch with
+/// then on, and a microphone recording from a dead input still sends packets of silence
+/// and counts the samples it reads, zeros included: so in every stretch with
 /// the microphone on, every reading after the first [swapExcused] must carry voice and
 /// sound read, there must be one, and the level must not be exactly 0 in every judged
 /// reading of a stretch of [swapSilentLevels] or more (a room is never that quiet: a
