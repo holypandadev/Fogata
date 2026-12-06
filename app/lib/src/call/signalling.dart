@@ -307,8 +307,13 @@ extension _Signalling on Call {
         }
         peer._micKnown = true;
         peer.mic = micOn;
-        if (changed && !micOn) _flushAfterMute(peer);
-        if (changed && micOn) _unmutedBeforeFlush(peer);
+        // What WebRTC aimed for before their mute, and their unmute watched for the jump
+        // the mute may leave ([_flushJumpedTarget]).
+        if (changed && !micOn) {
+          peer._aimBeforeMute = peer._voiceAim;
+          peer._jumpWatch = 0;
+        }
+        if (changed && micOn) peer._jumpWatch = unmuteJumpReadings;
         peer.cam = message['cam'] == true;
         peer.sharing = message['screen'] == true;
         peer.sound = message['sound'] == true;

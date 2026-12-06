@@ -40,16 +40,15 @@ class CallPeer {
   bool mic = false;
 
   /// A state of theirs was taken, so [mic] is what they said rather than the default: only
-  /// then is [mic] turning off a mute ([Call._flushAfterMute]).
+  /// then is [mic] turning off a mute or on an unmute ([Call._flushJumpedTarget]).
   bool _micKnown = false;
 
-  /// The flush of their voice's jitter buffer that waits after their mute
-  /// ([Call._flushAfterMute]), and the packets of theirs last counted while it waits.
-  Timer? _muteFlush;
-  num? _mutePackets;
-
-  /// Their jitter buffer's delay at the last reading, in seconds ([Call._flushLateVoice]).
-  num? _voiceDelay;
+  /// WebRTC's target and minimum delay for their voice at the last reading, in seconds,
+  /// that at the last reading before their mute, and the readings with their voice after
+  /// their unmute still watched for a jump of it ([Call._flushJumpedTarget]).
+  ({num target, num minimum})? _voiceAim;
+  ({num target, num minimum})? _aimBeforeMute;
+  int _jumpWatch = 0;
   bool cam = false;
   bool sharing = false;
 
