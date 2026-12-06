@@ -882,13 +882,14 @@ extension _Signalling on Call {
     RTCSessionDescription description,
     String type,
   ) async {
+    // The voice is not asked to go quiet in silence (Opus DTX): the comfort noise played in
+    // its place sits a few dB under the room's own noise and changes from one silence to the
+    // next, which is heard as the room's sound pumping after each word (item 24).
     final sdp = screenSoundStereo(
-      voiceDtx(
-        cameraBitrate(
-          screenBitrate(
-            voiceRedFirst(
-              onlyCallCodecs(vp8First(description.sdp ?? ''), voiceRed: true),
-            ),
+      cameraBitrate(
+        screenBitrate(
+          voiceRedFirst(
+            onlyCallCodecs(vp8First(description.sdp ?? ''), voiceRed: true),
           ),
         ),
       ),

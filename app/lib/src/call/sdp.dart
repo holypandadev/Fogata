@@ -302,11 +302,6 @@ String peerBitrates(String sdp) {
   return out.join('\r\n');
 }
 
-/// Lets the other side's voice send next to nothing while it is silent (Opus DTX): in a
-/// large room most people say nothing most of the time.
-@visibleForTesting
-String voiceDtx(String sdp) => _withParam(sdp, _audio, 'opus', 'usedtx=1');
-
 /// Has a shared screen's sound go in two channels, in the section with [mid] (the fourth
 /// channel of a call's connection, or the one section of a screen's sound connection):
 /// `stereo=1` says this side takes two channels, `sprop-stereo=1` that it may send them.

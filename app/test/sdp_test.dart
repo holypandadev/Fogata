@@ -69,7 +69,7 @@ void main() {
     expect(screenBitrate(screenBitrate(sdp)), screenBitrate(sdp));
   });
 
-  test('the camera gets its limit and start and the voice may go quiet', () {
+  test('the camera gets its limit and start; the voice stays as it is', () {
     final sdp = [
       'v=0',
       'm=audio 9 UDP/TLS/RTP/SAVPF 111',
@@ -90,8 +90,10 @@ void main() {
       'a=fmtp:111 minptime=10',
       '',
     ].join('\r\n');
-    final lines = voiceDtx(cameraBitrate(sdp)).split('\r\n');
-    expect(lines[4], 'a=fmtp:111 minptime=10;useinbandfec=1;usedtx=1');
+    final lines = cameraBitrate(sdp).split('\r\n');
+    // No DTX asked of the other side (item 24: its comfort noise dips under the room's).
+    expect(lines[4], sdp.split('\r\n')[4]);
+    expect(lines[4], isNot(contains('usedtx')));
     expect(
       lines[8],
       'a=fmtp:98 x-google-max-bitrate=$cameraMaxKbps;'
@@ -100,7 +102,6 @@ void main() {
     // Neither the screen nor its sound.
     expect(lines.sublist(12), sdp.split('\r\n').sublist(11));
     // Twice is the same as once.
-    expect(voiceDtx(voiceDtx(sdp)), voiceDtx(sdp));
     expect(cameraBitrate(cameraBitrate(sdp)), cameraBitrate(sdp));
   });
 
@@ -123,9 +124,9 @@ void main() {
       'a=fmtp:111 minptime=10;useinbandfec=1',
       '',
     ].join('\r\n');
-    final stereo = screenSoundStereo(voiceDtx(sdp), 3);
+    final stereo = screenSoundStereo(sdp, 3);
     final lines = stereo.split('\r\n');
-    expect(lines[4], 'a=fmtp:111 minptime=10;useinbandfec=1;usedtx=1');
+    expect(lines[4], 'a=fmtp:111 minptime=10;useinbandfec=1');
     expect(
       lines[14],
       'a=fmtp:111 minptime=10;useinbandfec=1;stereo=1;sprop-stereo=1',
@@ -299,14 +300,14 @@ void main() {
       'a=fmtp:63 111/111',
       '',
     ].join('\r\n');
-    final lines = voiceDtx(voiceRedFirst(onlyCallCodecs(offer, voiceRed: true)))
+    final lines = voiceRedFirst(onlyCallCodecs(offer, voiceRed: true))
         .split('\r\n');
     expect(lines, [
       'v=0',
       'm=audio 9 UDP/TLS/RTP/SAVPF 63 111',
       'a=mid:0',
       'a=rtpmap:111 opus/48000/2',
-      'a=fmtp:111 minptime=10;useinbandfec=1;usedtx=1',
+      'a=fmtp:111 minptime=10;useinbandfec=1',
       'a=rtpmap:63 red/48000/2',
       'a=fmtp:63 111/111',
       // The screen's sound stays plain Opus.
