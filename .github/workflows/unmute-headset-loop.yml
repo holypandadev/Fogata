@@ -8,7 +8,7 @@ name: Unmute headset loop
 on:
   # A push to this lab branch starts it too (a workflow not on main cannot be started by hand).
   push:
-    branches: [lab/i24-nodtx-loop]
+    branches: [lab/i42-stack-loop]
   workflow_dispatch:
     inputs:
       runs:
@@ -22,8 +22,8 @@ env:
   FLUTTER_VERSION: 3.47.8
   CARGO_TERM_COLOR: never
   FOGATA_UPDATE_WEB: "off"
-  # Item 24's confirmation: Opus DTX off in the app (lab/i24-nodtx), on the libwebrtc the
-  # ini names (8127.15, no candidate).
+  # Item 42: the same loop (Opus DTX off, the libwebrtc the ini names), with every thread's
+  # stack of a copy whose statistics stop answering (the unmute that never comes back).
   LIB_URL: ""
   LIB_SHA256: ""
   LIB_PATCH: ""
@@ -255,6 +255,36 @@ jobs:
         env:
           RUNS: ${{ inputs.runs || '5' }}
         run: |
+          command -v gdb > /dev/null || sudo apt-get install -y -q gdb > /dev/null 2>&1 || true
+          # Item 42: the first "statistics not read" of a copy in a run takes its threads'
+          # state and stacks twice, 3 s apart, into stack-<role>.txt of that run's folder.
+          catcher() {
+            local run r p out
+            while true; do
+              for run in "$CALL_LAB_RUNS"/*/; do
+                for r in a b; do
+                  out=${run}stack-$r.txt
+                  [[ -e $out ]] && continue
+                  grep -q 'statistics not read' "${run}$r.out" 2> /dev/null || continue
+                  p=$(cat "${run}$r.pid" 2> /dev/null) || continue
+                  for k in 1 2; do
+                    echo "copy $r pid $p $(date -Is) take $k" >> "$out"
+                    for t in /proc/$p/task/*; do
+                      echo "${t##*/} $(sudo cat "$t/wchan" 2> /dev/null) $(sudo cut -d' ' -f1 "$t/syscall" 2> /dev/null) $(cat "$t/comm" 2> /dev/null)"
+                    done >> "$out"
+                    sudo env -u DEBUGINFOD_URLS timeout -k 5 100 gdb -p "$p" -batch -nx \
+                      -iex 'set debuginfod enabled off' -ex 'set print frame-arguments none' \
+                      -ex 'info threads' -ex 'thread apply all bt 50' >> "$out" 2>&1
+                    sleep 3
+                  done
+                  echo "::warning::stacks taken: $out"
+                done
+              done
+              sleep 0.5
+            done
+          }
+          catcher &
+          catcher_pid=$!
           fails=0
           for n in $(seq 1 "$RUNS"); do
             echo "::group::run $n"
@@ -269,6 +299,7 @@ jobs:
             grep -E 'floor|unmute [0-9]|problem' "$RUNNER_TEMP/mic.out" | head -n 20 || true
             echo "::endgroup::"
           done
+          kill "$catcher_pid" 2> /dev/null || true
           { echo "### job ${{ matrix.job }}: $fails of $RUNS failed"; sed 's/^/    /' "$PARTS"; } >> "$GITHUB_STEP_SUMMARY"
           cp "$PARTS" "$CALL_LAB_RUNS/parts.txt"
           for run in "$CALL_LAB_RUNS"/*/; do
