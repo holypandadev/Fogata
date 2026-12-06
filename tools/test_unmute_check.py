@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Tests of the call lab's unmute judge (tools/call-lab/unmute_check.py). With a headset: the
 room's noise between a's words held down from the unmute on fails it, a later pause's dip
-is noted, and only a deep one fails. With speakers: b's tone after each word is measured
+is noted, and only a deep one fails; each gap moves with how late the words around it
+reached b. With speakers: b's tone after each word is measured
 from where the word ended at b, however late it came, not on the word's last syllable.
 Each runs the real judge on a run folder made for the test: b's output as one unmute,
 tones at the levels asked, no WebRTC log.
@@ -26,6 +27,7 @@ UNMUTE = 0.5  # s into it that a unmutes, its sound there at once
 GAPS = [(0.25, 0.5), (2.65, 3.5), (5.65, 6.5), (8.65, 9.5), (11.65, 12.5), (14.65, 15.5)]
 WORDS = [0.5, 3.5, 6.5, 9.5, 12.5]
 LAST = -50.0  # dBFS: the room's noise in the last gap
+WORD_END = 2.0  # s into each word that its last syllable ends
 SPOKEN = -20.0  # dBFS: a's words
 
 
@@ -95,6 +97,99 @@ def speakers_folder(tmp, late, shaped=True):
     (run / "meet" / "mark-a-mute-1").write_text(f"{int((START - 10) * 1000)}\n")
     (run / "meet" / "mark-a-unmute-1").write_text(f"{int((START + UNMUTE) * 1000)}\n")
     return run
+
+
+def late_folder(tmp, lags, under, nothing=None):
+    """A run folder of unmute:headset whose words (syllables of 1300 Hz, 14 dB weaker
+    between them, as speech never falls to the room within a word) reach b `lags` s after
+    they were said, one per word, and whose room (300 Hz) plays at b `under` dB against the
+    last gap's level in the pause before each word, LAST after the last; b plays nothing
+    over `nothing` (from, to in s), if given."""
+    run = tmp / "run"
+    (run / "meet").mkdir(parents=True)
+    amp = lambda dbfs: 32768 * math.sqrt(2) * 10 ** (dbfs / 20)
+    word, between = amp(-16), amp(-30)
+    starts = [w + x for w, x in zip(WORDS, lags)]
+    floors = [amp(LAST + x) for x in under] + [amp(LAST)]
+    frames = bytearray()
+    for i in range(int((UNMUTE + 17.0) * RATE)):
+        t = i / RATE - UNMUTE
+        v = 0.0
+        if t >= 0 and not (nothing and nothing[0] <= t < nothing[1]):
+            v = floors[next((k for k, s in enumerate(starts) if t < s), len(starts))] * math.sin(2 * math.pi * 300 * i / RATE)
+            u = next((t - s for s in starts if 0 <= t - s < 2.1), None)
+            if u is not None and u < WORD_END:
+                on = next(((s, d) for s, d in SYLLABLES if s <= u < s + d), None)
+                level = between if on is None else max(between, word * math.sin(math.pi * (u - on[0]) / on[1]) ** 2)
+                v += level * math.sin(2 * math.pi * 1300 * i / RATE)
+        frames += max(-32768, min(32767, int(v))).to_bytes(2, "little", signed=True)
+    with wave.open(str(run / "played-b.wav"), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(RATE)
+        w.writeframes(bytes(frames))
+    (run / "played-b.start").write_text(f"{START}\n")
+    (run / "meet" / "mark-a-mute-1").write_text(f"{int((START - 10) * 1000)}\n")
+    (run / "meet" / "mark-a-unmute-1").write_text(f"{int((START + UNMUTE) * 1000)}\n")
+    return run
+
+
+class GapsFollowLateWords(unittest.TestCase):
+    """With a headset each gap moves with how late the words around it reached b, past
+    their usual 0.3 s: b's playout delay growing within an unmute (GitHub's runners) put a
+    word's tail in the fixed gap after it, the last gap read speech, and every earlier one
+    read "held down" under it."""
+
+    GROWING = [0.25, 0.45, 0.60, 0.75, 0.90]
+
+    def setUp(self):
+        self.tmp = pathlib.Path(tempfile.mkdtemp(prefix="fogata-unmute-test-"))
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def judge(self, lags, under, nothing=None):
+        res = subprocess.run([sys.executable, "-I", str(JUDGE), str(late_folder(self.tmp, lags, under, nothing)), "headset"],
+                             capture_output=True, text=True)
+        self.assertIn(res.returncode, (0, 1), res.stderr)
+        return [l.strip() for l in res.stdout.splitlines()]
+
+    def test_words_later_and_later_pass_with_the_room_steady(self):
+        lines = self.judge(self.GROWING, [0, 0, 0, 0, 0])
+        self.assertEqual(lines[0], "PASS unmute:headset", lines)
+        line = next(l for l in lines if "a's words reached b" in l)
+        found = [float(x) for x in line.split("reached b ")[1].split(" s after")[0].split()]
+        self.assertTrue(all(abs(x - y) <= 0.03 for x, y in zip(found, self.GROWING)), line)
+        spans = line.split("gaps judged at ")[1].split(" s")[0].split()
+        # The last gap after the last word's end at b (0.60 s past where it was), the first
+        # where it was (its word within 0.3 s).
+        self.assertEqual(spans[0], "0.25-0.50", line)
+        start, end = (float(x) for x in spans[-1].split("-"))
+        self.assertTrue(abs(start - 15.25) <= 0.03 and abs(end - 16.10) <= 0.03, line)
+
+    def test_held_down_still_fails_with_words_late(self):
+        lines = self.judge(self.GROWING, [-11, -8, -7, -3, -1])
+        self.assertEqual(lines[0], "FAIL unmute:headset", lines)
+        problems = [l for l in lines if l.startswith("problem:")]
+        self.assertEqual(len(problems), 3, problems)
+        self.assertTrue(all("held down, then back as a step" in p for p in problems), problems)
+        self.assertIn("0.25-0.50 s after it went out 11 dB", problems[0])
+        # The gap before the word 0.45 s late, 0.15 s later than it was (found to 30 ms).
+        self.assertRegex(problems[1], r"2\.(7[7-9]|8[0-3])-3\.(6[2-8]) s after it went out 8 dB")
+
+    def test_words_on_time_leave_the_gaps_where_they_were(self):
+        lines = self.judge([0.20, 0.25, 0.22, 0.28, 0.24], [0, 0, 0, 0, 0])
+        self.assertEqual(lines[0], "PASS unmute:headset", lines)
+        line = next(l for l in lines if "a's words reached b" in l)
+        self.assertIn("gaps judged at 0.25-0.50 2.65-3.50 5.65-6.50 8.65-9.50 11.65-12.50 14.65-15.50 s", line)
+
+
+    def test_b_playing_nothing_in_a_gap_fails_by_that_name(self):
+        lines = self.judge([0.20, 0.25, 0.22, 0.28, 0.24], [0, 0, 0, 0, 0], nothing=(3.0, 3.3))
+        problems = [l for l in lines if l.startswith("problem:")]
+        self.assertEqual(len(problems), 1, lines)
+        self.assertIn("b played nothing for 0.30 s of 2.65-3.50 s after it", problems[0])
+        self.assertIn("b's playout dropped out, not the echo canceller", problems[0])
 
 
 class TailAfterWords(unittest.TestCase):
