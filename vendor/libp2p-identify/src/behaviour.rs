@@ -177,6 +177,14 @@ pub struct Config {
     /// Disabled by default.
     hide_listen_addrs: bool,
 
+    /// Whether to leave relayed addresses (`/p2p-circuit`) out of the addresses we say, in
+    /// answers and pushes (Fogata). A slot at a relay makes libp2p confirm the relayed
+    /// address as one of ours; told to every connected peer, it pushed to all of them at once
+    /// and showed them which relay the node uses.
+    ///
+    /// Disabled by default.
+    hide_relayed_addrs: bool,
+
     /// Protocols listed only to some peers (Fogata, see [`Config::with_protocols_shown`]).
     shown: Option<Shown>,
 }
@@ -220,6 +228,7 @@ impl Config {
             push_listen_addr_updates: false,
             cache_size: 100,
             hide_listen_addrs: false,
+            hide_relayed_addrs: false,
             shown: None,
         }
     }
@@ -254,6 +263,13 @@ impl Config {
     /// Configures whether we prevent sending out our listen addresses.
     pub fn with_hide_listen_addrs(mut self, b: bool) -> Self {
         self.hide_listen_addrs = b;
+        self
+    }
+
+    /// Configures whether relayed addresses are left out of the addresses we say (Fogata,
+    /// see the field).
+    pub fn with_hide_relayed_addrs(mut self, b: bool) -> Self {
+        self.hide_relayed_addrs = b;
         self
     }
 
@@ -379,6 +395,9 @@ impl Behaviour {
         if !self.config.hide_listen_addrs {
             addrs.extend(self.listen_addresses.iter().cloned());
         };
+        if self.config.hide_relayed_addrs {
+            addrs.retain(|a| !a.iter().any(|p| matches!(p, Protocol::P2pCircuit)));
+        }
         addrs
     }
 
@@ -795,6 +814,73 @@ mod tests {
     use libp2p_swarm::behaviour::ListenAddresses;
 
     use super::*;
+
+    /// Fogata: the external address a relay slot gets is no change of the addresses said
+    /// when relayed addresses are hidden: nothing is pushed to the connected peers (a node
+    /// at its start pushed to every DHT node it was connected to). Any other new external
+    /// address still is.
+    #[test]
+    fn a_relayed_external_address_is_not_pushed_when_hidden() {
+        let key = libp2p_identity::Keypair::generate_ed25519();
+        let mut behaviour = Behaviour::new(
+            Config::new("a".to_string(), key.public())
+                .with_push_listen_addr_updates(true)
+                .with_hide_listen_addrs(true)
+                .with_hide_relayed_addrs(true),
+        );
+        let peer = PeerId::random();
+        let address: Multiaddr = "/ip4/198.51.100.1/udp/4001/quic-v1".parse().unwrap();
+        behaviour.on_swarm_event(FromSwarm::ConnectionEstablished(ConnectionEstablished {
+            peer_id: peer,
+            connection_id: ConnectionId::new_unchecked(1),
+            endpoint: &ConnectedPoint::Dialer {
+                address,
+                role_override: Endpoint::Dialer,
+                port_use: libp2p_core::transport::PortUse::Reuse,
+            },
+            failed_addresses: &[],
+            other_established: 0,
+        }));
+        let pushes = |b: &mut Behaviour| {
+            let n = b
+                .events
+                .iter()
+                .filter(|e| {
+                    matches!(
+                        e,
+                        ToSwarm::NotifyHandler {
+                            event: InEvent::Push(_),
+                            ..
+                        }
+                    )
+                })
+                .count();
+            b.events.clear();
+            n
+        };
+
+        let relayed: Multiaddr = format!(
+            "/ip4/203.0.113.9/udp/4001/quic-v1/p2p/{}/p2p-circuit",
+            PeerId::random()
+        )
+        .parse()
+        .unwrap();
+        behaviour.on_swarm_event(FromSwarm::ExternalAddrConfirmed(
+            libp2p_swarm::behaviour::ExternalAddrConfirmed { addr: &relayed },
+        ));
+        assert!(behaviour.all_addresses().is_empty());
+        assert_eq!(pushes(&mut behaviour), 0);
+        behaviour.on_swarm_event(FromSwarm::ExternalAddrExpired(
+            libp2p_swarm::behaviour::ExternalAddrExpired { addr: &relayed },
+        ));
+        assert_eq!(pushes(&mut behaviour), 0);
+
+        let public: Multiaddr = "/ip4/203.0.113.7/udp/4001/quic-v1".parse().unwrap();
+        behaviour.on_swarm_event(FromSwarm::ExternalAddrConfirmed(
+            libp2p_swarm::behaviour::ExternalAddrConfirmed { addr: &public },
+        ));
+        assert_eq!(pushes(&mut behaviour), 1);
+    }
 
     #[test]
     fn check_multiaddr_matches_peer_id() {

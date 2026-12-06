@@ -45,3 +45,16 @@ Its tests (`tests/smoke.rs`) and dev-dependencies are left out. Only these chang
    tools/check.sh; the published crate's dev-dependencies are left out, since a crate
    outside the workspace cannot be tested with them), `a_burst_of_changes_is_pushed_in_a_push_or_two`
    and `members_push_to_each_other_a_bounded_number_of_times` (node.rs) in fogata-net.
+
+3. A slot at a relay makes libp2p confirm the relayed address (`/p2p-circuit`) as one of the
+   node's external addresses, and identify said it: one push to every connected peer when it
+   came and, once Fogata took it out again, one more. A device at its start is connected to
+   hundreds of DHT nodes; in the call lab the pushes went to some 500 of them within half a
+   second, their answers came in together, and a call's media on the same socket was
+   dropped (a full receive buffer) or held up (a busy endpoint) for up to a second. It also
+   showed every one of them which relay the device uses, which Fogata keeps off the DHT.
+   `src/behaviour.rs`: `Config::with_hide_relayed_addrs`, relayed addresses left out of the
+   addresses said (answers and pushes), so such a slot changes nothing said and pushes
+   nothing. Fogata turns it on (`crates/fogata-net/src/behaviour.rs`); members learn each
+   other's relayed addresses from rosters. Test:
+   `a_relayed_external_address_is_not_pushed_when_hidden`.
