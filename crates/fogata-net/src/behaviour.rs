@@ -145,6 +145,11 @@ impl Behaviour {
                 identify::Config::new(PROTOCOL_VERSION.to_string(), key.public())
                     // Only share addresses others have confirmed, never LAN addresses.
                     .with_hide_listen_addrs(true)
+                    // Nor the relayed address a slot at a relay gets: libp2p confirms it as
+                    // ours, and identify pushed it at once to every peer connected, DHT
+                    // nodes by the hundred (a burst that held up a call's media), showing
+                    // them the relay. Members learn it from rosters instead.
+                    .with_hide_relayed_addrs(true)
                     .with_push_listen_addr_updates(true)
                     .with_protocols_shown(FOGATA_PROTOCOLS, shown_to),
             ),
