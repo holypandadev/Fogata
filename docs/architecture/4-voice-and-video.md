@@ -431,7 +431,11 @@ Everyone in a room is in its call; there is no separate "join the call" step. Th
   concealed (a stall shorter than a reading: in the lab, packets up to 0.7 s late and then
   all at once, 0.78 s concealed, left the voice 0.85 s late for over 10 s), while their
   microphone is on and their voice arrived at the reading before (an unmute is no stall:
-  the voice that follows waits as it starts). A clump after a stall raises WebRTC's target
+  the voice that follows waits as it starts). Concealment counts only once their voice
+  arrived, their microphone on, in three readings in a row before it, counted again from
+  each state of theirs that turns it off or on: in the lab the start of an unmute
+  concealed over 100 ms in the reading after the unmute's too, in 94 of 555 unmutes.
+  A stall only starts the look: what is dropped is voice found late after it. A clump after a stall raises WebRTC's target
   along with the delay, which would hide the backlog, so the lateness after a stall
   counts how much WebRTC's estimate of what the network needs (its minimum delay, else
   its target) rose since the last steady reading; the minimum leaves out the delay WebRTC
