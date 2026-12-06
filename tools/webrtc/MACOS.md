@@ -76,6 +76,10 @@ device module, desktop capture, audio processing...), not the C++ wrapper.
    built-in output's 'hdpn' (headphones) or 'ispk' (speakers); HDMI, DisplayPort and
    AirPlay are not headphones; USB and Bluetooth outputs are not known (CoreAudio does not
    tell their form factor).
+13. `0013-rtp-receiver-flushes-its-jitter-buffer` (item 40): `RTCRtpReceiver`'s
+   `flushJitterBuffer` reaches `RtpReceiverInterface::FlushJitterBuffer` (WebRTC patch
+   0030), so the plugin's `rtpReceiverFlushJitterBuffer` drops a voice held up by the
+   network on macOS too, with nothing signalled, as the wrapper does on Linux and Windows.
 
 The macOS framework is all these patches are for: the iOS framework and WebRTC's own
 Objective-C tests, which still name the VideoToolbox codecs, are not built from them.

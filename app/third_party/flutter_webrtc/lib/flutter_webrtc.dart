@@ -16,7 +16,7 @@ export 'src/native/rtc_video_view_impl.dart'
     if (dart.library.js_interop) 'src/web/rtc_video_view_impl.dart';
 export 'src/native/utils.dart'
     if (dart.library.js_interop) 'src/web/utils.dart';
-// Fogata: for its flushJitterBuffer (Linux and Windows).
+// Fogata: for its flushJitterBuffer (Linux, Windows and macOS).
 export 'src/native/rtc_rtp_receiver_impl.dart' show RTCRtpReceiverNative;
 export 'src/native/adapter_type.dart';
 export 'src/native/event_errors.dart';

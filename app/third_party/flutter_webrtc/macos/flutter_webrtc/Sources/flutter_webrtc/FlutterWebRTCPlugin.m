@@ -1964,6 +1964,39 @@ static void FlutterWebRTCApplyFieldTrials(void) {
     }
     [transcevier stopInternal];
     result(nil);
+  } else if ([@"rtpReceiverFlushJitterBuffer" isEqualToString:call.method]) {
+    // Fogata: drops what the jitter buffer holds of an audio receiver's stream (voice held
+    // up by the network), without a renegotiation (RTCRtpReceiver's flushJitterBuffer,
+    // tools/webrtc/patches/apple/0013). On the senders' queue (fogataOnSenders:): the
+    // receivers are read on WebRTC's signalling thread, the flush made on its worker thread.
+    NSDictionary* argsMap = call.arguments;
+    NSString* peerConnectionId = argsMap[@"peerConnectionId"];
+    NSString* receiverId = argsMap[@"rtpReceiverId"];
+    if (self.peerConnections[peerConnectionId] == nil) {
+      result([FlutterError
+          errorWithCode:[NSString stringWithFormat:@"%@Failed", call.method]
+                message:[NSString stringWithFormat:@"Error: peerConnection not found!"]
+                details:nil]);
+      return;
+    }
+    NSString* method = call.method;
+    [self fogataOnSenders:method
+             ofConnection:peerConnectionId
+                      job:^(RTCPeerConnection* connection, FlutterResult answer) {
+                        RTCRtpReceiver* receiver = [self getRtpReceiverById:connection
+                                                                         Id:receiverId];
+                        if (receiver == nil) {
+                          answer([FlutterError
+                              errorWithCode:[NSString stringWithFormat:@"%@Failed", method]
+                                    message:[NSString
+                                                stringWithFormat:@"Error: receiver not found!"]
+                                    details:nil]);
+                          return;
+                        }
+                        [receiver flushJitterBuffer];
+                        answer(nil);
+                      }
+                   result:result];
   } else if ([@"rtpSenderSetParameters" isEqualToString:call.method]) {
     NSDictionary* argsMap = call.arguments;
     NSString* peerConnectionId = argsMap[@"peerConnectionId"];

@@ -1,0 +1,39 @@
+Let the macOS RTCRtpReceiver flush its jitter buffer
+
+RTCRtpReceiver's flushJitterBuffer reaches RtpReceiverInterface::FlushJitterBuffer (WebRTC
+patch 0030): an audio receiver drops what its jitter buffer holds (voice held up by the
+network) without a renegotiation, as the C++ wrapper's RTCRtpReceiver::FlushJitterBuffer
+does on Linux and Windows (wrapper patch 0030).
+
+diff --git a/sdk/objc/api/peerconnection/RTCRtpReceiver.h b/sdk/objc/api/peerconnection/RTCRtpReceiver.h
+index 767ce98..d863a5c 100644
+--- a/sdk/objc/api/peerconnection/RTCRtpReceiver.h
++++ b/sdk/objc/api/peerconnection/RTCRtpReceiver.h
+@@ -100,6 +100,12 @@ RTC_OBJC_EXPORT
+ 
+ - (instancetype)init NS_UNAVAILABLE;
+ 
++/** Drops what the jitter buffer holds of an audio receiver's stream (voice held
++ *  up by the network), without a renegotiation: what arrives next plays at
++ *  once. Nothing for video.
++ */
++- (void)flushJitterBuffer;
++
+ @end
+ 
+ NS_ASSUME_NONNULL_END
+diff --git a/sdk/objc/api/peerconnection/RTCRtpReceiver.mm b/sdk/objc/api/peerconnection/RTCRtpReceiver.mm
+index bdddd09..4aa7c40 100644
+--- a/sdk/objc/api/peerconnection/RTCRtpReceiver.mm
++++ b/sdk/objc/api/peerconnection/RTCRtpReceiver.mm
+@@ -124,6 +124,10 @@ - (NSUInteger)hash {
+   return (NSUInteger)_nativeRtpReceiver.get();
+ }
+ 
++- (void)flushJitterBuffer {
++  _nativeRtpReceiver->FlushJitterBuffer();
++}
++
+ #pragma mark - Native
+ 
+ - (void)setFrameDecryptor:

@@ -2248,6 +2248,21 @@ someone had been made before it.
   came and went, while 20 connections kept on purpose did not show in it at all). macOS
   answers "not implemented", and the check then counts nothing.
 
+## A receiver's jitter buffer flushed (all platforms)
+
+The call drops a voice held up by the network (item 40) by emptying its jitter buffer, with
+nothing signalled, where it paused that voice by an offer and answer each way before.
+
+- `common/cpp/src/flutter_webrtc.cc`: the method `rtpReceiverFlushJitterBuffer`
+  (`peerConnectionId`, `rtpReceiverId`) calls the wrapper's
+  `RTCRtpReceiver::FlushJitterBuffer` (`tools/webrtc/patches/wrapper/0030`, over WebRTC's
+  patch 0030).
+- `FlutterWebRTCPlugin.m` (both copies, identical): the same method, on the senders' queue
+  (`fogataOnSenders:`), calls `RTCRtpReceiver`'s `flushJitterBuffer`
+  (`tools/webrtc/patches/apple/0013`).
+- `lib/src/native/rtc_rtp_receiver_impl.dart`: `RTCRtpReceiverNative.flushJitterBuffer`,
+  exported by `lib/flutter_webrtc.dart` for it alone.
+
 ## Upstream 1.6.3
 
 The fork is on 1.6.3: every change of 1.6.2+hotfix.4 to 1.6.3 (its CHANGELOG, and the diff

@@ -1416,7 +1416,8 @@ extension _Fitting on Call {
   }
 
   /// Empties the jitter buffer of [peer]'s voice on their connection; false where this
-  /// WebRTC cannot (macOS) or the connection has no voice receiver.
+  /// WebRTC cannot (an older library, a platform without it) or the connection has no
+  /// voice receiver.
   Future<bool> _flushVoiceIn(CallPeer peer) async {
     final connection = peer.connection;
     if (connection == null || peers[peer.id] != peer || _closed) return false;
