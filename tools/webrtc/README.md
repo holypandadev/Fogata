@@ -559,6 +559,13 @@ On a Mac, with the Objective-C SDK of webrtc-sdk moved to M158 (`patches/apple`)
     devices as a restart, now that WebRTC's patch 0018 mocks
     `RestartEchoControllerForOtherDevices`, as the mock's default did.
 30. `RTCRtpReceiver::FlushJitterBuffer`, through WebRTC's patch 0030 (item 40).
+31. a microphone's source leaves the transport before it takes its sinks' lock
+    (`~LocalAudioSource`), the order the audio thread takes them in as it delivers a
+    block (item 42): taken the other way round, the source's last hold going on the
+    signalling thread right after a mute's `StopRecording`, with a block still on its
+    way, held that thread and the audio thread for good, and every statistics read and
+    the unmute's `getUserMedia` after them. With its test in
+    `test/custom_audio_transport.test.cc`.
 
 webrtc-sdk/webrtc's m150 branch carries much more (Apple audio engine, Android, H.265,
 per-track audio processing options, the frame cryptor for end-to-end encryption of
