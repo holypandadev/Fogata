@@ -444,23 +444,30 @@ Everyone in a room is in its call; there is no separate "join the call" step. Th
   read again. Readings with normal jitter or loss never come near it; a stall followed by
   the network's jitter raising WebRTC's target by over 400 ms costs one drop of what
   waited.
-- **Their jitter buffer is emptied at their unmute.** A microphone turned off records
+- **Their jitter buffer is emptied after their mute.** A microphone turned off records
   nothing, so no frames are made and the voice's RTP time hardly moves while muted (30 ms
   over a 1.7 s mute in the lab). The receiver's NetEq then takes the first packets after
-  the mute for 1.7 to 1.9 s late against its arrival history, raises its target (and its
-  minimum) from 40 to 60 ms to 1.3 to 1.9 s, and slows the voice down to reach it with
-  nothing concealed: the words came 0.17 s, then up to 0.94 s late, and the next unmute
-  started with the target still near 1.9 s. Neither late-voice check above sees it (the
-  delay stays under the target, and an unmute is no stall). So when someone's state turns
-  their microphone on after a state of theirs said off, this device empties their jitter
-  buffer once (the same flush), which makes NetEq take the next packet as its first and
-  start its arrival history again; in the lab one flush brought the words from 0.6 to
-  1.25 s late back to 0.17 s at once. The state comes on the signals and the voice on the
-  connection, in either order: when the state comes first (usually, as the microphone
-  takes a moment to start recording) nothing of the voice is lost; when the first packets
-  came first, the moment of voice that waits is dropped. The first state of a call is
-  never an unmute (the microphone off before it is only the default), the same state told
-  again is not, and an older state that comes late is dropped before it is looked at.
+  a mute under 2 s for 1.7 to 1.9 s late against its arrival history, raises its target
+  (and its minimum) from 40 to 60 ms to 1.3 to 1.9 s, and slows the voice down to reach
+  it with nothing concealed: the words came 0.17 s, then up to 0.94 s late, and the next
+  unmute started with the target still near 1.9 s. Neither late-voice check above sees it
+  (the delay stays under the target, and an unmute is no stall). Emptying the buffer
+  makes NetEq take the next packet as its first and start its arrival history again: in
+  the lab, flushed at each unmute, no target jumped (against about 4 expected) and words
+  over 0.5 s late fell from 13 to 1 of 555 unmutes. But a flush at the unmute often came
+  after the first sound had reached this device (49 of 285, a median 0.14 s after) and
+  dipped what it played (dips of 18 dB or more in 19 of 272 against none on main). So the flush
+  comes after their mute instead, once what the buffer held has played out: when someone's
+  state turns their microphone off after a state of theirs said on, this device waits for
+  the jitter buffer's delay at the last reading (at most 2 s, 2 s when not read yet) and
+  200 ms more, or for a reading with no packet of theirs, whichever comes first, and
+  empties their buffer once, before their next packet. Their unmute before that cancels
+  it; their buffer is then emptied at the unmute only if no packet of theirs came since
+  the count taken while they were muted, and otherwise not at all (what came may be their
+  first words; a backlog is left to the late-voice checks). The first state of a call is
+  never a mute or an unmute (the microphone off before it is only the default), the same
+  state told again is not, and an older state that comes late is dropped before it is
+  looked at.
   Where the library cannot flush, nothing else is done. Not done: the sender could advance
   its RTP time by the time it was muted, so that no receiver sees the jump (each receiver
   would then need nothing); that needs a patch to the WebRTC wrapper's audio sending.

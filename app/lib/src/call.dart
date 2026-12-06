@@ -474,6 +474,17 @@ class Call extends ChangeNotifier {
   @visibleForTesting
   Future<void> dropLateVoiceForTests(String id) => _dropLateVoice(peers[id]!);
 
+  /// In place of the packets of [id]'s voice received so far, as their connection's
+  /// statistics tell them ([_voicePacketsIn]).
+  @visibleForTesting
+  Future<num?> Function(String id)? voicePacketsInForTests;
+
+  /// A reading of [id]'s voice from [reports], as the reading every 2 s takes it
+  /// ([_flushLateVoice]).
+  @visibleForTesting
+  void voiceReadingForTests(String id, List<StatsReport> reports) =>
+      _flushLateVoice(peers[id]!, reports);
+
   /// Told each time a voice is paused or taken again by agreeing on it with the other
   /// side ([_setVoicePaused]: an offer and an answer, their microphone stopped meanwhile).
   @visibleForTesting

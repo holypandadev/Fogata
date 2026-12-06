@@ -260,6 +260,29 @@ void main() {
     },
   );
 
+  test('a look a mute ended leaves a later stall to be dropped', () {
+    // A stall arms the look; their mute ends it (their state, [lateVoiceMicChanged]);
+    // after their unmute and three readings of their voice, a stall is dropped again.
+    final steps = [
+      const _Step(1000),
+      const _Step(1100),
+      const _Step(1200),
+      const _Step(1300),
+      const _Step(1300), // a stall: the look armed
+      const _Step(1300), const _Step(1300), // muted
+      const _Step(
+        1400,
+        concealed: 1400,
+        late: 700,
+      ), // the unmute: not the stall's
+      const _Step(1500, concealed: 300), const _Step(1600), const _Step(1700),
+      const _Step(1800, concealed: 700, late: 200), // a stall, settled
+      const _Step(1900, late: 790),
+    ];
+    final mic = [for (var i = 0; i < steps.length; i++) i != 5 && i != 6];
+    expect(_drops(steps, mic, {5, 7}), [12]);
+  });
+
   test('normal speech with steady arrival never drops', () {
     // Jitter moving WebRTC's target up and down with the delay a little either side,
     // a few losses concealed, one of them over 100 ms, and the target rising with the
