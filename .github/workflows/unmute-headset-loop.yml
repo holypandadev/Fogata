@@ -1,0 +1,288 @@
+# The microphone turned on again with a headset while the other side holds a tone
+# (tools/call-lab/mic.sh unmute:headset, as Call checks runs it), many times over on the
+# debug build of the call test: a matrix of jobs, each running the check RUNS times, to see
+# how often it fails (item 24). Each run's folder, with a's WebRTC log, is the artifact.
+# Started by hand: gh workflow run unmute-headset-loop.yml --ref <branch> [-f runs=5].
+name: Unmute headset loop
+
+on:
+  # A push to this lab branch starts it too (a workflow not on main cannot be started by hand).
+  push:
+    branches: [lab/i24-nodtx-loop]
+  workflow_dispatch:
+    inputs:
+      runs:
+        description: runs of unmute:headset per job
+        default: "5"
+
+permissions:
+  contents: read
+
+env:
+  FLUTTER_VERSION: 3.47.8
+  CARGO_TERM_COLOR: never
+  FOGATA_UPDATE_WEB: "off"
+  # Item 24's confirmation: Opus DTX off in the app (lab/i24-nodtx), on the libwebrtc the
+  # ini names (8127.15, no candidate).
+  LIB_URL: ""
+  LIB_SHA256: ""
+  LIB_PATCH: ""
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  loop:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      # 40 jobs x RUNS: 200 runs at 5, at most 20 at once (the runners' limit).
+      max-parallel: 20
+      matrix:
+        job: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
+              21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40]
+    env:
+      # The computer's load the lab waits under before a call, and its own X display.
+      LOAD_MAX: "9"
+      LAB_DISPLAY: "172"
+      # Ubuntu as it was at the start of the last run that passed (tools/ci-apt.sh); moved
+      # forward by hand, in a change with a run of its own. As ci.yml's Linux jobs' packages,
+      # and systemd-coredump, which notes every crash.
+      CI_APT_SNAPSHOT: 20261201T152124Z
+      APT_PACKAGES: >-
+        clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libstdc++-12-dev
+        libasound2-dev libpulse-dev libpipewire-0.3-dev xvfb x11-utils dbus-x11 pipewire
+        pipewire-pulse wireplumber pulseaudio-utils pipewire-alsa libasound2-plugins
+        systemd-coredump ffmpeg
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The libwebrtc libwebrtc_version.ini names must be built from this commit's WebRTC and
+      # wrapper patches (tools/webrtc/check-own-library.py reads the PATCHES.txt in its Linux,
+      # Windows and macOS archives): a branch whose patches its library lacks fails here,
+      # before anything is built.
+      # The three archives it reads, kept under their SHA-256 (an archive with a given SHA-256
+      # never changes, and the check reads each one against it again).
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/libwebrtc-checked
+          key: libwebrtc-checked-${{ hashFiles('app/third_party/flutter_webrtc/third_party/libwebrtc_version.ini', 'app/macos/WebRTC-SDK.podspec') }}
+
+      - name: Check that the libwebrtc named holds this commit's patches
+        run: python3 -I -B tools/webrtc/check-own-library.py --cache "$RUNNER_TEMP/libwebrtc-checked"
+
+      # A candidate's Linux libwebrtc in place of the published one (LIB_URL, refused unless
+      # its SHA-256 is LIB_SHA256 and its PATCHES.txt names LIB_PATCH): the ini's Linux SHA-256
+      # is set to it here, in this job only, and FOGATA_LIBWEBRTC_ARCHIVE names it.
+      # Empty LIB_URL: the library the ini names.
+      - name: Use the candidate's libwebrtc
+        if: env.LIB_URL != ''
+        run: |
+          zip=$RUNNER_TEMP/cand-lib/libwebrtc-linux-x64-release.zip
+          mkdir -p "$(dirname "$zip")"
+          curl -fsSL --retry 3 -o "$zip" "$LIB_URL"
+          sha=$(sha256sum "$zip" | cut -d' ' -f1)
+          [[ $sha == "$LIB_SHA256" ]] || { echo "::error::$LIB_URL has SHA-256 $sha, not $LIB_SHA256"; exit 1; }
+          list=$(unzip -Z1 "$zip")
+          patches=$(grep -m 1 'PATCHES.txt$' <<< "$list")
+          unzip -p "$zip" "$patches" > "$RUNNER_TEMP/cand-patches.txt"
+          grep -F "$LIB_PATCH" "$RUNNER_TEMP/cand-patches.txt" ||
+            { echo "::error::the candidate's library has no $LIB_PATCH"; exit 1; }
+          ini=app/third_party/flutter_webrtc/third_party/libwebrtc_version.ini
+          sed -i "s/^sha256_linux-x64 .*/sha256_linux-x64   = $sha/" "$ini"
+          grep '^sha256_linux-x64' "$ini"
+          echo "FOGATA_LIBWEBRTC_ARCHIVE=$zip" >> "$GITHUB_ENV"
+          echo "### libwebrtc: $LIB_URL, sha256 $sha" >> "$GITHUB_STEP_SUMMARY"
+
+      # Where the lab writes its run folders, and one line a part:
+      # <part>|<pass, fail or ran>|<what it found, or a call's run folder>.
+      - name: Make the lab's folder
+        run: |
+          mkdir -p "$RUNNER_TEMP/call-lab"
+          : > "$RUNNER_TEMP/parts.txt"
+          echo "CALL_LAB_RUNS=$RUNNER_TEMP/call-lab" >> "$GITHUB_ENV"
+          echo "PARTS=$RUNNER_TEMP/parts.txt" >> "$GITHUB_ENV"
+
+      - name: Make room on the disk
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
+            /usr/share/swift /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      # The packages' archives of earlier runs, kept and checked as in ci.yml's linux job, and
+      # the lists of CI_APT_SNAPSHOT (tools/ci-apt.sh, CI_APT_LISTS): kept under a key named by
+      # that moment and the packages asked, so that a run with both already kept fetches
+      # nothing from snapshot.ubuntu.com, which has held this step to its time limit.
+      # With the lists kept, no update is asked, so this cache is the only guarantee of what apt
+      # installs: only this repository's runs may ever write it. This workflow must never be
+      # started by a pull request, of either kind (tools/test_repo_checks.py refuses it).
+      - name: Name the Ubuntu packages asked
+        id: apt-asked
+        run: |
+          echo "key=apt-call-checks-ubuntu-24.04-$CI_APT_SNAPSHOT-$(sha256sum <<< "$APT_PACKAGES" | cut -c 1-16)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the Ubuntu packages
+        id: apt-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            /tmp/fogata-apt/*.deb
+            /tmp/fogata-apt/lists
+          key: ${{ steps.apt-asked.outputs.key }}
+          restore-keys: |
+            ${{ steps.apt-asked.outputs.key }}-
+            apt-call-checks-ubuntu-24.04-
+
+      - name: Install the system packages
+        timeout-minutes: 20
+        env:
+          CI_APT_ARCHIVES: /tmp/fogata-apt
+          CI_APT_LISTS: /tmp/fogata-apt/lists
+        run: |
+          # Fetched with a time of its own, from another mirror when one stalls (see the script).
+          # shellcheck disable=SC2086
+          tools/ci-apt.sh $APT_PACKAGES
+          # The lab's sound sessions are unprivileged user namespaces, which Ubuntu's
+          # AppArmor refuses by default.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          echo "core_pattern: $(cat /proc/sys/kernel/core_pattern)"
+          grep -q systemd-coredump /proc/sys/kernel/core_pattern ||
+            { echo "::error::crashes would not reach systemd-coredump"; exit 1; }
+
+      - name: Name the Ubuntu packages kept
+        id: apt-kept
+        if: always()
+        env:
+          PREFIX: ${{ steps.apt-asked.outputs.key }}
+        run: |
+          cd /tmp/fogata-apt 2> /dev/null && [[ -n $PREFIX ]] || exit 0
+          names=$(LC_ALL=C ls -- *.deb 2> /dev/null) || exit 0
+          echo "kept: $(wc -l <<< "$names") archives, $(du -ch -- *.deb | tail -n 1 | cut -f 1)"
+          # The lists' moment too: lists fetched anew are kept even with no new archive.
+          names+=$'\n'$(cat lists/snapshot 2> /dev/null)
+          echo "key=$PREFIX-$(sha256sum <<< "$names" | cut -c 1-16)" >> "$GITHUB_OUTPUT"
+
+      - name: Keep the Ubuntu packages
+        if: always() && steps.apt-kept.outputs.key != '' && steps.apt-kept.outputs.key != steps.apt-cache.outputs.cache-matched-key
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            /tmp/fogata-apt/*.deb
+            /tmp/fogata-apt/lists
+          key: ${{ steps.apt-kept.outputs.key }}
+
+      # Before half an hour of builds: in a sound session of the lab's (session.sh), a
+      # recording from a virtual microphone must be linked to it, as every check needs.
+      - name: Try the lab's sound session
+        timeout-minutes: 5
+        run: |
+          check=$RUNNER_TEMP/session-check
+          # shellcheck disable=SC2016
+          tools/call-lab/session.sh "$check" bash -c '
+            pactl load-module module-null-sink sink_name=try sink_properties=device.description=Try > /dev/null
+            pactl load-module module-remap-source source_name=try_mic master=try.monitor > /dev/null
+            parecord --device=try_mic /dev/null &
+            sleep 3
+            pactl list short source-outputs
+            python3 -I tools/call-lab/recording.py | tee "$CALL_LAB_SESSION/recording.txt"
+            kill $!' || echo "::error::the session did not start"
+          for log in "$check"/*.log; do echo "--- $log"; tail -n 40 "$log"; done
+          grep -q ':try_mic' "$check/recording.txt" ||
+            { echo "::error::a recording in the lab's sound session reaches no microphone"; exit 1; }
+
+      # The video plugin's native tests list the sound devices of the sound server pactl
+      # reaches: one of the job's own, as in ci.yml. The lab's sessions hide it.
+      - name: Start a sound server
+        run: |
+          runtime=$RUNNER_TEMP/xdg-runtime
+          mkdir -p "$runtime" && chmod 700 "$runtime"
+          export XDG_RUNTIME_DIR=$runtime
+          bus=unix:path=$runtime/bus
+          dbus-daemon --session --fork --address="$bus"
+          export DBUS_SESSION_BUS_ADDRESS=$bus
+          nohup pipewire > "$RUNNER_TEMP/pipewire.log" 2>&1 &
+          sleep 1
+          nohup wireplumber > "$RUNNER_TEMP/wireplumber.log" 2>&1 &
+          nohup pipewire-pulse > "$RUNNER_TEMP/pipewire-pulse.log" 2>&1 &
+          for _ in $(seq 30); do pactl info > /dev/null 2>&1 && break; sleep 1; done
+          pactl info
+          echo "XDG_RUNTIME_DIR=$runtime" >> "$GITHUB_ENV"
+          echo "DBUS_SESSION_BUS_ADDRESS=$bus" >> "$GITHUB_ENV"
+
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - name: Install the Rust of rust-toolchain.toml
+        run: rustup show active-toolchain || rustup toolchain install
+
+      # The libwebrtc archive, checked by its SHA-256 when it is unpacked.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: app/third_party/flutter_webrtc/third_party/downloads
+          key: linux-webrtc-${{ hashFiles('app/third_party/flutter_webrtc/third_party/libwebrtc_version.ini') }}
+
+      - name: Check that this commit asks for no Opus DTX
+        run: |
+          if grep -rnF "usedtx=1" app/lib; then
+            echo "::error::app/lib still asks for Opus DTX"; exit 1
+          fi
+
+      - name: Debug build of the call test
+        id: debug
+        if: ${{ !cancelled() }}
+        timeout-minutes: 60
+        run: |
+          cd app
+          if flutter build linux --debug -t integration_test/call_test.dart; then
+            echo "debug build of the call test|pass|" >> "$PARTS"
+          else
+            echo "debug build of the call test|fail|" >> "$PARTS"
+            exit 1
+          fi
+          # Crashes are looked for from here on.
+          echo "LAB_START=$(date +%s)" >> "$GITHUB_ENV"
+
+      - name: unmute:headset, again and again
+        if: ${{ !cancelled() && steps.debug.outcome == 'success' }}
+        timeout-minutes: 150
+        env:
+          RUNS: ${{ inputs.runs || '5' }}
+        run: |
+          fails=0
+          for n in $(seq 1 "$RUNS"); do
+            echo "::group::run $n"
+            if tools/call-lab/mic.sh unmute:headset | tee "$RUNNER_TEMP/mic.out"; then
+              echo "run $n|pass|" >> "$PARTS"
+            else
+              why=$(grep -m 1 '^  problem: ' "$RUNNER_TEMP/mic.out" | sed 's/^  problem: //; s/|/:/g' | cut -c1-300 || true)
+              echo "run $n|fail|$why" >> "$PARTS"
+              echo "::error::unmute:headset run $n failed: $why"
+              fails=$((fails + 1))
+            fi
+            grep -E 'floor|unmute [0-9]|problem' "$RUNNER_TEMP/mic.out" | head -n 20 || true
+            echo "::endgroup::"
+          done
+          { echo "### job ${{ matrix.job }}: $fails of $RUNS failed"; sed 's/^/    /' "$PARTS"; } >> "$GITHUB_STEP_SUMMARY"
+          cp "$PARTS" "$CALL_LAB_RUNS/parts.txt"
+          for run in "$CALL_LAB_RUNS"/*/; do
+            [[ -d $run ]] || continue
+            for log in "${run}"session/*.log; do [[ -f $log ]] && cp "$log" "${run}session-$(basename "$log")"; done
+            rm -rf "${run}data" "${run}session"
+          done
+          (( fails == 0 ))
+
+      - name: Keep the run folders
+        if: always() && env.CALL_LAB_RUNS != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unmute-headset-${{ matrix.job }}
+          path: ${{ env.CALL_LAB_RUNS }}
+          if-no-files-found: warn
+          retention-days: 14
