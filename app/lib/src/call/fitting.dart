@@ -881,6 +881,25 @@ const lateVoiceConcealed = Duration(milliseconds: 100);
 /// (see [lateVoiceStep]): emptying the jitter buffer conceals a moment itself.
 const lateVoiceRest = 10;
 
+/// Readings in a row that must have found someone's voice arriving, their microphone on,
+/// before concealment in one is taken for a stall (see [lateVoiceStep]): the reading their
+/// unmute falls in conceals the silence before their first packet, and in the lab (555
+/// unmutes) the one after it still concealed over 100 ms in 94, as the start spilled over
+/// into it; later in an unmute, twice, with nothing late behind it.
+const lateVoiceSettled = 3;
+
+/// What [lateVoiceStep] carries once their microphone turned off or on, as their state
+/// said ([Call._handle]): their voice counts as just started, and a look for late voice
+/// after a stall ends. A mute shorter than a reading leaves packets in every reading, so
+/// the readings alone would not see it.
+LateVoiceWatch lateVoiceMicChanged(LateVoiceWatch watch) => (
+  gap: 0,
+  run: 0,
+  rest: watch.rest,
+  target: watch.target,
+  minimum: watch.minimum,
+);
+
 /// One reading of someone's voice for [Call._flushLateVoice], from the one before ([watch]
 /// carried from reading to reading): what is carried to the next, whether what waits is
 /// dropped now (`drop`), whether this reading started looking for voice held up (`armed`),
@@ -892,8 +911,11 @@ const lateVoiceRest = 10;
 /// arriving. Not one after none arrived: their microphone just turned on (an unmute)
 /// sends nothing for a moment, and the voice that follows waits as it starts, which is no
 /// network's backlog to drop (their jitter buffer is emptied at their unmute instead, see
-/// [Call._flushAfterUnmute]). Over the five readings after a stall, their voice is late
-/// by how long it waited past WebRTC's target, plus how much WebRTC's estimate of what
+/// [Call._flushAfterUnmute]). Concealment is taken for a stall only once their voice
+/// arrived, their microphone on, in [lateVoiceSettled] readings in a row before it (an
+/// unmute's start conceals over the next reading too). Arming alone drops nothing: over
+/// the five readings after a stall, their voice is late by how long it waited past
+/// WebRTC's target, plus how much WebRTC's estimate of what
 /// the network needs (the minimum delay, else the target) rose since the last steady
 /// reading: a clump of packets after a stall raises the target with the delay and would
 /// hide the backlog it left. The minimum leaves out what WebRTC adds on purpose (the
@@ -927,7 +949,8 @@ const lateVoiceRest = 10;
       late: 0,
     );
   }
-  final run = watch.run + 1;
+  // Their voice counts as flowing only while their microphone is on, as their state says.
+  final run = mic ? watch.run + 1 : 0;
   final emitted = now.emitted - before.emitted;
   if (emitted <= 0) {
     return (
@@ -958,7 +981,7 @@ const lateVoiceRest = 10;
   final concealed =
       now.concealed - before.concealed >
       lateVoiceConcealed.inMilliseconds / 1000;
-  final stalled = mic && watch.run > 0 && concealed;
+  final stalled = mic && watch.run >= lateVoiceSettled && concealed;
   ({LateVoiceWatch watch, bool drop, bool armed, num late}) dropped(num by) => (
     watch: (gap: 0, run: run, rest: lateVoiceRest, target: null, minimum: null),
     drop: true,

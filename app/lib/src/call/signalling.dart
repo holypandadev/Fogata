@@ -301,6 +301,9 @@ extension _Signalling on Call {
         // first state taken (the default off is no mute), nor an older one (dropped
         // above), nor the same state again.
         final unmuted = peer._micKnown && !peer.mic && message['mic'] == true;
+        if (peer.mic != (message['mic'] == true)) {
+          peer._voiceWatch = lateVoiceMicChanged(peer._voiceWatch);
+        }
         peer._micKnown = true;
         peer.mic = message['mic'] == true;
         if (unmuted) _flushAfterUnmute(peer);

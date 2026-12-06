@@ -48,11 +48,19 @@ List<VoiceReading> _readings(List<_Step> steps) {
 
 /// Runs [lateVoiceStep] over the readings, their microphone as `mic` gives it at each
 /// (on at every one where not given); the indexes of the readings that drop what waits.
-List<int> _drops(List<_Step> steps, [List<bool>? mic]) {
+///
+/// Their state turning their microphone off or on just before a reading (`micChanged`,
+/// indexes) is taken as [Call] takes it ([lateVoiceMicChanged]).
+List<int> _drops(
+  List<_Step> steps, [
+  List<bool>? mic,
+  Set<int> micChanged = const {},
+]) {
   final readings = _readings(steps);
   var watch = lateVoiceStart;
   final drops = <int>[];
   for (var i = 1; i < readings.length; i++) {
+    if (micChanged.contains(i)) watch = lateVoiceMicChanged(watch);
     final step = lateVoiceStep(
       before: readings[i - 1],
       now: readings[i],
@@ -160,13 +168,14 @@ void main() {
 
     test('is dropped when the target stayed where it was', () {
       final steps = [
+        const _Step(900),
         const _Step(1000),
         const _Step(1100),
         const _Step(1200),
         const _Step(1300, concealed: 700, late: 200),
         const _Step(1400, late: 790),
       ];
-      expect(_drops(steps), [4]);
+      expect(_drops(steps), [5]);
     });
 
     test('the lip sync WebRTC adds on purpose is no backlog', () {
@@ -182,6 +191,74 @@ void main() {
       expect(_drops(steps), isEmpty);
     });
   });
+
+  group(
+    'an unmute\'s start spilling into the next reading (loop 47648433673)',
+    () {
+      // 555 unmutes: over 100 ms concealed in the reading with the unmute in 453, and in
+      // the next one (+1.8 to 2.8 s) in 94 more, the start spilling over. A mute under 2 s
+      // (7 of 185) also made WebRTC's target and minimum jump from 40-134 ms to 1.8-2 s
+      // (their RTP time frozen while muted), the delay climbing below it: no stall's
+      // backlog, and the unmute's own flush is what fixes it.
+      const speech = [_Step(1000), _Step(1100), _Step(1200), _Step(1300)];
+
+      test('after a mute over a whole reading, nothing is armed', () {
+        final steps = [
+          ...speech,
+          const _Step(1300), const _Step(1300), // muted
+          const _Step(1350, concealed: 1400, late: -40), // the unmute
+          const _Step(1450, concealed: 300, target: 1346, late: -1100),
+          const _Step(1550, target: 1900, late: -1500),
+          const _Step(1650, target: 1900, late: -1300),
+          const _Step(1750, target: 1900, late: -1100),
+        ];
+        final mic = [for (var i = 0; i < steps.length; i++) i < 4 || i > 5];
+        expect(_drops(steps, mic, {4, 6}), isEmpty);
+      });
+
+      test('after a mute shorter than a reading, nothing is armed', () {
+        // Packets in every reading: only their state tells of the mute.
+        final steps = [
+          ...speech,
+          const _Step(1350, concealed: 1300, late: -40), // muted and back
+          const _Step(1450, concealed: 250, target: 1900, late: -1500),
+          const _Step(1550, target: 1900, late: -1400),
+          const _Step(1650, target: 1900, late: -1200),
+        ];
+        expect(_drops(steps, null, {4}), isEmpty);
+      });
+
+      test('concealment early in an unmute with nothing late behind it', () {
+        // j1: 0.50 s concealed at +3.3 s; j37: 0.13 s at +5.2 s.
+        final steps = [
+          ...speech,
+          const _Step(1300), // muted
+          const _Step(1350, concealed: 1400),
+          const _Step(1450, concealed: 500, late: 80),
+          const _Step(1550, concealed: 130, late: 30),
+          const _Step(1650, late: 20),
+          const _Step(1750),
+        ];
+        final mic = [for (var i = 0; i < steps.length; i++) i != 4];
+        expect(_drops(steps, mic, {4, 5}), isEmpty);
+      });
+
+      test('a stall once their voice has settled is still dropped', () {
+        final steps = [
+          ...speech,
+          const _Step(1300), // muted
+          const _Step(1350, concealed: 1400),
+          const _Step(1450, concealed: 300),
+          const _Step(1550),
+          const _Step(1650),
+          const _Step(1750, concealed: 700, late: 200),
+          const _Step(1850, late: 790),
+        ];
+        final mic = [for (var i = 0; i < steps.length; i++) i != 4];
+        expect(_drops(steps, mic, {4, 5}), [10]);
+      });
+    },
+  );
 
   test('normal speech with steady arrival never drops', () {
     // Jitter moving WebRTC's target up and down with the delay a little either side,
@@ -235,7 +312,7 @@ void main() {
     // After the drop the jitter buffer is empty: WebRTC conceals while it fills again,
     // and its target, raised by the clump, comes down only slowly.
     final steps = [
-      const _Step(1000), const _Step(1100), const _Step(1200),
+      const _Step(900), const _Step(1000), const _Step(1100), const _Step(1200),
       const _Step(1300, concealed: 780, target: 400, late: 150),
       const _Step(1400, target: 850), // dropped
       const _Step(1500, concealed: 250, target: 850, late: -300),
@@ -245,7 +322,7 @@ void main() {
       const _Step(2700, concealed: 200, target: 700),
       const _Step(2800, target: 700),
     ];
-    expect(_drops(steps), [4]);
+    expect(_drops(steps), [5]);
   });
 
   test('a muted participant never sets off a drop', () {
