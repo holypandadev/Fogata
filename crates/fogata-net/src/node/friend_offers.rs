@@ -260,7 +260,7 @@ impl Node {
             }
         }
         drop(advertised);
-        for (peer, _, entries) in due {
+        for (peer, group, entries) in due {
             self.friend_request(
                 peer,
                 FriendRequest::Group {
@@ -268,7 +268,7 @@ impl Node {
                     declined: None,
                     part: None,
                 },
-                FriendPending::Group,
+                FriendPending::Offered(group),
             );
         }
         for (peer, group) in long {
@@ -327,10 +327,25 @@ impl Node {
             None if offering.tries < PART_TRIES => offering.tries += 1,
             _ => {
                 f.offering.remove(&(peer, group));
+                f.group_shared.remove(&(peer, group));
                 return;
             }
         }
         self.send_offered_part(peer, group);
+    }
+
+    /// The friend on `peer` took the log of `group` offered whole, or did not: refused (it
+    /// did not know this device as online yet, its application was far behind, too many
+    /// offers waited to be judged) or never answered. One not taken is offered again at the
+    /// next heartbeat; otherwise it would wait for the next connection or a change of the
+    /// group, and a friend whose removal was undone would not run the group meanwhile.
+    pub(super) fn offer_answered(&mut self, peer: PeerId, group: GroupId, taken: bool) {
+        if taken {
+            return;
+        }
+        if let Some(f) = self.friends.as_mut() {
+            f.group_shared.remove(&(peer, group));
+        }
     }
 
     /// Sends signed entries of a group to the online friends among `to` (see
@@ -594,6 +609,65 @@ mod offer_tests {
             }
         }
         assert_eq!(told, 1);
+    }
+
+    /// A group offered to a friend that refused it (it did not know this device as online
+    /// yet) or never answered is offered again at the next heartbeat; one it took is not.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_group_a_friend_did_not_take_is_offered_again() {
+        use std::sync::Arc;
+
+        use fogata_state::GroupLog;
+        use libp2p::PeerId;
+
+        use crate::{
+            NodeConfig,
+            group::GroupSetup,
+            node::{start, tests::inspect},
+        };
+        let ana = Arc::new(DeviceIdentity::generate().unwrap());
+        let dani = friend();
+        let mut log = GroupLog::create(&ana, "g", 1).unwrap();
+        log.add(&ana, dani, "Dani", 2).unwrap();
+        let group = log.group_id();
+        let book = FriendBook::new(&ana, "Ana", 1).unwrap();
+        let (node, _events) = start(NodeConfig {
+            identity: ana,
+            groups: vec![GroupSetup::Member(log)],
+            friends: Some(book),
+            listen_port: 0,
+            bootstrap: Vec::new(),
+            use_dht: false,
+            use_mdns: false,
+            bridge: false,
+            peers: Vec::new(),
+            remembered: Vec::new(),
+            hidden: false,
+            spill_dir: None,
+        })
+        .unwrap();
+        let shared = inspect(&node, move |n| {
+            let peer = PeerId::random();
+            n.friends.as_mut().unwrap().online.insert(peer, dani);
+            let shared = |n: &super::Node| {
+                let f = n.friends.as_ref().unwrap();
+                f.group_shared.contains(&(peer, group))
+            };
+            let mut seen = Vec::new();
+            n.share_group();
+            seen.push(shared(n));
+            // Refused, or never answered: offered again.
+            n.offer_answered(peer, group, false);
+            seen.push(shared(n));
+            n.share_group();
+            seen.push(shared(n));
+            // Taken: not sent again.
+            n.offer_answered(peer, group, true);
+            seen.push(shared(n));
+            seen
+        })
+        .await;
+        assert_eq!(shared, vec![true, false, true, true]);
     }
 
     /// The first `parts` parts, of 1 MiB each, of a log of 64 parts from `by`; how many

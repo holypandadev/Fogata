@@ -133,6 +133,8 @@ pub(super) enum FriendPending {
     Heartbeat,
     Profile,
     Group,
+    /// A group's log offered whole to a friend (see `share_group`).
+    Offered(GroupId),
     /// A part of a long log offered (see `share_group`).
     GroupPart(GroupId),
     /// A status, and whether it was sent again after a refusal.
@@ -1092,6 +1094,10 @@ impl Node {
                         self.offered_part_answered(peer, group, None);
                         return;
                     }
+                    Some(FriendPending::Offered(group)) => {
+                        self.offer_answered(peer, group, false);
+                        return;
+                    }
                     // Offered again on the next connection, or when the chat is run again.
                     Some(FriendPending::Direct(group)) => {
                         f.group_shared.remove(&(peer, group));
@@ -1920,6 +1926,10 @@ impl Node {
             (FriendPending::GroupPart(group), response) => {
                 let taken = matches!(response, FriendResponse::Ack);
                 self.offered_part_answered(peer, group, Some(taken));
+            }
+            (FriendPending::Offered(group), response) => {
+                let taken = matches!(response, FriendResponse::Ack);
+                self.offer_answered(peer, group, taken);
             }
             (FriendPending::Call(id), FriendResponse::Refused) => {
                 self.call_step_failed(id, peer, true);
