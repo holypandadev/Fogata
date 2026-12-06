@@ -40,8 +40,16 @@ class CallPeer {
   bool mic = false;
 
   /// A state of theirs was taken, so [mic] is what they said rather than the default: only
-  /// then is [mic] turning on an unmute ([Call._flushAfterUnmute]).
+  /// then is [mic] turning off a mute ([Call._flushAfterMute]).
   bool _micKnown = false;
+
+  /// The flush of their voice's jitter buffer that waits after their mute
+  /// ([Call._flushAfterMute]), and the packets of theirs last counted while it waits.
+  Timer? _muteFlush;
+  num? _mutePackets;
+
+  /// Their jitter buffer's delay at the last reading, in seconds ([Call._flushLateVoice]).
+  num? _voiceDelay;
   bool cam = false;
   bool sharing = false;
 

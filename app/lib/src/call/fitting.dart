@@ -881,6 +881,14 @@ const lateVoiceConcealed = Duration(milliseconds: 100);
 /// (see [lateVoiceStep]): emptying the jitter buffer conceals a moment itself.
 const lateVoiceRest = 10;
 
+/// The most the flush after someone's mute waits for what their jitter buffer held to
+/// play out (see [Call._flushAfterMute]), and what it waits when that was not read yet.
+const muteFlushDelayCap = Duration(seconds: 2);
+
+/// What the flush after someone's mute waits beyond their jitter buffer's delay (see
+/// [Call._flushAfterMute]).
+const muteFlushMargin = Duration(milliseconds: 200);
+
 /// Readings in a row that must have found someone's voice arriving, their microphone on,
 /// before concealment in one is taken for a stall (see [lateVoiceStep]): the reading their
 /// unmute falls in conceals the silence before their first packet, and in the lab (555
@@ -911,7 +919,7 @@ LateVoiceWatch lateVoiceMicChanged(LateVoiceWatch watch) => (
 /// arriving. Not one after none arrived: their microphone just turned on (an unmute)
 /// sends nothing for a moment, and the voice that follows waits as it starts, which is no
 /// network's backlog to drop (their jitter buffer is emptied at their unmute instead, see
-/// [Call._flushAfterUnmute]). Concealment is taken for a stall only once their voice
+/// [Call._flushAfterMute]). Concealment is taken for a stall only once their voice
 /// arrived, their microphone on, in [lateVoiceSettled] readings in a row before it (an
 /// unmute's start conceals over the next reading too). Arming alone drops nothing: over
 /// the five readings after a stall, their voice is late by how long it waited past
@@ -1551,6 +1559,17 @@ extension _Fitting on Call {
     final before = peer._voiceIn;
     peer._voiceIn = now;
     if (before == null) return;
+    final emitted = now.emitted - before.emitted;
+    if (emitted > 0) peer._voiceDelay = (now.delay - before.delay) / emitted;
+    if (peer._muteFlush != null) {
+      // Their mute's flush waits: a reading with nothing of their voice says what was
+      // held has played out; one with packets counts them for [_unmutedBeforeFlush].
+      if (now.packets == before.packets) {
+        _flushMuted(peer, 'their mute, a reading with nothing of their voice');
+      } else {
+        peer._mutePackets = now.packets;
+      }
+    }
     if (peer._voicePaused) {
       peer._voiceWatch = (
         gap: peer._voiceWatch.gap,
@@ -1598,31 +1617,109 @@ extension _Fitting on Call {
     await _pauseVoiceIn(peer);
   }
 
-  /// [peer] turned their microphone on again after their state said it was off: their
-  /// jitter buffer is emptied once ([_flushVoiceIn]). A microphone off records nothing,
-  /// so their voice's RTP time hardly moves while they are muted (30 ms over a 1.7 s mute
-  /// in the lab); WebRTC then takes the first packets after it for 1.7 to 1.9 s late,
-  /// raises its target from 40 to 60 ms to 1.3 to 1.9 s, and slows their voice down to
-  /// it without concealing anything (the words 0.17 s late, then 0.94 s), for the rest of
-  /// that unmute and into the next. The flush makes WebRTC take the next packet as the
-  /// first, its arrival history started again. Their state comes on the signals, their
-  /// voice on the connection, in either order: when the state comes first (the usual
-  /// way, as their microphone takes a moment to start recording) nothing of their voice
-  /// is lost; when their first packets came before it, what of it waits is dropped
-  /// (a moment's worth, as the two travel about as fast). Where WebRTC cannot flush,
-  /// nothing else is done: pausing their voice by agreement would lose more of their
-  /// first words than the delay costs.
-  void _flushAfterUnmute(CallPeer peer) {
+  /// [peer]'s state turned their microphone off: their jitter buffer is emptied once
+  /// ([_flushVoiceIn]) when what it held of their voice has played out, before their
+  /// next packet. A microphone off records nothing, so their voice's RTP time hardly moves
+  /// while they are muted (30 ms over a 1.7 s mute in the lab); WebRTC then takes the
+  /// first packets after it for 1.7 to 1.9 s late, raises its target from 40 to 60 ms to
+  /// 1.3 to 1.9 s, and slows their voice down to it without concealing anything (the
+  /// words 0.17 s late, then 0.94 s), for the rest of that unmute and into the next. The
+  /// flush makes WebRTC take the next packet as the first, its arrival history started
+  /// again. Flushed at their unmute instead, it often came after their first words had
+  /// reached this device (49 of 285 unmutes in the lab) and cut into them.
+  ///
+  /// The flush waits for the jitter buffer's delay at the last reading
+  /// ([CallPeer._voiceDelay], at most [muteFlushDelayCap], that much when not read yet)
+  /// and [muteFlushMargin] more, or for a reading with no packet of theirs, whichever
+  /// comes first ([_flushLateVoice]). Their unmute before it cancels it
+  /// ([_unmutedBeforeFlush]).
+  void _flushAfterMute(CallPeer peer) {
+    peer._muteFlush?.cancel();
+    final held = math.min(
+      peer._voiceDelay?.toDouble() ?? muteFlushDelayCap.inMilliseconds / 1000,
+      muteFlushDelayCap.inMilliseconds / 1000,
+    );
+    final wait =
+        Duration(milliseconds: (held * 1000).round()) + muteFlushMargin;
+    peer._mutePackets = null;
+    late final Timer timer;
+    timer = Timer(wait, () {
+      if (peer._muteFlush == timer) _flushMuted(peer, 'their mute');
+    });
+    peer._muteFlush = timer;
+    unawaited(
+      _voicePacketsIn(peer)
+          .then((n) {
+            if (peer._muteFlush == timer) peer._mutePackets ??= n;
+          })
+          .catchError((Object _) {}),
+    );
+  }
+
+  /// The flush [_flushAfterMute] waits for, now, for [why].
+  void _flushMuted(CallPeer peer, String why) {
+    peer._muteFlush?.cancel();
+    peer._muteFlush = null;
+    peer._mutePackets = null;
+    if (peers[peer.id] != peer || _closed || peer.mic) return;
     unawaited(
       () async {
         if (await _flushVoiceIn(peer)) {
           _trace(
-            'voice from ${peer.id.substring(0, 8)}: jitter buffer flushed: '
-            'their unmute',
+            'voice from ${peer.id.substring(0, 8)}: jitter buffer flushed: $why',
           );
         }
       }().catchError((Object e) => _trace('voice in: $e')),
     );
+  }
+
+  /// [peer]'s state turned their microphone on while the flush after their mute still
+  /// waited ([_flushAfterMute]): it is cancelled. Their buffer is flushed now only if no
+  /// packet of theirs came since the count taken while they were muted (at the mute, or
+  /// at a reading during it): then nothing of their voice is held, before or after the
+  /// mute. Otherwise nothing is flushed (what came may be their first words); a backlog
+  /// is left to the late-voice checks ([_flushLateVoice]).
+  void _unmutedBeforeFlush(CallPeer peer) {
+    final timer = peer._muteFlush;
+    if (timer == null) return;
+    timer.cancel();
+    peer._muteFlush = null;
+    final counted = peer._mutePackets;
+    peer._mutePackets = null;
+    final short = peer.id.substring(0, 8);
+    unawaited(
+      () async {
+        final now = counted == null ? null : await _voicePacketsIn(peer);
+        if (now == null || now != counted) {
+          _trace(
+            'voice from $short: not flushed: unmuted before the mute flush, '
+            '${now == null ? 'their packets not counted' : 'their voice came since'}',
+          );
+          return;
+        }
+        if (await _flushVoiceIn(peer)) {
+          _trace(
+            'voice from $short: jitter buffer flushed: unmuted before the mute '
+            'flush, nothing of their voice since their mute',
+          );
+        }
+      }().catchError((Object e) => _trace('voice in: $e')),
+    );
+  }
+
+  /// The packets of [peer]'s voice received so far on their connection, or null when not
+  /// told.
+  Future<num?> _voicePacketsIn(CallPeer peer) async {
+    final count = voicePacketsInForTests;
+    if (count != null) return count(peer.id);
+    final connection = peer.connection;
+    if (connection == null) return null;
+    for (final r in await _stats(connection)) {
+      if (r.type == 'inbound-rtp' && '${r.values['mid']}' == '$_audio') {
+        return r.values['packetsReceived'] as num?;
+      }
+    }
+    return null;
   }
 
   /// Empties the jitter buffer of [peer]'s voice on their connection; false where this
