@@ -48,8 +48,8 @@ class RTCRtpReceiverNative extends RTCRtpReceiver {
 
   /// Fogata: drops what the jitter buffer holds of this audio receiver's stream
   /// (voice held up by the network), without a renegotiation: what arrives next
-  /// plays at once. Linux and Windows; elsewhere a [MissingPluginException] or
-  /// a [PlatformException] tells it is not there.
+  /// plays at once. Linux, Windows and macOS; elsewhere a [MissingPluginException]
+  /// or a [PlatformException] tells it is not there.
   Future<void> flushJitterBuffer() async {
     await WebRTC.invokeMethod('rtpReceiverFlushJitterBuffer', <String, dynamic>{
       'peerConnectionId': _peerConnectionId,
