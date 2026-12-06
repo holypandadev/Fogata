@@ -94,6 +94,8 @@ async fn fetch_video(
 ) -> std::result::Result<PathBuf, String> {
     let file = entry.info.id;
     let target = dir.join(direct::store::kept_name(&file, &entry.info.name));
+    // Whether the fetch went past one fetched before: what is at `target` then came of it.
+    let placing = std::sync::atomic::AtomicBool::new(false);
     let fetching = async {
         // One fetched before is taken again only if it is still that file.
         if std::fs::metadata(&target).is_ok_and(|m| m.len() == entry.info.size) {
@@ -111,6 +113,7 @@ async fn fetch_video(
         )
         .map_err(|e| e.to_string())?;
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        placing.store(true, std::sync::atomic::Ordering::Relaxed);
         fetch_from_holders(inner, group, entry, &target, Place::Replace).await
     };
     tokio::select! {
@@ -122,6 +125,14 @@ async fn fetch_video(
             // meanwhile.
             if let Err(e) = files::remove_part(&part).await {
                 tracing::debug!("cannot remove a video that stopped coming: {e}");
+            }
+            // All of it came, and went in its place, as the leave did: it goes too. The work
+            // that puts it there has ended by now (it holds the part until then).
+            if placing.load(std::sync::atomic::Ordering::Relaxed)
+                && let Err(e) = tokio::fs::remove_file(&target).await
+                && e.kind() != std::io::ErrorKind::NotFound
+            {
+                tracing::debug!("cannot remove a video that came as its room was left: {e}");
             }
             Err("you left the room".into())
         }
