@@ -114,6 +114,15 @@ QUIC in 4.2 and the bounds of incoming connections in 3.2, says why):
    closed and the registry lets go of it then. `src/datagram.rs`: `holds`, for the test.
    Test: `a_connection_dropped_without_poll_close_is_closed_once`; fogata-net's
    `tests/idle_close.rs`.
+7. One socket carries a call's media and every other connection of the device, DHT nodes'
+   included. In the call lab, at a node's start some 600 of them answered within one second
+   (about 6,000 small packets a second where some 300 came before), the default receive
+   buffer filled while the endpoint was busy, and the kernel dropped what came in meanwhile
+   (`RcvbufErrors` rose by hundreds to thousands, only then), the call's media with the
+   rest: a quarter of a second of sound lost at the other end. `src/transport.rs`: every
+   socket asks for a 4 MiB receive buffer (`RECEIVE_BUFFER`; the kernel gives at most what
+   it allows, on Linux `net.core.rmem_max`, with its default twice the default buffer).
+   Test: `the_receive_buffer_has_room_past_the_default`.
 
 To move to a new upstream version: download it, apply these changes again, keep this list
 true, and run `tools/vendor_diff.py libp2p-quic` to see that nothing else differs.

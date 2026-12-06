@@ -233,6 +233,7 @@ impl<P: Provider> GenTransport<P> {
 
         socket.bind(&socket_addr.into())?;
         widen_send_buffer(socket2::SockRef::from(&socket));
+        widen_receive_buffer(socket2::SockRef::from(&socket));
 
         Ok(socket.into())
     }
@@ -241,6 +242,7 @@ impl<P: Provider> GenTransport<P> {
     fn dialling_socket(socket_addr: SocketAddr) -> io::Result<UdpSocket> {
         let socket = UdpSocket::bind(socket_addr)?;
         widen_send_buffer(socket2::SockRef::from(&socket));
+        widen_receive_buffer(socket2::SockRef::from(&socket));
         Ok(socket)
     }
 
@@ -306,6 +308,20 @@ fn widen_send_buffer(socket: socket2::SockRef<'_>) {
 
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
 fn widen_send_buffer(_socket: socket2::SockRef<'_>) {}
+
+/// Fogata: the receive buffer every socket asks for. One socket carries a call's media and
+/// every other connection of the device, DHT nodes' included: at a node's start some 600 of
+/// them answered within one second, a burst of small packets that filled the default buffer
+/// while the endpoint was busy, and the kernel dropped what came in meanwhile, the call's
+/// media with the rest (a quarter of a second of sound lost at the other end). The kernel
+/// gives at most what it allows (on Linux `net.core.rmem_max`, with its default twice the
+/// default buffer); a refusal leaves the default buffer.
+const RECEIVE_BUFFER: usize = 4 * 1024 * 1024;
+
+/// Fogata: asks for [`RECEIVE_BUFFER`].
+fn widen_receive_buffer(socket: socket2::SockRef<'_>) {
+    let _ = socket.set_recv_buffer_size(RECEIVE_BUFFER);
+}
 
 impl<P: Provider> Transport for GenTransport<P> {
     type Output = (PeerId, Connection);
@@ -1154,6 +1170,32 @@ mod tests {
 
         for socket in [&listening, &dialling] {
             let room = socket2::SockRef::from(socket).send_buffer_size().unwrap();
+            assert!(
+                room >= 2 * default,
+                "{room} bytes, the default is {default}"
+            );
+        }
+    }
+
+    /// Fogata: a burst of packets from the device's other connections must not fill the
+    /// socket's receive buffer at once and drop a call's media with them: every socket asks
+    /// for at least twice the default room.
+    #[test]
+    fn the_receive_buffer_has_room_past_the_default() {
+        let keypair = libp2p_identity::Keypair::generate_ed25519();
+        let transport = crate::tokio::Transport::new(Config::new(&keypair));
+        let plain = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let default = socket2::SockRef::from(&plain).recv_buffer_size().unwrap();
+
+        let listening = transport
+            .create_socket("127.0.0.1:0".parse().unwrap())
+            .unwrap();
+        let dialling =
+            GenTransport::<crate::tokio::Provider>::dialling_socket("127.0.0.1:0".parse().unwrap())
+                .unwrap();
+
+        for socket in [&listening, &dialling] {
+            let room = socket2::SockRef::from(socket).recv_buffer_size().unwrap();
             assert!(
                 room >= 2 * default,
                 "{room} bytes, the default is {default}"
