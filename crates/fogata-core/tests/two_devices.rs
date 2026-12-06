@@ -666,10 +666,6 @@ async fn leaving_the_room_stops_a_video_fetched_to_play() {
     let base = std::env::temp_dir().join(format!("fogata-core-play-leave-{}", std::process::id()));
     let bytes: Vec<u8> = (0..32u32 << 20).map(|i| (i % 247) as u8).collect();
     let (_ana, bea, _events, group, id) = sharing_a_video(&base, &bytes).await;
-    // What Ana sends is no longer that video: no try gets it, and between tries the fetch
-    // waits a few seconds to try again.
-    let other: Vec<u8> = bytes.iter().map(|b| b ^ 0x55).collect();
-    std::fs::write(base.join("party.mp4"), &other).unwrap();
     let cache = base.join("videos");
     let fetching = {
         let (bea, cache) = (bea.clone(), cache.clone());
@@ -677,14 +673,14 @@ async fn leaving_the_room_stops_a_video_fetched_to_play() {
     };
     part_grows(&cache).await;
     bea.leave_room(group).await.unwrap();
-    // A fetch left running would go on for at least the 2 s and 5 s it waits between its
-    // rounds, and end for want of a holder rather than for the leave. The stop takes a few
-    // milliseconds on an idle computer, and stayed under 0.5 s on one so busy that this test
-    // took 30 s to 170 s instead of 3 s; it went past 3 s once on a 4-CPU runner busy with
-    // other tests (taking the 32 MiB part file away from a busy disk, most likely). 6 s
-    // leaves that room and stays under the 7 s a fetch that went on would take.
-    let ended = timeout(Duration::from_secs(6), fetching).await;
-    let fetched = ended.expect("the fetch stops at once").unwrap();
+    // How it ends says what ended it: a fetch left running ends with the video, as Ana
+    // sends her copy of it (changing her file changes nothing), never with the leave. How
+    // long it takes to end is no measure of that: it ends only once its 32 MiB part file is
+    // gone, and on a computer busy with other tests (and their files on the same disk) that
+    // took past 3 s, and past 6 s, on 4-CPU runners. The bound only keeps a fetch that never
+    // ends from holding the run.
+    let ended = timeout(Duration::from_secs(60), fetching).await;
+    let fetched = ended.expect("the fetch ends").unwrap();
     let error = fetched.unwrap_err().to_string();
     assert!(error.contains("left the room"), "{error}");
     let left: Vec<_> = std::fs::read_dir(&cache)
