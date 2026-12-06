@@ -11,7 +11,10 @@ word (12.5 s), which a settled echo canceller lets through as it does mid-call:
   8.65-9.5, 11.65-12.5 s), and in each later one while all before it were, no more than
   FLOOR_UNDER dB under the last gap's: held down from the unmute on. A later gap may be
   FLOOR_DEEP under it, as the floor b plays sinks in every pause; a dip past FLOOR_UNDER
-  there is noted. A new echo canceller held the
+  there is noted. Each gap is judged where the words around it put it at b: a word that
+  came later than ON_TIME moves it (below). b playing nothing in a gap once a's sound was
+  there fails by that name, b's playout dropping out, and the floor is read on the rest.
+  A new echo canceller held the
   microphone down while b's sound played, until its transparent mode had seen 6 s of it
   without echo: the first words went out 8 dB weaker on average (17 dB at worst) and the
   floor of the first 0.5 s 12 dB lower, then it came back at once. With the echo canceller
@@ -109,6 +112,18 @@ HEARD = -45.0  # dBFS: b must hear a's last word at least this loud
 SILENT = -90.0  # dBFS: under it b plays nothing of a: no sound of a's has reached it yet
 STARTS = 0.25  # s after a's first sound that b plays it starting, not yet as it is
 LATE = 2.0  # s after an unmute by which b must play a's sound
+# With a headset each gap is placed by where the words around it reached b, not only at
+# fixed moments: on GitHub's runners b's playout delay grew by 0.7 to 1.1 s within an
+# unmute's 15 s (2026-12-05/06: a's words reached b 0.19, 0.35, 0.52, 0.69, 0.86 s after
+# they were said in one, 0.12 then about 1 s in two others), a word's tail then filled the
+# fixed gap after it, and the last gap read a's speech, 3 to 15 dB over the room, with
+# every earlier gap "under" it. The fixed gaps hold words that come within ON_TIME of
+# being said (their usual 0.1 to 0.3 s); a word later than that moves the gap before it,
+# and the start of the gap after it, by how much later it came (the last gap moves with
+# the last word's end). A word not found takes the lag of the nearest word found.
+ON_TIME = 0.30  # s
+SEEK_HEADSET = 1.5  # s after a word is said that its start is looked for at b, with a headset
+SHORTEST = 0.3  # s: a gap left shorter than this (or than it was) is not judged
 
 run = pathlib.Path(sys.argv[1])
 kind = sys.argv[2]
@@ -185,14 +200,14 @@ def match(e, pattern, lags):
     return best
 
 
-def arrival(at, w):
+def arrival(at, w, seek=SEEK):
     """(start, end) in s: how much later than said a's word at w began and ended at b, or
     None when not found. The whole word's syllables are matched over SEEK s, then its last
     ones alone near there; both must stand FOUND dB above the pauses and agree within AGREE."""
     pattern = [any(s <= k * HOP < s + d for s, d in SYLLABLES) for k in range(int(2.1 / HOP))]
     last = pattern[int(LAST_FROM / HOP) :]
-    e = envelope(at, w, w + SEEK + 2.1)
-    lag, c = match(e, pattern, range(int(SEEK / HOP) + 1))
+    e = envelope(at, w, w + seek + 2.1)
+    lag, c = match(e, pattern, range(int(seek / HOP) + 1))
     if lag is None or c < FOUND:
         return None
     near = int(AGREE / HOP)
@@ -213,15 +228,51 @@ while (meet / f"mark-a-unmute-{n + 1}").exists():
     came = next((k for k in range(max(0, first), min(len(lev), first + 300)) if lev[k] > SILENT), None)
     came = None if came is None else max(0.0, (came - first) / 20)
     there = 15.0 if came is None else came + STARTS  # from here on b plays a as it is
-    gaps = [pct(window(at, a, b), 0.2) for a, b in GAPS]
-    for k, (a, b) in enumerate(GAPS[:-1]):
+    # Where each gap and word is judged at b (ON_TIME above); with speakers at the fixed
+    # moments.
+    heard = [arrival(at, w, SEEK_HEADSET) for w in WORDS] if kind == "headset" else [None] * len(WORDS)
+    lags = []
+    for k in range(len(WORDS)):
+        near = sorted((abs(k - i), i) for i, x in enumerate(heard) if x is not None)
+        lags.append(heard[near[0][1]] if near else (0.0, 0.0))
+    over = [(max(0.0, s - ON_TIME), max(0.0, e - ON_TIME)) for s, e in lags]
+    spans = []
+    for k, (a, b) in enumerate(GAPS):
+        after = over[k][0] if k < len(WORDS) else over[-1][1]
+        before = over[k - 1][1] if k else 0.0
+        spans.append((a + max(after, before), b + after))
+    gaps = [pct(window(at, a, b), 0.2) if b - a >= min(SHORTEST, g1 - g0) - 1e-9 else float("nan")
+            for (a, b), (g0, g1) in zip(spans, GAPS)]
+    # b playing nothing in a gap after a's sound was there is b's playout dropping out (an
+    # echo canceller lowers the room, never to nothing: above): failed by that name, and
+    # the gap's floor read on what b did play.
+    for k, (a, b) in enumerate(spans):
+        if gaps[k] != gaps[k] or a < there:
+            continue
+        lost = [x for x in window(at, a, b) if x <= SILENT]
+        if len(lost) >= 2:
+            problems.append(
+                f"unmute {n}: b played nothing for {len(lost) / 20:.2f} s of {a:.2f}-{b:.2f} s after it, "
+                "after a's sound had been there: b's playout dropped out, not the echo canceller"
+            )
+            left = [x for x in window(at, a, b) if x > SILENT]
+            gaps[k] = pct(left, 0.2) if len(left) >= 3 else float("nan")
+    for k, (a, b) in enumerate(spans[:-1]):
         if there > a:
             left = [x for x in window(at, there, b) if x > SILENT]
             gaps[k] = pct(left, 0.2) if len(left) >= 3 else float("nan")
     # A word is judged on what b played of it once the sound was there, half a second at least.
-    words = [window(at, max(w + 0.1, there), w + 2.0) for w in WORDS]
+    words = [window(at, max(w + 0.1 + o[0], there), w + 2.0 + o[0]) for w, o in zip(WORDS, over)]
     words = [pct(x, 0.9) if len(x) >= 10 else float("nan") for x in words]
-    if len(window(at, *GAPS[-1])) < 5:
+    if kind == "headset":
+        notes.append(
+            f"unmute {n}: a's words reached b "
+            + " ".join("?" if x is None else f"{x[0]:.2f}" for x in heard)
+            + " s after they were said; gaps judged at "
+            + " ".join(f"{a:.2f}-{b:.2f}" for a, b in spans)
+            + " s"
+        )
+    if len(window(at, *spans[-1])) < 5:
         problems.append(f"unmute {n}: b's recording ends before 15.5 s after it")
         continue
     rg, rw = gaps[-1], words[-1]
@@ -262,7 +313,7 @@ while (meet / f"mark-a-unmute-{n + 1}").exists():
         for k, x in enumerate(g[:-1]):
             if x != x:
                 continue
-            a, b = GAPS[k]
+            a, b = spans[k]
             if x < -FLOOR_UNDER and held:
                 problems.append(
                     f"unmute {n}: the room's noise {a:.2f}-{b:.2f} s after it went out {-x:.0f} dB "
