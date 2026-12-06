@@ -1,0 +1,205 @@
+A microphone's source leaves the transport before it takes its sinks' lock
+
+The audio thread delivers each block the microphone recorded to the microphone's sources
+with the transport's lock held (CustomAudioTransportImpl::SendAudioData), and each source
+takes its sinks' lock as it is fed (LocalAudioSource::OnData). A source's destructor took
+the two the other way round: its sinks' lock, then the transport's to leave it
+(RemoveAudioSender). When the last hold of a microphone's source went while a block was
+on its way to it, each thread held the lock the other waited for, for good.
+
+That last hold goes on WebRTC's signalling thread, with the track (~AudioTrack, through
+its proxy), and since WebRTC's patch 0018 it goes right after the device stops: a mute
+takes the track off the sender (RtpSenderBase::SetTrack), the sender's ClearSend pauses
+recording (AudioState::SetRecordingPaused, StopRecording on the network thread), and the
+old track is let go of as SetTrack returns. PulseAudio's StopRecording can end while the
+recording thread delivers a block (ProcessRecordedData lets the device's lock go around
+DeliverRecordedData), so that block may still be on its way to the source. Held, the
+signalling thread holds every later call that waits for it: in the Linux call lab (item
+42, about one mute in several hundred) statistics were never read again and the unmute's
+getUserMedia never returned, while playout and the network thread went on.
+
+The destructor now leaves the transport first, without its sinks' lock: it waits for a
+block being delivered to end (feeding this source as before), and no block reaches it
+after; then it takes its sinks' lock to clear them. Every path now takes the transport's
+lock before a source's.
+
+Tested by CustomAudioTransport.SourceLetGoOfWhileABlockIsDeliveredHoldsNoThread
+(test/custom_audio_transport.test.cc): the audio thread held inside another source's
+sink, the transport's lock with it, while the source's last hold goes on a thread of its
+own; both threads end once the sink lets go (before, both stayed held).
+
+diff --git a/BUILD.gn b/BUILD.gn
+index 5b362a9..282e9aa 100644
+--- a/BUILD.gn
++++ b/BUILD.gn
+@@ -389,6 +389,8 @@ if (rtc_include_tests) {
+        "src/internal/vp8_size_gate.h",
+        "src/internal/custom_audio_transport_impl.cc",
+        "src/internal/custom_audio_transport_impl.h",
++       "src/internal/local_audio_track.cc",
++       "src/internal/local_audio_track.h",
+        "src/internal/shared_encoder.cc",
+        "src/internal/shared_encoder.h",
+     ]
+@@ -425,7 +427,9 @@ if (rtc_include_tests) {
+       "../modules/audio_processing/aec3",
+       "../api/audio:builtin_audio_processing_builder",
+       "../test:run_loop",
++      "../api:audio_options_api",
+       "../api:fec_controller_api",
++      "../api:media_stream_interface",
+       "../api:field_trials_view",
+       "../api:time_controller",
+       "../api/task_queue",
+diff --git a/src/internal/local_audio_track.h b/src/internal/local_audio_track.h
+index 37fcca0..21a5c1e 100644
+--- a/src/internal/local_audio_track.h
++++ b/src/internal/local_audio_track.h
+@@ -61,11 +61,20 @@ class LocalAudioSource : public Notifier<AudioSourceInterface>, AudioSender {
+       audio_transport_->AddAudioSender(this);
+     }
+   }
++  // Fogata: out of the transport first, without the sinks' lock. The thread that
++  // delivers what the microphone recorded holds the transport's lock while it feeds
++  // each source, which takes the sinks' lock (CustomAudioTransportImpl::
++  // SendAudioData, then OnData). Taking them the other way round here, the sinks'
++  // lock then the transport's, could hold both threads for good when the last hold
++  // of a microphone's track goes as a block is delivered: on the signalling thread
++  // right after a mute's StopRecording (the sender lets go of the track there,
++  // RtpSenderBase::SetTrack), with every later call that waits for that thread
++  // (statistics, the unmute's getUserMedia) waiting too.
+   ~LocalAudioSource() override {
+-    webrtc::MutexLock lock(&sink_lock_);
+     if (audio_transport_) {
+       audio_transport_->RemoveAudioSender(this);
+     }
++    webrtc::MutexLock lock(&sink_lock_);
+     sinks_.clear();
+   }
+ 
+diff --git a/test/custom_audio_transport.test.cc b/test/custom_audio_transport.test.cc
+index b0b4256..be7bb07 100644
+--- a/test/custom_audio_transport.test.cc
++++ b/test/custom_audio_transport.test.cc
+@@ -1,13 +1,22 @@
+ #include "src/internal/custom_audio_transport_impl.h"
+ 
++#include <atomic>
++#include <chrono>
++#include <condition_variable>
+ #include <cstddef>
+ #include <cstdint>
+ #include <memory>
++#include <mutex>
++#include <thread>
+ #include <vector>
+ 
+ #include "api/audio/audio_frame.h"
++#include "api/audio_options.h"
++#include "api/media_stream_interface.h"
++#include "api/scoped_refptr.h"
+ #include "call/audio_sender.h"
+ #include "modules/audio_mixer/audio_mixer_impl.h"
++#include "src/internal/local_audio_track.h"
+ #include "test/gtest.h"
+ 
+ namespace {
+@@ -64,4 +73,98 @@ TEST(CustomAudioTransport, MicrophoneStaysInOneChannelWhileStereoSends) {
+   transport.RemoveAudioSender(&microphone);
+ }
+ 
++// A sink that, at its first block, says so and holds the thread that delivers it
++// until let go.
++class HoldingSink : public webrtc::AudioTrackSinkInterface {
++ public:
++  using webrtc::AudioTrackSinkInterface::OnData;
++  void OnData(const void* /*audio_data*/,
++              int /*bits_per_sample*/,
++              int /*sample_rate*/,
++              size_t /*number_of_channels*/,
++              size_t /*number_of_frames*/) override {
++    std::unique_lock<std::mutex> guard(lock_);
++    if (reached_) return;
++    reached_ = true;
++    changed_.notify_all();
++    changed_.wait(guard, [this] { return let_go_; });
++  }
++
++  void WaitUntilReached() {
++    std::unique_lock<std::mutex> guard(lock_);
++    changed_.wait(guard, [this] { return reached_; });
++  }
++
++  void LetGo() {
++    std::lock_guard<std::mutex> guard(lock_);
++    let_go_ = true;
++    changed_.notify_all();
++  }
++
++ private:
++  std::mutex lock_;
++  std::condition_variable changed_;
++  bool reached_ = false;
++  bool let_go_ = false;
++};
++
++// The last hold of a microphone's source let go of while the audio thread
++// delivers a block to the microphone's sources (on the signalling thread right
++// after a mute's StopRecording, a block still on its way): the source leaves the
++// transport, and both threads go on. The source took its sinks' lock and then the
++// transport's, the audio thread the transport's and then each source's sinks'
++// lock: both held for good, and with them WebRTC's signalling thread (item 42).
++TEST(CustomAudioTransport, SourceLetGoOfWhileABlockIsDeliveredHoldsNoThread) {
++  // On the heap, and kept by the threads: if they are held for good, the test
++  // fails and leaves them their objects.
++  struct Shared {
++    webrtc::scoped_refptr<webrtc::AudioMixerImpl> mixer =
++        webrtc::AudioMixerImpl::Create();
++    webrtc::CustomAudioTransportImpl transport{mixer.get(), nullptr, nullptr};
++    HoldingSink sink;
++    webrtc::AudioOptions options;
++    // Made first, fed last (CustomAudioTransportImpl::SendAudioData feeds the
++    // first source after the others).
++    webrtc::scoped_refptr<libwebrtc::LocalAudioSource> going =
++        libwebrtc::LocalAudioSource::Create(&options, &transport);
++    webrtc::scoped_refptr<libwebrtc::LocalAudioSource> staying =
++        libwebrtc::LocalAudioSource::Create(&options, &transport);
++    std::atomic<bool> delivered{false};
++    std::atomic<bool> gone{false};
++  };
++  auto shared = std::make_shared<Shared>();
++  shared->staying->AddSink(&shared->sink);
++
++  // The audio thread: holds the transport's lock while the staying source's sink
++  // holds it.
++  std::thread([shared] {
++    auto block = std::make_unique<webrtc::AudioFrame>();
++    block->UpdateFrame(0, nullptr, 480, 48000, webrtc::AudioFrame::kNormalSpeech,
++                       webrtc::AudioFrame::kVadActive, 1);
++    shared->transport.SendAudioData(std::move(block));
++    shared->delivered = true;
++  }).detach();
++  shared->sink.WaitUntilReached();
++
++  // The last hold of the other source let go of meanwhile, on a thread of its
++  // own; it waits for the transport. Given time to get there before the block
++  // goes on to it.
++  std::thread([shared] {
++    shared->going = nullptr;
++    shared->gone = true;
++  }).detach();
++  std::this_thread::sleep_for(std::chrono::milliseconds(200));
++  shared->sink.LetGo();
++
++  const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(5);
++  while (!(shared->delivered && shared->gone) &&
++         std::chrono::steady_clock::now() < end) {
++    std::this_thread::sleep_for(std::chrono::milliseconds(10));
++  }
++  ASSERT_TRUE(shared->delivered) << "the audio thread is held";
++  ASSERT_TRUE(shared->gone) << "the source's destruction is held";
++
++  shared->staying->RemoveSink(&shared->sink);
++}
++
+ }  // namespace
