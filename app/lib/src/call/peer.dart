@@ -38,6 +38,10 @@ class CallPeer {
 
   /// What the participant says it sends.
   bool mic = false;
+
+  /// A state of theirs was taken, so [mic] is what they said rather than the default: only
+  /// then is [mic] turning on an unmute ([Call._flushAfterUnmute]).
+  bool _micKnown = false;
   bool cam = false;
   bool sharing = false;
 
