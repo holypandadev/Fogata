@@ -418,10 +418,11 @@ On a Mac, with the Objective-C SDK of webrtc-sdk moved to M158 (`patches/apple`)
    down for seconds after an unmute tells why.
 30. `0030-flush-an-audio-receiver-s-jitter-buffer-without-a-renegotiation` (item 40): an
    audio receiver drops what its jitter buffer holds on demand
-   (`RtpReceiverInterface::FlushJitterBuffer`: its stream's playout stopped and started,
-   which flushes NetEq), with nothing signalled, so the other side keeps recording and
-   sending; the call drops a voice held up by the network that way instead of pausing it
-   by an offer and answer each way.
+   (`RtpReceiverInterface::FlushJitterBuffer`: NetEq's buffers and the NACK list flushed
+   through the stream and its channel, the stream's playout and the audio device's left
+   running), with nothing signalled, so the other side keeps recording and sending; the
+   call drops a voice held up by the network that way instead of pausing it by an offer
+   and answer each way.
 
 `patches/apple` (macOS only, after `patches/webrtc`): see `MACOS.md`.
 
