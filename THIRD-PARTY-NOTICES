@@ -7505,6 +7505,45 @@ Licence text: the same as adler2 2.0.1's, above.
 
 -------------------------------------------------------------------------------
 
+keccak 0.2.2
+https://github.com/RustCrypto/sponges
+Licence: Apache-2.0 OR MIT (here: MIT)
+
+Copyright (c) 2018-2026 The RustCrypto Project Developers
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+-------------------------------------------------------------------------------
+
+kem 0.3.0
+https://github.com/RustCrypto/traits
+Licence: Apache-2.0 OR MIT (here: MIT)
+Licence text: the same as crypto-common 0.2.2's, above.
+
+-------------------------------------------------------------------------------
+
 keyring 4.2.0
 https://github.com/open-source-cooperative/keyring-rs
 Licence: MIT OR Apache-2.0 (here: MIT)
@@ -8375,6 +8414,39 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
+
+-------------------------------------------------------------------------------
+
+ml-kem 0.3.4
+https://github.com/RustCrypto/KEMs
+Licence: Apache-2.0 OR MIT (here: MIT)
+
+Copyright (c) 2024-2026 RustCrypto Developers
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+-------------------------------------------------------------------------------
+
+module-lattice 0.2.4
+https://github.com/RustCrypto/KEMs
+Licence: Apache-2.0 OR MIT (here: MIT)
+Licence text: the same as ml-kem 0.3.4's, above.
 
 -------------------------------------------------------------------------------
 
@@ -10972,6 +11044,74 @@ DEALINGS IN THE SOFTWARE.
 
 -------------------------------------------------------------------------------
 
+sha3 0.12.0
+https://github.com/RustCrypto/hashes
+Licence: MIT OR Apache-2.0 (here: MIT)
+
+Copyright (c) 2020-2026 The RustCrypto Project Developers
+Copyright (c) 2016-2023 Artyom Pavlov, Marek Kotewicz
+Copyright (c) 2014 Sébastien Martini
+Copyright (c) 2009-2013 Mozilla Foundation
+Copyright (c) 2006-2009 Graydon Hoare
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+-------------------------------------------------------------------------------
+
+shake 0.1.0
+https://github.com/RustCrypto/XOFs
+Licence: MIT OR Apache-2.0 (here: MIT)
+
+Copyright (c) 2026 The RustCrypto Project Developers
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+-------------------------------------------------------------------------------
+
 sharded-slab 0.1.7
 https://github.com/hawkw/sharded-slab
 Licence: MIT
@@ -11185,6 +11325,13 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+-------------------------------------------------------------------------------
+
+sponge-cursor 0.1.0
+https://github.com/RustCrypto/utils
+Licence: MIT OR Apache-2.0 (here: MIT)
+Licence text: the same as shake 0.1.0's, above.
 
 -------------------------------------------------------------------------------
 
@@ -12595,13 +12742,6 @@ Licence text: the same as windows 0.62.2's, above.
 
 -------------------------------------------------------------------------------
 
-windows-sys 0.52.0
-https://github.com/microsoft/windows-rs
-Licence: MIT OR Apache-2.0 (here: MIT)
-Licence text: the same as windows 0.62.2's, above.
-
--------------------------------------------------------------------------------
-
 windows-sys 0.61.2
 https://github.com/microsoft/windows-rs
 Licence: MIT OR Apache-2.0 (here: MIT)
@@ -12609,21 +12749,7 @@ Licence text: the same as windows 0.62.2's, above.
 
 -------------------------------------------------------------------------------
 
-windows-targets 0.52.6
-https://github.com/microsoft/windows-rs
-Licence: MIT OR Apache-2.0 (here: MIT)
-Licence text: the same as windows 0.62.2's, above.
-
--------------------------------------------------------------------------------
-
 windows-threading 0.2.1
-https://github.com/microsoft/windows-rs
-Licence: MIT OR Apache-2.0 (here: MIT)
-Licence text: the same as windows 0.62.2's, above.
-
--------------------------------------------------------------------------------
-
-windows_x86_64_msvc 0.52.6
 https://github.com/microsoft/windows-rs
 Licence: MIT OR Apache-2.0 (here: MIT)
 Licence text: the same as windows 0.62.2's, above.
@@ -12659,6 +12785,13 @@ writeable 0.6.4
 https://github.com/unicode-org/icu4x
 Licence: Unicode-3.0
 Licence text: the same as icu_collections 2.4.0's, above.
+
+-------------------------------------------------------------------------------
+
+x-wing 0.1.1
+https://github.com/RustCrypto/KEMs/tree/master/x-wing
+Licence: Apache-2.0 OR MIT (here: MIT)
+Licence text: the same as ml-kem 0.3.4's, above.
 
 -------------------------------------------------------------------------------
 
@@ -12900,32 +13033,7 @@ Licence text: the same as icu_collections 2.4.0's, above.
 zeroize 1.9.2
 https://github.com/RustCrypto/utils
 Licence: Apache-2.0 OR MIT (here: MIT)
-
-Copyright (c) 2018-2026 The RustCrypto Project Developers
-
-Permission is hereby granted, free of charge, to any
-person obtaining a copy of this software and associated
-documentation files (the "Software"), to deal in the
-Software without restriction, including without
-limitation the rights to use, copy, modify, merge,
-publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software
-is furnished to do so, subject to the following
-conditions:
-
-The above copyright notice and this permission notice
-shall be included in all copies or substantial portions
-of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
-TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
-SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
-IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
+Licence text: the same as keccak 0.2.2's, above.
 
 -------------------------------------------------------------------------------
 
