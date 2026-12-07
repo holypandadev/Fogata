@@ -239,6 +239,11 @@ impl GroupContext {
         if self.current.is_some() || !self.i_am_member() || self.reported == Some(epoch) {
             return;
         }
+        // The hybrid boxes beside the rotation (level six) may come after it: nothing is
+        // wrong yet, and it is said once they came, or a new epoch replaced it.
+        if self.log.awaiting_pq_boxes(&self.identity) {
+            return;
+        }
         self.reported = Some(epoch);
         match self.log.current_key_problem(&self.identity, &self.state) {
             Some(problem) if problem.bad_box => tracing::warn!(
@@ -1015,8 +1020,13 @@ impl GroupContext {
 
     /// The number of the current epoch, when this device is a member whose box of it does
     /// not open: worth telling the managers ([`Self::mend_reported_key`]).
+    /// Not while the hybrid boxes beside the rotation (level six) have not come: a manager
+    /// told would start another epoch for nothing.
     pub(crate) fn broken_epoch(&self) -> Option<u32> {
-        if self.current.is_some() || !self.i_am_member() {
+        if self.current.is_some()
+            || !self.i_am_member()
+            || self.log.awaiting_pq_boxes(&self.identity)
+        {
             return None;
         }
         let current = self.state.current_epoch()?;
@@ -2845,6 +2855,43 @@ mod tests {
         let log = at_ana.log().clone();
         assert!(log.current_keys(&leo).is_some());
         assert!(ctx(&bea, &log).rotate_if_not_hybrid(u64::MAX).is_empty());
+    }
+
+    /// A member given a rotation at six before the hybrid boxes beside it neither tells the
+    /// managers its key is broken (one would start another epoch for nothing) nor mends it;
+    /// once the boxes come, it has the key.
+    #[test]
+    fn a_rotation_whose_boxes_have_not_come_is_not_reported_broken() {
+        let ana = Arc::new(DeviceIdentity::generate().unwrap());
+        let bea = Arc::new(DeviceIdentity::generate().unwrap());
+        let leo = Arc::new(DeviceIdentity::generate().unwrap());
+        let mut log = GroupLog::create(&ana, "g", 1).unwrap();
+        log.add(&ana, bea.public_key(), "bea", 2).unwrap();
+        log.add(&ana, leo.public_key(), "leo", 3).unwrap();
+        log.raise_level(&ana, fogata_state::Level::Five, 4).unwrap();
+        log.raise_level(&ana, fogata_state::Level::Six, 5).unwrap();
+        for (d, t) in [(&ana, 6), (&bea, 7), (&leo, 8)] {
+            log.publish_pq_key(d, t).unwrap().unwrap();
+        }
+        let rotation = log.rotate(&ana, 9).unwrap();
+        let boxes = log.pq_boxes_of(&rotation.hash());
+        assert_eq!(boxes.len(), 1);
+        let without: Vec<Vec<u8>> = log
+            .hashes_in_order()
+            .into_iter()
+            .filter(|h| !boxes.contains(h))
+            .map(|h| log.get(&h).unwrap().encode())
+            .collect();
+        let mut at_leo = ctx(&leo, &GroupLog::empty(log.group_id()));
+        at_leo.insert_encoded(&without);
+        assert!(at_leo.current.is_none());
+        assert!(at_leo.log().awaiting_pq_boxes(&leo));
+        assert_eq!(at_leo.broken_epoch(), None);
+        assert_eq!(at_leo.reported, None, "nothing said yet");
+        assert!(at_leo.mend_key(10, false).is_empty(), "no manager anyway");
+        at_leo.insert_encoded(&[log.get(&boxes[0]).unwrap().encode()]);
+        assert!(at_leo.current.is_some());
+        assert_eq!(at_leo.broken_epoch(), None);
     }
 
     #[test]
