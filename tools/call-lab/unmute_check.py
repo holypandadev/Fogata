@@ -13,7 +13,14 @@ word (12.5 s), which a settled echo canceller lets through as it does mid-call:
   FLOOR_DEEP under it, as the floor b plays sinks in every pause; a dip past FLOOR_UNDER
   there is noted. Each gap is judged where the words around it put it at b: a word that
   came later than ON_TIME moves it (below). b playing nothing in a gap once a's sound was
-  there fails by that name, b's playout dropping out, and the floor is read on the rest.
+  there fails by that name, b's playout dropping out, and the floor is read on the rest,
+  unless b's own log (b.out) says "Playout underflow" within UNDERFLOW_NEAR of the silence:
+  then it is reported as "output underflow (runner load)" and does not fail the run. That
+  is b's PulseAudio stream running dry because b's playout thread came late, which on
+  GitHub's 2-CPU runners happens at 99-100 % CPU (item 49, 2026-12-06: in 190 runs every
+  silence of 20 ms or more in b's output after a's first sound lined up with such a line,
+  45 ms after it began, with WebRTC's jitter buffer making sound throughout), not the call's
+  audio. A silence with no such line still fails.
   A new echo canceller held the
   microphone down while b's sound played, until its transparent mode had seen 6 s of it
   without echo: the first words went out 8 dB weaker on average (17 dB at worst) and the
@@ -124,6 +131,7 @@ LATE = 2.0  # s after an unmute by which b must play a's sound
 ON_TIME = 0.30  # s
 SEEK_HEADSET = 1.5  # s after a word is said that its start is looked for at b, with a headset
 SHORTEST = 0.3  # s: a gap left shorter than this (or than it was) is not judged
+UNDERFLOW_NEAR = 0.15  # s: b's "Playout underflow" this close to a silence makes it the output's
 
 run = pathlib.Path(sys.argv[1])
 kind = sys.argv[2]
@@ -218,6 +226,29 @@ def arrival(at, w, seek=SEEK):
     return lag * HOP, end * HOP
 
 
+STAMP = re.compile(r"^webrtc (\d\d):(\d\d):(\d\d)\.(\d\d\d) ")
+
+
+def logged(line, near):
+    """The moment of a log line (time of day, local) as seconds since the epoch, on the
+    day of `near`."""
+    m = STAMP.match(line)
+    if not m:
+        return None
+    h, mi, s, ms = (int(x) for x in m.groups())
+    day = time.localtime(near)
+    midnight = time.mktime((day.tm_year, day.tm_mon, day.tm_mday, 0, 0, 0, 0, 0, -1))
+    t = midnight + h * 3600 + mi * 60 + s + ms / 1000
+    return t + 86400 if t < near - 43200 else t - 86400 if t > near + 43200 else t
+
+
+ANSI = re.compile(r"\x1b\[[0-9;]*m")
+UNDERFLOW = re.compile(r"\(audio_device_pulse_linux\.cc:\d+\): Playout underflow")
+bout = run / "b.out"
+blog = [ANSI.sub("", l) for l in bout.read_text(errors="replace").splitlines()] if bout.exists() else []
+blog = [l for l in blog if STAMP.match(l) and UNDERFLOW.search(l)]
+runner = []  # silences of b's output that b's log puts on its output stream (above)
+
 meet = run / "meet"
 n = 0
 while (meet / f"mark-a-unmute-{n + 1}").exists():
@@ -251,10 +282,18 @@ while (meet / f"mark-a-unmute-{n + 1}").exists():
             continue
         lost = [x for x in window(at, a, b) if x <= SILENT]
         if len(lost) >= 2:
-            problems.append(
-                f"unmute {n}: b played nothing for {len(lost) / 20:.2f} s of {a:.2f}-{b:.2f} s after it, "
-                "after a's sound had been there: b's playout dropped out, not the echo canceller"
-            )
+            i0 = max(0, int((at - t0 + a) * 20))
+            silent = [t0 + (i0 + i) / 20 for i, x in enumerate(window(at, a, b)) if x <= SILENT]
+            uf = [t for t in (logged(l, at) for l in blog)
+                    if t is not None and silent[0] - UNDERFLOW_NEAR <= t <= silent[-1] + 0.05 + UNDERFLOW_NEAR]
+            said = f"unmute {n}: b played nothing for {len(lost) / 20:.2f} s of {a:.2f}-{b:.2f} s after it, after a's sound had been there"
+            if uf:
+                runner.append(
+                    f"{said}, with b's \"Playout underflow\" logged {uf[0] - at:.2f} s after it: b's output "
+                    "stream ran dry (b's playout thread late on a loaded computer), not the call's audio"
+                )
+            else:
+                problems.append(f"{said}: b's playout dropped out, not the echo canceller")
             left = [x for x in window(at, a, b) if x > SILENT]
             gaps[k] = pct(left, 0.2) if len(left) >= 3 else float("nan")
     for k, (a, b) in enumerate(spans[:-1]):
@@ -409,22 +448,6 @@ while (meet / f"mark-a-unmute-{n + 1}").exists():
 # processing initialized itself again (WebRTC patch 0010 says why: "initialized again
 # for ...: echo controller made again"), as a block recorded at 8000 Hz as the
 # microphone turned off did before that patch kept the format.
-STAMP = re.compile(r"^webrtc (\d\d):(\d\d):(\d\d)\.(\d\d\d) ")
-
-
-def logged(line, near):
-    """The moment of a log line (time of day, local) as seconds since the epoch, on the
-    day of `near`."""
-    m = STAMP.match(line)
-    if not m:
-        return None
-    h, mi, s, ms = (int(x) for x in m.groups())
-    day = time.localtime(near)
-    midnight = time.mktime((day.tm_year, day.tm_mon, day.tm_mday, 0, 0, 0, 0, 0, -1))
-    t = midnight + h * 3600 + mi * 60 + s + ms / 1000
-    return t + 86400 if t < near - 43200 else t - 86400 if t > near + 43200 else t
-
-
 settings = run / "settings.txt"
 settings = settings.read_text(errors="replace") if settings.exists() else ""
 changes = any(re.search(rf"\b{k}=\S", settings) for k in ("UNMUTE_UNPLUG", "UNMUTE_REJOIN"))
@@ -464,6 +487,8 @@ if n == 0:
 print(f"{'FAIL' if problems else 'PASS'} unmute:{kind}")
 for p in problems:
     print(f"  problem: {p}")
+for x in runner:
+    print(f"  output underflow (runner load): {x}")
 for x in notes:
     print(f"  {x}")
 sys.exit(1 if problems else 0)
