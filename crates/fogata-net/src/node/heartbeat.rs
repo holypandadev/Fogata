@@ -1,6 +1,6 @@
 //! The member heartbeat, every other punch slot: joins tried again, rosters asked for,
-//! presence sent where it was lost, and managers told when this device's box of the
-//! current key does not open.
+//! presence and profile sent where they were lost, and managers told when this device's box
+//! of the current key does not open.
 
 use std::time::{Duration, Instant};
 
@@ -55,6 +55,7 @@ impl Node {
                 self.send_presence(peer);
             }
         }
+        self.profile_heartbeat();
         let groups: Vec<GroupId> = self.groups.keys().copied().collect();
         for group in groups {
             let slot = self.groups.get_mut(&group).expect("listed above");

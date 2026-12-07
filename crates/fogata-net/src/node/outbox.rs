@@ -181,6 +181,7 @@ impl Node {
                 }
             }
             Pending::Presence(sent) => self.presence_done(peer, sent, false),
+            Pending::Profile(sent) => self.profile_done(peer, sent, false),
             Pending::FriendAsk(device, fresh) => self.member_ask_answered(device, fresh, false),
             Pending::Join(group) | Pending::JoinCommit(group) => {
                 if let Some(slot) = self.groups.get_mut(&group) {
@@ -254,7 +255,7 @@ impl Node {
     }
 
     /// `peer`'s last connection closed: the member requests waiting for it are dropped,
-    /// and this device's presence is sent anew when it is a member again.
+    /// and this device's presence and profile are sent anew when it is a member again.
     pub(super) fn requests_peer_gone(&mut self, peer: PeerId) {
         let waiting = self
             .outbox
@@ -270,8 +271,10 @@ impl Node {
         if let Some(outbox) = self.outbox.get_mut(&peer) {
             outbox.direct.clear();
         }
-        self.presence.on_its_way.remove(&peer);
-        self.presence.lost.remove(&peer);
+        self.presence.gone(&peer);
+        self.profile.gone(&peer);
+        self.profile_retry.remove(&peer);
+        self.profiles_seen.remove(&peer);
     }
 
     /// Sends a direct chat's messages to `peer` once those sent before them got there (see

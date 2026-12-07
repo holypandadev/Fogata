@@ -1088,8 +1088,17 @@ impl Node {
         let device = member.device;
         match fogata_friends::Profile::decode(&profile) {
             Ok(profile) if profile.device == device => {
+                // The same one again (sent again when its answer was lost, see presence.rs)
+                // is taken without telling the application twice.
+                let seen = self.profiles_seen.entry(peer).or_default();
+                let new_profile = seen.0.is_none_or(|v| profile.version_ms > v);
+                if new_profile {
+                    seen.0 = Some(profile.version_ms);
+                }
                 // At most one every few seconds from each (see limits.rs).
-                if let Some(profile) = self.limits.member_profile(profile, Instant::now()) {
+                if new_profile
+                    && let Some(profile) = self.limits.member_profile(profile, Instant::now())
+                {
                     self.emit(NodeEvent::MemberProfile { profile });
                 }
                 // Its picture's animation, signed by the same device; a bad one
@@ -1097,9 +1106,17 @@ impl Node {
                 if let Some(animation) = animation
                     .and_then(|a| fogata_friends::Animation::decode(&a).ok())
                     .filter(|a| a.device == device && a.of == fogata_friends::Animated::Photo)
-                    && let Some(animation) = self.limits.animation(animation, Instant::now())
                 {
-                    self.emit(NodeEvent::Animation { animation });
+                    let seen = self.profiles_seen.entry(peer).or_default();
+                    let new_animation = seen.1.is_none_or(|v| animation.version_ms > v);
+                    if new_animation {
+                        seen.1 = Some(animation.version_ms);
+                    }
+                    if new_animation
+                        && let Some(animation) = self.limits.animation(animation, Instant::now())
+                    {
+                        self.emit(NodeEvent::Animation { animation });
+                    }
                 }
                 MemberResponse::Ack
             }
@@ -1231,6 +1248,9 @@ impl Node {
             (Pending::Presence(sent), response) => {
                 self.presence_done(peer, sent, matches!(response, MemberResponse::Ack))
             }
+            (Pending::Profile(sent), response) => {
+                self.profile_done(peer, sent, matches!(response, MemberResponse::Ack))
+            }
             // Taken or refused, it got there (see own.rs); a line is let go only once taken
             // (see kept.rs).
             (Pending::Own(_, id, _), response) => {
@@ -1242,7 +1262,6 @@ impl Node {
             (
                 Pending::Deliver
                 | Pending::Push
-                | Pending::Profile
                 | Pending::Signal
                 | Pending::Addresses
                 | Pending::Direct
