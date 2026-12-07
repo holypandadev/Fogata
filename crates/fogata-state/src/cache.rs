@@ -735,7 +735,7 @@ impl GroupLog {
         let mut budget = Budget::new(self.run_room, self.ceiling, level);
         let mut ready: BTreeSet<(Reverse<u64>, EntryHash)> = BTreeSet::new();
         let key = |hash: &EntryHash, budget: &Budget| match level {
-            Level::Two | Level::Three | Level::Four | Level::Five => {
+            Level::Two | Level::Three | Level::Four | Level::Five | Level::Six => {
                 budget.key(&self.entries[hash].author, *hash)
             }
         };
@@ -1105,6 +1105,34 @@ impl GroupLog {
         sealed: &fogata_crypto::Sealed,
         identity: &DeviceIdentity,
     ) -> Option<Arc<GroupSecret>> {
+        self.opened_once(hash, identity, || {
+            sealed
+                .open(identity, &secret_context(&self.group_id(), epoch))
+                .ok()
+        })
+    }
+
+    /// [`Self::open_box`] for a hybrid box, of a [`crate::PqBoxes`] entry `hash`.
+    pub(crate) fn open_hybrid_box(
+        &self,
+        hash: &EntryHash,
+        epoch: &crate::entry::EpochId,
+        sealed: &fogata_crypto::HybridSealed,
+        identity: &DeviceIdentity,
+    ) -> Option<Arc<GroupSecret>> {
+        self.opened_once(hash, identity, || {
+            sealed
+                .open(identity, &secret_context(&self.group_id(), epoch))
+                .ok()
+        })
+    }
+
+    fn opened_once(
+        &self,
+        hash: &EntryHash,
+        identity: &DeviceIdentity,
+        open: impl FnOnce() -> Option<Vec<u8>>,
+    ) -> Option<Arc<GroupSecret>> {
         let key = (*hash, identity.public_key());
         let lock = || {
             self.cache
@@ -1115,9 +1143,7 @@ impl GroupLog {
         if let Some(opened) = lock().get(&key) {
             return opened.clone();
         }
-        let opened = sealed
-            .open(identity, &secret_context(&self.group_id(), epoch))
-            .ok()
+        let opened = open()
             .and_then(|bytes| GroupSecret::from_bytes(&bytes).ok())
             .map(Arc::new);
         lock().insert(key, opened.clone());

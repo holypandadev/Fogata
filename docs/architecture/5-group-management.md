@@ -586,6 +586,42 @@ than an entry is signed on).
 five, waits on everything signed after it, and is told to update; a release that brings level
 five sets its `min_build`. A `Moved` and the new log come only after the raise.
 
+**Level six** (capability level 6) seals epoch secrets against a quantum computer too
+(5.4), and nothing else. Today the secrets are sealed with X25519 alone in `Create`,
+`Rotate`, `Remove`, `Add` and `Welcome` entries that every member keeps for years: someone
+who records a log now could open them all with a quantum computer later ("record now,
+decrypt later"). At six:
+
+- *a member's post-quantum key*: each member publishes once, from its heartbeat, a `PqKey`
+  (kind 28, which earlier levels keep as a kind they do not know) holding its X-Wing key
+  (1,216 bytes, derived from its device secret, so nothing new is stored). Only a member's
+  own counts, and only its first (`GroupState::pq_keys`); one written below six never counts.
+- *hybrid boxes*: a rotation (`Rotate`, `Remove`) written at six gives every member with a
+  key a box in a `PqBoxes` (kind 29) its author writes right after it, signed on it, sealed
+  with the hybrid seal (`fogata_crypto::HybridSealed`: X25519 with the device's own key and
+  X-Wing to its post-quantum key, combined by HKDF-SHA256); its box in the rotation holds a
+  random filler the commitment does not match (`Rotation::new_hybrid`). Members without a key
+  get the secret in their box as before. A device reads a rotation's secret from its own box
+  when the commitment matches, else from a `PqBoxes` by the rotation's author naming the
+  rotation (`GroupLog::secrets`): one by anyone else, or moved to another rotation, opens to
+  nothing the commitment takes. A `PqBoxes` holds at most 20 boxes of one secret each, in
+  device order (1,260 bytes each: 25 KB for 20 members, under the longest entry), and applies
+  when its author is a member; the rules of the rotation are those of level five.
+- *sealing again*: `Add` and `Welcome` still give the current secret with X25519 alone (the
+  newcomer has no key yet). Once the current secret was given that way to a member that has
+  published a key since, the first manager among those holding it rotates as soon as every
+  member has a key, the others a day after the epoch began, an hour apart
+  (`GroupLog::pq_rotation_due`, `PQ_ROTATION_WAIT_MS`). A manager given a rotation before the
+  boxes beside it waits for them as for a manager above it (`GroupLog::awaiting_pq_boxes`).
+
+The boxes count like any entry against runs and the ceiling: a group of 20 members, each with
+a key, adds about 28 KB a week (a rotation and its boxes), so about 1.5 MB a year, against
+160 KB at five, and fills the ceiling in about two and a half years, then moves (above).
+
+*What an older copy sees.* As for five: a copy of level five refuses the `Level` entry naming
+six, waits on everything signed after it, and is told to update; a release that brings level
+six sets its `min_build`. Its person is never left with a key it cannot open.
+
 The order of the entries, the shortcut that judges an entry signed on every head on the
 group as the log has it, and the limits judging reads (members, rooms, names, picture,
 entry, parents, runs: `Level::caps`) are behind the level too: the order is worked out at
@@ -673,6 +709,8 @@ is joining with an invite) takes the log a manager sends only if the issuing man
 | `KeepOut { room, member, until }` | a member above `member` | Room rule: keeps a member out of a voice room until a time by the author's clock, or until let back. |
 | `LetBack { room, member }` | as `KeepOut` | Room rule: ends a time out before it runs out. |
 | `Moved { to, setup }` | the first member on the ladder; from level five (kind 27, which earlier levels keep as a kind they do not know) | The group moves to the new log `to` (a group id), whose start ends with the entry `setup`: it applies only where every entry applied before it is one it is signed on, and nothing applies in this log after it (level five, below). |
+| `PqKey { key }` | any member, for itself; from level six (kind 28, which earlier levels keep as a kind they do not know) | Its post-quantum (X-Wing) key: the first of each member counts (level six, below). |
+| `PqBoxes { rotation, boxes }` | any member; from level six (kind 29, as `PqKey`) | The secret of `rotation`'s epoch sealed with the hybrid seal to the members with a key; read only when by the rotation's author and matching its commitment (level six, below). |
 
 `Promote` and `Demote` keep the kind byte (3) of the entry that appointed and demoted admins
 in versions before the ladder, with the same flag (1 up, 0 down; any other flag does not
@@ -1043,7 +1081,11 @@ ahead of a manager's clock counts as a week old once the manager sees it, or a t
 end of all time would keep the group on that key for good. In a direct chat's group the
 friend who made it first starts the new epoch, and a call's group never rotates. That bounds how long a stolen epoch key reads new messages; it is
 not forward secrecy, since the older secrets stay in the log sealed to each member's device
-key. A rotation adds about 140 bytes per member to the log (1.3 KB with 8 members, 3 KB with
+key. From level six (5.1) those boxes are sealed with X25519 and ML-KEM-768 together (X-Wing,
+`fogata_crypto::HybridSealed`) to every member that published a post-quantum key, so a log
+recorded now stays closed to a quantum computer later; only the boxes of members without a key
+yet, and those of `Add` and `Welcome`, are X25519 alone, and a manager seals the epoch again
+once those members publish one. A rotation adds about 140 bytes per member to the log (1.3 KB with 8 members, 3 KB with
 20, so about 70 KB and 160 KB a year). Messages carry their epoch. Members keep the secrets of earlier epochs to
 read messages in flight. Membership proofs state their epoch; a peer is accepted only if its
 device is a member in the current state, whatever epoch it proves with, so a member who was

@@ -69,7 +69,7 @@ use std::{
 use fogata_crypto::DevicePublicKey;
 
 use crate::{
-    entry::{Body, Entry, EntryHash, Moved, NamedInvite},
+    entry::{Body, Entry, EntryHash, Moved, NamedInvite, PqBoxes, PqKey},
     log::GroupLog,
     state::Level,
 };
@@ -324,6 +324,14 @@ impl Budget {
                 if self.level >= Level::Five
                     && Moved::of(body).is_some()
                     && log.moves(&entry.hash()) =>
+            {
+                Kind::Counted
+            }
+            // A member's post-quantum key and the hybrid boxes of an epoch, at six: kept by
+            // every copy like the rotation they go with.
+            body @ Body::Unknown { .. }
+                if self.level >= Level::Six
+                    && (PqKey::of(body).is_some() || PqBoxes::of(body).is_some()) =>
             {
                 Kind::Counted
             }

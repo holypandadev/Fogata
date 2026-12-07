@@ -28,13 +28,14 @@ pub use budget::{
 pub use chain::{Chain, Link, MIN_UPDATE_GAP_MS, Verdict};
 pub use entry::{
     Body, Changes, Entry, EntryHash, EpochId, EpochLink, FIRST_MLS_KIND, FIRST_ROOM, InviteToken,
-    MAX_KEY_PACKAGE_BYTES, MOVED_KIND, Moved, NAMED_INVITE_KIND, NamedInvite, PayloadDigest,
-    Rotation, Ticket, VoiceRoomId, commitment, epoch_number, invite_rendezvous, payload_digest,
+    MAX_KEY_PACKAGE_BYTES, MOVED_KIND, Moved, NAMED_INVITE_KIND, NamedInvite, PQ_BOXES_KIND,
+    PQ_KEY_KIND, PayloadDigest, PqBoxes, PqKey, Rotation, Ticket, VoiceRoomId, commitment,
+    epoch_number, invite_rendezvous, payload_digest,
 };
 pub use fogata_crypto::codec::DecodeError;
 pub use log::{
     AddedApart, ApartFromMove, GroupLog, JOIN_ON_SPARE, KeyProblem, LogFill, NOT_THE_SAME_GROUP,
-    RAISE_LEVEL_ONLY, StateError, TICKET_EXPIRED, Taken, Verdicts, same_group,
+    PQ_ROTATION_WAIT_MS, RAISE_LEVEL_ONLY, StateError, TICKET_EXPIRED, Taken, Verdicts, same_group,
 };
 pub use picture::{
     GroupPicture, MAX_RECORD_PICTURE_BYTES, PictureKind, is_group_picture, is_record_picture,

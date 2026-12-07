@@ -919,7 +919,7 @@ impl GroupContext {
             Ok(entry) => {
                 tracing::info!("new group key: someone who left still had the old one");
                 self.refresh();
-                vec![entry.hash()]
+                self.with_pq_boxes(&entry)
             }
             Err(e) => {
                 tracing::debug!("cannot rotate the group key: {e}");
@@ -980,7 +980,7 @@ impl GroupContext {
             Ok(entry) => {
                 tracing::info!("new group key: the last one was a week old");
                 self.refresh();
-                vec![entry.hash()]
+                self.with_pq_boxes(&entry)
             }
             Err(e) => {
                 tracing::debug!("cannot rotate the group key: {e}");
@@ -1097,7 +1097,7 @@ impl GroupContext {
                     device.fingerprint()
                 );
                 self.refresh();
-                vec![entry.hash()]
+                self.with_pq_boxes(&entry)
             }
             Err(e) => {
                 tracing::debug!("cannot rotate the group key: {e}");
@@ -1228,6 +1228,70 @@ impl GroupContext {
         new
     }
 
+    /// A rotation just written, and the hybrid boxes written beside it (level six): what goes
+    /// out to the members.
+    fn with_pq_boxes(&self, entry: &fogata_state::Entry) -> Vec<EntryHash> {
+        let mut out = vec![entry.hash()];
+        out.extend(self.log.pq_boxes_of(&entry.hash()));
+        out
+    }
+
+    /// Member of a group at level six: publishes this device's post-quantum key once, so
+    /// that the epochs that follow are sealed to it with the hybrid seal. Returns the new
+    /// entry.
+    pub(crate) fn publish_pq_key(&mut self, now_ms: u64) -> Vec<EntryHash> {
+        match self.log.publish_pq_key(&self.identity, now_ms) {
+            Ok(Some(entry)) => {
+                tracing::info!("published this device's post-quantum key to the group");
+                self.refresh();
+                vec![entry.hash()]
+            }
+            Ok(None) => Vec::new(),
+            Err(e) => {
+                tracing::debug!("cannot publish the post-quantum key: {e}");
+                Vec::new()
+            }
+        }
+    }
+
+    /// Manager of a group at level six: starts a new epoch once the current one was given
+    /// with X25519 alone to a member that has published a post-quantum key since (see
+    /// `GroupLog::pq_rotation_due`), later for each manager above it on the ladder that
+    /// holds it, as [`Self::rotate_if_old`]. Returns the new entries.
+    pub(crate) fn rotate_if_not_hybrid(&mut self, now_ms: u64) -> Vec<EntryHash> {
+        if !self.i_am_manager() || self.current.is_none() {
+            return Vec::new();
+        }
+        let me = self.identity.public_key();
+        let before_me = self
+            .state
+            .current_holders_in_order()
+            .into_iter()
+            .filter(|k| self.state.is_manager(k))
+            .take_while(|k| *k != me)
+            .count() as u64;
+        let due = if before_me == 0 {
+            self.log.pq_rotation_due(now_ms, true)
+        } else {
+            let late = now_ms.saturating_sub(before_me.saturating_mul(KEY_LIFETIME_STAGGER_MS));
+            self.log.pq_rotation_due(late, false)
+        };
+        if !due {
+            return Vec::new();
+        }
+        match self.log.rotate(&self.identity, now_ms) {
+            Ok(entry) => {
+                tracing::info!("new group key: sealed against a quantum computer to every key");
+                self.refresh();
+                self.with_pq_boxes(&entry)
+            }
+            Err(e) => {
+                tracing::debug!("cannot rotate the group key: {e}");
+                Vec::new()
+            }
+        }
+    }
+
     /// Manager whose box of the current epoch is missing or does not open: writes a new epoch
     /// for every member at once, at most once every [`MEND_EVERY_MS`]. Any member could
     /// otherwise lock everyone out with a rotation that gives the others nothing usable,
@@ -1247,7 +1311,9 @@ impl GroupContext {
         {
             return Vec::new();
         }
-        if one_above {
+        // The hybrid boxes beside the rotation that started the epoch (level six) may come
+        // after it: waited for as for a manager above.
+        if one_above || self.log.awaiting_pq_boxes(&self.identity) {
             let since = *self.keyless_since.get_or_insert(now_ms);
             if now_ms.saturating_sub(since) < MEND_EVERY_MS {
                 return Vec::new();
@@ -1258,7 +1324,7 @@ impl GroupContext {
             Ok(entry) => {
                 tracing::info!("new group key: this manager was not given the current one");
                 self.refresh();
-                vec![entry.hash()]
+                self.with_pq_boxes(&entry)
             }
             Err(e) => {
                 tracing::debug!("cannot rotate the group key: {e}");
@@ -2736,6 +2802,49 @@ mod tests {
         assert!(log.current_keys(&leo).is_some());
         assert!(at_ana.rotate_if_old(week + 1).is_empty());
         assert_eq!(at_ana.rotate_if_old(2 * week).len(), 1);
+    }
+
+    /// At level six, members publish their post-quantum key from the heartbeat, and the first
+    /// manager seals the key again once every member has one, sending the hybrid boxes with
+    /// the rotation; the next manager waits, and nobody rotates again after.
+    #[test]
+    fn at_six_members_publish_keys_and_the_first_manager_seals_again() {
+        let ana = Arc::new(DeviceIdentity::generate().unwrap());
+        let bea = Arc::new(DeviceIdentity::generate().unwrap());
+        let leo = Arc::new(DeviceIdentity::generate().unwrap());
+        let mut log = GroupLog::create(&ana, "g", 1).unwrap();
+        log.add(&ana, bea.public_key(), "bea", 2).unwrap();
+        log.add(&ana, leo.public_key(), "leo", 3).unwrap();
+        log.append(&ana, fogata_state::Body::SetManagers { first: Some(2) }, 4)
+            .unwrap();
+        let mut at_ana = ctx(&ana, &log);
+        // Below six, nothing to publish.
+        assert!(at_ana.publish_pq_key(5).is_empty());
+        at_ana
+            .log
+            .raise_level(&ana, fogata_state::Level::Five, 6)
+            .unwrap();
+        at_ana
+            .log
+            .raise_level(&ana, fogata_state::Level::Six, 7)
+            .unwrap();
+        at_ana.refresh();
+        let mut log = at_ana.log().clone();
+        let (mut at_bea, mut at_leo) = (ctx(&bea, &log), ctx(&leo, &log));
+        for (at, t) in [(&mut at_ana, 10), (&mut at_bea, 11), (&mut at_leo, 12)] {
+            let new = at.publish_pq_key(t);
+            assert_eq!(new.len(), 1);
+            assert!(at.publish_pq_key(t).is_empty(), "once");
+            log.insert_all(at.log().entries().cloned());
+        }
+        let (mut at_ana, mut at_bea) = (ctx(&ana, &log), ctx(&bea, &log));
+        assert!(at_bea.rotate_if_not_hybrid(13).is_empty(), "Ana goes first");
+        let sent = at_ana.rotate_if_not_hybrid(13);
+        assert_eq!(sent.len(), 2, "the rotation and its hybrid boxes");
+        assert!(at_ana.rotate_if_not_hybrid(14).is_empty());
+        let log = at_ana.log().clone();
+        assert!(log.current_keys(&leo).is_some());
+        assert!(ctx(&bea, &log).rotate_if_not_hybrid(u64::MAX).is_empty());
     }
 
     #[test]
