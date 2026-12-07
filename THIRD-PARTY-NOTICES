@@ -10923,7 +10923,7 @@ Licence text: the same as adler2 2.0.1's, above.
 
 -------------------------------------------------------------------------------
 
-serde_json 1.0.154
+serde_json 1.0.157
 https://github.com/serde-rs/json
 Licence: MIT OR Apache-2.0 (here: MIT)
 Licence text: the same as adler2 2.0.1's, above.
