@@ -14,13 +14,9 @@ use tokio::time::timeout;
 /// several at once on a busy computer leave the protocol's timers too little room.
 static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-fn free_port() -> u16 {
-    std::net::UdpSocket::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
+#[path = "support/ports.rs"]
+mod ports;
+use ports::free_port;
 
 /// A node of `log`'s group that knows where `peers` are, and lets members connect through
 /// it when `bridge`.

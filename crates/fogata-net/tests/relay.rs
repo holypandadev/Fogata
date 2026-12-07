@@ -11,13 +11,9 @@ use fogata_state::GroupLog;
 use libp2p::multiaddr::Protocol;
 use tokio::time::timeout;
 
-fn free_port() -> u16 {
-    std::net::UdpSocket::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
+#[path = "support/ports.rs"]
+mod ports;
+use ports::free_port;
 
 fn loopback(port: u16) -> Multiaddr {
     format!("/ip4/127.0.0.1/udp/{port}/quic-v1")

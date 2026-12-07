@@ -21,13 +21,9 @@ use unchangeable::{Unchangeable, cannot_be_made_unchangeable, unchangeable};
 /// One test at a time: each starts a device on this computer's network.
 static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-fn free_port() -> u16 {
-    std::net::UdpSocket::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
+#[path = "../../fogata-net/tests/support/ports.rs"]
+mod ports;
+use ports::free_port;
 
 fn alone() -> NetOptions {
     NetOptions {

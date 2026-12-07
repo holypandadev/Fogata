@@ -24,24 +24,9 @@ use libp2p::{
 };
 use tokio::time::timeout;
 
-/// A port free here for both UDP and TCP, on every address, as the node listens on it. A
-/// free UDP port is not always free over TCP (Windows keeps ranges of TCP ports from
-/// programs), and the node then listens over TCP on another port: what is dialled over TCP
-/// at this one reaches nothing.
-fn free_port() -> u16 {
-    loop {
-        let port = std::net::UdpSocket::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
-        if std::net::TcpListener::bind(("0.0.0.0", port)).is_ok()
-            && std::net::UdpSocket::bind(("0.0.0.0", port)).is_ok()
-        {
-            return port;
-        }
-    }
-}
+#[path = "support/ports.rs"]
+mod ports;
+use ports::free_port;
 
 fn node(
     identity: Arc<DeviceIdentity>,

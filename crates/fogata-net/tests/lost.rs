@@ -64,13 +64,9 @@ async fn next_datagram(
     }
 }
 
-fn free_port() -> u16 {
-    std::net::UdpSocket::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
+#[path = "support/ports.rs"]
+mod ports;
+use ports::free_port;
 
 async fn next_member_event(events: &mut NodeEvents, connected: bool) -> bool {
     while let Some(event) = events.recv().await {
