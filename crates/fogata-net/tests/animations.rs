@@ -6,7 +6,10 @@ use std::{sync::Arc, time::Duration};
 
 use fogata_crypto::DeviceIdentity;
 use fogata_friends::{Animated, Avatar, Friend, FriendBook};
-use fogata_net::{GroupSetup, Multiaddr, NodeConfig, NodeEvent, NodeEvents, NodeHandle, PeerId};
+use fogata_net::{
+    GroupSetup, Multiaddr, NodeConfig, NodeEvent, NodeEvents, NodeHandle, PeerId,
+    multiaddr::Protocol,
+};
 use fogata_state::GroupLog;
 use tokio::time::timeout;
 
@@ -40,6 +43,43 @@ fn free_port() -> u16 {
         .local_addr()
         .unwrap()
         .port()
+}
+
+/// The port `node` listens on for QUIC over IPv4. Not always the one it was given: another
+/// program may take that one between [`free_port`] and the start (a probe of another test
+/// running at once, say), and the node then listens on another port instead of failing. A
+/// peer given the port asked for would dial whoever holds it, never this node.
+async fn quic_port(node: &NodeHandle) -> u16 {
+    let found = timeout(Duration::from_secs(10), async {
+        loop {
+            let report = node.network_report().await.unwrap();
+            let port = report.listening.iter().find_map(|address| {
+                let mut parts = address.iter();
+                match (parts.next(), parts.next(), parts.next()) {
+                    (Some(Protocol::Ip4(_)), Some(Protocol::Udp(port)), Some(Protocol::QuicV1)) => {
+                        Some(port)
+                    }
+                    _ => None,
+                }
+            });
+            if let Some(port) = port {
+                return port;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    found.expect("the node listens on no QUIC port")
+}
+
+/// Traces with FOGATA_TRACE set (an env filter), shown with a failing test's output.
+fn trace() {
+    if let Ok(filter) = std::env::var("FOGATA_TRACE") {
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter(tracing_subscriber::EnvFilter::new(filter))
+            .with_test_writer()
+            .try_init();
+    }
 }
 
 fn loopback(port: u16, peer: PeerId) -> Multiaddr {
@@ -93,19 +133,20 @@ async fn wait_for(
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_members_picture_moves_for_the_other_members() {
+    trace();
     let _one = ONE_AT_A_TIME.lock().await;
     let ana = Arc::new(DeviceIdentity::generate().unwrap());
     let bea = Arc::new(DeviceIdentity::generate().unwrap());
     let mut log = GroupLog::create(&ana, "g", 1).unwrap();
     log.add(&ana, bea.public_key(), "bea", 2).unwrap();
-    let port_a = free_port();
     let (node_a, _events_a) = node(
         ana.clone(),
         FriendBook::new(&ana, "Ana", 1).unwrap(),
         vec![log.clone()],
-        port_a,
+        free_port(),
         Vec::new(),
     );
+    let port_a = quic_port(&node_a).await;
     // A picture and its animation, set before Bea connects: they go with the profile.
     node_a
         .set_profile(None, Some(Avatar::Photo(PNG.to_vec())))
@@ -153,6 +194,7 @@ async fn a_members_picture_moves_for_the_other_members() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_friends_banner_moves_for_its_friends() {
+    trace();
     let _one = ONE_AT_A_TIME.lock().await;
     let ana = Arc::new(DeviceIdentity::generate().unwrap());
     let bea = Arc::new(DeviceIdentity::generate().unwrap());
@@ -169,8 +211,8 @@ async fn a_friends_banner_moves_for_its_friends() {
     let (a, b) = (as_friend(&book_a), as_friend(&book_b));
     book_a.friends.insert(bea.public_key(), b);
     book_b.friends.insert(ana.public_key(), a);
-    let port_a = free_port();
-    let (node_a, _events_a) = node(ana.clone(), book_a, Vec::new(), port_a, Vec::new());
+    let (node_a, _events_a) = node(ana.clone(), book_a, Vec::new(), free_port(), Vec::new());
+    let port_a = quic_port(&node_a).await;
     let (node_b, mut events_b) = node(
         bea.clone(),
         book_b,
