@@ -366,7 +366,7 @@ elif check == "rejoin":
     # the voice flows, a 2 s window with what its statistics read (call_test.dart,
     # _rejoinLevel), and its own result fails on what they show wrong; here what its
     # output played over the same window (play-<role>.txt, lab_play_levels: dBFS every
-    # 100 ms) must not be silence either while the packets arrive.
+    # 100 ms; its median) must not be silence either while the packets arrive.
     SILENT_DB = -60.0  # call_test.dart's _silentDb
     for role in ("a", "b"):
         levels = []
@@ -389,8 +389,10 @@ elif check == "rejoin":
         for tag, start, end, packets, heard, samples, sent in windows:
             # parec hands each tenth of a second over a moment after it played.
             inside = [db for t, db in levels if int(start) + 100 <= t <= int(end) + 100]
-            power = sum(10 ** (db / 10) for db in inside) / len(inside) if inside else 0
-            db = 10 * math.log10(power) if power > 0 else -120.0
+            # The median tenth of a second: the copy's own short sounds (someone joining,
+            # a chat message: 0.4 to 1 s at about -30 dBFS) must not pass for a voice
+            # played through the window, nor a moment's gap fail one.
+            db = sorted(inside)[len(inside) // 2] if inside else -120.0
             if inside:
                 played_db.append(db)
             if heard != "none":

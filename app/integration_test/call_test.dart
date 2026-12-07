@@ -582,13 +582,15 @@ Future<void> _call(WidgetTester tester) async {
     if (_env['FOGATA_TEST_MIC_CASE'] == 'quiet-switch' && _role == 'a') {
       _second = pick('audioinput', 'FogataMicTwo');
     }
-    // Measuring, or judging what each copy plays (echo) or sends (noise): what the
-    // others say plays into a silent output, not back into the microphone that every
-    // copy shares.
+    // Measuring, or judging what each copy plays (echo, rejoin) or sends (noise): what
+    // the others say plays into a silent output, not back into the microphone that every
+    // copy shares. (mic.sh rejoin records that output: played into FogataTest, the voice
+    // never reached it, and only the copy's own sounds did, run 47925126413.)
     if (_env['FOGATA_TEST_MEASURE'] != null ||
         _env['FOGATA_TEST_MIC_CASE'] == 'echo' ||
         _env['FOGATA_TEST_MIC_CASE'] == 'noise' ||
-        _env['FOGATA_TEST_MIC_CASE'] == 'unmute') {
+        _env['FOGATA_TEST_MIC_CASE'] == 'unmute' ||
+        _env['FOGATA_TEST_MIC_CASE'] == 'rejoin') {
       state.prefs.audioOutput = pick('audiooutput', 'FogataQuietOut');
     }
     // FOGATA_TEST_QUIET_OUTPUT=1, for a copy whose others are on another computer (the
@@ -5639,10 +5641,27 @@ Future<void> _rejoin(WidgetTester tester, AppState state) async {
       }
     }
   }
-  await _say(state, 'rejoin times ${jsonEncode(measured)}');
-  final theirs = (jsonDecode(
-    await _heardWith(tester, state, other, 'rejoin times'),
-  ) as List).cast<Map<String, dynamic>>();
+  // Short, one word a time (`<who left><pause><t or f>:<ms>`): a chat message holds at
+  // most 2000 characters, which the times as JSON passed at 20 times each.
+  await _say(
+    state,
+    'rejoin times ${[for (final m in measured) '${m['l']}${m['p']}${m['d'] == 'to' ? 't' : 'f'}:${m['ms']}'].join(' ')}',
+  );
+  final theirs = [
+    for (final word in (await _heardWith(
+      tester,
+      state,
+      other,
+      'rejoin times',
+    )).split(' '))
+      if (RegExp(r'^([ab])(\d+)([tf]):(-?\d+)$').firstMatch(word) case final m?)
+        <String, dynamic>{
+          'l': m[1],
+          'p': int.parse(m[2]!),
+          'd': m[3] == 't' ? 'to' : 'from',
+          'ms': int.parse(m[4]!),
+        },
+  ];
   final all = [...measured, ...theirs];
   for (final leaving in ['b', 'a']) {
     final parts = <String>[];
