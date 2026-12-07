@@ -2,7 +2,7 @@
 # Runs the integration tests of the application that need two copies of it talking to each
 # other (call_test, direct_test, voice_test, move_test), on Linux, on one computer:
 #
-#     tools/integration-pairs.sh [<test>...]   (by default all of them, by name: call direct voice move)
+#     tools/integration-pairs.sh [<test>...]   (by default all of them, by name: call call-classical direct voice move)
 #
 # Each test is built as its own debug bundle (`flutter build linux --debug -t
 # integration_test/<name>_test.dart`) and runs as separate copies, with the roles and folders
@@ -16,10 +16,17 @@
 #
 #   call    two copies enter a group call muted, with no screen shared (the screen and sound
 #           variants of call_test stay with the rigs: sharing a screen's sound needs a guard
-#           that no copy records from a real source)
+#           that no copy records from a real source); their connection's DTLS handshake
+#           must agree on the hybrid post-quantum X25519MLKEM768, as each copy's log says
+#   call-classical  the same call with copy b given only the field trials an older Fogata
+#           has (no `WebRTC-EnableDtlsPqc`): it must still connect, with X25519
 #   direct  Ana and Bea, Bea twice: the second time after she quit
 #   voice   Leo and Marta, Marta twice: the second time with ALSA unable to open a microphone
 #   move    an account moved from one copy to another, in each scenario of move_test
+#
+# The call tests read the key exchange from each copy's log in its data folder (the media
+# bridge writes `call connection keys agreed group=<n> post_quantum=<yes>` once a connection,
+# crates/fogata-media/src/dtls.rs).
 #
 # Needs Xvfb, pactl, paplay, pkill, python3, timeout and flutter. Exits 0 when every test passed, 1
 # when one failed, and 3 when something it needs is missing, naming it. FOGATA_PAIRS_TIMEOUT
@@ -29,7 +36,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-all=(call direct voice move)
+all=(call call-classical direct voice move)
 tests=("$@")
 [[ ${#tests[@]} -gt 0 ]] || tests=("${all[@]}")
 
@@ -237,19 +244,47 @@ build() {
     }
 }
 
-# The call test: two copies, muted, no screen shared.
+# Whether every call connection in the logs of copies a and b in folder $1 agreed on group $2
+# (post-quantum: $3), and each copy has at least one; says what it found otherwise.
+keys_agreed() {
+    local d=$1 group=$2 pq=$3 role lines line ok=0
+    for role in a b; do
+        lines=$(cat "$d/$role"/diagnostics/* 2> /dev/null | grep -a 'call connection keys agreed' || true)
+        if [[ -z $lines ]]; then
+            echo "  $role: no call connection keys in its log" >&2
+            ok=1
+        elif grep -av "group=$group post_quantum=$pq" <<< "$lines" > /dev/null; then
+            echo "  $role: call connection keys not group $group:" >&2
+            while IFS= read -r line; do echo "    $line" >&2; done <<< "$lines"
+            ok=1
+        else
+            echo "  $role: $(wc -l <<< "$lines") call connection(s) with group $group (post_quantum=$pq)"
+        fi
+    done
+    return $ok
+}
+
+# The call test: two copies, muted, no screen shared; with $1 = classical, copy b has the
+# field trials of a Fogata without the post-quantum key exchange (release builds ignore
+# FOGATA_WEBRTC_FIELD_TRIALS; these copies are debug builds).
 run_call() {
-    local d=$runs/call s=pair$$call
+    local mode=${1:-}
+    local d=$runs/call${mode:+-$mode} s=pair$$call$mode
     mkdir -p "$d/a" "$d/b" "$d/meet"
     null_sink "${s}_test" "FogataTest-$s."
     remap_source "${s}_mic" "${s}_test" "FogataMic-$s."
     null_sink "${s}_quiet" "FogataQuietOut-$s."
     remap_source "${s}_quiet_mic" "${s}_quiet" "FogataQuiet-$s."
     local role pids=()
+    local trials
     for role in a b; do
+        trials=()
+        [[ $mode == classical && $role == b ]] &&
+            trials=(FOGATA_WEBRTC_FIELD_TRIALS="WebRTC-Bwe-LossBasedBweV2/Enabled:false/WebRTC-VideoEncoderSettings/encoder_thread_limit:1/")
         copy "$d/$role" "${s}_quiet" "${s}_quiet_mic" FOGATA_ROLE="$role" FOGATA_CALL="$d/meet" \
             FOGATA_CALL_LOG=1 FOGATA_PEERS=2 FOGATA_TEST_MIC=off FOGATA_TEST_DEVICES="-$s." \
-            FOGATA_DATA_DIR="$d/$role" FOGATA_DOWNLOADS="$d/$role" RUST_LOG=warn
+            FOGATA_DATA_DIR="$d/$role" FOGATA_DOWNLOADS="$d/$role" RUST_LOG=warn \
+            ${trials[@]+"${trials[@]}"}
         pids+=("$pid")
     done
     local ok=0
@@ -257,7 +292,16 @@ run_call() {
     wait_file "$d/meet/b-result.txt" 120 "${pids[@]}" || true
     passed "$d/meet/a-result.txt" || ok=1
     passed "$d/meet/b-result.txt" || ok=1
+    if [[ $mode == classical ]]; then
+        keys_agreed "$d" 29 false || ok=1 # X25519
+    else
+        keys_agreed "$d" 4588 true || ok=1 # X25519MLKEM768, 0x11ec
+    fi
     return $ok
+}
+
+run_call-classical() {
+    run_call classical
 }
 
 # The direct chat test: Ana (a), and Bea (b) twice.
@@ -374,10 +418,10 @@ run_move() {
 failed=()
 for name in "${tests[@]}"; do
     case $name in
-        call | direct | voice | move) ;;
-        *) echo "no pair test $name (call, direct, voice, move)" >&2; failed+=("$name"); continue ;;
+        call | call-classical | direct | voice | move) ;;
+        *) echo "no pair test $name (call, call-classical, direct, voice, move)" >&2; failed+=("$name"); continue ;;
     esac
-    build "$name" || { failed+=("$name"); continue; }
+    build "${name%-classical}" || { failed+=("$name"); continue; }
     start_display || { echo "$name: no free X display" >&2; failed+=("$name"); continue; }
     echo "integration pairs: $name (display :$display)"
     if "run_$name"; then

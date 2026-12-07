@@ -226,7 +226,7 @@ integration_tests() {
 }
 # The tests of two copies of the application talking to each other: only with --full.
 pair_tests() {
-    say "ci: integration pairs (call, direct, voice, move)"
+    say "ci: integration pairs (call, call-classical, direct, voice, move)"
     local status=0
     (cd "$tree" && ${slot[@]+"${slot[@]}"} nice -n 10 \
         tools/integration-pairs.sh) >> "$log" 2>&1 || status=$?

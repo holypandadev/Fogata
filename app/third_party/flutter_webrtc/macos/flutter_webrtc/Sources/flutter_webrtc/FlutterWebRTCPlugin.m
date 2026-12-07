@@ -202,9 +202,14 @@ static BOOL gZeroPlayoutDelayEnabled = NO;
 // with cameras at 540p ran nine encoder threads: on a 16-thread desktop they took
 // 2.1 cores and sent 21 frames a second, against 0.63 cores and 30 frames on one
 // thread each (measured with tools/call-lab).
+// The DTLS handshake of every connection offers the hybrid post-quantum key exchange
+// X25519MLKEM768 first and X25519 next (`WebRTC-EnableDtlsPqc`): two current copies agree
+// on the hybrid one, an older copy that offers X25519 alone still connects with it
+// (FOGATA.md, "Post-quantum key exchange in calls").
 static NSString* const kFogataFieldTrials =
     @"WebRTC-Bwe-LossBasedBweV2/Enabled:false/"
-    @"WebRTC-VideoEncoderSettings/encoder_thread_limit:1/";
+    @"WebRTC-VideoEncoderSettings/encoder_thread_limit:1/"
+    @"WebRTC-EnableDtlsPqc/Enabled/";
 
 // Fogata: the connections that send a shared screen at one size share one encoder of
 // it (FOGATA.md, "One encode of a shared screen"): one encode of each frame instead

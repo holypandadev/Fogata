@@ -151,6 +151,31 @@ thread each, 0.63 cores and 30 (measured with `tools/call-lab`).
   now has can be given more threads alone, through the shared encode's `threads`
   parameter (below); that is to be measured before it is set.
 
+## Post-quantum key exchange in calls (all platforms)
+
+The media keys of a call come from each connection's DTLS handshake, which someone recording
+the packets could break later with a quantum computer if its key exchange is classical alone.
+WebRTC M158 (BoringSSL) has the hybrid X25519MLKEM768 (group 0x11ec), off unless the field
+trial `WebRTC-EnableDtlsPqc/Enabled/` is set: it then puts the group first, before X25519,
+P-256 and P-384 (`SSLStreamAdapter::GetDefaultEphemeralKeyExchangeCipherGroups`), for every
+connection the factory makes (`PeerConnection` reads it into its `CryptoOptions`).
+
+- `common/cpp/src/flutter_webrtc_base.cc` (Linux, Windows) and `FlutterWebRTCPlugin.m` (both
+  copies, identical; macOS): `kFogataFieldTrials` has `WebRTC-EnableDtlsPqc/Enabled/`.
+  `FOGATA_WEBRTC_FIELD_TRIALS` (debug builds) replaces it with the others: a copy given only
+  the other two trials offers X25519 alone, as an older Fogata does.
+- The ClientHello carries two key shares, the hybrid one (1216 bytes) and X25519 (BoringSSL
+  sends one post-quantum and one classical share), so an older copy that answers takes
+  X25519 at once, without a HelloRetryRequest; an older copy that starts the handshake offers
+  X25519 alone, which the newer one takes. Both need DTLS 1.3, M158's default on both ends;
+  DTLS 1.2 has no hybrid group.
+- The statistics do not name the group (`transport` has `tlsVersion` and `dtlsCipher` only,
+  and the wrapper's `RTCDtlsTransportInformation` has no `ssl_group_id`): the media bridge
+  reads it from the ServerHello as it passes (`crates/fogata-media/src/dtls.rs`) and writes
+  `call connection keys agreed group=4588 post_quantum=true` to the log, once a connection.
+  `tools/integration-pairs.sh` checks it (`call`: both copies hybrid; `call-classical`: copy
+  b with the older trials, both X25519).
+
 ## One encode of a shared screen (all platforms)
 
 Every connection that sends a track has a `VideoStreamEncoder` of its own, which made an
