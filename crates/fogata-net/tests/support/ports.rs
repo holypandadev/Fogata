@@ -14,7 +14,9 @@
 //! device whose port is held picks another). Each one is free on UDP and TCP, IPv4 and
 //! IPv6, as a device listens on all four, and held for the rest of the test process by a
 //! lock on a file named after it, so that no other test process (nor another test of this
-//! one) is given it too. The lock goes when the process ends, however it ends.
+//! one) is given it too. The lock goes when the process ends, however it ends. That is one
+//! file open per port given, and nothing else held: a test process asks for a few dozen at
+//! most, well within the usual limit of open files (256 on macOS, 1024 on Linux).
 //!
 //! Included in each test crate with `#[path]`: `mod ports; use ports::free_port;`.
 
