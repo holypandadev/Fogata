@@ -14,6 +14,7 @@ mod group;
 mod identity;
 mod message;
 pub mod names;
+mod pq;
 mod proof;
 pub mod recovery;
 mod seal;
@@ -27,6 +28,7 @@ pub use group::{
 pub use identity::crockford_encode;
 pub use identity::{DeviceIdentity, DevicePublicKey, SIGNATURE_LEN};
 pub use message::{MESSAGE_VERSION, MessageHeader, NONCE_LEN, SealedMessage};
+pub use pq::{HybridSealed, PQ_CIPHERTEXT_LEN, PQ_PUBLIC_KEY_LEN, PqPublicKey};
 pub use proof::{
     CHALLENGE_LEN, GROUP_TAG_LEN, MembershipProof, SEALED_PROOF_LEN, SealedProof, group_tag,
     group_tag_matches, new_challenge,
