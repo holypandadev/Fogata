@@ -9,7 +9,8 @@
 # starts watched for changes to their environment off the main thread, the microphone
 # checks (late once more with PipeWire's quantum left free), rejoining on the profile
 # build, a shared screen's sound beside a loopback and a combined output, and calls of 4
-# and 6 copies with a camera and a shared screen. Each part is a step of its own and says
+# and 6 copies with a camera and a shared screen, every connection of which must agree on
+# the hybrid post-quantum DTLS key exchange. Each part is a step of its own and says
 # pass or fail; the last step writes them all to the run's
 # summary with the tables of tools/call-lab/sum.py, looks for a crash of the application
 # since the lab started (systemd-coredump, the kernel log, a core file), and fails the run if
@@ -452,6 +453,19 @@ jobs:
             [[ -z $bad ]] || problems+=("failed: $bad($(head -q -n 1 "$run"/meet/?-result.txt | grep '^failed' | head -n 1 | tr '|' ':' | cut -c1-160))")
             count=$(find "$run/meet" -maxdepth 1 -name '?-result.txt' 2> /dev/null | wc -l)
             (( count == copies )) || problems+=("$count results of $copies copies")
+            # Every connection of a call agreed on the hybrid post-quantum DTLS key exchange
+            # (X25519MLKEM768, 4588): each copy's log has at least one and nothing else
+            # (the media bridge writes one line a connection, crates/fogata-media/src/dtls.rs).
+            if [[ $name == measure-* ]]; then
+              for data in "$run"/data/*/; do
+                keys=$(cat "$data"diagnostics/* 2> /dev/null | grep -a 'call connection keys agreed')
+                pq=$(grep -ac 'group=4588 post_quantum=true' <<< "$keys")
+                other=$(grep -avc 'group=4588 post_quantum=true' <<< "$keys")
+                [[ -z $keys ]] && other=0
+                (( pq > 0 && other == 0 )) ||
+                  problems+=("DTLS keys of $(basename "$data"): $pq post-quantum, $other other")
+              done
+            fi
             if [[ $name == measure-* && $run != "$(cat "$RUNNER_TEMP/loopback-run" 2> /dev/null)" ]]; then
               part="call $(cut -d, -f1-3 "$run/settings.txt" | sed 's/^copies //; s/,//g')"
               if (( ${#problems[@]} == 0 )); then
