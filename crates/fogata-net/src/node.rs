@@ -379,7 +379,10 @@ pub(crate) fn start_with(
         kept_lines: kept::KeptLines::default(),
         stopping: None,
         outbox: HashMap::new(),
-        presence: presence::PresenceWays::default(),
+        presence: presence::Ways::default(),
+        profile: presence::Ways::default(),
+        profile_retry: HashMap::new(),
+        profiles_seen: HashMap::new(),
         farewell: HashSet::new(),
         sessions: sessions::Sessions::default(),
         call_routes: call_sessions::CallRoutes::default(),
@@ -556,7 +559,8 @@ enum Pending {
     AdmittedPart(GroupId),
     Join(GroupId),
     JoinCommit(GroupId),
-    Profile,
+    /// This device's profile, under the number it went with (see `presence::Ways`).
+    Profile(u64),
     /// The room's events of a group, from the event given.
     RoomSync(GroupId, u32),
     /// Room events of a group asked for by id.
@@ -565,7 +569,7 @@ enum Pending {
     /// Log entries that carry this device's leave of the group (see `GroupSlot::leaving`).
     Leave(GroupId),
     Addresses,
-    /// This device's presence, under the number it went with (see `presence::PresenceWays`).
+    /// This device's presence, under the number it went with (see `presence::Ways`).
     Presence(u64),
     /// A refusal sent to a device that showed an invite (see `GroupSlot::refusing`).
     Refusal(GroupId),
@@ -1223,7 +1227,15 @@ struct Node {
     /// Member requests to each peer, sent a few at a time (see `outbox::IN_FLIGHT`).
     outbox: HashMap<PeerId, Outbox>,
     /// This device's presence on its way to each member, one at a time to each.
-    presence: presence::PresenceWays,
+    presence: presence::Ways,
+    /// This device's profile on its way to each member, one at a time to each.
+    profile: presence::Ways,
+    /// Members that did not take this device's profile, in a row: how many times, and the
+    /// heartbeats left before it goes again (see `presence::profile_wait`).
+    profile_retry: HashMap<PeerId, (u32, u32)>,
+    /// The versions of the profile and picture animation each connected member last sent,
+    /// so that one sent again is not told to the application twice.
+    profiles_seen: HashMap<PeerId, (Option<u64>, Option<u64>)>,
     /// Peers just removed from a group, disconnected once what is on its way to them (the
     /// log that tells them) has gone.
     farewell: HashSet<PeerId>,

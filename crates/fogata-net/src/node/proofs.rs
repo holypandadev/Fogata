@@ -357,14 +357,8 @@ impl Node {
             },
             Pending::Roster(group),
         );
-        if new_peer && let Some(profile) = self.own_profile() {
-            let request = MemberRequest::Profile {
-                profile: profile.encode(),
-                animation: self.own_photo_animation().map(serde_bytes::ByteBuf::from),
-            };
-            self.request(peer, request, Pending::Profile);
-        }
         if new_peer {
+            self.send_profile_to_member(peer);
             self.send_presence(peer);
         }
         // Exchange log entries so both ends know the same members and keys.
