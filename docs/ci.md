@@ -285,7 +285,9 @@ and runs there, in this order:
    session bus, and fresh folders. Without Xvfb, `pactl` or a sound server it is recorded
    as skipped, naming what is missing;
 9. with `--full` only (it takes much longer): `tools/integration-pairs.sh`, the tests of two
-   copies talking to each other, `call_test` (two copies enter a group call muted), `direct_test`,
+   copies talking to each other, `call_test` (two copies enter a group call muted, and their
+   connection must agree on the hybrid post-quantum DTLS key exchange; again with one copy
+   given the field trials of a Fogata without it, which must connect with X25519), `direct_test`,
    `voice_test` and `move_test` (each of its four scenarios), each built as its own debug
    bundle and run on an Xvfb display of its own with virtual sound devices only (a null sink
    to play into; for the voice test, a virtual microphone fed with a made-up recording), no

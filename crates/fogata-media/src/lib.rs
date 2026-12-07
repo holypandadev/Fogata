@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 pub mod bridge;
+pub mod dtls;
 #[cfg(feature = "fuzzing")]
 pub mod fuzzing;
 mod parts;

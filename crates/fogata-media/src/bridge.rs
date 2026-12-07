@@ -27,7 +27,7 @@ use std::{
     net::{IpAddr, Ipv4Addr, SocketAddr},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU16, Ordering},
+        atomic::{AtomicBool, AtomicU16, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -1469,6 +1469,7 @@ impl RelayAddressGenerator for VirtualRelays {
                 member,
                 addr,
                 incoming: tokio::sync::Mutex::new(rx),
+                keys_told: AtomicBool::new(false),
             }),
             addr,
         ))
@@ -1500,6 +1501,37 @@ struct VirtualRelayConn {
     member: Member,
     addr: SocketAddr,
     incoming: tokio::sync::Mutex<mpsc::Receiver<(Bytes, SocketAddr)>>,
+    /// Whether the key exchange of this connection's DTLS handshake is in the log already.
+    keys_told: AtomicBool,
+}
+
+impl VirtualRelayConn {
+    /// Writes to the log the key exchange the ServerHello in `packet` agreed on (sent by the
+    /// local engine or to it), once a connection: see `dtls.rs`.
+    fn note_keys(&self, packet: &[u8]) {
+        if self.keys_told.load(Ordering::Relaxed) || !crate::dtls::may_be_handshake(packet) {
+            return;
+        }
+        let Some(keys) = crate::dtls::server_hello(packet) else {
+            return;
+        };
+        if self.keys_told.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        match keys {
+            crate::dtls::KeyExchange::Group(group) => tracing::info!(
+                group,
+                post_quantum = group == crate::dtls::X25519_MLKEM768,
+                dtls13 = true,
+                "call connection keys agreed"
+            ),
+            crate::dtls::KeyExchange::Dtls12 => tracing::info!(
+                post_quantum = false,
+                dtls13 = false,
+                "call connection keys agreed"
+            ),
+        }
+    }
 }
 
 #[async_trait]
@@ -1521,6 +1553,7 @@ impl Conn for VirtualRelayConn {
             .await
             .ok_or(webrtc_util::Error::ErrClosedListener)?;
         self.shared.waiting.taken(self.addr.port(), from.ip());
+        self.note_keys(&payload);
         let n = payload.len().min(buf.len());
         buf[..n].copy_from_slice(&payload[..n]);
         Ok((n, from))
@@ -1537,6 +1570,7 @@ impl Conn for VirtualRelayConn {
         {
             return Ok(buf.len());
         }
+        self.note_keys(buf);
         // Like UDP: a packet without a route or a path is silently dropped.
         let Some(peer) = self.shared.peer_for(&self.member, target) else {
             tracing::debug!(%target, "the member of this allocation is not connected");

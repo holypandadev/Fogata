@@ -1,7 +1,8 @@
 //! Entry points for fuzzing what reaches the media bridge: datagrams and media streams from
-//! members, and packets to the TURN endpoint. Each takes any bytes and must neither panic
-//! nor take long; the seeds are well-formed examples to start from. Built only with the
-//! `fuzzing` feature; the runs live in fogata-core.
+//! members (with the look for a DTLS ServerHello in them), and packets to the TURN endpoint.
+//! Each takes any bytes and must neither panic nor take long; the seeds are well-formed
+//! examples to start from. Built only with the `fuzzing` feature; the runs live in
+//! fogata-core.
 
 use std::{
     collections::HashMap,
@@ -66,6 +67,8 @@ pub fn parts(data: &[u8]) {
             let packet = Bytes::copy_from_slice(packet);
             if let Some((_, _, payload)) = bridge::decode(&packet) {
                 assert!(payload.len() < packet.len());
+                // What the member sent, as the bridge looks for a ServerHello in it.
+                let _ = crate::dtls::server_hello(&payload);
             }
             if let Some(part) = parts::decode(&packet) {
                 let peer = members()[usize::from(head[0] & 3)];

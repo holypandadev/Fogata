@@ -590,6 +590,10 @@ mod tests {
             address = %address, "member {fp} connected");
         tracing::info!(target: "fogata_net::node", peer = %OTHER,
             path = %"through member 4kx6nXTN", hidden = false, "friend {fp} online");
+        // The key exchange of a call connection (fogata-media's bridge), which the call
+        // tests read from the file.
+        tracing::info!(target: "fogata_media::bridge", group = 4588u16, post_quantum = true,
+            dtls13 = true, "call connection keys agreed");
         tracing::info!(target: "fogata_net::node",
             address = %"/ip6/2001:db8::42/udp/4001/quic-v1", "address confirmed");
         tracing::info!(target: "fogata_net::node",
@@ -760,10 +764,12 @@ mod tests {
             "WARN connection{remote_addr=/ip4/‹ip›/tcp/‹port›/p2p/…x6nXTN peer=…x6nXTN}: \
              libp2p_tcp: port ‹port› closed on ‹name› after 3 tries",
             "host=‹host› text=‹value›",
+            "INFO fogata_media::bridge: call connection keys agreed group=4588 \
+             post_quantum=true dtls13=true",
         ] {
             assert!(out.contains(kept), "{kept:?} is missing from:\n{out}");
         }
-        assert_eq!(out.lines().count(), 25, "{out}");
+        assert_eq!(out.lines().count(), 26, "{out}");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
