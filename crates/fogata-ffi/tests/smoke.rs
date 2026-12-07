@@ -39,13 +39,9 @@ use tokio::time::timeout;
 /// Longest a step waits for what another device does.
 const PATIENCE: Duration = Duration::from_secs(60);
 
-fn free_port() -> u16 {
-    std::net::UdpSocket::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
+#[path = "../../fogata-net/tests/support/ports.rs"]
+mod ports;
+use ports::free_port;
 
 fn loopback(port: u16) -> Multiaddr {
     format!("/ip4/127.0.0.1/udp/{port}/quic-v1")

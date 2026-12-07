@@ -23,13 +23,9 @@ fn loopback(port: u16) -> Multiaddr {
         .unwrap()
 }
 
-fn free_port() -> u16 {
-    std::net::UdpSocket::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
+#[path = "support/ports.rs"]
+mod ports;
+use ports::free_port;
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_profile_and_presence_sent_before_the_proof_still_count() {

@@ -81,13 +81,9 @@ async fn chat_until(
     .unwrap_or_else(|_| panic!("timed out waiting for {what}"))
 }
 
-fn free_port() -> u16 {
-    std::net::UdpSocket::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
+#[path = "../../fogata-net/tests/support/ports.rs"]
+mod ports;
+use ports::free_port;
 
 fn alone(port: u16, peer: Option<u16>) -> NetOptions {
     NetOptions {

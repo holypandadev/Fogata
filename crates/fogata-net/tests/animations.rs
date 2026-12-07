@@ -37,13 +37,9 @@ fn gif(len: usize, fill: u8) -> Vec<u8> {
     gif
 }
 
-fn free_port() -> u16 {
-    std::net::UdpSocket::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
+#[path = "support/ports.rs"]
+mod ports;
+use ports::free_port;
 
 /// The port `node` listens on for QUIC over IPv4. Not always the one it was given: another
 /// program may take that one between [`free_port`] and the start (a probe of another test

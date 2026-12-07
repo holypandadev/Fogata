@@ -9,13 +9,9 @@ use fogata_core::{Core, CoreEvent, NetOptions};
 use fogata_net::Multiaddr;
 use tokio::time::timeout;
 
-fn free_port() -> u16 {
-    std::net::UdpSocket::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
+#[path = "../../fogata-net/tests/support/ports.rs"]
+mod ports;
+use ports::free_port;
 
 fn options(port: u16, peers: Vec<Multiaddr>) -> NetOptions {
     NetOptions {

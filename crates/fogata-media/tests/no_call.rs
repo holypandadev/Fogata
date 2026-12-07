@@ -11,13 +11,9 @@ use fogata_state::GroupLog;
 use futures::{AsyncReadExt, AsyncWriteExt};
 use tokio::time::timeout;
 
-fn free_port() -> u16 {
-    std::net::UdpSocket::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
+#[path = "../../fogata-net/tests/support/ports.rs"]
+mod ports;
+use ports::free_port;
 
 fn node(
     identity: Arc<DeviceIdentity>,

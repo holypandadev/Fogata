@@ -14,19 +14,9 @@ use std::{
 use fogata_crypto::DeviceIdentity;
 use fogata_net::NodeConfig;
 
-/// A port free for both TCP and UDP here.
-fn free_port() -> u16 {
-    loop {
-        let port = std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
-        if std::net::UdpSocket::bind(("0.0.0.0", port)).is_ok() {
-            return port;
-        }
-    }
-}
+#[path = "support/ports.rs"]
+mod ports;
+use ports::free_port;
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_silent_tcp_connection_is_closed() {
