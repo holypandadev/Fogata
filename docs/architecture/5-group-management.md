@@ -595,7 +595,9 @@ decrypt later"). At six:
 - *a member's post-quantum key*: each member publishes once, from its heartbeat, a `PqKey`
   (kind 28, which earlier levels keep as a kind they do not know) holding its X-Wing key
   (1,216 bytes, derived from its device secret, so nothing new is stored). Only a member's
-  own counts, and only its first (`GroupState::pq_keys`); one written below six never counts.
+  own counts, and its latest (`GroupState::pq_keys`): a device whose key there is not the one it
+  derives publishes it again, so a key derived otherwise never locks it out of hybrid boxes.
+  One written below six, or apart from the raise, never counts.
 - *hybrid boxes*: a rotation (`Rotate`, `Remove`) written at six gives every member with a
   key a box in a `PqBoxes` (kind 29) its author writes right after it, signed on it, sealed
   with the hybrid seal (`fogata_crypto::HybridSealed`: X25519 with the device's own key and
@@ -612,7 +614,14 @@ decrypt later"). At six:
   published a key since, the first manager among those holding it rotates as soon as every
   member has a key, the others a day after the epoch began, an hour apart
   (`GroupLog::pq_rotation_due`, `PQ_ROTATION_WAIT_MS`). A manager given a rotation before the
-  boxes beside it waits for them as for a manager above it (`GroupLog::awaiting_pq_boxes`).
+  boxes beside it waits for them as for a manager above it (`GroupLog::awaiting_pq_boxes`),
+  and a member does not report its key broken meanwhile.
+- *both or neither*: when the boxes do not fit (the author's run or the log's ceiling has
+  room for the rotation alone), the rotation is not kept either, and one sealed with X25519
+  alone to every member is written instead, so a removal still takes its member out; the
+  epoch is sealed again once there is room. A key or boxes count in their author's run only
+  when signed, directly or through others, on the raise to six (`Budget::after_six`): one
+  written before it stays a kind its author's level did not know.
 
 The boxes count like any entry against runs and the ceiling: a group of 20 members, each with
 a key, adds about 28 KB a week (a rotation and its boxes), so about 1.5 MB a year, against
@@ -709,7 +718,7 @@ is joining with an invite) takes the log a manager sends only if the issuing man
 | `KeepOut { room, member, until }` | a member above `member` | Room rule: keeps a member out of a voice room until a time by the author's clock, or until let back. |
 | `LetBack { room, member }` | as `KeepOut` | Room rule: ends a time out before it runs out. |
 | `Moved { to, setup }` | the first member on the ladder; from level five (kind 27, which earlier levels keep as a kind they do not know) | The group moves to the new log `to` (a group id), whose start ends with the entry `setup`: it applies only where every entry applied before it is one it is signed on, and nothing applies in this log after it (level five, below). |
-| `PqKey { key }` | any member, for itself; from level six (kind 28, which earlier levels keep as a kind they do not know) | Its post-quantum (X-Wing) key: the first of each member counts (level six, below). |
+| `PqKey { key }` | any member, for itself; from level six (kind 28, which earlier levels keep as a kind they do not know) | Its post-quantum (X-Wing) key: the latest of each member counts (level six, below). |
 | `PqBoxes { rotation, boxes }` | any member; from level six (kind 29, as `PqKey`) | The secret of `rotation`'s epoch sealed with the hybrid seal to the members with a key; read only when by the rotation's author and matching its commitment (level six, below). |
 
 `Promote` and `Demote` keep the kind byte (3) of the entry that appointed and demoted admins

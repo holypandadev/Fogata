@@ -180,7 +180,7 @@ pub enum Level {
     /// Level five, and epoch secrets are sealed against a quantum computer too (see the
     /// architecture document, 5.4):
     /// - a member publishes its post-quantum key in a [`crate::PqKey`], which earlier
-    ///   levels keep as a kind they do not know: only a member's own, first one counts
+    ///   levels keep as a kind they do not know: only a member's own, latest one counts
     ///   ([`GroupState::pq_keys`]);
     /// - a rotation gives the members with a key the secret in a [`crate::PqBoxes`] its
     ///   author writes beside it, sealed with X25519 and ML-KEM-768 together, and only a
@@ -440,8 +440,9 @@ pub struct GroupState {
     /// From level five, the [`Moved`] that moved the group to a new log, and its entry:
     /// nothing applies after it.
     pub moved: Option<(EntryHash, Moved)>,
-    /// From level six, the post-quantum key each member published ([`PqKey`]): the first in
-    /// the order, by the device itself while a member.
+    /// From level six, the post-quantum key each member published ([`PqKey`]): the last in
+    /// the order, by the device itself while a member. A device that leaves keeps its
+    /// entry here, which changes nothing: only members are sealed to.
     pub pq_keys: BTreeMap<DevicePublicKey, PqPublicKey>,
     /// Valid epochs in the order they started; the last one is current.
     pub epochs: Vec<Epoch>,
@@ -1200,7 +1201,11 @@ impl GroupState {
         if self.level >= Level::Six {
             if let Some(key) = PqKey::of(&entry.body) {
                 self.require_member(&entry.author)?;
-                self.pq_keys.entry(entry.author).or_insert(key.key);
+                // The latest of a device's own keys counts: only it signs them, and one that
+                // no longer matches what it derives (a key published by a version that
+                // derived it otherwise, or written by hand) is replaced by the next it
+                // publishes, rather than leaving it without hybrid boxes it can open.
+                self.pq_keys.insert(entry.author, key.key);
                 return Ok(Applied::Yes);
             }
             if PqBoxes::of(&entry.body).is_some() {
