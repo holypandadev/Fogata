@@ -428,6 +428,15 @@ On a Mac, with the Objective-C SDK of webrtc-sdk moved to M158 (`patches/apple`)
    recording while sending goes on), the send stream's RTP timestamp moves on by the time
    the gap took, in whole frames, so the other side's jitter buffer sees a pause, not 1-2
    s of network delay; while frames flow, nothing changes.
+32. `0032-start-aec3-s-injected-comfort-noise-at-the-room-s-noise-within-seconds` (item
+   24b): the comfort noise AEC3 puts into the bins its suppressor holds down comes from a
+   second estimate of the background that climbs 2 dB a second for its first 10 s (then as
+   before), so a call's floor no longer dips 2-3 dB at the first unmute and climbs back at
+   0.2 dB a second; the suppressor's masker keeps WebRTC's estimate.
+33. `0033-let-the-gain-control-hear-aec3-s-comfort-noise-as-before-its-fast-start` (item
+   24b): the gain control's level analysis (the analog controller's and the legacy digital
+   one's) runs on AEC3's output with the comfort noise as it was before 0032, so its gain
+   follows the call as before; its gains still apply to the output with 0032's noise.
 
 `patches/apple` (macOS only, after `patches/webrtc`): see `MACOS.md`.
 

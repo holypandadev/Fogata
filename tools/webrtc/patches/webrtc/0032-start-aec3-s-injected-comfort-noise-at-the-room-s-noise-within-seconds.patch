@@ -1,0 +1,192 @@
+Start AEC3's injected comfort noise at the room's noise within seconds
+
+Item 24b: in a headset call the background the other side heard rose by 2 to 5 dB over
+the first unmute (the judge's gaps, 2.65 to 15.5 s after it), at about 0.2 dB a second,
+with the microphone's noise flat. The comfort noise generator's estimate of the
+background (ComfortNoiseGenerator::N2_) follows the quietest moments of the smoothed
+capture down at once and climbs back by a factor of 1.0002 a block, 0.2 dB a second; in
+the call lab (diagnostic loop on 8127.18) it rose 1.3 to 1.8 dB across every first
+unmute and 0.3 dB across the later ones, while the capture's floor stayed flat; whenever
+the suppressor holds bins down those bins get comfort noise at that level, so the
+output's floor dipped 2-3 dB and climbed back with it.
+
+N2_ is also the suppressor's masker and the near-end detectors' noise; letting it climb
+faster let more echo through at a call's start with speakers, so it stays exactly as it
+is. The comfort noise is now made from a second estimate with the same rule that, for its
+first 2500 updates (10 s of capture), climbs ten times faster (1.002 a block, 2 dB a
+second); as before it is pulled down at once by any quieter moment, so a word raises it
+only while it lasts; then it climbs as before. The first 4 s still use N2_initial_. A
+call's AEC3 is made anew at its start (patch 0009), so each call gets the fast start; a
+microphone turned on again keeps its estimate (patch 0010). With tests: from a quiet
+start, 5 s of noise 10 dB louder bring the injected noise within 1 dB of it while the
+masker has climbed about 1 dB (InjectedNoiseClimbsFromAQuietStartWithinSeconds), and
+the masker matches WebRTC's rule over 6000 blocks (MaskerKeepsItsRule).
+
+diff --git a/modules/audio_processing/aec3/comfort_noise_generator.cc b/modules/audio_processing/aec3/comfort_noise_generator.cc
+index 58b2323..e24041b 100644
+--- a/modules/audio_processing/aec3/comfort_noise_generator.cc
++++ b/modules/audio_processing/aec3/comfort_noise_generator.cc
+@@ -139,11 +139,13 @@ ComfortNoiseGenerator::ComfortNoiseGenerator(const EchoCanceller3Config& config,
+           std::make_unique<std::vector<std::array<float, kFftLengthBy2Plus1>>>(
+               num_capture_channels_)),
+       Y2_smoothed_(num_capture_channels_),
+-      N2_(num_capture_channels_) {
++      N2_(num_capture_channels_),
++      N2_injected_(num_capture_channels_) {
+   for (size_t ch = 0; ch < num_capture_channels_; ++ch) {
+     (*N2_initial_)[ch].fill(0.f);
+     Y2_smoothed_[ch].fill(0.f);
+     N2_[ch].fill(1.0e6f);
++    N2_injected_[ch].fill(1.0e6f);
+   }
+ }
+ 
+@@ -173,6 +175,31 @@ void ComfortNoiseGenerator::Compute(
+                                       : a * 1.0002f;
+                        });
+       }
++
++      // Fogata: N2_ follows the quietest moments of the smoothed capture down
++      // at once and climbs back by only 0.2 dB a second, so it starts from a
++      // dip below where it settles and takes 20 to 40 s to get there. N2_ is
++      // also the masker of the suppressor's gain and stays as it is; the
++      // comfort noise put into the bins the suppressor holds down comes from
++      // a second estimate, the same rule but climbing ten times faster (2 dB
++      // a second) for its first kInjectedFastUpdates updates, so the noise
++      // heard in a call's first half minute does not dip under the room's
++      // and rise with N2_. It is still pulled down at once by every quieter
++      // moment, so speech can raise it only while it lasts.
++      constexpr int kInjectedFastUpdates = 2500;  // 10 s of capture.
++      const float rise =
++          N2_injected_updates_ < kInjectedFastUpdates ? 1.002f : 1.0002f;
++      if (N2_injected_updates_ < kInjectedFastUpdates) {
++        ++N2_injected_updates_;
++      }
++      for (size_t ch = 0; ch < num_capture_channels_; ++ch) {
++        std::transform(N2_injected_[ch].begin(), N2_injected_[ch].end(),
++                       Y2_smoothed_[ch].begin(), N2_injected_[ch].begin(),
++                       [rise](float a, float b) {
++                         return b < a ? (0.9f * b + 0.1f * a) * rise
++                                      : a * rise;
++                       });
++      }
+     }
+ 
+     if (N2_initial_) {
+@@ -194,6 +221,9 @@ void ComfortNoiseGenerator::Compute(
+       for (auto& n : N2_[ch]) {
+         n = std::max(n, noise_floor_);
+       }
++      for (auto& n : N2_injected_[ch]) {
++        n = std::max(n, noise_floor_);
++      }
+       if (N2_initial_) {
+         for (auto& n : (*N2_initial_)[ch]) {
+           n = std::max(n, noise_floor_);
+@@ -203,7 +233,7 @@ void ComfortNoiseGenerator::Compute(
+   }
+ 
+   // Choose N2 estimate to use.
+-  const auto& N2 = N2_initial_ ? (*N2_initial_) : N2_;
++  const auto& N2 = N2_initial_ ? (*N2_initial_) : N2_injected_;
+ 
+   std::array<int16_t, kFftLengthBy2 - 1> re_sin_table_indices;
+   std::array<int16_t, kFftLengthBy2 - 1> im_sin_table_indices;
+diff --git a/modules/audio_processing/aec3/comfort_noise_generator.h b/modules/audio_processing/aec3/comfort_noise_generator.h
+index 05cd43e..4484be7 100644
+--- a/modules/audio_processing/aec3/comfort_noise_generator.h
++++ b/modules/audio_processing/aec3/comfort_noise_generator.h
+@@ -69,6 +69,10 @@ class ComfortNoiseGenerator {
+   std::vector<std::array<float, kFftLengthBy2Plus1>> Y2_smoothed_;
+   std::vector<std::array<float, kFftLengthBy2Plus1>> N2_;
+   int N2_counter_ = 0;
++  // Fogata: the estimate the injected comfort noise is made from (N2_ with a
++  // fast start), and its updates so far, counted up to the end of that start.
++  std::vector<std::array<float, kFftLengthBy2Plus1>> N2_injected_;
++  int N2_injected_updates_ = 0;
+ };
+ 
+ }  // namespace webrtc
+diff --git a/modules/audio_processing/aec3/comfort_noise_generator_unittest.cc b/modules/audio_processing/aec3/comfort_noise_generator_unittest.cc
+index f4ab3c3..4429fa9 100644
+--- a/modules/audio_processing/aec3/comfort_noise_generator_unittest.cc
++++ b/modules/audio_processing/aec3/comfort_noise_generator_unittest.cc
+@@ -12,6 +12,7 @@
+ 
+ #include <array>
+ #include <cstddef>
++#include <cstdint>
+ #include <numeric>
+ #include <vector>
+ 
+@@ -69,4 +70,70 @@ TEST(ComfortNoiseGenerator, CorrectLevel) {
+   }
+ }
+ 
++// Fogata: the comfort noise put into the suppressed bins, from an estimate
++// pulled down by a quiet start, climbs to the noise that follows within
++// seconds, not the 20 to 40 s of 0.2 dB a second; the suppressor's masker
++// (NoiseSpectrum) still climbs at 0.2 dB a second.
++TEST(ComfortNoiseGenerator, InjectedNoiseClimbsFromAQuietStartWithinSeconds) {
++  EchoCanceller3Config config;
++  ComfortNoiseGenerator cng(config, DetectOptimization(), 1);
++  std::vector<std::array<float, kFftLengthBy2Plus1>> quiet(1);
++  std::vector<std::array<float, kFftLengthBy2Plus1>> noise(1);
++  quiet[0].fill(1000.f);
++  noise[0].fill(10000.f);  // 10 dB above the start.
++  std::vector<FftData> n_lower(1);
++  std::vector<FftData> n_upper(1);
++  // 0.4 s of a quiet start, then 5 s of the room's noise.
++  for (int k = 0; k < 100; ++k) {
++    cng.Compute(false, quiet, n_lower, n_upper);
++  }
++  for (int k = 0; k < 1250; ++k) {
++    cng.Compute(false, noise, n_lower, n_upper);
++  }
++  // The noise has twice the estimate's power in bins 1 to 63, none in 0, 64.
++  const float expected = 2.f * noise[0][10] * (kFftLengthBy2 - 1) /
++                         static_cast<float>(kFftLengthBy2Plus1);
++  EXPECT_GT(Power(n_lower[0]), 0.8f * expected);
++  EXPECT_LT(Power(n_lower[0]), 1.25f * expected);
++  EXPECT_LT(cng.NoiseSpectrum()[0][10], 0.5f * noise[0][10]);
++}
++
++// Fogata: the suppressor's masker (NoiseSpectrum) keeps WebRTC's rule.
++TEST(ComfortNoiseGenerator, MaskerKeepsItsRule) {
++  EchoCanceller3Config config;
++  ComfortNoiseGenerator cng(config, DetectOptimization(), 1);
++  std::vector<std::array<float, kFftLengthBy2Plus1>> y2(1);
++  std::vector<FftData> n_lower(1);
++  std::vector<FftData> n_upper(1);
++  std::array<float, kFftLengthBy2Plus1> y2_smoothed;
++  std::array<float, kFftLengthBy2Plus1> n2;
++  y2_smoothed.fill(0.f);
++  n2.fill(1.0e6f);
++  int counter = 0;
++  uint32_t seed = 1;
++  for (int block = 0; block < 6000; ++block) {
++    // Noise between 1e3 and 1e5, quieter stretches now and then.
++    const float scale = (block / 500) % 3 == 1 ? 0.1f : 1.f;
++    for (auto& y : y2[0]) {
++      seed = seed * 1664525u + 1013904223u;
++      y = scale * (1000.f + 99000.f * ((seed >> 8) / 16777216.f));
++    }
++    cng.Compute(false, y2, n_lower, n_upper);
++    for (size_t k = 0; k < kFftLengthBy2Plus1; ++k) {
++      y2_smoothed[k] = y2_smoothed[k] + 0.1f * (y2[0][k] - y2_smoothed[k]);
++      if (counter > 50) {
++        const float a = n2[k];
++        const float b = y2_smoothed[k];
++        n2[k] = b < a ? (0.9f * b + 0.1f * a) * 1.0002f : a * 1.0002f;
++      }
++    }
++    if (counter < 1000) {
++      ++counter;
++    }
++    for (size_t k = 0; k < kFftLengthBy2Plus1; ++k) {
++      ASSERT_FLOAT_EQ(cng.NoiseSpectrum()[0][k], n2[k]) << block << " " << k;
++    }
++  }
++}
++
+ }  // namespace webrtc

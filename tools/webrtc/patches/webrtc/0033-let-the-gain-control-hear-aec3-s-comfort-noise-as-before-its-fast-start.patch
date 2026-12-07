@@ -1,0 +1,990 @@
+Let the gain control hear AEC3's comfort noise as before its fast start
+
+Item 24b, with patch 0032: 0032 starts the comfort noise AEC3 puts into the
+output at the room's level within seconds, where it used to climb at 0.2 dB a
+second. The legacy gain control (AGC1, adaptive analog) analyses the capture
+after the echo canceller; hearing louder noise in the pauses, its level and
+voice analysis held the digital gain back by up to 2 dB for about 50 s in the
+replay of a device jump, quieter words than before.
+
+The gain control's level and voice analysis now runs on a copy of the echo
+canceller's lowest band made with the comfort noise as it was before 0032
+(ComfortNoiseGenerator::LowerBandNoiseAsBefore: the noise from NoiseSpectrum(),
+or from the initial estimate in the first seconds, with the same random
+phases), through the same suppression gains, synthesis and per-bin choice
+between the echo remover's own and the reference's noise. Once the injected
+noise's estimate meets the masker's, the copy equals the output. The gains
+found still apply to the output, so its floor keeps 0032's level.
+
+EchoControl::CaptureLowestBandForGainControl returns that band (empty by
+default; for AEC3 the output itself for blocks the echo remover did not
+process, which carry no comfort noise). AudioProcessingImpl passes it to
+GainControlImpl::ProcessCaptureAudio when an echo controller runs and no noise
+suppressor processed the capture after it.
+
+diff --git a/api/audio/echo_control.h b/api/audio/echo_control.h
+index 7570933..5bf16e2 100644
+--- a/api/audio/echo_control.h
++++ b/api/audio/echo_control.h
+@@ -11,7 +11,9 @@
+ #ifndef API_AUDIO_ECHO_CONTROL_H_
+ #define API_AUDIO_ECHO_CONTROL_H_
+ 
++#include <cstddef>
+ #include <memory>
++#include <span>
+ 
+ #include "absl/base/nullability.h"
+ #include "api/audio/neural_residual_echo_estimator.h"
+@@ -60,6 +62,15 @@ class EchoControl {
+   // Returns wheter the signal is altered.
+   virtual bool ActiveProcessing() const = 0;
+ 
++  // Fogata (item 24b): the lowest band (16 kHz) of the last capture frame
++  // processed as the gain control should hear it (for AEC3: the comfort noise
++  // as before its fast start), for the given channel; empty when the
++  // controller has none.
++  virtual std::span<const float> CaptureLowestBandForGainControl(
++      size_t /* channel */) const {
++    return {};
++  }
++
+   // Fogata: the audio device starts recording again in a call (a microphone
+   // turned on again), after played sound kept coming while nothing was
+   // recorded. The echo controller drops what it aligned of the played sound
+diff --git a/modules/audio_processing/aec3/block_processor.cc b/modules/audio_processing/aec3/block_processor.cc
+index d9731b0..748b8f3 100644
+--- a/modules/audio_processing/aec3/block_processor.cc
++++ b/modules/audio_processing/aec3/block_processor.cc
+@@ -92,6 +92,7 @@ class BlockProcessorImpl final : public BlockProcessor {
+ 
+   void SetAudioBufferDelay(int delay_ms) override;
+   void SetCaptureOutputUsage(bool capture_output_used) override;
++  bool CaptureForGainControl(Block* lowest_band) const override;
+ 
+   void RestartForRecording() override;
+   void RestartForOtherDevices() override;
+@@ -136,6 +137,10 @@ class BlockProcessorImpl final : public BlockProcessor {
+   // kMovedRecordingMinFilterBlocks.
+   int blocks_since_filters_reset_ = 0;
+   bool render_properly_started_ = false;
++  // Fogata (item 24b): the echo remover processed the last capture block, and
++  // that block was then held down (TryFiltersKeptThroughMovedRecording).
++  bool echo_removed_last_block_ = false;
++  bool last_block_held_down_ = false;
+   const size_t sample_rate_hz_;
+   std::unique_ptr<RenderDelayBuffer> render_buffer_;
+   std::unique_ptr<RenderDelayController> delay_controller_;
+@@ -176,6 +181,8 @@ void BlockProcessorImpl::ProcessCapture(bool echo_path_gain_change,
+   RTC_DCHECK_EQ(NumBandsForRate(sample_rate_hz_), capture_block->NumBands());
+ 
+   capture_call_counter_++;
++  echo_removed_last_block_ = false;
++  last_block_held_down_ = false;
+ 
+   data_dumper_->DumpRaw("aec3_processblock_call_order",
+                         static_cast<int>(BlockProcessorApiCall::kCapture));
+@@ -378,6 +385,7 @@ void BlockProcessorImpl::ProcessCapture(bool echo_path_gain_change,
+     echo_remover_->ProcessCapture(
+         echo_path_variability, capture_signal_saturation, estimated_delay_,
+         render_buffer_->GetRenderBuffer(), linear_output, capture_block);
++    echo_removed_last_block_ = true;
+     if (moved_probe_blocks_left_ > 0) {
+       TryFiltersKeptThroughMovedRecording(capture_block);
+     }
+@@ -392,6 +400,21 @@ void BlockProcessorImpl::ProcessCapture(bool echo_path_gain_change,
+   metrics_.UpdateCapture(false);
+ }
+ 
++bool BlockProcessorImpl::CaptureForGainControl(Block* lowest_band) const {
++  if (!echo_removed_last_block_ ||
++      !echo_remover_->CaptureForGainControl(lowest_band)) {
++    return false;
++  }
++  if (last_block_held_down_) {
++    for (int ch = 0; ch < lowest_band->NumChannels(); ++ch) {
++      for (float& x : lowest_band->View(/*band=*/0, ch)) {
++        x *= kMovedRecordingProbeGain;
++      }
++    }
++  }
++  return true;
++}
++
+ void BlockProcessorImpl::BufferRender(const Block& block) {
+   RTC_DCHECK_EQ(NumBandsForRate(sample_rate_hz_), block.NumBands());
+   data_dumper_->DumpRaw("aec3_processblock_call_order",
+@@ -489,6 +512,7 @@ void BlockProcessorImpl::TryFiltersKeptThroughMovedRecording(
+     return;
+   }
+   --moved_probe_hold_left_;
++  last_block_held_down_ = true;
+   for (size_t band = 0; band < capture_block->NumBands(); ++band) {
+     for (size_t ch = 0; ch < capture_block->NumChannels(); ++ch) {
+       for (float& x : capture_block->View(band, ch)) {
+diff --git a/modules/audio_processing/aec3/block_processor.h b/modules/audio_processing/aec3/block_processor.h
+index 4ebe12c..6731be1 100644
+--- a/modules/audio_processing/aec3/block_processor.h
++++ b/modules/audio_processing/aec3/block_processor.h
+@@ -81,6 +81,14 @@ class BlockProcessor {
+   // muted.
+   virtual void SetCaptureOutputUsage(bool capture_output_used) = 0;
+ 
++  // Fogata (item 24b): the lowest band of the last capture block processed,
++  // for the gain control (EchoRemover::CaptureForGainControl), into
++  // lowest_band (one band); false when the echo remover did not process that
++  // block (then the block has no comfort noise).
++  virtual bool CaptureForGainControl(Block* /* lowest_band */) const {
++    return false;
++  }
++
+   // Fogata: recording starts again; see EchoCanceller3::RestartForRecording.
+   virtual void RestartForRecording() {}
+   // Fogata, patch 0016: the same, forgetting the transparent mode too.
+diff --git a/modules/audio_processing/aec3/comfort_noise_generator.cc b/modules/audio_processing/aec3/comfort_noise_generator.cc
+index e24041b..7ec505b 100644
+--- a/modules/audio_processing/aec3/comfort_noise_generator.cc
++++ b/modules/audio_processing/aec3/comfort_noise_generator.cc
+@@ -239,6 +239,8 @@ void ComfortNoiseGenerator::Compute(
+   std::array<int16_t, kFftLengthBy2 - 1> im_sin_table_indices;
+   GenerateRandomSinTableIndices(seed_, re_sin_table_indices,
+                                 im_sin_table_indices);
++  last_re_sin_table_indices_ = re_sin_table_indices;
++  last_im_sin_table_indices_ = im_sin_table_indices;
+ 
+   for (size_t ch = 0; ch < num_capture_channels_; ++ch) {
+     GenerateComfortNoise(optimization_, N2[ch], re_sin_table_indices,
+@@ -247,4 +249,19 @@ void ComfortNoiseGenerator::Compute(
+   }
+ }
+ 
++void ComfortNoiseGenerator::LowerBandNoiseAsBefore(
++    std::span<FftData> lower_band_noise) const {
++  const auto& N2 = N2_initial_ ? (*N2_initial_) : N2_;
++  std::array<int16_t, kFftLengthBy2 - 1> re_sin_table_indices =
++      last_re_sin_table_indices_;
++  std::array<int16_t, kFftLengthBy2 - 1> im_sin_table_indices =
++      last_im_sin_table_indices_;
++  FftData upper_band_noise;
++  for (size_t ch = 0; ch < num_capture_channels_; ++ch) {
++    GenerateComfortNoise(optimization_, N2[ch], re_sin_table_indices,
++                         im_sin_table_indices, &lower_band_noise[ch],
++                         &upper_band_noise);
++  }
++}
++
+ }  // namespace webrtc
+diff --git a/modules/audio_processing/aec3/comfort_noise_generator.h b/modules/audio_processing/aec3/comfort_noise_generator.h
+index 4484be7..cf774ba 100644
+--- a/modules/audio_processing/aec3/comfort_noise_generator.h
++++ b/modules/audio_processing/aec3/comfort_noise_generator.h
+@@ -54,6 +54,12 @@ class ComfortNoiseGenerator {
+       std::span<FftData> lower_band_noise,
+       std::span<FftData> upper_band_noise);
+ 
++  // Fogata (item 24b): the lower band comfort noise of the last Compute as it
++  // was before the injected noise's fast start: from NoiseSpectrum() (from
++  // N2_initial_ in the first seconds, as always), with the same random phases.
++  // For the gain control's analysis, which then hears what it always heard.
++  void LowerBandNoiseAsBefore(std::span<FftData> lower_band_noise) const;
++
+   // Returns the estimate of the background noise spectrum.
+   std::span<const std::array<float, kFftLengthBy2Plus1>> NoiseSpectrum() const {
+     return N2_;
+@@ -73,6 +79,9 @@ class ComfortNoiseGenerator {
+   // fast start), and its updates so far, counted up to the end of that start.
+   std::vector<std::array<float, kFftLengthBy2Plus1>> N2_injected_;
+   int N2_injected_updates_ = 0;
++  // Fogata (item 24b): the last Compute's random phases.
++  std::array<int16_t, kFftLengthBy2 - 1> last_re_sin_table_indices_{};
++  std::array<int16_t, kFftLengthBy2 - 1> last_im_sin_table_indices_{};
+ };
+ 
+ }  // namespace webrtc
+diff --git a/modules/audio_processing/aec3/comfort_noise_generator_unittest.cc b/modules/audio_processing/aec3/comfort_noise_generator_unittest.cc
+index 4429fa9..38b778f 100644
+--- a/modules/audio_processing/aec3/comfort_noise_generator_unittest.cc
++++ b/modules/audio_processing/aec3/comfort_noise_generator_unittest.cc
+@@ -98,6 +98,41 @@ TEST(ComfortNoiseGenerator, InjectedNoiseClimbsFromAQuietStartWithinSeconds) {
+   EXPECT_LT(cng.NoiseSpectrum()[0][10], 0.5f * noise[0][10]);
+ }
+ 
++// Fogata (item 24b): the comfort noise for the gain control's analysis is the
++// noise as it was before the injected noise's fast start: the injected noise
++// itself while both come from the initial estimate (the first seconds), then
++// from NoiseSpectrum(), which climbs at its old pace while the injected noise
++// is already at the room's level.
++TEST(ComfortNoiseGenerator, NoiseAsBeforeKeepsTheOldClimb) {
++  EchoCanceller3Config config;
++  ComfortNoiseGenerator cng(config, DetectOptimization(), 1);
++  std::vector<std::array<float, kFftLengthBy2Plus1>> quiet(1);
++  std::vector<std::array<float, kFftLengthBy2Plus1>> noise(1);
++  quiet[0].fill(1000.f);
++  noise[0].fill(10000.f);  // 10 dB above the start.
++  std::vector<FftData> n_lower(1);
++  std::vector<FftData> n_upper(1);
++  std::vector<FftData> n_as_before(1);
++  // 0.4 s of a quiet start, then 5 s of the room's noise.
++  for (int k = 0; k < 1350; ++k) {
++    cng.Compute(false, k < 100 ? quiet : noise, n_lower, n_upper);
++    cng.LowerBandNoiseAsBefore(n_as_before);
++    if (k < 900) {
++      // The initial estimate in use: the same noise, sample for sample.
++      ASSERT_EQ(n_as_before[0].re, n_lower[0].re) << k;
++      ASSERT_EQ(n_as_before[0].im, n_lower[0].im) << k;
++    }
++  }
++  // At the end the injected noise is at the room's level and the noise as
++  // before at NoiseSpectrum()'s, still well under it.
++  const float scale = 2.f * (kFftLengthBy2 - 1) /
++                      static_cast<float>(kFftLengthBy2Plus1);
++  const float as_before = scale * cng.NoiseSpectrum()[0][10];
++  EXPECT_GT(Power(n_as_before[0]), 0.8f * as_before);
++  EXPECT_LT(Power(n_as_before[0]), 1.25f * as_before);
++  EXPECT_LT(Power(n_as_before[0]), 0.5f * Power(n_lower[0]));
++}
++
+ // Fogata: the suppressor's masker (NoiseSpectrum) keeps WebRTC's rule.
+ TEST(ComfortNoiseGenerator, MaskerKeepsItsRule) {
+   EchoCanceller3Config config;
+diff --git a/modules/audio_processing/aec3/echo_canceller3.cc b/modules/audio_processing/aec3/echo_canceller3.cc
+index bc1f8dd..f86a3d0 100644
+--- a/modules/audio_processing/aec3/echo_canceller3.cc
++++ b/modules/audio_processing/aec3/echo_canceller3.cc
+@@ -178,7 +178,8 @@ void ProcessCaptureFrameContent(
+     Block* linear_output_block,
+     std::vector<std::vector<std::span<float>>>* linear_output_sub_frame_view,
+     Block* capture_block,
+-    std::vector<std::vector<std::span<float>>>* capture_sub_frame_view) {
++    std::vector<std::vector<std::span<float>>>* capture_sub_frame_view,
++    Aec3OutputForGainControl* for_gain_control) {
+   FillSubFrameView(capture, sub_frame_index, capture_sub_frame_view);
+ 
+   if (linear_output) {
+@@ -198,6 +199,22 @@ void ProcessCaptureFrameContent(
+   output_framer->InsertBlockAndExtractSubFrame(*capture_block,
+                                                capture_sub_frame_view);
+ 
++  // Fogata (item 24b): the same sub-frame for the gain control, its comfort
++  // noise as before the fast start (the output itself when the echo remover
++  // did not process the block: no noise in it).
++  if (!block_processor->CaptureForGainControl(
++          &for_gain_control->block)) {
++    for (int ch = 0; ch < capture_block->NumChannels(); ++ch) {
++      std::copy(capture_block->begin(/*band=*/0, ch),
++                capture_block->end(/*band=*/0, ch),
++                for_gain_control->block.begin(/*band=*/0, ch));
++    }
++  }
++  FillSubFrameView(/*proper_downmix_needed=*/false, &for_gain_control->frame,
++                   sub_frame_index, &for_gain_control->sub_frame_view);
++  for_gain_control->framer.InsertBlockAndExtractSubFrame(
++      for_gain_control->block, &for_gain_control->sub_frame_view);
++
+   if (linear_output) {
+     RTC_DCHECK(linear_output_framer);
+     linear_output_framer->InsertBlockAndExtractSubFrame(
+@@ -213,7 +230,9 @@ void ProcessRemainingCaptureFrameContent(bool level_change,
+                                          BlockFramer* output_framer,
+                                          BlockProcessor* block_processor,
+                                          Block* linear_output_block,
+-                                         Block* block) {
++                                         Block* block,
++                                         Aec3OutputForGainControl*
++                                             for_gain_control) {
+   if (!capture_blocker->IsBlockAvailable()) {
+     return;
+   }
+@@ -224,6 +243,14 @@ void ProcessRemainingCaptureFrameContent(bool level_change,
+           aec_reference_is_downmixed_stereo,
+       saturated_microphone_signal, linear_output_block, block);
+   output_framer->InsertBlock(*block);
++  if (!block_processor->CaptureForGainControl(
++          &for_gain_control->block)) {
++    for (int ch = 0; ch < block->NumChannels(); ++ch) {
++      std::copy(block->begin(/*band=*/0, ch), block->end(/*band=*/0, ch),
++                for_gain_control->block.begin(/*band=*/0, ch));
++    }
++  }
++  for_gain_control->framer.InsertBlock(for_gain_control->block);
+ 
+   if (linear_output_framer) {
+     RTC_DCHECK(linear_output_block);
+@@ -783,7 +810,8 @@ EchoCanceller3::EchoCanceller3(
+       capture_block_(num_bands_, num_capture_channels_),
+       capture_sub_frame_view_(
+           num_bands_,
+-          std::vector<std::span<float>>(num_capture_channels_)) {
++          std::vector<std::span<float>>(num_capture_channels_)),
++      for_gain_control_(num_capture_channels_) {
+   RTC_DCHECK(ValidFullBandRate(sample_rate_hz_));
+ 
+   if (config_selector_.active_config().delay.fixed_capture_delay_samples > 0) {
+@@ -995,7 +1023,7 @@ void EchoCanceller3::ProcessCapture(AudioBuffer* capture,
+       saturated_microphone_signal_, 0, &capture_blocker_,
+       linear_output_framer_.get(), &output_framer_, block_processor_.get(),
+       linear_output_block_.get(), &linear_output_sub_frame_view_,
+-      &capture_block_, &capture_sub_frame_view_);
++      &capture_block_, &capture_sub_frame_view_, &for_gain_control_);
+ 
+   ProcessCaptureFrameContent(
+       linear_output, capture, level_change,
+@@ -1003,19 +1031,28 @@ void EchoCanceller3::ProcessCapture(AudioBuffer* capture,
+       saturated_microphone_signal_, 1, &capture_blocker_,
+       linear_output_framer_.get(), &output_framer_, block_processor_.get(),
+       linear_output_block_.get(), &linear_output_sub_frame_view_,
+-      &capture_block_, &capture_sub_frame_view_);
++      &capture_block_, &capture_sub_frame_view_, &for_gain_control_);
+ 
+   ProcessRemainingCaptureFrameContent(
+       level_change,
+       multichannel_content_detector_.IsTemporaryMultiChannelContentDetected(),
+       saturated_microphone_signal_, &capture_blocker_,
+       linear_output_framer_.get(), &output_framer_, block_processor_.get(),
+-      linear_output_block_.get(), &capture_block_);
++      linear_output_block_.get(), &capture_block_, &for_gain_control_);
+ 
+   data_dumper_->DumpWav("aec3_capture_output", AudioBuffer::kSplitBandSize,
+                         &capture->split_bands(0)[0][0], 16000, 1);
+ }
+ 
++std::span<const float> EchoCanceller3::CaptureLowestBandForGainControl(
++    size_t channel) const {
++  RTC_DCHECK_RUNS_SERIALIZED(&capture_race_checker_);
++  if (channel >= for_gain_control_.frame[0].size()) {
++    return {};
++  }
++  return for_gain_control_.frame[0][channel];
++}
++
+ EchoControl::Metrics EchoCanceller3::GetMetrics() const {
+   RTC_DCHECK_RUNS_SERIALIZED(&capture_race_checker_);
+   Metrics metrics;
+diff --git a/modules/audio_processing/aec3/echo_canceller3.h b/modules/audio_processing/aec3/echo_canceller3.h
+index 39b0bf5..b874300 100644
+--- a/modules/audio_processing/aec3/echo_canceller3.h
++++ b/modules/audio_processing/aec3/echo_canceller3.h
+@@ -93,6 +93,23 @@ class Aec3RenderQueueItemVerifier {
+ //
+ // The class is supposed to be used in a non-concurrent manner apart from the
+ // AnalyzeRender call which can be called concurrently with the other methods.
++// Fogata (item 24b): the capture's lowest band for the gain control (the
++// comfort noise as before its fast start), framed as the output is.
++struct Aec3OutputForGainControl {
++  explicit Aec3OutputForGainControl(size_t num_channels)
++      : framer(/*num_bands=*/1, num_channels),
++        block(/*num_bands=*/1, static_cast<int>(num_channels)),
++        frame(1,
++              std::vector<std::vector<float>>(
++                  num_channels,
++                  std::vector<float>(AudioBuffer::kSplitBandSize, 0.f))),
++        sub_frame_view(1, std::vector<std::span<float>>(num_channels)) {}
++  BlockFramer framer;
++  Block block;
++  std::vector<std::vector<std::vector<float>>> frame;
++  std::vector<std::vector<std::span<float>>> sub_frame_view;
++};
++
+ class EchoCanceller3 : public EchoControl {
+  public:
+   EchoCanceller3(const Environment& env,
+@@ -135,6 +152,10 @@ class EchoCanceller3 : public EchoControl {
+ 
+   bool ActiveProcessing() const override;
+ 
++  // Fogata: see EchoControl::CaptureLowestBandForGainControl.
++  std::span<const float> CaptureLowestBandForGainControl(
++      size_t channel) const override;
++
+   // Fogata: see EchoControl::RestartForRecording.
+   bool RestartForRecording() override;
+   // Fogata: see EchoControl::RestartForOtherDevices.
+@@ -240,6 +261,8 @@ class EchoCanceller3 : public EchoControl {
+       RTC_GUARDED_BY(capture_race_checker_);
+   std::vector<std::vector<std::span<float>>> capture_sub_frame_view_
+       RTC_GUARDED_BY(capture_race_checker_);
++  Aec3OutputForGainControl for_gain_control_
++      RTC_GUARDED_BY(capture_race_checker_);
+   std::unique_ptr<BlockDelayBuffer> block_delay_buffer_
+       RTC_GUARDED_BY(capture_race_checker_);
+   ApiCallJitterMetrics api_call_metrics_ RTC_GUARDED_BY(capture_race_checker_);
+diff --git a/modules/audio_processing/aec3/echo_canceller3_unittest.cc b/modules/audio_processing/aec3/echo_canceller3_unittest.cc
+index 131546d..77835d0 100644
+--- a/modules/audio_processing/aec3/echo_canceller3_unittest.cc
++++ b/modules/audio_processing/aec3/echo_canceller3_unittest.cc
+@@ -1799,6 +1799,68 @@ TEST(EchoCanceller3Headphones, EchoComingAfterNoneWasAssumedEndsTheAssumption) {
+ 
+ }  // namespace
+ 
++// Fogata (item 24b): the lowest band for the gain control
++// (CaptureLowestBandForGainControl) is the output with the comfort noise as it
++// was before the injected noise's fast start: the output itself, sample for
++// sample, while both noises come from the initial estimate (the first
++// seconds); later, after a quiet start, quieter than the output, whose comfort
++// noise is already at the room's level.
++TEST(EchoCanceller3, GainControlBandHearsTheComfortNoiseAsBefore) {
++  constexpr int kRateHz = 16000;
++  constexpr size_t kFrameLength = 160;
++  constexpr size_t kEchoDelaySamples = 640;
++  EchoCanceller3 aec3(CreateTestEnvironment(), EchoCanceller3Config(),
++                      /*multichannel_config=*/std::nullopt,
++                      /*neural_residual_echo_estimator=*/nullptr, kRateHz, 1,
++                      1);
++  AudioBuffer render(kRateHz, 1, kRateHz, 1, kRateHz, 1);
++  AudioBuffer capture(kRateHz, 1, kRateHz, 1, kRateHz, 1);
++  uint32_t seed = 12345, near_seed = 777;
++  auto noise = [](uint32_t& s) {
++    s = s * 1664525u + 1013904223u;
++    return (static_cast<float>(s >> 8) / (1 << 24) - 0.5f) * 8000.f;
++  };
++  std::vector<float> played;
++  float band_late = 0.f, out_late = 0.f;
++  int different_frames = 0;
++  for (int n = 0; n < 1500; ++n) {
++    const size_t start = played.size();
++    for (size_t k = 0; k < kFrameLength; ++k) {
++      played.push_back(noise(seed));
++      render.channels()[0][k] = played.back();
++    }
++    aec3.AnalyzeRender(&render);
++    // The room: quiet for 0.4 s, then 20 dB louder.
++    const float near_gain = n < 40 ? 0.005f : 0.05f;
++    for (size_t k = 0; k < kFrameLength; ++k) {
++      const size_t t = start + k;
++      const float y = t >= kEchoDelaySamples
++                          ? 0.5f * played[t - kEchoDelaySamples]
++                          : 0.f;
++      capture.channels()[0][k] = y + near_gain * noise(near_seed);
++    }
++    aec3.AnalyzeCapture(&capture);
++    aec3.ProcessCapture(&capture, false);
++    const std::span<const float> band =
++        aec3.CaptureLowestBandForGainControl(0);
++    ASSERT_EQ(band.size(), kFrameLength) << n;
++    bool same = true;
++    for (size_t k = 0; k < kFrameLength; ++k) {
++      same = same && band[k] == capture.channels()[0][k];
++      if (n >= 1300) {
++        band_late += band[k] * band[k];
++        out_late += capture.channels()[0][k] * capture.channels()[0][k];
++      }
++    }
++    if (n < 300) {
++      ASSERT_TRUE(same) << n;
++    }
++    different_frames += same ? 0 : 1;
++  }
++  EXPECT_GT(different_frames, 100);
++  EXPECT_LT(band_late, out_late);
++}
++
+ #if RTC_DCHECK_IS_ON && GTEST_HAS_DEATH_TEST && !defined(WEBRTC_ANDROID)
+ 
+ TEST(EchoCanceller3InputCheckDeathTest, WrongCaptureNumBandsCheckVerification) {
+diff --git a/modules/audio_processing/aec3/echo_remover.cc b/modules/audio_processing/aec3/echo_remover.cc
+index f47e07e..143425f 100644
+--- a/modules/audio_processing/aec3/echo_remover.cc
++++ b/modules/audio_processing/aec3/echo_remover.cc
+@@ -216,6 +216,15 @@ class EchoRemoverImpl final : public EchoRemover {
+ 
+   void GetMetrics(EchoControl::Metrics* metrics) const override;
+ 
++  bool CaptureForGainControl(Block* lowest_band) const override {
++    for (size_t ch = 0; ch < num_capture_channels_; ++ch) {
++      auto from = for_gain_control_.View(/*band=*/0, ch);
++      std::copy(from.begin(), from.end(),
++                lowest_band->View(/*band=*/0, ch).begin());
++    }
++    return true;
++  }
++
+   // Removes the echo from a block of samples from the capture signal. The
+   // supplied render signal is assumed to be pre-aligned with the capture
+   // signal.
+@@ -379,6 +388,10 @@ class EchoRemoverImpl final : public EchoRemover {
+   SuppressionGain suppression_gain_;
+   ComfortNoiseGenerator cng_;
+   SuppressionFilter suppression_filter_;
++  // Fogata (item 24b): the last block's lowest band for the gain control, and
++  // the comfort noise as before for it.
++  Block for_gain_control_;
++  std::vector<FftData> comfort_noise_as_before_;
+   RenderSignalAnalyzer render_signal_analyzer_;
+   ResidualEchoEstimator residual_echo_estimator_;
+   bool echo_leakage_detected_ = false;
+@@ -442,6 +455,8 @@ EchoRemoverImpl::EchoRemoverImpl(
+       suppression_filter_(optimization_,
+                           sample_rate_hz_,
+                           num_capture_channels_),
++      for_gain_control_(/*num_bands=*/1, num_capture_channels_),
++      comfort_noise_as_before_(num_capture_channels_),
+       render_signal_analyzer_(config_),
+       residual_echo_estimator_(env,
+                                config_,
+@@ -878,6 +893,7 @@ void EchoRemoverImpl::ProcessCapture(
+   // Estimate the comfort noise.
+   cng_.Compute(aec_state_.SaturatedCapture(), nearend_spectrum, comfort_noise,
+                high_band_comfort_noise);
++  cng_.LowerBandNoiseAsBefore(comfort_noise_as_before_);
+   std::array<FftData, 1> reference_comfort_noise;
+   std::array<FftData, 1> reference_high_band_comfort_noise;
+   if (reference_subtractor_) {
+@@ -889,6 +905,10 @@ void EchoRemoverImpl::ProcessCapture(
+                             reference_comfort_noise,
+                             reference_high_band_comfort_noise);
+   }
++  std::array<FftData, 1> reference_comfort_noise_as_before;
++  if (reference_subtractor_) {
++    reference_cng_->LowerBandNoiseAsBefore(reference_comfort_noise_as_before);
++  }
+ 
+   // Only do the below processing if the output of the audio processing module
+   // is used.
+@@ -939,7 +959,9 @@ void EchoRemoverImpl::ProcessCapture(
+ 
+     if (!reference_subtractor_) {
+       suppression_filter_.ApplyGain(comfort_noise, high_band_comfort_noise, G,
+-                                    high_bands_gain, Y_fft, y);
++                                    high_bands_gain, Y_fft, y,
++                                    comfort_noise_as_before_,
++                                    &for_gain_control_);
+     } else {
+       // The reference echo removal's gains.
+       const bool reference_usable = reference_aec_state_->UsableLinearEstimate();
+@@ -984,6 +1006,7 @@ void EchoRemoverImpl::ProcessCapture(
+           !aec_state_.FilterConvergenceSeen() || !improved_filters_wanted;
+       std::array<FftData, 1> Y_out;
+       std::array<FftData, 1> comfort_noise_out;
++      std::array<FftData, 1> comfort_noise_as_before_out;
+       std::array<float, kFftLengthBy2Plus1> G_out;
+       for (size_t k = 0; k < kFftLengthBy2Plus1; ++k) {
+         error_smoothed_[k] +=
+@@ -1015,12 +1038,20 @@ void EchoRemoverImpl::ProcessCapture(
+           Y_out[0].im[k] = Y_reference.im[k];
+           comfort_noise_out[0].re[k] = reference_comfort_noise[0].re[k];
+           comfort_noise_out[0].im[k] = reference_comfort_noise[0].im[k];
++          comfort_noise_as_before_out[0].re[k] =
++              reference_comfort_noise_as_before[0].re[k];
++          comfort_noise_as_before_out[0].im[k] =
++              reference_comfort_noise_as_before[0].im[k];
+           G_out[k] = reference_G[k];
+         } else {
+           Y_out[0].re[k] = Y_fft[0].re[k];
+           Y_out[0].im[k] = Y_fft[0].im[k];
+           comfort_noise_out[0].re[k] = comfort_noise[0].re[k];
+           comfort_noise_out[0].im[k] = comfort_noise[0].im[k];
++          comfort_noise_as_before_out[0].re[k] =
++              comfort_noise_as_before_[0].re[k];
++          comfort_noise_as_before_out[0].im[k] =
++              comfort_noise_as_before_[0].im[k];
+           G_out[k] = G[k];
+           if (same_error && p > kMaxPowerOverReference * p_reference) {
+             G_out[k] = G[k] * std::sqrt(kMaxPowerOverReference * p_reference / p);
+@@ -1034,11 +1065,19 @@ void EchoRemoverImpl::ProcessCapture(
+       suppression_filter_.ApplyGain(
+           comfort_noise_out,
+           std::span<const FftData>(reference_high_band_comfort_noise), G,
+-          reference_high_bands_gain, Y_out, y);
++          reference_high_bands_gain, Y_out, y,
++          std::span<const FftData>(comfort_noise_as_before_out),
++          &for_gain_control_);
+     }
+ 
+   } else {
+     G.fill(0.f);
++    // No comfort noise put in: the output as it is.
++    for (size_t ch = 0; ch < num_capture_channels_; ++ch) {
++      auto from = y->View(/*band=*/0, ch);
++      std::copy(from.begin(), from.end(),
++                for_gain_control_.View(/*band=*/0, ch).begin());
++    }
+   }
+ 
+   // Update the metrics.
+diff --git a/modules/audio_processing/aec3/echo_remover.h b/modules/audio_processing/aec3/echo_remover.h
+index 163373c..7e75ae6 100644
+--- a/modules/audio_processing/aec3/echo_remover.h
++++ b/modules/audio_processing/aec3/echo_remover.h
+@@ -62,6 +62,15 @@ class EchoRemover {
+   // muted.
+   virtual void SetCaptureOutputUsage(bool capture_output_used) = 0;
+ 
++  // Fogata (item 24b): the lowest band of the last block processed as the gain
++  // control after the echo canceller should hear it: the output with the
++  // comfort noise as it was before the injected noise's fast start
++  // (ComfortNoiseGenerator::LowerBandNoiseAsBefore), into lowest_band (one
++  // band); false when not available.
++  virtual bool CaptureForGainControl(Block* /* lowest_band */) const {
++    return false;
++  }
++
+   // Fogata (A4): the system reports the output as headphones or a headset
+   // (true) or not, or cannot tell (false). Reported true, the echo remover
+   // assumes no echo path (AEC3's transparent mode) from the next block on,
+diff --git a/modules/audio_processing/aec3/suppression_filter.cc b/modules/audio_processing/aec3/suppression_filter.cc
+index bd895e8..0f3bb6a 100644
+--- a/modules/audio_processing/aec3/suppression_filter.cc
++++ b/modules/audio_processing/aec3/suppression_filter.cc
+@@ -74,8 +74,12 @@ SuppressionFilter::SuppressionFilter(Aec3Optimization optimization,
+       fft_(),
+       e_output_old_(NumBandsForRate(sample_rate_hz_),
+                     std::vector<std::array<float, kFftLengthBy2>>(
+-                        num_capture_channels_)) {
++                        num_capture_channels_)),
++      e_output_old_for_analysis_(num_capture_channels_) {
+   RTC_DCHECK(ValidFullBandRate(sample_rate_hz_));
++  for (auto& old : e_output_old_for_analysis_) {
++    old.fill(0.f);
++  }
+   for (size_t b = 0; b < e_output_old_.size(); ++b) {
+     for (size_t ch = 0; ch < e_output_old_[b].size(); ++ch) {
+       e_output_old_[b][ch].fill(0.f);
+@@ -92,6 +96,19 @@ void SuppressionFilter::ApplyGain(
+     float high_bands_gain,
+     std::span<const FftData> E_lowest_band,
+     Block* e) {
++  ApplyGain(comfort_noise, comfort_noise_high_band, suppression_gain,
++            high_bands_gain, E_lowest_band, e, {}, nullptr);
++}
++
++void SuppressionFilter::ApplyGain(
++    std::span<const FftData> comfort_noise,
++    std::span<const FftData> comfort_noise_high_band,
++    const std::array<float, kFftLengthBy2Plus1>& suppression_gain,
++    float high_bands_gain,
++    std::span<const FftData> E_lowest_band,
++    Block* e,
++    std::span<const FftData> comfort_noise_for_analysis,
++    Block* e_lowest_band_for_analysis) {
+   RTC_DCHECK(e);
+   RTC_DCHECK_EQ(e->NumBands(), NumBandsForRate(sample_rate_hz_));
+ 
+@@ -108,6 +125,36 @@ void SuppressionFilter::ApplyGain(
+   for (size_t ch = 0; ch < num_capture_channels_; ++ch) {
+     FftData E;
+ 
++    // Fogata (item 24b): the lowest band with the analysis' comfort noise in
++    // place of comfort_noise, the same arithmetic and synthesis as below.
++    if (e_lowest_band_for_analysis) {
++      FftData E_a;
++      E_a.Assign(E_lowest_band[ch]);
++      for (size_t i = 0; i < kFftLengthBy2Plus1; ++i) {
++        float E_real = E_a.re[i] * suppression_gain[i];
++        float E_imag = E_a.im[i] * suppression_gain[i];
++        E_a.re[i] =
++            E_real + noise_gain[i] * comfort_noise_for_analysis[ch].re[i];
++        E_a.im[i] =
++            E_imag + noise_gain[i] * comfort_noise_for_analysis[ch].im[i];
++      }
++      std::array<float, kFftLength> e_a_extended;
++      constexpr float kIfftNormalizationA = 2.f / kFftLength;
++      fft_.Ifft(E_a, &e_a_extended);
++      auto out = e_lowest_band_for_analysis->View(/*band=*/0, ch);
++      float* old = e_output_old_for_analysis_[ch].data();
++      for (size_t i = 0; i < kFftLengthBy2; ++i) {
++        float e0_i = old[i] * kSqrtHanning[kFftLengthBy2 + i];
++        e0_i += e_a_extended[i] * kSqrtHanning[i];
++        out[i] = e0_i * kIfftNormalizationA;
++      }
++      std::copy(e_a_extended.begin() + kFftLengthBy2,
++                e_a_extended.begin() + kFftLength, old);
++      for (size_t i = 0; i < kFftLengthBy2; ++i) {
++        out[i] = SafeClamp(out[i], -32768.f, 32767.f);
++      }
++    }
++
+     // Analysis filterbank.
+     E.Assign(E_lowest_band[ch]);
+ 
+diff --git a/modules/audio_processing/aec3/suppression_filter.h b/modules/audio_processing/aec3/suppression_filter.h
+index a37d783..164fce1 100644
+--- a/modules/audio_processing/aec3/suppression_filter.h
++++ b/modules/audio_processing/aec3/suppression_filter.h
+@@ -40,12 +40,28 @@ class SuppressionFilter {
+                  std::span<const FftData> E_lowest_band,
+                  Block* e);
+ 
++  // Fogata (item 24b): as above, and also the lowest band with
++  // comfort_noise_for_analysis in place of comfort_noise (the same gains and
++  // synthesis) into e_lowest_band_for_analysis (one band), for the gain
++  // control's analysis after the echo canceller.
++  void ApplyGain(std::span<const FftData> comfort_noise,
++                 std::span<const FftData> comfort_noise_high_bands,
++                 const std::array<float, kFftLengthBy2Plus1>& suppression_gain,
++                 float high_bands_gain,
++                 std::span<const FftData> E_lowest_band,
++                 Block* e,
++                 std::span<const FftData> comfort_noise_for_analysis,
++                 Block* e_lowest_band_for_analysis);
++
+  private:
+   const Aec3Optimization optimization_;
+   const int sample_rate_hz_;
+   const size_t num_capture_channels_;
+   const Aec3Fft fft_;
+   std::vector<std::vector<std::array<float, kFftLengthBy2>>> e_output_old_;
++  // Fogata: the synthesis' second halves of the lowest band for the
++  // analysis, per channel.
++  std::vector<std::array<float, kFftLengthBy2>> e_output_old_for_analysis_;
+ };
+ 
+ }  // namespace webrtc
+diff --git a/modules/audio_processing/agc/agc_manager_direct.cc b/modules/audio_processing/agc/agc_manager_direct.cc
+index 3d5f7fa..1a13a1a 100644
+--- a/modules/audio_processing/agc/agc_manager_direct.cc
++++ b/modules/audio_processing/agc/agc_manager_direct.cc
+@@ -634,9 +634,24 @@ void AgcManagerDirect::Process(const AudioBuffer& audio_buffer) {
+           /*speech_level_dbfs=*/std::nullopt);
+ }
+ 
++void AgcManagerDirect::Process(
++    const AudioBuffer& audio_buffer,
++    std::span<const std::span<const float>> analysis_lowest_band) {
++  ProcessInternal(audio_buffer, /*speech_probability=*/std::nullopt,
++                  /*speech_level_dbfs=*/std::nullopt, analysis_lowest_band);
++}
++
+ void AgcManagerDirect::Process(const AudioBuffer& audio_buffer,
+                                std::optional<float> speech_probability,
+                                std::optional<float> speech_level_dbfs) {
++  ProcessInternal(audio_buffer, speech_probability, speech_level_dbfs, {});
++}
++
++void AgcManagerDirect::ProcessInternal(
++    const AudioBuffer& audio_buffer,
++    std::optional<float> speech_probability,
++    std::optional<float> speech_level_dbfs,
++    std::span<const std::span<const float>> analysis_lowest_band) {
+   AggregateChannelLevels();
+   const int volume_after_clipping_handling = recommended_input_volume_;
+ 
+@@ -650,11 +665,17 @@ void AgcManagerDirect::Process(const AudioBuffer& audio_buffer,
+     rms_error_override =
+         GetSpeechLevelErrorDb(*speech_level_dbfs, *speech_probability);
+   }
++  // Fogata (item 24b): the analysis band given, when it fits every channel.
++  bool use_analysis = analysis_lowest_band.size() >= channel_agcs_.size();
++  for (size_t ch = 0; use_analysis && ch < channel_agcs_.size(); ++ch) {
++    use_analysis = analysis_lowest_band[ch].size() == num_frames_per_band;
++  }
+   for (size_t ch = 0; ch < channel_agcs_.size(); ++ch) {
+     std::array<int16_t, AudioBuffer::kMaxSampleRate / 100> audio_data;
+     int16_t* audio_use = audio_data.data();
+-    FloatS16ToS16(audio_buffer.split_bands_const_f(ch)[0], num_frames_per_band,
+-                  audio_use);
++    FloatS16ToS16(use_analysis ? analysis_lowest_band[ch].data()
++                               : audio_buffer.split_bands_const_f(ch)[0],
++                  num_frames_per_band, audio_use);
+     channel_agcs_[ch]->Process({audio_use, num_frames_per_band},
+                                rms_error_override);
+     new_compressions_to_set_[ch] = channel_agcs_[ch]->new_compression();
+diff --git a/modules/audio_processing/agc/agc_manager_direct.h b/modules/audio_processing/agc/agc_manager_direct.h
+index 04b2e1b..867bb83 100644
+--- a/modules/audio_processing/agc/agc_manager_direct.h
++++ b/modules/audio_processing/agc/agc_manager_direct.h
+@@ -16,6 +16,7 @@
+ #include <memory>
+ #include <optional>
+ #include <span>
++#include <span>
+ #include <vector>
+ 
+ #include "api/audio/audio_processing.h"
+@@ -86,6 +87,13 @@ class AgcManagerDirect final {
+   // input volume to recommend. Must be called after `AnalyzePreProcess()`.
+   void Process(const AudioBuffer& audio_buffer);
+ 
++  // Fogata (item 24b): as above, with the level analysis made on
++  // analysis_lowest_band (the lowest band of each channel, as the audio's)
++  // instead of the audio's own lowest band. Spans of another length than the
++  // audio's band, or fewer than its channels, are not used.
++  void Process(const AudioBuffer& audio_buffer,
++               std::span<const std::span<const float>> analysis_lowest_band);
++
+   // TODO(bugs.webrtc.org/7494): Return recommended input volume and remove
+   // `recommended_analog_level()`.
+   // Returns the recommended input volume. If the input volume contoller is
+@@ -153,6 +161,13 @@ class AgcManagerDirect final {
+ 
+   void AggregateChannelLevels();
+ 
++  // Fogata (item 24b): the Process overloads' work.
++  void ProcessInternal(
++      const AudioBuffer& audio_buffer,
++      std::optional<float> speech_probability,
++      std::optional<float> speech_level_dbfs,
++      std::span<const std::span<const float>> analysis_lowest_band);
++
+   const bool analog_controller_enabled_;
+ 
+   const std::optional<int> min_mic_level_override_;
+diff --git a/modules/audio_processing/agc/agc_manager_direct_unittest.cc b/modules/audio_processing/agc/agc_manager_direct_unittest.cc
+index 1fe10e6..b22decd 100644
+--- a/modules/audio_processing/agc/agc_manager_direct_unittest.cc
++++ b/modules/audio_processing/agc/agc_manager_direct_unittest.cc
+@@ -19,6 +19,7 @@
+ #include <limits>
+ #include <memory>
+ #include <optional>
++#include <span>
+ #include <string>
+ #include <tuple>
+ #include <vector>
+@@ -2103,6 +2104,57 @@ TEST_P(AgcManagerDirectChannelSampleRateTest, CheckIsAlive) {
+   EXPECT_LT(manager.recommended_analog_level(), initial_volume);
+ }
+ 
++// Fogata (item 24b): given a band for the level analysis, the manager chooses
++// its volume and compression from that band as if it were the audio's own:
++// the same as a manager fed that band as the audio, unlike one fed the audio.
++TEST(AgcManagerDirect, LevelAnalysisOnTheGivenBand) {
++  constexpr int kRateHz = 16000;
++  std::ifstream is(test::ResourcePath("audio_processing/agc/agc_audio", "pcm"),
++                   std::ios::binary);
++  ASSERT_TRUE(is);
++  auto given = CreateAgcManagerDirect();
++  auto as_audio = CreateAgcManagerDirect();
++  auto plain = CreateAgcManagerDirect();
++  AudioBuffer quiet(kRateHz, 1, kRateHz, 1, kRateHz, 1);
++  AudioBuffer loud(kRateHz, 1, kRateHz, 1, kRateHz, 1);
++  std::vector<int16_t> pcm(quiet.num_frames());
++  bool plain_differed = false;
++  int frames = 0;
++  while (frames < 1500 &&
++         is.read(reinterpret_cast<char*>(pcm.data()),
++                 pcm.size() * sizeof(int16_t))) {
++    for (size_t k = 0; k < pcm.size(); ++k) {
++      quiet.channels()[0][k] = 0.1f * pcm[k];
++      loud.channels()[0][k] = 0.316f * pcm[k];
++    }
++    const std::span<const float> band(quiet.split_bands_const_f(0)[0],
++                                      quiet.num_frames_per_band());
++    const std::span<const float> bands[] = {band};
++    for (AgcManagerDirect* m : {given.get(), as_audio.get(), plain.get()}) {
++      m->set_stream_analog_level(m->recommended_analog_level());
++      m->AnalyzePreProcess(quiet);
++    }
++    given->Process(loud, bands);
++    as_audio->Process(quiet);
++    plain->Process(loud);
++    ASSERT_EQ(given->recommended_analog_level(),
++              as_audio->recommended_analog_level())
++        << frames;
++    ASSERT_EQ(given->GetDigitalCompressionGain(),
++              as_audio->GetDigitalCompressionGain())
++        << frames;
++    plain_differed =
++        plain_differed ||
++        plain->recommended_analog_level() !=
++            as_audio->recommended_analog_level() ||
++        plain->GetDigitalCompressionGain() !=
++            as_audio->GetDigitalCompressionGain();
++    ++frames;
++  }
++  EXPECT_GT(frames, 500);
++  EXPECT_TRUE(plain_differed);
++}
++
+ INSTANTIATE_TEST_SUITE_P(
+     ,
+     AgcManagerDirectChannelSampleRateTest,
+diff --git a/modules/audio_processing/audio_processing_impl.cc b/modules/audio_processing/audio_processing_impl.cc
+index 7358373..d084d4c 100644
+--- a/modules/audio_processing/audio_processing_impl.cc
++++ b/modules/audio_processing/audio_processing_impl.cc
+@@ -1490,8 +1490,33 @@ int AudioProcessingImpl::ProcessCaptureStreamLocked() {
+       submodules_.noise_suppressor->Process(capture_buffer);
+     }
+ 
++  // Fogata (item 24b): the gain control's level and voice analysis (the
++  // analog gain controller's and the legacy gain control's) on the echo
++  // controller's output with its comfort noise as it was before that noise's
++  // fast start (when nothing has processed the capture since), so the gain
++  // control hears what it always heard; its gains apply to the output, whose
++  // comfort noise starts at the room's level.
++  constexpr size_t kMaxAnalysisChannels = 8;
++  std::array<std::span<const float>, kMaxAnalysisChannels> analysis;
++  size_t num_analysis = 0;
++  if ((submodules_.agc_manager || submodules_.gain_control) &&
++      submodules_.echo_controller && !submodules_.noise_suppressor &&
++      capture_buffer->num_channels() <= kMaxAnalysisChannels) {
++    for (size_t ch = 0; ch < capture_buffer->num_channels(); ++ch) {
++      analysis[ch] =
++          submodules_.echo_controller->CaptureLowestBandForGainControl(ch);
++      if (analysis[ch].size() != capture_buffer->num_frames_per_band()) {
++        num_analysis = 0;
++        break;
++      }
++      num_analysis = ch + 1;
++    }
++  }
++  const std::span<const std::span<const float>> analysis_lowest_band(
++      analysis.data(), num_analysis);
++
+   if (submodules_.agc_manager) {
+-    submodules_.agc_manager->Process(*capture_buffer);
++    submodules_.agc_manager->Process(*capture_buffer, analysis_lowest_band);
+ 
+     std::optional<int> new_digital_gain =
+         submodules_.agc_manager->GetDigitalCompressionGain();
+@@ -1503,7 +1528,7 @@ int AudioProcessingImpl::ProcessCaptureStreamLocked() {
+   if (submodules_.gain_control) {
+     // TODO(peah): Add reporting from AEC3 whether there is echo.
+     RETURN_ON_ERR(submodules_.gain_control->ProcessCaptureAudio(
+-        capture_buffer, /*stream_has_echo*/ false));
++        capture_buffer, /*stream_has_echo*/ false, analysis_lowest_band));
+   }
+ 
+   if (submodule_states_.CaptureMultiBandProcessingPresent() &&
+diff --git a/modules/audio_processing/gain_control_impl.cc b/modules/audio_processing/gain_control_impl.cc
+index 7e40e9f..4020618 100644
+--- a/modules/audio_processing/gain_control_impl.cc
++++ b/modules/audio_processing/gain_control_impl.cc
+@@ -196,6 +196,13 @@ int GainControlImpl::AnalyzeCaptureAudio(const AudioBuffer& audio) {
+ 
+ int GainControlImpl::ProcessCaptureAudio(AudioBuffer* audio,
+                                          bool stream_has_echo) {
++  return ProcessCaptureAudio(audio, stream_has_echo, {});
++}
++
++int GainControlImpl::ProcessCaptureAudio(
++    AudioBuffer* audio,
++    bool stream_has_echo,
++    std::span<const std::span<const float>> analysis_lowest_band) {
+   if (mode_ == kAdaptiveAnalog && !was_analog_level_set_) {
+     return AudioProcessing::kStreamParameterNotSetError;
+   }
+@@ -213,6 +220,12 @@ int GainControlImpl::ProcessCaptureAudio(AudioBuffer* audio,
+     int16_t* split_bands[AudioBuffer::kMaxNumBands] = {
+         split_band_data[0], split_band_data[1], split_band_data[2]};
+     audio->ExportSplitChannelData(ch, split_bands);
++    // Fogata (item 24b): the analysis on the given lowest band.
++    if (ch < analysis_lowest_band.size() &&
++        analysis_lowest_band[ch].size() == audio->num_frames_per_band()) {
++      FloatS16ToS16(analysis_lowest_band[ch].data(),
++                    audio->num_frames_per_band(), split_band_data[0]);
++    }
+ 
+     // The call to stream_has_echo() is ok from a deadlock perspective
+     // as the capture lock is allready held.
+diff --git a/modules/audio_processing/gain_control_impl.h b/modules/audio_processing/gain_control_impl.h
+index cd8c912..6c361b7 100644
+--- a/modules/audio_processing/gain_control_impl.h
++++ b/modules/audio_processing/gain_control_impl.h
+@@ -37,6 +37,16 @@ class GainControlImpl : public GainControl {
+   void ProcessRenderAudio(std::span<const int16_t> packed_render_audio);
+   int AnalyzeCaptureAudio(const AudioBuffer& audio);
+   int ProcessCaptureAudio(AudioBuffer* audio, bool stream_has_echo);
++  // Fogata (item 24b): as above, with the level and voice analysis made on
++  // analysis_lowest_band (the lowest band of each channel, as the audio's)
++  // instead of the audio's own lowest band; the gains found are applied to the
++  // audio. The echo controller's output with its comfort noise as it was
++  // before that noise's fast start, so the gain control hears what it always
++  // heard. Spans of another length than the audio's band are not used.
++  int ProcessCaptureAudio(
++      AudioBuffer* audio,
++      bool stream_has_echo,
++      std::span<const std::span<const float>> analysis_lowest_band);
+ 
+   void Initialize(size_t num_proc_channels, int sample_rate_hz);
+ 
