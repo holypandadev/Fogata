@@ -1995,7 +1995,9 @@ impl GroupLog {
     }
 
     /// Publishes this device's post-quantum key ([`PqKey`]) in a group at level six it is a
-    /// member of, unless the group has its key already. Returns the entry written, if any.
+    /// member of, unless the group has that key for it already (one it holds that differs,
+    /// written by hand or derived otherwise, is replaced). Returns the entry written, if
+    /// any.
     pub fn publish_pq_key(
         &mut self,
         identity: &DeviceIdentity,
@@ -2003,13 +2005,12 @@ impl GroupLog {
     ) -> Result<Option<Entry>, StateError> {
         let state = self.state();
         let me = identity.public_key();
-        if state.level < Level::Six || !state.is_member(&me) || state.pq_keys.contains_key(&me) {
+        let key = identity.pq_public();
+        if state.level < Level::Six || !state.is_member(&me) || state.pq_keys.get(&me) == Some(&key)
+        {
             return Ok(None);
         }
-        let body = PqKey {
-            key: identity.pq_public(),
-        }
-        .body();
+        let body = PqKey { key }.body();
         self.append_on(identity, self.heads(), body, now_ms)
             .map(Some)
     }
@@ -2030,31 +2031,41 @@ impl GroupLog {
     }
 
     /// Writes `rotation` (a `Rotate`, `Remove` built by `make`) on `parents` and, when it
-    /// gives some members a hybrid box, the [`PqBoxes`] beside it, signed on it.
+    /// gives some members a hybrid box, the [`PqBoxes`] beside it, signed on it. Both or
+    /// neither: when the boxes are refused (its author's run or the log's ceiling has room
+    /// for the rotation but not for them), the rotation is forgotten too, since nobody with
+    /// a post-quantum key could read its epoch, and one sealed with X25519 alone to every
+    /// member is written instead, so that a removal still takes its member out and the
+    /// group still gets a new key; the epoch is sealed again once there is room
+    /// ([`Self::pq_rotation_due`]).
     fn append_rotation(
         &mut self,
         identity: &DeviceIdentity,
         parents: Vec<EntryHash>,
         members: Vec<DevicePublicKey>,
-        make: impl FnOnce(Rotation) -> Body,
+        make: impl Fn(Rotation) -> Body,
         now_ms: u64,
     ) -> Result<Entry, StateError> {
         let state = self.state();
-        if state.level < Level::Six {
-            let (rotation, _) = Rotation::new(&self.group_id, members)?;
-            return self.append_on(identity, parents, make(rotation), now_ms);
-        }
-        let (rotation, boxes, _) = Rotation::new_hybrid(&self.group_id, members, &state.pq_keys)?;
-        let entry = self.append_on(identity, parents, make(rotation), now_ms)?;
-        if !boxes.is_empty() {
+        if state.level >= Level::Six {
+            let (rotation, boxes, _) =
+                Rotation::new_hybrid(&self.group_id, members.clone(), &state.pq_keys)?;
+            let entry = self.append_on(identity, parents.clone(), make(rotation), now_ms)?;
+            if boxes.is_empty() {
+                return Ok(entry);
+            }
             let body = PqBoxes {
                 rotation: entry.hash(),
                 boxes,
             }
             .body();
-            self.append_on(identity, self.heads(), body, now_ms)?;
+            match self.append_on(identity, self.heads(), body, now_ms) {
+                Ok(_) => return Ok(entry),
+                Err(_) => self.forget(&entry.hash()),
+            }
         }
-        Ok(entry)
+        let (rotation, _) = Rotation::new(&self.group_id, members)?;
+        self.append_on(identity, parents, make(rotation), now_ms)
     }
 
     /// Why this device lacks the current epoch's secret, with `state` this log's: the

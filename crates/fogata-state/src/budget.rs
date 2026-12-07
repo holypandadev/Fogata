@@ -80,7 +80,9 @@ use crate::{
 pub const MAX_RUN_ENTRIES: u32 = 4096;
 /// Most bytes of the entries that count a device writes in one run: as many as a node takes
 /// from one device at once. A device that alone writes in a group of 20 and rotates its key
-/// every week (3 KB) reaches it after 26 years.
+/// every week (3 KB) reaches it after 26 years; at level six, where each rotation goes with
+/// hybrid boxes (about 28 KB with 20 members holding a post-quantum key), after about
+/// 2.9 years (150 rotations), at which point another member's entry ends the run.
 pub const MAX_RUN_BYTES: usize = 4 << 20;
 
 /// Why an entry past its author's run is refused, or applies to nothing.
@@ -90,7 +92,9 @@ pub const PAST_RUN: &str = "its author wrote too much that no other member signe
 /// module): 512 under the most a friend's offer may hold in every release
 /// ([`MAX_RUN_ENTRIES`]), for the [`SLACK`] and [`RESERVE`] past it. An
 /// honest group of 20 that rotates its key every week and changes a device a week reaches
-/// it after about 10 years.
+/// it after about 10 years at level five; at level six, by bytes, after about 2.5 years
+/// (some 125 rotations of 28 KB with their hybrid boxes under [`CEILING_BYTES`]), and then
+/// moves to a new log.
 pub const CEILING_ENTRIES: u32 = 3584;
 /// Most bytes of the entries that count a log holds from level five: half a MiB under the
 /// most a friend's offer may hold in every release ([`MAX_RUN_BYTES`]).
@@ -247,6 +251,12 @@ pub(crate) struct Budget {
     /// Whether a move part of a run was placed already: only the first goes into the
     /// reserve.
     moved: bool,
+    /// From level six, the entries placed so far that are a `Level` entry naming six or
+    /// more, part of a run, or signed on one, directly or through others: those whose
+    /// author saw the raise. Only such a [`PqKey`] or [`PqBoxes`] is part of a run; one
+    /// written before the raise, or apart from it, stays a kind its author's level did not
+    /// know, as at five.
+    after_six: Entries,
 }
 
 impl std::fmt::Debug for Budget {
@@ -331,6 +341,7 @@ impl Budget {
             // every copy like the rotation they go with.
             body @ Body::Unknown { .. }
                 if self.level >= Level::Six
+                    && self.signed_on_six(entry)
                     && (PqKey::of(body).is_some() || PqBoxes::of(body).is_some()) =>
             {
                 Kind::Counted
@@ -343,6 +354,12 @@ impl Budget {
             Body::Leave if self.inside.contains(&entry.author) => Kind::Out,
             _ => Kind::Counted,
         }
+    }
+
+    /// Whether `entry` is signed, directly or through others, on a `Level` entry naming six
+    /// or more that is part of a run (see [`Self::after_six`]).
+    fn signed_on_six(&self, entry: &Entry) -> bool {
+        entry.parents.iter().any(|p| self.after_six.contains(p))
     }
 
     /// The device a removal or leave takes out.
@@ -516,6 +533,13 @@ impl Budget {
             && kind != Kind::Inert
         {
             self.highest_named = self.highest_named.max(level);
+        }
+        if self.level >= Level::Six
+            && (matches!(entry.body, Body::Level { level } if level >= Level::Six.number()
+                && kind != Kind::Inert)
+                || self.signed_on_six(entry))
+        {
+            self.after_six.insert(*hash);
         }
         if kind == Kind::Counted && self.takes_reserve(log, entry) {
             self.moved = true;

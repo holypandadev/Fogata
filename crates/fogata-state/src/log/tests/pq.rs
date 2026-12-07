@@ -100,8 +100,10 @@ fn members_publish_their_key_once_and_only_at_six() {
         .body(),
     );
     assert!(log.insert(forged).is_err());
-    // A second key of a member, written by hand, does not replace the first.
-    let second = Entry::sign(
+    // A key of a member that is not the one it derives (written by hand here; a version
+    // that derived it otherwise would do the same) counts until the device publishes its own
+    // again: it is never locked out of the boxes it can open.
+    let stale = Entry::sign(
         &bea.id,
         log.group_id(),
         log.heads(),
@@ -111,8 +113,114 @@ fn members_publish_their_key_once_and_only_at_six() {
         }
         .body(),
     );
-    log.insert(second).unwrap();
+    log.insert(stale).unwrap();
+    assert_eq!(log.state().pq_keys[&bea.key()], carlos.id.pq_public());
+    let again = log.publish_pq_key(&bea.id, 15).unwrap().unwrap();
+    assert_eq!(PqKey::of(&again.body).unwrap().key, bea.id.pq_public());
     assert_eq!(log.state().pq_keys[&bea.key()], bea.id.pq_public());
+    assert_eq!(log.publish_pq_key(&bea.id, 16).unwrap(), None);
+    // and the next epoch is hybrid to her own key: she reads it.
+    log.publish_pq_key(&carlos.id, 17).unwrap().unwrap();
+    let rotation = log.rotate(&ana.id, 18).unwrap();
+    assert!(
+        last_pq_boxes(&log, &rotation)
+            .boxes
+            .iter()
+            .any(|(k, _)| *k == bea.key())
+    );
+    assert_eq!(keys_of(&log, &bea), keys_of(&log, &ana));
+    assert!(keys_of(&log, &bea).is_some());
+}
+
+/// Boxes that do not fit (here the author's run has room for the rotation alone) take the
+/// rotation with them: what is written instead is a rotation sealed with X25519 alone, which
+/// every member reads, and the epoch is sealed again once there is room. Never a rotation
+/// whose epoch the members with a key cannot read.
+#[test]
+fn a_rotation_whose_boxes_do_not_fit_is_written_with_x25519_alone() {
+    for removal in [false, true] {
+        let (mut log, ana, bea, carlos) = at_six();
+        for (d, t) in [(&ana, 10), (&bea, 11), (&carlos, 12)] {
+            log.publish_pq_key(&d.id, t).unwrap().unwrap();
+        }
+        let used = log.full().budget.run_of(&ana.key());
+        // Room for what every member wrote so far and a rotation (under 1 KB with three
+        // members), not for its boxes (three of 1,260 bytes).
+        assert!(used.bytes < 1_000);
+        log.set_run_room(RUN_ROOM.entries, 3_000);
+        assert_eq!(log.state().pq_keys.len(), 3, "what was written still fits");
+        let epochs = log.state().epochs.len();
+        let entry = if removal {
+            log.remove(&ana.id, carlos.key(), 13).unwrap()
+        } else {
+            log.rotate(&ana.id, 13).unwrap()
+        };
+        assert!(log.pq_boxes_of(&entry.hash()).is_empty());
+        let state = log.state();
+        assert_eq!(state.epochs.len(), epochs + 1);
+        assert_eq!(state.current_epoch().unwrap().id, epoch_of(&entry));
+        assert_eq!(
+            log.hashes()
+                .filter(|h| matches!(
+                    log.get(h).unwrap().body,
+                    Body::Rotate { .. } | Body::Remove { .. }
+                ))
+                .count(),
+            1,
+            "the rotation without its boxes is forgotten"
+        );
+        let keys = keys_of(&log, &ana).unwrap();
+        assert_eq!(keys_of(&log, &bea).unwrap(), keys);
+        assert!(log.current_key_problem(&bea.id, &state).is_none());
+        if removal {
+            assert!(!state.is_member(&carlos.key()));
+            assert!(keys_of(&log, &carlos).is_none());
+        } else {
+            assert_eq!(keys_of(&log, &carlos).unwrap(), keys);
+        }
+        // Sealed with X25519 alone to members with a key: sealed again when there is room.
+        assert!(log.pq_rotation_due(14, true));
+        log.set_run_room(RUN_ROOM.entries, RUN_ROOM.bytes);
+        let again = log.rotate(&ana.id, 15).unwrap();
+        assert!(!log.pq_boxes_of(&again.hash()).is_empty());
+        assert!(!log.pq_rotation_due(u64::MAX, true));
+    }
+}
+
+/// A key or boxes written where their author had not seen the raise to six (here a key by
+/// hand at five) stay a kind their author's level did not know: no part of a run, nor
+/// applied, though the log is ordered at six later. One written after the raise is.
+#[test]
+fn only_what_its_author_wrote_after_the_raise_counts_in_its_run() {
+    let (mut log, ana, bea, _) = two_managers();
+    log.raise_level(&ana.id, Level::Five, 5).unwrap();
+    let before = Entry::sign(
+        &bea.id,
+        log.group_id(),
+        log.heads(),
+        6,
+        PqKey {
+            key: bea.id.pq_public(),
+        }
+        .body(),
+    );
+    log.insert(before.clone()).unwrap();
+    let run = log.full().budget.run_of(&bea.key());
+    log.raise_level(&ana.id, Level::Six, 7).unwrap();
+    assert_eq!(log.full().budget.run_of(&bea.key()), run);
+    assert!(!log.full().budget.live.contains(&before.hash()));
+    assert!(!log.state().applied.contains(&before.hash()));
+    // A fresh copy, given everything at once, makes the same of it.
+    let mut copy = GroupLog::empty(log.group_id());
+    copy.insert_all(log.entries().cloned());
+    assert!(!copy.full().budget.live.contains(&before.hash()));
+    assert!(copy.state().pq_keys.is_empty());
+    let after = log.publish_pq_key(&bea.id, 8).unwrap().unwrap();
+    assert!(log.full().budget.live.contains(&after.hash()));
+    assert_eq!(
+        log.full().budget.run_of(&bea.key()).entries,
+        run.entries + 1
+    );
 }
 
 /// All members with a key: every box of the rotation holds a filler, and every member reads
