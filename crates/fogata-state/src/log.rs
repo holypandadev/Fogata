@@ -17,8 +17,8 @@ use crate::{
     budget::{CEILING, RUN_ROOM, RunRoom},
     cache::{Cache, View},
     entry::{
-        Body, Entry, EntryHash, EpochId, InviteToken, MAX_ENTRY_BYTES, Moved, NamedInvite,
-        Rotation, Ticket, VoiceRoomId, commitment, epoch_number, secret_context,
+        Body, Entry, EntryHash, EpochId, InviteToken, MAX_ENTRY_BYTES, Moved, NamedInvite, PqBoxes,
+        PqKey, Rotation, Ticket, VoiceRoomId, commitment, epoch_number, secret_context,
     },
     picture::{GroupPicture, is_group_picture},
     record::{MAX_RECORD_AHEAD_MS, RecordStamp},
@@ -39,6 +39,11 @@ pub const JOIN_ON_SPARE: &str = "the join is signed on entries the group does no
 
 /// Why a manager does not let a device in with a ticket that expired by its clock.
 pub const TICKET_EXPIRED: &str = "the invite expired";
+
+/// How long a manager waits, from the start of an epoch given with X25519 alone to a member
+/// that has published a post-quantum key since, for the other members to publish theirs
+/// before it starts a new epoch anyway (see [`GroupLog::pq_rotation_due`]).
+pub const PQ_ROTATION_WAIT_MS: u64 = 24 * 60 * 60 * 1000;
 
 /// Why [`GroupLog::append`] does not write a `Level` entry: [`GroupLog::raise_level`] does.
 pub const RAISE_LEVEL_ONLY: &str = "a group's level is raised with raise_level";
@@ -955,7 +960,7 @@ impl GroupLog {
             // Levels three and four change none of that: the entries left out still change
             // no member, and the invites of level three are part of their runs.
             match state.level {
-                Level::Two | Level::Three | Level::Four | Level::Five => {
+                Level::Two | Level::Three | Level::Four | Level::Five | Level::Six => {
                     return Some(self.judge_on(entry, &state, &self.full().budget));
                 }
             }
@@ -1001,6 +1006,7 @@ impl GroupLog {
             Level::Two => self.judge_at_two(entry, view, budget),
             Level::Three => self.judge_at_three(entry, view, budget),
             Level::Four | Level::Five => self.judge_at_four(entry, view, budget),
+            Level::Six => self.judge_at_six(entry, view, budget),
         }
     }
 
@@ -1041,6 +1047,24 @@ impl GroupLog {
         budget: &crate::budget::Budget,
     ) -> Result<(), &'static str> {
         self.judge_at_three(entry, view, budget)
+    }
+
+    /// [`Self::judge_on`] as [`Level::Six`] judges it: as level four, but for a [`PqKey`]
+    /// and a [`PqBoxes`], which earlier levels keep as kinds they do not know and level six
+    /// judges as what they are: only of a member.
+    fn judge_at_six(
+        &self,
+        entry: &Entry,
+        view: &GroupState,
+        budget: &crate::budget::Budget,
+    ) -> Result<(), &'static str> {
+        if PqKey::of(&entry.body).is_some() || PqBoxes::of(&entry.body).is_some() {
+            budget.allows(self, entry)?;
+            let place = &self.full().order.place;
+            let before = |h: &EntryHash| self.is_before(place, &entry.parents, h);
+            return view.allows(entry, None, &before);
+        }
+        self.judge_at_four(entry, view, budget)
     }
 
     /// [`Self::judge_on`] as [`Level::Two`] judges it.
@@ -1790,28 +1814,47 @@ impl GroupLog {
     ) -> BTreeMap<EpochId, GroupSecret> {
         let me = identity.public_key();
         let mut out = BTreeMap::new();
+        let pq_boxes = self.pq_boxes_in(state);
         for hash in &state.applied {
-            let mut take = |epoch: &EpochId, sealed: &Sealed| {
-                let Some(valid) = state.epoch(epoch) else {
-                    return;
-                };
-                let Some(secret) = self.open_box(hash, epoch, sealed, identity) else {
-                    return;
+            let mut keep = |epoch: &EpochId, secret: Option<Arc<GroupSecret>>| -> bool {
+                let (Some(valid), Some(secret)) = (state.epoch(epoch), secret) else {
+                    return false;
                 };
                 if commitment(epoch, &secret) == valid.commitment
                     && let Ok(secret) = GroupSecret::from_bytes(secret.as_bytes())
                 {
                     out.insert(*epoch, secret);
+                    return true;
                 }
+                false
             };
-            match &self.entries[hash].body {
+            let entry = &self.entries[hash];
+            match &entry.body {
                 Body::Create {
                     start: rotation, ..
                 }
                 | Body::Remove { rotation, .. }
                 | Body::Rotate { rotation } => {
-                    if let Some((_, sealed)) = rotation.sealed.iter().find(|(k, _)| *k == me) {
-                        take(&rotation.epoch, sealed);
+                    let epoch = &rotation.epoch;
+                    let classic = rotation.sealed.iter().find(|(k, _)| *k == me).is_some_and(
+                        |(_, sealed)| keep(epoch, self.open_box(hash, epoch, sealed, identity)),
+                    );
+                    // At six, its box may hold a filler, and the secret a hybrid box beside
+                    // it, by its author (see `Rotation::new_hybrid`).
+                    if !classic {
+                        for at in pq_boxes.get(hash).into_iter().flatten() {
+                            if self.entries[at].author != entry.author {
+                                continue;
+                            }
+                            let Some(boxes) = PqBoxes::of(&self.entries[at].body) else {
+                                continue;
+                            };
+                            if let Some((_, sealed)) = boxes.boxes.iter().find(|(k, _)| *k == me)
+                                && keep(epoch, self.open_hybrid_box(at, epoch, sealed, identity))
+                            {
+                                break;
+                            }
+                        }
                     }
                 }
                 Body::Add {
@@ -1824,11 +1867,194 @@ impl GroupLog {
                     member,
                     epoch,
                     secret,
-                } if *member == me => take(epoch, secret),
+                } if *member == me => {
+                    keep(epoch, self.open_box(hash, epoch, secret, identity));
+                }
                 _ => {}
             }
         }
         out
+    }
+
+    /// The [`PqBoxes`] entries that applied in `state`, by the rotation each names, in the
+    /// order (their boxes are read only where needed).
+    fn pq_boxes_in(&self, state: &GroupState) -> BTreeMap<EntryHash, Vec<EntryHash>> {
+        let mut out: BTreeMap<EntryHash, Vec<EntryHash>> = BTreeMap::new();
+        if state.level < Level::Six {
+            return out;
+        }
+        for hash in &state.applied {
+            if let Some(rotation) = PqBoxes::rotation_of(&self.entries[hash].body) {
+                out.entry(rotation).or_default().push(*hash);
+            }
+        }
+        out
+    }
+
+    /// The members the secret of epoch `epoch` was given to sealed with X25519 alone: in
+    /// the box of the rotation that started it, but those its author gave a hybrid box
+    /// beside it, and by every `Add` or `Welcome` of it.
+    fn classic_holders(&self, state: &GroupState, epoch: &EpochId) -> BTreeSet<DevicePublicKey> {
+        let pq_boxes = self.pq_boxes_in(state);
+        let mut out = BTreeSet::new();
+        for hash in &state.applied {
+            let entry = &self.entries[hash];
+            match &entry.body {
+                Body::Create {
+                    start: rotation, ..
+                }
+                | Body::Remove { rotation, .. }
+                | Body::Rotate { rotation }
+                    if rotation.epoch == *epoch =>
+                {
+                    let hybrid: BTreeSet<DevicePublicKey> = pq_boxes
+                        .get(hash)
+                        .into_iter()
+                        .flatten()
+                        .filter(|at| self.entries[*at].author == entry.author)
+                        .filter_map(|at| PqBoxes::of(&self.entries[at].body))
+                        .flat_map(|boxes| boxes.boxes.into_iter().map(|(k, _)| k))
+                        .collect();
+                    out.extend(
+                        rotation
+                            .sealed
+                            .iter()
+                            .map(|(k, _)| *k)
+                            .filter(|k| !hybrid.contains(k)),
+                    );
+                }
+                Body::Add {
+                    member, epoch: e, ..
+                }
+                | Body::Welcome {
+                    member, epoch: e, ..
+                } if e == epoch => {
+                    out.insert(*member);
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+
+    /// Whether a manager should start a new epoch so that the group's secret is sealed
+    /// against a quantum computer too (level six): the current one was given sealed with
+    /// X25519 alone to a member that has published a post-quantum key since, and either
+    /// every member has published one or the epoch is [`PQ_ROTATION_WAIT_MS`] old (by the
+    /// clock of the device that started it), so that members publishing one after another
+    /// right after the raise do not each start an epoch. With `first` false (a manager
+    /// that is not the first expected to rotate), only the second: managers do not all
+    /// rotate at once.
+    pub fn pq_rotation_due(&self, now_ms: u64, first: bool) -> bool {
+        let state = self.state();
+        if state.level < Level::Six {
+            return false;
+        }
+        let Some(current) = state.current_epoch() else {
+            return false;
+        };
+        let exposed = self
+            .classic_holders(&state, &current.id)
+            .into_iter()
+            .any(|m| state.is_member(&m) && state.pq_keys.contains_key(&m));
+        exposed
+            && ((first && state.members.keys().all(|m| state.pq_keys.contains_key(m)))
+                || now_ms >= current.since_ms.saturating_add(PQ_ROTATION_WAIT_MS))
+    }
+
+    /// Whether this device lacks the current epoch's secret only because the hybrid boxes
+    /// beside the rotation that started it have not come yet: a group at six, the rotation's
+    /// author has this device's post-quantum key, and no `PqBoxes` of that author for it is
+    /// here.
+    pub fn awaiting_pq_boxes(&self, identity: &DeviceIdentity) -> bool {
+        let state = self.state();
+        let me = identity.public_key();
+        if state.level < Level::Six || !state.pq_keys.contains_key(&me) {
+            return false;
+        }
+        let Some(current) = state.current_epoch() else {
+            return false;
+        };
+        if self.secrets_in(identity, &state).contains_key(&current.id) {
+            return false;
+        }
+        let Some(rotation) = state
+            .applied
+            .iter()
+            .rev()
+            .find(|h| match &self.entries[*h].body {
+                Body::Create { start: r, .. }
+                | Body::Remove { rotation: r, .. }
+                | Body::Rotate { rotation: r } => r.epoch == current.id,
+                _ => false,
+            })
+        else {
+            return false;
+        };
+        self.pq_boxes_of(rotation).is_empty()
+    }
+
+    /// Publishes this device's post-quantum key ([`PqKey`]) in a group at level six it is a
+    /// member of, unless the group has its key already. Returns the entry written, if any.
+    pub fn publish_pq_key(
+        &mut self,
+        identity: &DeviceIdentity,
+        now_ms: u64,
+    ) -> Result<Option<Entry>, StateError> {
+        let state = self.state();
+        let me = identity.public_key();
+        if state.level < Level::Six || !state.is_member(&me) || state.pq_keys.contains_key(&me) {
+            return Ok(None);
+        }
+        let body = PqKey {
+            key: identity.pq_public(),
+        }
+        .body();
+        self.append_on(identity, self.heads(), body, now_ms)
+            .map(Some)
+    }
+
+    /// The [`PqBoxes`] entries beside rotation `rotation`, by its author, in the order: what
+    /// goes out with it.
+    pub fn pq_boxes_of(&self, rotation: &EntryHash) -> Vec<EntryHash> {
+        let Some(author) = self.entries.get(rotation).map(|e| e.author) else {
+            return Vec::new();
+        };
+        let state = self.state();
+        self.pq_boxes_in(&state)
+            .remove(rotation)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|at| self.entries[at].author == author)
+            .collect()
+    }
+
+    /// Writes `rotation` (a `Rotate`, `Remove` built by `make`) on `parents` and, when it
+    /// gives some members a hybrid box, the [`PqBoxes`] beside it, signed on it.
+    fn append_rotation(
+        &mut self,
+        identity: &DeviceIdentity,
+        parents: Vec<EntryHash>,
+        members: Vec<DevicePublicKey>,
+        make: impl FnOnce(Rotation) -> Body,
+        now_ms: u64,
+    ) -> Result<Entry, StateError> {
+        let state = self.state();
+        if state.level < Level::Six {
+            let (rotation, _) = Rotation::new(&self.group_id, members)?;
+            return self.append_on(identity, parents, make(rotation), now_ms);
+        }
+        let (rotation, boxes, _) = Rotation::new_hybrid(&self.group_id, members, &state.pq_keys)?;
+        let entry = self.append_on(identity, parents, make(rotation), now_ms)?;
+        if !boxes.is_empty() {
+            let body = PqBoxes {
+                rotation: entry.hash(),
+                boxes,
+            }
+            .body();
+            self.append_on(identity, self.heads(), body, now_ms)?;
+        }
+        Ok(entry)
     }
 
     /// Why this device lacks the current epoch's secret, with `state` this log's: the
@@ -2115,8 +2341,13 @@ impl GroupLog {
             .into_iter()
             .filter(|k| *k != member)
             .collect();
-        let (rotation, _) = Rotation::new(&self.group_id, remaining)?;
-        self.append_on(identity, parents, Body::Remove { member, rotation }, now_ms)
+        self.append_rotation(
+            identity,
+            parents,
+            remaining,
+            |rotation| Body::Remove { member, rotation },
+            now_ms,
+        )
     }
 
     /// The members of the group as an entry signed on `parents`, the heads, sees it: the
@@ -2162,8 +2393,13 @@ impl GroupLog {
         } else {
             self.state().members.keys().copied().collect()
         };
-        let (rotation, _) = Rotation::new(&self.group_id, members)?;
-        self.append_on(identity, parents, Body::Rotate { rotation }, now_ms)
+        self.append_rotation(
+            identity,
+            parents,
+            members,
+            |rotation| Body::Rotate { rotation },
+            now_ms,
+        )
     }
 
     /// The ticket a member last joined with, if it joined with one.
@@ -2571,6 +2807,7 @@ mod tests {
     mod ceiling;
     mod hostile;
     mod level;
+    mod pq;
 
     use super::*;
     use crate::{

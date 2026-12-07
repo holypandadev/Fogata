@@ -4,11 +4,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 pub use fogata_crypto::names::hiding_mark;
-use fogata_crypto::{DevicePublicKey, GroupId, names::tidy};
+use fogata_crypto::{DevicePublicKey, GroupId, PqPublicKey, names::tidy};
 
 use crate::entry::{
-    Body, Entry, EntryHash, EpochId, FIRST_ROOM, InviteToken, Moved, NamedInvite, Rotation, Ticket,
-    VoiceRoomId, epoch_number,
+    Body, Entry, EntryHash, EpochId, FIRST_ROOM, InviteToken, Moved, NamedInvite, PqBoxes, PqKey,
+    Rotation, Ticket, VoiceRoomId, epoch_number,
 };
 
 /// The most members a group takes, and the most it starts with.
@@ -177,17 +177,31 @@ pub enum Level {
     ///   saw a lower level is a kind that level did not know, and a move by a device that
     ///   left, anywhere in the log, never applies ([`NOT_A_MOVE`]).
     Five,
+    /// Level five, and epoch secrets are sealed against a quantum computer too (see the
+    /// architecture document, 5.4):
+    /// - a member publishes its post-quantum key in a [`crate::PqKey`], which earlier
+    ///   levels keep as a kind they do not know: only a member's own, first one counts
+    ///   ([`GroupState::pq_keys`]);
+    /// - a rotation gives the members with a key the secret in a [`crate::PqBoxes`] its
+    ///   author writes beside it, sealed with X25519 and ML-KEM-768 together, and only a
+    ///   filler in its own box; one by a member that is no longer in changes nothing.
+    ///   Members without a key get it in the rotation's box, as before, and a manager
+    ///   rotates again once they publish one.
+    ///
+    /// A device whose copy does not judge at six cannot be in a group at six: it stops at
+    /// the raise and is told to update, as at every level, rather than miss keys.
+    Six,
 }
 
 impl Level {
     /// The highest level this version judges at, and the one the groups it creates start
     /// at.
-    pub const CURRENT: Level = Level::Five;
+    pub const CURRENT: Level = Level::Six;
 
-    /// The highest level a manager's device raises its groups to, by itself or anyway: five,
-    /// now that members follow a group that moved (see [`Moved`]) and the application offers
-    /// the move.
-    pub const RAISED_TO: Level = Level::Five;
+    /// The highest level a manager's device raises its groups to, by itself or anyway: six,
+    /// so that a group's epoch secrets are sealed with the hybrid seal once every member's
+    /// copy judges at six.
+    pub const RAISED_TO: Level = Level::Six;
 
     /// The number this level has in a `Level` entry and among the network's capability
     /// levels: a level of judgment comes with the capability level of its number, so a
@@ -198,6 +212,7 @@ impl Level {
             Level::Three => 3,
             Level::Four => 4,
             Level::Five => 5,
+            Level::Six => 6,
         }
     }
 
@@ -208,6 +223,7 @@ impl Level {
             3 => Level::Three,
             4 => Level::Four,
             5 => Level::Five,
+            6 => Level::Six,
             _ => return None,
         };
         (level <= Level::highest()).then_some(level)
@@ -232,7 +248,7 @@ impl Level {
     /// not a limit of the earlier levels changed.)
     pub fn caps(self) -> Caps {
         match self {
-            Level::Two | Level::Three | Level::Four | Level::Five => Caps {
+            Level::Two | Level::Three | Level::Four | Level::Five | Level::Six => Caps {
                 members: MAX_MEMBERS,
                 in_room: MAX_IN_ROOM,
                 rooms: MAX_ROOMS,
@@ -424,6 +440,9 @@ pub struct GroupState {
     /// From level five, the [`Moved`] that moved the group to a new log, and its entry:
     /// nothing applies after it.
     pub moved: Option<(EntryHash, Moved)>,
+    /// From level six, the post-quantum key each member published ([`PqKey`]): the first in
+    /// the order, by the device itself while a member.
+    pub pq_keys: BTreeMap<DevicePublicKey, PqPublicKey>,
     /// Valid epochs in the order they started; the last one is current.
     pub epochs: Vec<Epoch>,
     pub used_tickets: BTreeSet<[u8; 16]>,
@@ -855,7 +874,7 @@ impl GroupState {
     /// [`Level`]), and what it changes if so.
     fn check_rule(&mut self, entry: &Entry, stand: RuleStand) -> Result<(), &'static str> {
         match self.level {
-            Level::Two | Level::Three | Level::Four | Level::Five => {
+            Level::Two | Level::Three | Level::Four | Level::Five | Level::Six => {
                 self.check_rule_at_two(entry, stand)
             }
         }
@@ -1048,6 +1067,7 @@ impl GroupState {
             level: self.level,
             log_level: self.log_level,
             moved: self.moved,
+            pq_keys: self.pq_keys.clone(),
             epochs: self.epochs.clone(),
             used_tickets: self.used_tickets.clone(),
             open_invites: self.open_invites.clone(),
@@ -1086,6 +1106,7 @@ impl GroupState {
             level: self.level,
             log_level: self.log_level,
             moved: self.moved,
+            pq_keys: self.pq_keys.clone(),
             epochs: self.epochs.clone(),
             used_tickets: self.used_tickets.clone(),
             open_invites: BTreeMap::new(),
@@ -1173,12 +1194,28 @@ impl GroupState {
                 return Ok(Applied::Yes);
             }
         }
+        // Level six: a member's post-quantum key, and the hybrid boxes beside a rotation,
+        // which earlier levels keep as kinds they do not know. The boxes change nothing
+        // here: what they hold is checked against the rotation's commitment when opened.
+        if self.level >= Level::Six {
+            if let Some(key) = PqKey::of(&entry.body) {
+                self.require_member(&entry.author)?;
+                self.pq_keys.entry(entry.author).or_insert(key.key);
+                return Ok(Applied::Yes);
+            }
+            if PqBoxes::of(&entry.body).is_some() {
+                self.require_member(&entry.author)?;
+                return Ok(Applied::Yes);
+            }
+        }
         match self.level {
             Level::Two => self.check_and_apply_at_two(hash, entry, seen, before),
             Level::Three => self.check_and_apply_at_three(hash, entry, seen, before),
             // What level four changes is held above, for the whole log raised to it, and what
             // level five changes, here above.
-            Level::Four | Level::Five => self.check_and_apply_at_three(hash, entry, seen, before),
+            Level::Four | Level::Five | Level::Six => {
+                self.check_and_apply_at_three(hash, entry, seen, before)
+            }
         }
     }
 

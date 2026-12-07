@@ -1,8 +1,11 @@
 //! Log entries and invite tickets: what they contain, how they are signed and encoded.
 
+use std::collections::BTreeMap;
+
 use fogata_crypto::{
-    CryptoError, DeviceIdentity, DevicePublicKey, GroupId, GroupSecret, SIGNATURE_LEN, Sealed,
-    derive_secret, random_bytes,
+    CryptoError, DeviceIdentity, DevicePublicKey, GroupId, GroupSecret, HybridSealed,
+    PQ_CIPHERTEXT_LEN, PQ_PUBLIC_KEY_LEN, PqPublicKey, SIGNATURE_LEN, Sealed, derive_secret,
+    random_bytes,
 };
 use sha2::{Digest, Sha256};
 
@@ -54,6 +57,15 @@ pub const NAMED_INVITE_KIND: u8 = 26;
 /// group judged at level five or later reads it.
 pub const MOVED_KIND: u8 = 27;
 
+/// The kind of a [`PqKey`]: a device's post-quantum public key. Levels before six do not
+/// know it, so it stays a [`Body::Unknown`] as it reads; only a group judged at level six
+/// reads it.
+pub const PQ_KEY_KIND: u8 = 28;
+
+/// The kind of a [`PqBoxes`]: an epoch's secret sealed with the hybrid seal, beside the
+/// rotation that starts the epoch. Levels before six do not know it, as [`PQ_KEY_KIND`].
+pub const PQ_BOXES_KIND: u8 = 29;
+
 /// Digest of an MLS message kept beside the log (a Commit, a Welcome): the entry that
 /// carries it signs this, not the bytes, which can go once nobody needs them.
 pub type PayloadDigest = [u8; 32];
@@ -98,6 +110,9 @@ pub(crate) fn secret_context(group_id: &GroupId, epoch: &EpochId) -> Vec<u8> {
     c
 }
 
+/// An epoch secret's hybrid boxes, by device (see [`PqBoxes`]).
+pub type HybridBoxes = Vec<(DevicePublicKey, HybridSealed)>;
+
 /// The start of a key epoch: a fresh secret sealed to every member who should have it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Rotation {
@@ -131,6 +146,51 @@ impl Rotation {
                 commitment: commitment(&epoch, &secret),
                 sealed,
             },
+            secret,
+        ))
+    }
+
+    /// [`Self::new`] for a group at level six: a member that published a post-quantum key
+    /// (in `pq_keys`) gets the secret in a hybrid box ([`PqBoxes`], written beside the
+    /// rotation by the same author), and in the rotation's own box a random filler of the
+    /// same length, which the commitment does not match, so nothing of the secret is sealed
+    /// with X25519 alone to it. Every other member gets the secret in the rotation's box as
+    /// before. Returns the rotation, the hybrid boxes (empty when no member has a key) and
+    /// the secret.
+    pub fn new_hybrid(
+        group_id: &GroupId,
+        members: impl IntoIterator<Item = DevicePublicKey>,
+        pq_keys: &BTreeMap<DevicePublicKey, PqPublicKey>,
+    ) -> Result<(Self, HybridBoxes, GroupSecret), CryptoError> {
+        let mut epoch = [0u8; 16];
+        random_bytes(&mut epoch)?;
+        let secret = GroupSecret::generate()?;
+        let context = secret_context(group_id, &epoch);
+        let mut sealed = Vec::new();
+        let mut hybrid = Vec::new();
+        for member in members.into_iter().filter(|m| !m.is_weak()) {
+            if let Some(key) = pq_keys.get(&member) {
+                let filler = GroupSecret::generate()?;
+                sealed.push((member, Sealed::seal(&member, &context, filler.as_bytes())?));
+                hybrid.push((
+                    member,
+                    HybridSealed::seal(&member, key, &context, secret.as_bytes())?,
+                ));
+            } else {
+                sealed.push((member, Sealed::seal(&member, &context, secret.as_bytes())?));
+            }
+        }
+        sealed.sort_by_key(|(k, _)| *k);
+        sealed.dedup_by_key(|(k, _)| *k);
+        hybrid.sort_by_key(|(k, _)| *k);
+        hybrid.dedup_by_key(|(k, _)| *k);
+        Ok((
+            Self {
+                epoch,
+                commitment: commitment(&epoch, &secret),
+                sealed,
+            },
+            hybrid,
             secret,
         ))
     }
@@ -1037,6 +1097,128 @@ impl Moved {
             to: GroupId::from_bytes(&to).ok()?,
             setup,
         })
+    }
+}
+
+/// A device's post-quantum public key (an X-Wing key, see `fogata_crypto::HybridSealed`),
+/// which it publishes, signed, so that the epochs that follow seal its secret to it with
+/// X25519 and ML-KEM-768 together. The key comes from the device's identity secret, so a
+/// device publishes the same one every time.
+///
+/// It travels as a [`Body::Unknown`] of kind [`PQ_KEY_KIND`]: copies before level six keep
+/// it as a kind they do not know, and never see it applied, since they stop at the raise to
+/// six before it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PqKey {
+    pub key: PqPublicKey,
+}
+
+impl PqKey {
+    /// Bytes a `PqKey` body holds.
+    pub const LEN: usize = PQ_PUBLIC_KEY_LEN;
+
+    /// The body that carries this key.
+    pub fn body(&self) -> Body {
+        let mut w = Writer::default();
+        w.pq_key(&self.key);
+        Body::Unknown {
+            kind: PQ_KEY_KIND,
+            bytes: w.into_bytes(),
+        }
+    }
+
+    /// The key `body` carries, if it is one, and a valid key, in the encoding
+    /// [`Self::body`] writes.
+    pub fn of(body: &Body) -> Option<Self> {
+        let Body::Unknown {
+            kind: PQ_KEY_KIND,
+            bytes,
+        } = body
+        else {
+            return None;
+        };
+        let mut r = Reader::new(bytes);
+        let key = r.pq_key().ok()?;
+        r.finish().ok()?;
+        Some(Self { key })
+    }
+}
+
+/// An epoch's secret sealed with the hybrid seal (X25519 and ML-KEM-768) to the members of
+/// a group at level six that published a post-quantum key ([`PqKey`]), written by the author
+/// of `rotation` (a `Create`, `Rotate` or `Remove`), signed on it, right after it. Their box in
+/// the rotation holds a filler (see [`Rotation::new_hybrid`]); the secret here opens only to
+/// the rotation's commitment, so a `PqBoxes` by anyone else, or for another epoch, gives
+/// nothing.
+///
+/// It travels as a [`Body::Unknown`] of kind [`PQ_BOXES_KIND`], as a [`PqKey`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PqBoxes {
+    /// The rotation whose epoch these boxes hold the secret of.
+    pub rotation: EntryHash,
+    /// Sorted by device, without duplicates, at most [`crate::MAX_MEMBERS`].
+    pub boxes: HybridBoxes,
+}
+
+impl PqBoxes {
+    /// Bytes one box takes in a `PqBoxes`: its device and the sealed epoch secret.
+    pub const BOX_LEN: usize = 32 + HybridSealed::wire_len(fogata_crypto::GROUP_SECRET_LEN);
+
+    /// The body that carries these boxes.
+    pub fn body(&self) -> Body {
+        let mut w = Writer::default();
+        w.raw(&self.rotation).u32(self.boxes.len() as u32);
+        for (device, sealed) in &self.boxes {
+            w.key(device).hybrid_sealed(sealed);
+        }
+        Body::Unknown {
+            kind: PQ_BOXES_KIND,
+            bytes: w.into_bytes(),
+        }
+    }
+
+    /// The rotation a `PqBoxes` body names, read without its boxes: for one already judged
+    /// (applied), whose boxes read.
+    pub(crate) fn rotation_of(body: &Body) -> Option<EntryHash> {
+        match body {
+            Body::Unknown {
+                kind: PQ_BOXES_KIND,
+                bytes,
+            } => bytes.get(..32)?.try_into().ok(),
+            _ => None,
+        }
+    }
+
+    /// The boxes `body` carries, if it is a `PqBoxes` in the one encoding [`Self::body`]
+    /// writes: devices in order without duplicates, at most [`crate::MAX_MEMBERS`], each box
+    /// holding one epoch secret.
+    pub fn of(body: &Body) -> Option<Self> {
+        let Body::Unknown {
+            kind: PQ_BOXES_KIND,
+            bytes,
+        } = body
+        else {
+            return None;
+        };
+        let mut r = Reader::new(bytes);
+        let rotation = r.array().ok()?;
+        let n = r.count(32 + 32 + PQ_CIPHERTEXT_LEN + 24 + 4).ok()?;
+        if n > usize::from(crate::MAX_MEMBERS) {
+            return None;
+        }
+        let mut boxes: Vec<(DevicePublicKey, HybridSealed)> = Vec::with_capacity(n);
+        for _ in 0..n {
+            let device = r.key().ok()?;
+            let sealed = r.hybrid_sealed().ok()?;
+            if boxes.last().is_some_and(|(last, _)| *last >= device)
+                || sealed.ciphertext.len() != fogata_crypto::GROUP_SECRET_LEN + 16
+            {
+                return None;
+            }
+            boxes.push((device, sealed));
+        }
+        r.finish().ok()?;
+        Some(Self { rotation, boxes })
     }
 }
 

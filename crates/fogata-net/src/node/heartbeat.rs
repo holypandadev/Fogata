@@ -89,9 +89,13 @@ impl Node {
                             levels.get(d).copied().unwrap_or(crate::caps::FIRST_LEVEL)
                         }),
                 );
+                // At level six, a member publishes its post-quantum key, and a manager seals
+                // the key again once one was given with X25519 alone to a member with one.
+                new.extend(slot.ctx.publish_pq_key(now_ms()));
                 // A week-old key is replaced (not a call's: it lasts as long as the call).
                 if !slot.call {
                     new.extend(slot.ctx.rotate_if_old(now_ms()));
+                    new.extend(slot.ctx.rotate_if_not_hybrid(now_ms()));
                 }
                 // The member expected to rotate may be offline: after a couple of heartbeats,
                 // whoever sees the leak rotates.
