@@ -224,6 +224,8 @@ python3 -I -B tools/test_native_build.py
 python3 -I -B tools/test_third_party_notices.py
 python3 -I -B tools/test_desktop_entry.py
 python3 -I -B tools/test_unmute_check.py
+# The reading of DTLS key exchanges in a capture of the call tests (integration-pairs.sh).
+python3 -I -B tools/dtls_keys.py --test
 python3 -I -B tools/test_repo_checks.py
 tools/webrtc/test-check-archive.sh
 python3 -I -B tools/webrtc/test-check-own-library.py

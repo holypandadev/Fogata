@@ -286,7 +286,8 @@ and runs there, in this order:
    as skipped, naming what is missing;
 9. with `--full` only (it takes much longer): `tools/integration-pairs.sh`, the tests of two
    copies talking to each other, `call_test` (two copies enter a group call muted, and their
-   connection must agree on the hybrid post-quantum DTLS key exchange; again with one copy
+   connection must agree on the hybrid post-quantum DTLS key exchange, read from a capture of
+   the loopback (tcpdump, with sudo without a password); again with one copy
    given the field trials of a Fogata without it, which must connect with X25519), `direct_test`,
    `voice_test` and `move_test` (each of its four scenarios), each built as its own debug
    bundle and run on an Xvfb display of its own with virtual sound devices only (a null sink

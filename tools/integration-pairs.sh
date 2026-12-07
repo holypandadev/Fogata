@@ -24,11 +24,12 @@
 #   voice   Leo and Marta, Marta twice: the second time with ALSA unable to open a microphone
 #   move    an account moved from one copy to another, in each scenario of move_test
 #
-# The call tests read the key exchange from each copy's log in its data folder (the media
-# bridge writes `call connection keys agreed group=<n> post_quantum=<yes>` once a connection,
-# crates/fogata-media/src/dtls.rs).
+# The call tests read the key exchange of the call's DTLS handshakes from a capture of the
+# loopback interface (with tcpdump and sudo without a password; see keys_agreed), and tell
+# what each copy's log says of it.
 #
-# Needs Xvfb, pactl, paplay, pkill, python3, timeout and flutter. Exits 0 when every test passed, 1
+# Needs Xvfb, pactl, paplay, pkill, python3, timeout and flutter (and for the capture of the
+# call tests, tcpdump and sudo without a password). Exits 0 when every test passed, 1
 # when one failed, and 3 when something it needs is missing, naming it. FOGATA_PAIRS_TIMEOUT
 # is how long one copy may run, in seconds (1800); FOGATA_PAIRS_OUT, a folder that keeps each
 # test's logs, folders and pictures (else they go); FOGATA_PAIRS_MOVE_SCENARIOS, which scenarios
@@ -97,6 +98,7 @@ sink_players() {
 # into it, the modules, and the display.
 finish() {
     local p sink pids n i
+    stop_capture
     for p in ${copies[@]+"${copies[@]}"}; do
         stop_pid "$p" KILL
     done
@@ -244,23 +246,66 @@ build() {
     }
 }
 
-# Whether every call connection in the logs of copies a and b in folder $1 agreed on group $2
-# (post-quantum: $3), and each copy has at least one; says what it found otherwise.
+# A capture of the loopback interface while a call runs, where each copy's WebRTC engine
+# talks TURN to its media bridge: the DTLS handshakes of the call, whatever path the media
+# takes after the bridge. Needs tcpdump and sudo without a password (GitHub's computers);
+# elsewhere nothing is captured and the copies' logs alone are read. $capture is sudo's
+# process, which passes the signal that stops it on to tcpdump.
+capture=
+start_capture() { # file
+    capture=
+    command -v tcpdump > /dev/null && sudo -n true 2> /dev/null || return 0
+    # shellcheck disable=SC2024 # the log is this user's, tcpdump's output only
+    sudo -n tcpdump -i lo -U -s 0 -Z "$(id -un)" -w "$1" udp > "$1.log" 2>&1 &
+    capture=$!
+    local n
+    for n in $(seq 50); do
+        grep -q 'listening on' "$1.log" 2> /dev/null && return 0
+        kill -0 "$capture" 2> /dev/null || break
+        sleep 0.1
+    done
+    echo "  no capture of the loopback: $(head -n 3 "$1.log" | tr '\n' ' ')" >&2
+}
+stop_capture() {
+    [[ -n $capture ]] || return 0
+    sudo -n kill -INT "$capture" 2> /dev/null || true
+    wait "$capture" 2> /dev/null || true
+    capture=
+}
+
+# Whether the DTLS handshakes of the call in folder $1 agreed on group $2 (post-quantum: $3):
+# from the capture of the loopback (tools/dtls_keys.py reads the ServerHello of each in the
+# TURN messages there) when there is one, else from the copies' logs, where the media bridge
+# writes `call connection keys agreed group=<n> post_quantum=<yes>` once a connection
+# (crates/fogata-media/src/dtls.rs). The logs are told either way; says what it found.
 keys_agreed() {
-    local d=$1 group=$2 pq=$3 role lines line ok=0
+    local d=$1 group=$2 pq=$3 role lines line seen ok=0 logs_ok=0
     for role in a b; do
         lines=$(cat "$d/$role"/diagnostics/* 2> /dev/null | grep -a 'call connection keys agreed' || true)
         if [[ -z $lines ]]; then
-            echo "  $role: no call connection keys in its log" >&2
-            ok=1
+            echo "  $role: no call connection keys in its log ($(cat "$d/$role"/diagnostics/* 2> /dev/null |
+                wc -l | tr -d " ") lines in it, $(cat "$d/$role"/diagnostics/* 2> /dev/null | grep -ac 'fogata_media') of the media bridge)"
+            logs_ok=1
         elif grep -av "group=$group post_quantum=$pq" <<< "$lines" > /dev/null; then
-            echo "  $role: call connection keys not group $group:" >&2
+            echo "  $role: call connection keys in its log not group $group:" >&2
             while IFS= read -r line; do echo "    $line" >&2; done <<< "$lines"
-            ok=1
+            logs_ok=1
         else
-            echo "  $role: $(wc -l <<< "$lines") call connection(s) with group $group (post_quantum=$pq)"
+            echo "  $role: $(wc -l <<< "$lines") call connection(s) with group $group in its log"
         fi
     done
+    if [[ -s $d/lo.pcap ]]; then
+        seen=$(python3 -I tools/dtls_keys.py "$d/lo.pcap" | sed -n 's/^groups://p')
+        if [[ $seen == " $group="* && $seen != *" "*" "* ]]; then
+            echo "  loopback capture: ServerHello group $group seen ${seen#* "$group"=} time(s) (post_quantum=$pq)"
+        else
+            echo "  loopback capture: ServerHello groups seen:${seen:- none}, not only $group" >&2
+            ok=1
+        fi
+    else
+        echo "  no capture of the loopback: the copies' logs decide"
+        ok=$logs_ok
+    fi
     return $ok
 }
 
@@ -277,6 +322,7 @@ run_call() {
     remap_source "${s}_quiet_mic" "${s}_quiet" "FogataQuiet-$s."
     local role pids=()
     local trials
+    start_capture "$d/lo.pcap"
     for role in a b; do
         trials=()
         [[ $mode == classical && $role == b ]] &&
@@ -292,6 +338,7 @@ run_call() {
     wait_file "$d/meet/b-result.txt" 120 "${pids[@]}" || true
     passed "$d/meet/a-result.txt" || ok=1
     passed "$d/meet/b-result.txt" || ok=1
+    stop_capture
     if [[ $mode == classical ]]; then
         keys_agreed "$d" 29 false || ok=1 # X25519
     else

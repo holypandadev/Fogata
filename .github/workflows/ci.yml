@@ -128,9 +128,11 @@ jobs:
             libasound2-dev libpulse-dev libpipewire-0.3-dev xvfb dbus-x11 pipewire pipewire-pulse \
             wireplumber pulseaudio-utils pipewire-alsa libasound2-plugins \
             gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
-            gstreamer1.0-plugins-bad gstreamer1.0-libav
+            gstreamer1.0-plugins-bad gstreamer1.0-libav tcpdump
           # GStreamer is what the Linux video player opens at run time (video_test); the ALSA
-          # plugins lead a voice message's recording to the sound server (voice_test).
+          # plugins lead a voice message's recording to the sound server (voice_test);
+          # tcpdump captures the loopback during the call tests, for the DTLS key exchange
+          # (tools/integration-pairs.sh).
           # The sound sessions of tools/call-lab/session.sh are unprivileged user namespaces,
           # which Ubuntu's AppArmor refuses by default.
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0

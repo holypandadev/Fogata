@@ -173,8 +173,10 @@ connection the factory makes (`PeerConnection` reads it into its `CryptoOptions`
   and the wrapper's `RTCDtlsTransportInformation` has no `ssl_group_id`): the media bridge
   reads it from the ServerHello as it passes (`crates/fogata-media/src/dtls.rs`) and writes
   `call connection keys agreed group=4588 post_quantum=true` to the log, once a connection.
-  `tools/integration-pairs.sh` checks it (`call`: both copies hybrid; `call-classical`: copy
-  b with the older trials, both X25519).
+  `tools/integration-pairs.sh` checks the group (`call`: both copies hybrid;
+  `call-classical`: copy b with the older trials, both X25519) from a capture of the loopback,
+  where each engine talks TURN to its bridge (`tools/dtls_keys.py` reads the ServerHello in
+  the TURN messages), and tells what each copy's log says.
 
 ## One encode of a shared screen (all platforms)
 
