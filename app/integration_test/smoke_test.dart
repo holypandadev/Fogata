@@ -28,12 +28,17 @@
 // 2 s how it goes (Ana: captured, encoded, sent and why WebRTC holds it back; Bea: what
 // arrives), then a line "measure sent: ..." and "measure received: ...".
 //
+// Before all that, the splash's first frame is drawn and read back: animated pictures must
+// be drawn with the colours they decode to (item 50).
+//
 // No microphone is opened; sounds play to the default output, which whatever runs the
 // copies makes a silent one.
 
 import 'dart:io';
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart' show StatsReport;
 import 'package:fogata/main.dart' as app;
@@ -131,6 +136,58 @@ void main() {
   });
 }
 
+/// Null when the splash's first frame is drawn with the colours it decodes to, else what
+/// is wrong (item 50: Impeller drew animated GIF and WebP frames with red and blue swapped
+/// where Flutter's EGL contexts came out as desktop OpenGL).
+Future<String?> _animatedColoursProblem() async {
+  final bytes = (await rootBundle.load('assets/splash/splash.webp')).buffer
+      .asUint8List();
+  final codec = await ui.instantiateImageCodec(bytes);
+  final frames = codec.frameCount;
+  final frame = (await codec.getNextFrame()).image;
+  final recorder = ui.PictureRecorder();
+  ui.Canvas(recorder).drawImage(frame, ui.Offset.zero, ui.Paint());
+  final drawn = await recorder.endRecording().toImage(
+    frame.width,
+    frame.height,
+  );
+  final a = (await frame.toByteData(format: ui.ImageByteFormat.rawRgba))!.buffer
+      .asUint8List();
+  final b = (await drawn.toByteData(format: ui.ImageByteFormat.rawRgba))!.buffer
+      .asUint8List();
+  codec.dispose();
+  frame.dispose();
+  drawn.dispose();
+  if (frames < 2) {
+    return 'the splash has $frames frame: it does not test animation';
+  }
+  // Opaque pixels whose red and blue differ: drawn as decoded, or with the two swapped.
+  var same = 0, swapped = 0;
+  for (var i = 0; i + 3 < a.length && i + 3 < b.length; i += 4) {
+    if (a[i + 3] < 250 || (a[i] - a[i + 2]).abs() < 60) continue;
+    if ((b[i] - a[i]).abs() < 24 && (b[i + 2] - a[i + 2]).abs() < 24) {
+      same++;
+    } else if ((b[i] - a[i + 2]).abs() < 24 && (b[i + 2] - a[i]).abs() < 24) {
+      swapped++;
+    }
+  }
+  if (same + swapped < 100) {
+    return 'too few coloured pixels to judge in the splash ($same as decoded, '
+        '$swapped swapped)';
+  }
+  return swapped > same
+      ? 'animated pictures are drawn with red and blue swapped ($swapped of '
+            '${same + swapped} coloured pixels)'
+      : null;
+}
+
+/// Animated pictures drawn with their own colours, checked before anything else.
+Future<void> _animatedColours(WidgetTester tester) async {
+  final problem = await tester.runAsync(_animatedColoursProblem);
+  if (problem != null) throw StateError(problem);
+  _log('animated pictures: drawn with the colours they decode to');
+}
+
 Future<void> _smoke(WidgetTester tester) async {
   _portal = await screenThroughPortal();
   // Whatever starts the copies may say which way the screen must go in its desktop
@@ -148,6 +205,7 @@ Future<void> _smoke(WidgetTester tester) async {
     '${_portal ? 'the portal picks the screen' : 'the app lists the screens'}, '
     'camera ${_camera ? 'on' : 'none'}',
   );
+  await _animatedColours(tester);
   final state = await _profile(tester);
   final friend = await _friends(tester, state);
   await _direct(tester, state, friend);

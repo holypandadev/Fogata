@@ -1,5 +1,6 @@
 #include "my_application.h"
 
+#include <dlfcn.h>
 #include <errno.h>
 #include <flutter_linux/flutter_linux.h>
 #include <stdio.h>
@@ -33,17 +34,44 @@ static void first_frame_cb(MyApplication* self, FlView* view) {
 // the given pixel format"), the view gets no frame compositor: it never has a first
 // frame, so the window is never shown, and nothing can be dragged onto it. The context
 // tried is dropped at once; the trial costs about 25 ms with Mesa in software.
+//
+// Realizing that context on Wayland binds desktop OpenGL as this thread's EGL client API
+// (eglBindAPI(EGL_OPENGL_API)), and the binding outlives the context. Flutter makes its
+// own EGL contexts later on this thread without binding an API, so they came out as
+// desktop OpenGL rather than OpenGL ES. NVIDIA's desktop OpenGL does not name
+// GL_EXT_texture_format_BGRA8888, so Impeller uploaded the BGRA frames of animated GIF
+// and WebP pictures as RGBA: red and blue swapped (item 50). Still pictures are decoded
+// to RGBA and were right. The client API is put back to OpenGL ES, EGL's default.
+static void restore_egl_api() {
+  // Only where EGL is loaded already (GDK on Wayland); X11 draws through GLX.
+  void* egl = dlopen("libEGL.so.1", RTLD_LAZY | RTLD_NOLOAD);
+  if (egl == nullptr) return;
+  using QueryApi = unsigned int (*)();
+  using BindApi = unsigned int (*)(unsigned int);
+  auto query_api = reinterpret_cast<QueryApi>(dlsym(egl, "eglQueryAPI"));
+  auto bind_api = reinterpret_cast<BindApi>(dlsym(egl, "eglBindAPI"));
+  constexpr unsigned int kOpenGLES = 0x30A0;  // EGL_OPENGL_ES_API
+  if (query_api != nullptr && bind_api != nullptr && query_api() != kOpenGLES &&
+      !bind_api(kOpenGLES)) {
+    g_warning("Cannot bind OpenGL ES as the EGL client API again");
+  }
+  dlclose(egl);
+}
+
 static bool window_takes_opengl(GtkWidget* window) {
   gtk_widget_realize(window);
   g_autoptr(GError) error = nullptr;
   g_autoptr(GdkGLContext) context =
       gdk_window_create_gl_context(gtk_widget_get_window(window), &error);
-  if (context == nullptr || !gdk_gl_context_realize(context, &error)) {
+  const bool takes =
+      context != nullptr && gdk_gl_context_realize(context, &error);
+  if (context != nullptr) gdk_gl_context_clear_current();
+  restore_egl_api();
+  if (!takes) {
     g_message("OpenGL cannot draw the window (%s): Flutter's software renderer draws it",
               error != nullptr ? error->message : "no context");
-    return false;
   }
-  return true;
+  return takes;
 }
 
 // Starts the program again, in place, with FLUTTER_LINUX_RENDERER=software: Flutter reads
