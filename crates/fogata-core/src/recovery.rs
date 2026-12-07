@@ -40,12 +40,12 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use fogata_crypto::{
-    DevicePublicKey,
+    DevicePublicKey, PQ_PUBLIC_KEY_LEN, PqPublicKey,
     at_rest::DataKey,
     at_rest::sealed_form,
     recovery::{
         CopyHeader, CopyOpener, CopySealer, HEADER_LEN, PROOF_LEN, RecoveryPublic, copy_proof,
-        proves,
+        header_len, proves,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -82,7 +82,12 @@ const MAX_START: usize = 1024;
 /// Longest frame of the list of files: far above what 500,000 files need. Read only once the
 /// copy proved it was made with the account.
 const MAX_MANIFEST: usize = 256 * 1024 * 1024;
-const KEY_VERSION: u8 = 1;
+/// The folder's recovery pair as versions before hybrid copies kept it: the public half and
+/// the proof key. Still read; copies made for it are sealed with X25519 alone.
+const KEY_VERSION_CLASSIC: u8 = 1;
+/// The folder's recovery pair with the post-quantum half of the key after the rest
+/// (`RecoveryKey::pq_public`): copies made for it are sealed with ML-KEM-768 too.
+const KEY_VERSION: u8 = 2;
 const MS_A_DAY: u64 = 24 * 60 * 60 * 1000;
 
 /// The first frame of a copy: what it holds.
@@ -180,6 +185,8 @@ pub fn is_on(dir: &Path) -> bool {
 struct FolderKey {
     public: RecoveryPublic,
     auth: Zeroizing<[u8; 32]>,
+    /// The post-quantum half, kept by folders whose key was set since hybrid copies.
+    pq: Option<PqPublicKey>,
 }
 
 /// The recovery pair the folder of `store` keeps, if any. In a sealed folder it must be
@@ -213,9 +220,15 @@ fn folder_key(store: &Store) -> Result<Option<FolderKey>> {
     let plain =
         crate::store::from_disk(key.as_ref(), KEY_CONTEXT, &bytes).map_err(|_| refused())?;
     match plain.split_first() {
-        Some((&KEY_VERSION, rest)) if rest.len() == 64 => Ok(Some(FolderKey {
+        Some((&KEY_VERSION_CLASSIC, rest)) if rest.len() == 64 => Ok(Some(FolderKey {
             public: RecoveryPublic(rest[..32].try_into().expect("32 bytes")),
             auth: Zeroizing::new(rest[32..].try_into().expect("32 bytes")),
+            pq: None,
+        })),
+        Some((&KEY_VERSION, rest)) if rest.len() == 64 + PQ_PUBLIC_KEY_LEN => Ok(Some(FolderKey {
+            public: RecoveryPublic(rest[..32].try_into().expect("32 bytes")),
+            auth: Zeroizing::new(rest[32..64].try_into().expect("32 bytes")),
+            pq: Some(PqPublicKey::from_bytes(&rest[64..]).map_err(|_| refused())?),
         })),
         Some((v, _)) if *v > KEY_VERSION => bail!(
             "{} was saved by a newer version of Fogata; update Fogata to use it",
@@ -272,10 +285,11 @@ pub(crate) fn turn_on_with(dir: &Path, key: &NewKey, keychain: &Keychain) -> Res
     if !store.has_profile()? {
         bail!("there is no account here to keep a copy of");
     }
-    let mut plain = Zeroizing::new(Vec::with_capacity(65));
+    let mut plain = Zeroizing::new(Vec::with_capacity(65 + PQ_PUBLIC_KEY_LEN));
     plain.push(KEY_VERSION);
     plain.extend_from_slice(&key.0.public().0);
     plain.extend_from_slice(&key.0.auth_key()[..]);
+    plain.extend_from_slice(key.0.pq_public().as_bytes());
     let data_key = store.data_key()?;
     write_private(
         &dir.join(KEY_FILE),
@@ -326,11 +340,9 @@ pub fn inspect(copy: &Path, dir: &Path) -> Result<CopyInfo> {
 }
 
 pub(crate) fn inspect_with(copy: &Path, dir: &Path, keychain: &Keychain) -> Result<CopyInfo> {
-    let mut header = Vec::with_capacity(HEADER_LEN);
-    fs::File::open(copy)
-        .with_context(|| format!("cannot read {}", copy.display()))?
-        .take(HEADER_LEN as u64)
-        .read_to_end(&mut header)?;
+    let header = read_header(
+        &mut fs::File::open(copy).with_context(|| format!("cannot read {}", copy.display()))?,
+    )?;
     let header = CopyHeader::decode(&header)?;
     let this_key = Store::open_with(dir.to_path_buf(), keychain.clone())
         .ok()
@@ -650,10 +662,15 @@ fn write_copy(
     recovery: &FolderKey,
     key: Option<&DataKey>,
 ) -> Result<u64> {
+    let day = (now_ms() / MS_A_DAY) as u32;
+    let sealer = match &recovery.pq {
+        Some(pq) => CopySealer::new_hybrid(&recovery.public, pq, day)?,
+        None => CopySealer::new(&recovery.public, day)?,
+    };
     let mut out = Writer {
         io: BufWriter::new(file),
-        sealer: CopySealer::new(&recovery.public, (now_ms() / MS_A_DAY) as u32)?,
-        written: HEADER_LEN as u64,
+        written: sealer.header().len() as u64,
+        sealer,
     };
     out.io.write_all(out.sealer.header())?;
     let proof = copy_proof(&recovery.auth, out.sealer.header());
@@ -1000,6 +1017,22 @@ struct CopyReader {
     opener: CopyOpener,
 }
 
+/// The header a copy starts with, read from `io`: as long as its version says (a copy of
+/// version 2 carries an X-Wing ciphertext after the header of version 1). What is not a
+/// copy, or is cut short, comes back as it is, for `CopyHeader::decode` to tell.
+fn read_header(io: &mut impl Read) -> Result<Vec<u8>> {
+    let mut header = Vec::with_capacity(fogata_crypto::recovery::HYBRID_HEADER_LEN);
+    io.take(HEADER_LEN as u64).read_to_end(&mut header)?;
+    if let Ok(len) = header_len(&header)
+        && len > header.len()
+        && header.len() == HEADER_LEN
+    {
+        io.take((len - HEADER_LEN) as u64)
+            .read_to_end(&mut header)?;
+    }
+    Ok(header)
+}
+
 /// A copy that does not read as it was written.
 fn damaged(why: &str) -> anyhow::Error {
     anyhow::Error::new(CopyProblem::Damaged).context(why.to_string())
@@ -1010,8 +1043,7 @@ impl CopyReader {
         let file =
             fs::File::open(copy).with_context(|| format!("cannot read {}", copy.display()))?;
         let mut io = BufReader::new(file);
-        let mut header = Vec::with_capacity(HEADER_LEN);
-        (&mut io).take(HEADER_LEN as u64).read_to_end(&mut header)?;
+        let header = read_header(&mut io)?;
         let opener = CopyOpener::new(&header, key)?;
         let mut reader = Self { io, opener };
         // Before anything large is read: the copy was made with the account.
@@ -1457,7 +1489,9 @@ mod tests {
         let bytes = fs::read(&copy).unwrap();
         // The frames: where each starts.
         let mut starts = Vec::new();
-        let mut at = HEADER_LEN;
+        let hl = header_len(&bytes).unwrap();
+        assert_eq!(hl, fogata_crypto::recovery::HYBRID_HEADER_LEN);
+        let mut at = hl;
         while at < bytes.len() {
             starts.push(at);
             at += 4 + u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
@@ -1472,8 +1506,10 @@ mod tests {
             12,
             40,
             HEADER_LEN - 1,
-            HEADER_LEN + 2,
-            HEADER_LEN + 9,
+            HEADER_LEN + 100,
+            hl - 1,
+            hl + 2,
+            hl + 9,
             bytes.len() / 2,
             bytes.len() - 1,
         ] {
@@ -1484,6 +1520,7 @@ mod tests {
         for len in [
             10,
             HEADER_LEN,
+            hl,
             starts[3],
             starts[3] + 7,
             *starts.last().unwrap(),
@@ -1686,6 +1723,50 @@ mod tests {
         fs::remove_dir_all(&base).unwrap();
     }
 
+    /// A folder whose key was set before hybrid copies (its key file of version 1, without
+    /// the post-quantum half) still makes copies, sealed with X25519 alone as before, and
+    /// they restore; setting the key again makes hybrid ones, and the old copies keep
+    /// opening with the key they were made for.
+    #[test]
+    fn a_folder_from_before_hybrid_copies_makes_copies_as_before_until_its_key_is_set_again() {
+        let base = folder("classic");
+        let (_, keychain) = keychain();
+        let (dir, _, key, _) = exported(&base, &keychain, false);
+        let store = Store::open_with(dir.clone(), keychain.clone()).unwrap();
+        let mut plain = vec![KEY_VERSION_CLASSIC];
+        plain.extend_from_slice(&key.public().0);
+        plain.extend_from_slice(&key.auth_key()[..]);
+        let data_key = store.data_key().unwrap();
+        write_private(
+            &dir.join(KEY_FILE),
+            &crate::store::to_disk(data_key.as_ref(), KEY_CONTEXT, &plain).unwrap(),
+        )
+        .unwrap();
+        drop(store);
+        let old = base.join("old.fogata-copy");
+        export_with(&dir, &old, false, &keychain).unwrap();
+        let bytes = fs::read(&old).unwrap();
+        assert_eq!(header_len(&bytes), Ok(HEADER_LEN));
+        assert_eq!(CopyHeader::decode(&bytes).unwrap().pq_ciphertext, None);
+        assert_eq!(open_copy(&old, &key).unwrap().name, "Ana");
+        restore_with(&base.join("restored"), &old, &key, false, &keychain).unwrap();
+        assert!(is_on(&base.join("restored")), "the key came along");
+        // The key set again: hybrid copies from now on.
+        let new = NewKey::generate().unwrap();
+        turn_on_with(&dir, &new, &keychain).unwrap();
+        let hybrid = base.join("new.fogata-copy");
+        export_with(&dir, &hybrid, false, &keychain).unwrap();
+        let bytes = fs::read(&hybrid).unwrap();
+        assert_eq!(
+            header_len(&bytes),
+            Ok(fogata_crypto::recovery::HYBRID_HEADER_LEN)
+        );
+        let new_key = RecoveryKey::parse(&new.text()).unwrap();
+        assert_eq!(open_copy(&hybrid, &new_key).unwrap().name, "Ana");
+        assert_eq!(open_copy(&old, &key).unwrap().name, "Ana");
+        fs::remove_dir_all(&base).unwrap();
+    }
+
     /// Someone who knows only the public half of Ana's key (from a backup of her folder, say)
     /// makes a copy of an account of theirs for it: it opens with Ana's key, but restores
     /// nothing, as it was not made with her account.
@@ -1699,7 +1780,7 @@ mod tests {
         let mallory = base.join("mallory");
         account(&mallory, &keychain, "Ana");
         let store = Store::open_with(mallory.clone(), keychain.clone()).unwrap();
-        let mut plain = vec![KEY_VERSION];
+        let mut plain = vec![KEY_VERSION_CLASSIC];
         plain.extend_from_slice(&key.public().0);
         plain.extend_from_slice(&[7; 32]);
         let data_key = store.data_key().unwrap();
@@ -1736,6 +1817,7 @@ mod tests {
         let mut plain = vec![KEY_VERSION];
         plain.extend_from_slice(&theirs.public().0);
         plain.extend_from_slice(&theirs.auth_key()[..]);
+        plain.extend_from_slice(theirs.pq_public().as_bytes());
         let other = base.join("other");
         account(&other, &keychain, "Leo");
         let other_key = Store::open_with(other.clone(), keychain.clone())
@@ -1772,6 +1854,7 @@ mod tests {
         let mut planted_key = vec![KEY_VERSION];
         planted_key.extend_from_slice(&theirs.public().0);
         planted_key.extend_from_slice(&theirs.auth_key()[..]);
+        planted_key.extend_from_slice(theirs.pq_public().as_bytes());
         let planted_identity = hex::encode(DeviceIdentity::generate().unwrap().secret_bytes());
         let ours = fs::read(dir.join(KEY_FILE)).unwrap();
         let identity = dir.join("identity.key");
@@ -2078,11 +2161,13 @@ mod tests {
         let header = CopyHeader::decode(&bytes).unwrap();
         // Only these, in this order.
         let public = key.public();
-        let mut expected = b"FOGATACOPY\x01".to_vec();
+        let mut expected = b"FOGATACOPY\x02".to_vec();
         expected.extend_from_slice(&public.fingerprint());
         expected.extend_from_slice(&header.ephemeral);
         expected.extend_from_slice(&((now_ms() / MS_A_DAY) as u32).to_be_bytes());
-        assert_eq!(&bytes[..HEADER_LEN], &expected[..]);
+        // and the X-Wing ciphertext to the post-quantum half of the key
+        expected.extend_from_slice(header.pq_ciphertext.as_deref().unwrap());
+        assert_eq!(&bytes[..expected.len()], &expected[..]);
         // Nothing of the account reads anywhere in the copy.
         let device = ana.identity.public_key();
         let book = Store::open_with(dir.clone(), keychain.clone())

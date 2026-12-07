@@ -20,8 +20,13 @@ for, as its move does.
 base32 characters in 13 groups of four and a check character (weighted as the move's code is,
 so every single wrong character is told at once), wiped from memory after and never written
 anywhere. It is taken (`turn_on`) only once the person typed two of its groups back; until
-then copies stay for the key they were for. The folder then keeps `recovery.bin`: the public
-half and an *auth key*, HKDF-SHA256 of the secret half (`fogata/v1/recovery-auth`), sealed
+then copies stay for the key they were for. The folder then keeps `recovery.bin` (version 2):
+the public half, an *auth key*, HKDF-SHA256 of the secret half (`fogata/v1/recovery-auth`),
+and the *post-quantum half*, the X-Wing public key (ML-KEM-768 with X25519, 1,216 bytes) whose
+seed is HKDF-SHA256 of the secret half (`fogata/v1/recovery-xwing-seed`), so the person writes
+down nothing more. A `recovery.bin` of version 1 (public half and auth key only, set before
+hybrid copies) is still read, and copies made for it are of version 1 until copies are turned
+on again. It is sealed
 with the folder's data key as the identity is (and sealed again by a move, which takes it
 along). Making a copy needs only what the folder keeps, so it can be made at any time; only
 restoring asks for the key. Being random and 256 bits long, the key needs no slow hashing,
@@ -38,13 +43,19 @@ only when the person asks (`size` says what they would add first). A copy is mad
 running on the folder, as a move is, so the files read are the folder at one moment.
 
 **The file** (`Fogata-YYYY-MM-DD.fogata-copy`):
-- a header in the clear, 63 bytes: `FOGATACOPY`, version 1, the first 16 bytes of
+- a header in the clear, 63 bytes: `FOGATACOPY`, version 2 (1 for a folder whose key
+  predates hybrid copies), the first 16 bytes of
   SHA-256(`fogata/v1/recovery-fingerprint` ‖ public key), the public half of a pair made for
   this copy alone, and the day it was made (days since 1970, big-endian). Nothing of the
   account: no name, profile, sizes nor count of files. The fingerprint lets the screens say
-  "this copy is for another key" before anything is tried;
-- the copy's key: HKDF-SHA256 of X25519(that pair, the public half), salted with the whole
-  header, info `fogata/v1/recovery-copy`;
+  "this copy is for another key" before anything is tried. In version 2, the X-Wing
+  ciphertext (1,120 bytes) to the post-quantum half follows: the header is 1,183 bytes;
+- the copy's key: HKDF-SHA256 of X25519(that pair, the public half), followed in version 2 by
+  the X-Wing shared secret, salted with the whole header, info `fogata/v1/recovery-copy`. A
+  copy of version 2 stays closed while X25519 or ML-KEM-768 holds: one recorded now does not
+  open to a quantum computer later. (One of version 1 needs the public half besides, which is
+  not in the copy: only its fingerprint is.) Versions before hybrid copies say a copy of
+  version 2 was made by a newer version, and to update;
 - frames: each its length (4 bytes, big-endian) and XChaCha20-Poly1305 under that key,
   numbered by its nonce, with the whole header as associated data. A frame holds a kind byte
   and a message in JSON or a piece of a file (256 KiB, as in a move). The first, at most
@@ -136,7 +147,8 @@ from a member's GroupInfo brings it back (tested in fogata-mls). When MLS is wir
 restored group in that case must resync like a device that lost its state.
 
 **Threat model.**
-- A stolen copy without the key: nothing but the header, and 256 bits to guess.
+- A stolen copy without the key: nothing but the header, and 256 bits to guess; for a copy
+  of version 2, also against a quantum computer.
 - The key without a copy: nothing. Both together are the account, as an unsealed folder is;
   the screens say to keep them apart. The key also makes copies a restore takes (it gives the
   auth key), so a thief with it could hand the person a copy of another account; the

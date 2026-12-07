@@ -1,0 +1,5 @@
+# A recovery copy of version 1 made by main 8fb857b (before hybrid copies): key, header, frames "profile" and "groups".
+key = 7RQF D693 9ZN3 6QA6 JGMT NQ1R 0R9D 3EWX SS0B EDYC TQQE 5YD4 CVEG H
+header = 464f47415441434f5059015f296494303627cb1d6c6676ad2bf64c36c8d9c26a36fff4a6c1626bc2fc33abef13bae180b03b0ceae58425c309c22f00004fcd
+frame = 0224818c98e1b3a326e2b272c452c71d0e30455a2838f2
+frame = 1aa0f32c3f509272656b53dbb5cacfc760b4db1cd1ab
