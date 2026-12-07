@@ -2,7 +2,7 @@
 //! same value always encodes to the same bytes, which is what signatures and hashes are
 //! computed over. Also used on disk and on the wire.
 
-use crate::{DevicePublicKey, GroupId, NONCE_LEN, Sealed};
+use crate::{DevicePublicKey, GroupId, HybridSealed, NONCE_LEN, PqPublicKey, Sealed};
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 #[error("malformed data")]
@@ -109,6 +109,17 @@ impl Writer {
     pub fn sealed(&mut self, v: &Sealed) -> &mut Self {
         self.raw(&v.ephemeral).raw(&v.nonce).bytes(&v.ciphertext)
     }
+
+    pub fn hybrid_sealed(&mut self, v: &HybridSealed) -> &mut Self {
+        self.raw(&v.ephemeral)
+            .raw(v.pq_ciphertext.as_ref())
+            .raw(&v.nonce)
+            .bytes(&v.ciphertext)
+    }
+
+    pub fn pq_key(&mut self, v: &PqPublicKey) -> &mut Self {
+        self.raw(v.as_bytes())
+    }
 }
 
 /// Encodes secrets with `write`, called twice: once to measure them, then into a buffer of
@@ -195,6 +206,20 @@ impl<'a> Reader<'a> {
             nonce: self.array::<NONCE_LEN>()?,
             ciphertext: self.bytes()?.to_vec(),
         })
+    }
+
+    pub fn hybrid_sealed(&mut self) -> Result<HybridSealed, DecodeError> {
+        Ok(HybridSealed {
+            ephemeral: self.array()?,
+            pq_ciphertext: Box::new(self.array::<{ crate::PQ_CIPHERTEXT_LEN }>()?),
+            nonce: self.array::<NONCE_LEN>()?,
+            ciphertext: self.bytes()?.to_vec(),
+        })
+    }
+
+    /// Reads a post-quantum public key, refusing one that is not a valid X-Wing key.
+    pub fn pq_key(&mut self) -> Result<PqPublicKey, DecodeError> {
+        PqPublicKey::from_bytes(self.take(crate::PQ_PUBLIC_KEY_LEN)?).map_err(|_| DecodeError)
     }
 
     /// Reads a count, refusing counts that cannot fit in the remaining bytes.

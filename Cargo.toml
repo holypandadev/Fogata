@@ -86,6 +86,8 @@ tracing = "0.1.44"
 turn = "0.17.2"
 webrtc-util = { version = "0.17.2", default-features = false, features = ["conn"] }
 x25519-dalek = { version = "3.0.0", features = ["static_secrets"] }
+# X-Wing (X25519 with ML-KEM-768, draft-connolly-cfrg-xwing-kem): the hybrid seal of group keys.
+x-wing = { version = "0.1.1", features = ["zeroize"] }
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 zeroize = { version = "1.9.1", features = ["derive"] }
 
