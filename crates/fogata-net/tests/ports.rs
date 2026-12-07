@@ -14,7 +14,8 @@ use ports::free_port;
 
 #[test]
 fn a_port_given_is_given_to_no_one_else() {
-    let given: Vec<u16> = (0..200).map(|_| free_port()).collect();
+    // Each port given holds one file open (its lock) until the process ends.
+    let given: Vec<u16> = (0..100).map(|_| free_port()).collect();
     let distinct: HashSet<u16> = given.iter().copied().collect();
     assert_eq!(distinct.len(), given.len(), "a port was given twice");
     // Another test process looking for one finds each held.
@@ -31,17 +32,17 @@ fn a_port_given_is_given_to_no_one_else() {
 #[test]
 fn ports_given_are_never_ones_the_system_hands_out() {
     let given: HashSet<u16> = (0..50).map(|_| free_port()).collect();
-    // What other programs are given when they ask for any port, held so that each is new.
-    let mut held_udp = Vec::new();
-    let mut held_tcp = Vec::new();
-    for _ in 0..500 {
-        held_udp.push(UdpSocket::bind("127.0.0.1:0").unwrap());
-        held_tcp.push(TcpListener::bind("127.0.0.1:0").unwrap());
-    }
-    let handed: HashSet<u16> = held_udp
-        .iter()
-        .map(|s| s.local_addr().unwrap().port())
-        .chain(held_tcp.iter().map(|s| s.local_addr().unwrap().port()))
+    // What other programs are given when they ask for any port: each let go at once, so that
+    // the test holds no more files open than a normal limit allows (256 on macOS by default).
+    let handed: HashSet<u16> = (0..1000)
+        .flat_map(|_| {
+            let udp = UdpSocket::bind("127.0.0.1:0").unwrap();
+            let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
+            [
+                udp.local_addr().unwrap().port(),
+                tcp.local_addr().unwrap().port(),
+            ]
+        })
         .collect();
     let lowest = handed.iter().min().copied().unwrap();
     let highest = given.iter().max().copied().unwrap();
