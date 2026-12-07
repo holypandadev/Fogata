@@ -285,16 +285,44 @@ pub(crate) fn turn_on_with(dir: &Path, key: &NewKey, keychain: &Keychain) -> Res
     if !store.has_profile()? {
         bail!("there is no account here to keep a copy of");
     }
+    write_key(&store, &key.0)
+}
+
+/// Writes `recovery.bin` of the folder of `store` for `key`, as this version keeps it
+/// ([`KEY_VERSION`]).
+fn write_key(store: &Store, key: &RecoveryKey) -> Result<()> {
     let mut plain = Zeroizing::new(Vec::with_capacity(65 + PQ_PUBLIC_KEY_LEN));
     plain.push(KEY_VERSION);
-    plain.extend_from_slice(&key.0.public().0);
-    plain.extend_from_slice(&key.0.auth_key()[..]);
-    plain.extend_from_slice(key.0.pq_public().as_bytes());
+    plain.extend_from_slice(&key.public().0);
+    plain.extend_from_slice(&key.auth_key()[..]);
+    plain.extend_from_slice(key.pq_public().as_bytes());
     let data_key = store.data_key()?;
     write_private(
-        &dir.join(KEY_FILE),
+        &store.dir().join(KEY_FILE),
         &crate::store::to_disk(data_key.as_ref(), KEY_CONTEXT, &plain)?,
     )
+}
+
+/// Whenever the person's recovery key is in hand (a restore, or a screen that asks for it):
+/// a folder whose `recovery.bin` was written before hybrid copies, for that same key, gets
+/// the post-quantum half too, so that its copies are sealed with ML-KEM-768 from now on
+/// without the person setting a new key. Returns whether it was rewritten. A folder with
+/// copies off, already at this version, or for another key is left as it is.
+pub fn upgrade_key(dir: &Path, key: &RecoveryKey) -> Result<bool> {
+    upgrade_key_with(dir, key, &vault::chosen())
+}
+
+pub(crate) fn upgrade_key_with(dir: &Path, key: &RecoveryKey, keychain: &Keychain) -> Result<bool> {
+    let store = Store::open_with(dir.to_path_buf(), keychain.clone())?;
+    let Some(kept) = folder_key(&store)? else {
+        return Ok(false);
+    };
+    if kept.pq.is_some() || kept.public != key.public() || kept.auth[..] != key.auth_key()[..] {
+        return Ok(false);
+    }
+    write_key(&store, key)?;
+    tracing::info!("recovery copies of this account are sealed against a quantum computer too");
+    Ok(true)
 }
 
 /// Whether `text` reads as a recovery key, before anything is opened with it.
@@ -961,6 +989,11 @@ fn restore_in(
         .context("the copy is put in place when Fogata starts next")?;
     if let Err(e) = transfer::remove_replaced(dir, keychain) {
         tracing::warn!("what the restore replaced goes at the next start: {e:#}");
+    }
+    // The key is in hand: a copy made for a folder from before hybrid copies brings its
+    // `recovery.bin` of then, which gets the post-quantum half now.
+    if let Err(e) = upgrade_key_with(dir, key, keychain) {
+        tracing::warn!("the recovery key stays as it was kept: {e:#}");
     }
     tracing::info!("restored a copy of the account");
     Ok(Restored {
@@ -1751,6 +1784,28 @@ mod tests {
         assert_eq!(open_copy(&old, &key).unwrap().name, "Ana");
         restore_with(&base.join("restored"), &old, &key, false, &keychain).unwrap();
         assert!(is_on(&base.join("restored")), "the key came along");
+        // The key was in hand: the restored folder keeps the post-quantum half now, and its
+        // copies are hybrid without the person setting a new key.
+        let restored_copy = base.join("restored.fogata-copy");
+        export_with(&base.join("restored"), &restored_copy, false, &keychain).unwrap();
+        assert_eq!(
+            header_len(&fs::read(&restored_copy).unwrap()),
+            Ok(fogata_crypto::recovery::HYBRID_HEADER_LEN)
+        );
+        assert_eq!(open_copy(&restored_copy, &key).unwrap().name, "Ana");
+        // So does the folder itself the first time the key is used there; not for another
+        // key, and only once.
+        let other = RecoveryKey::generate().unwrap();
+        assert!(!upgrade_key_with(&dir, &other, &keychain).unwrap());
+        assert!(upgrade_key_with(&dir, &key, &keychain).unwrap());
+        assert!(!upgrade_key_with(&dir, &key, &keychain).unwrap());
+        let upgraded = base.join("upgraded.fogata-copy");
+        export_with(&dir, &upgraded, false, &keychain).unwrap();
+        assert_eq!(
+            header_len(&fs::read(&upgraded).unwrap()),
+            Ok(fogata_crypto::recovery::HYBRID_HEADER_LEN)
+        );
+        assert_eq!(open_copy(&upgraded, &key).unwrap().name, "Ana");
         // The key set again: hybrid copies from now on.
         let new = NewKey::generate().unwrap();
         turn_on_with(&dir, &new, &keychain).unwrap();
