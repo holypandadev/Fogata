@@ -2,10 +2,11 @@
 """Tests of the call lab's unmute judge (tools/call-lab/unmute_check.py). With a headset: the
 room's noise between a's words held down from the unmute on fails it, a later pause's dip
 is noted, and only a deep one fails; each gap moves with how late the words around it
-reached b. With speakers: b's tone after each word is measured
+reached b; b playing nothing in a gap fails, unless b's log says its output stream ran dry
+there ("Playout underflow"). With speakers: b's tone after each word is measured
 from where the word ended at b, however late it came, not on the word's last syllable.
 Each runs the real judge on a run folder made for the test: b's output as one unmute,
-tones at the levels asked, no WebRTC log.
+tones at the levels asked, no WebRTC log but b's underflow lines where a test asks.
 
     python3 -I tools/test_unmute_check.py
 """
@@ -16,6 +17,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import wave
 
@@ -148,8 +150,18 @@ class GapsFollowLateWords(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.tmp)
 
-    def judge(self, lags, under, nothing=None):
-        res = subprocess.run([sys.executable, "-I", str(JUDGE), str(late_folder(self.tmp, lags, under, nothing)), "headset"],
+    def judge(self, lags, under, nothing=None, underflows=()):
+        run = late_folder(self.tmp, lags, under, nothing)
+        if underflows:
+            # b's WebRTC log as the app writes it (coloured), with PulseAudio's underflow at
+            # each moment given (s after the unmute).
+            lines = []
+            for at in underflows:
+                t = START + UNMUTE + at
+                stamp = time.strftime("%H:%M:%S", time.localtime(t)) + f".{int(round(t * 1000)) % 1000:03d}"
+                lines.append(f"\x1b[33mwebrtc {stamp} (audio_device_pulse_linux.cc:2561): Playout underflow\x1b[0m")
+            (run / "b.out").write_text("\n".join(["call 00:00:00.000: something else"] + lines) + "\n")
+        res = subprocess.run([sys.executable, "-I", str(JUDGE), str(run), "headset"],
                              capture_output=True, text=True)
         self.assertIn(res.returncode, (0, 1), res.stderr)
         return [l.strip() for l in res.stdout.splitlines()]
@@ -190,6 +202,25 @@ class GapsFollowLateWords(unittest.TestCase):
         self.assertEqual(len(problems), 1, lines)
         self.assertIn("b played nothing for 0.30 s of 2.65-3.50 s after it", problems[0])
         self.assertIn("b's playout dropped out, not the echo canceller", problems[0])
+
+    def test_b_playing_nothing_with_its_output_underflow_logged_is_the_runners_load(self):
+        # Item 49: the underflow logged 45 ms after the silence began, as on GitHub's runners.
+        lines = self.judge([0.20, 0.25, 0.22, 0.28, 0.24], [0, 0, 0, 0, 0], nothing=(3.0, 3.3), underflows=[3.045])
+        self.assertEqual(lines[0], "PASS unmute:headset", lines)
+        self.assertEqual([l for l in lines if l.startswith("problem:")], [], lines)
+        runner = [l for l in lines if l.startswith("output underflow (runner load): ")]
+        self.assertEqual(len(runner), 1, lines)
+        self.assertIn("b played nothing for 0.30 s of 2.65-3.50 s after it", runner[0])
+        self.assertRegex(runner[0], r'b\'s "Playout underflow" logged 3\.0[45] s after it')
+
+    def test_b_playing_nothing_with_an_underflow_elsewhere_still_fails(self):
+        # An underflow 0.5 s after the silence ended says nothing of it.
+        lines = self.judge([0.20, 0.25, 0.22, 0.28, 0.24], [0, 0, 0, 0, 0], nothing=(3.0, 3.3), underflows=[3.8, 1.0])
+        self.assertEqual(lines[0], "FAIL unmute:headset", lines)
+        problems = [l for l in lines if l.startswith("problem:")]
+        self.assertEqual(len(problems), 1, lines)
+        self.assertIn("b's playout dropped out, not the echo canceller", problems[0])
+        self.assertEqual([l for l in lines if l.startswith("output underflow")], [], lines)
 
 
 class TailAfterWords(unittest.TestCase):
