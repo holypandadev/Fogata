@@ -11,6 +11,8 @@
 //! `fogata/v1/xwing-seed`): nothing new is stored, and a device moved or restored with its
 //! identity keeps the same key. X-Wing's decapsulation key is that 32-byte seed.
 
+use std::sync::Arc;
+
 use chacha20poly1305::{
     XChaCha20Poly1305, XNonce,
     aead::{Aead, KeyInit, Payload},
@@ -31,8 +33,9 @@ const SEED_LABEL: &[u8] = b"fogata/v1/xwing-seed";
 const LABEL: &[u8] = b"fogata/v1/seal-hybrid";
 
 /// A device's post-quantum public key: an X-Wing encapsulation key, checked when read.
+/// Shared, not copied, when cloned (a group's state holds one of each member).
 #[derive(Clone, PartialEq, Eq)]
-pub struct PqPublicKey(Box<[u8; PQ_PUBLIC_KEY_LEN]>);
+pub struct PqPublicKey(Arc<[u8; PQ_PUBLIC_KEY_LEN]>);
 
 impl PqPublicKey {
     /// Reads a key, refusing one that is not a valid X-Wing encapsulation key.
@@ -40,7 +43,7 @@ impl PqPublicKey {
         let array: [u8; PQ_PUBLIC_KEY_LEN] =
             bytes.try_into().map_err(|_| CryptoError::InvalidKey)?;
         x_wing::EncapsulationKey::try_from(&array[..]).map_err(|_| CryptoError::InvalidKey)?;
-        Ok(Self(Box::new(array)))
+        Ok(Self(Arc::new(array)))
     }
 
     pub fn as_bytes(&self) -> &[u8; PQ_PUBLIC_KEY_LEN] {
@@ -78,8 +81,50 @@ impl DeviceIdentity {
         let bytes = self.pq_decapsulation_key().encapsulation_key().to_bytes();
         let mut array = [0u8; PQ_PUBLIC_KEY_LEN];
         array.copy_from_slice(&bytes);
-        PqPublicKey(Box::new(array))
+        PqPublicKey(Arc::new(array))
     }
+}
+
+/// The post-quantum public key of the X-Wing seed `seed` (for keys other than a device's,
+/// such as a recovery key).
+pub(crate) fn public_of_seed(seed: &[u8; 32]) -> PqPublicKey {
+    let bytes = x_wing::DecapsulationKeyRejectNonContrib::from(*seed)
+        .encapsulation_key()
+        .to_bytes();
+    let mut array = [0u8; PQ_PUBLIC_KEY_LEN];
+    array.copy_from_slice(&bytes);
+    PqPublicKey(Arc::new(array))
+}
+
+/// An X-Wing ciphertext.
+pub(crate) type PqCiphertext = Box<[u8; PQ_CIPHERTEXT_LEN]>;
+
+/// Encapsulates a fresh shared secret to `key`: the X-Wing ciphertext and the secret.
+pub(crate) fn encapsulate(
+    key: &PqPublicKey,
+) -> Result<(PqCiphertext, Zeroizing<[u8; 32]>), CryptoError> {
+    let mut randomness = Zeroizing::new([0u8; x_wing::ENCAPSULATION_RANDOMNESS_SIZE]);
+    random_bytes(randomness.as_mut())?;
+    let (ct, ss) = key.key().encapsulate_deterministic(&(*randomness).into());
+    let mut ciphertext = Box::new([0u8; PQ_CIPHERTEXT_LEN]);
+    ciphertext.copy_from_slice(&ct);
+    let mut shared = Zeroizing::new([0u8; 32]);
+    shared.copy_from_slice(&ss);
+    Ok((ciphertext, shared))
+}
+
+/// The shared secret `ciphertext` holds for the X-Wing seed `seed`, unless its X25519 half
+/// is not contributory.
+pub(crate) fn decapsulate(
+    seed: &[u8; 32],
+    ciphertext: &[u8; PQ_CIPHERTEXT_LEN],
+) -> Option<Zeroizing<[u8; 32]>> {
+    let ss = x_wing::DecapsulationKeyRejectNonContrib::from(*seed)
+        .try_decapsulate(&x_wing::Ciphertext::from(*ciphertext))
+        .ok()?;
+    let mut shared = Zeroizing::new([0u8; 32]);
+    shared.copy_from_slice(&ss);
+    Some(shared)
 }
 
 /// Data sealed to one device with both X25519 and ML-KEM-768.

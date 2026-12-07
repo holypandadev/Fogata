@@ -14,7 +14,7 @@ mod group;
 mod identity;
 mod message;
 pub mod names;
-mod pq;
+pub(crate) mod pq;
 mod proof;
 pub mod recovery;
 mod seal;

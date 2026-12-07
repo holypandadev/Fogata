@@ -294,7 +294,7 @@ fn a_copy_of_an_account_opens_with_its_recovery_key_alone() {
     assert_eq!(RecoveryKey::parse(&typed).unwrap(), key);
 
     let mut sealer = CopySealer::new(&key.public(), 20_400).unwrap();
-    let header = *sealer.header();
+    let header = sealer.header().to_vec();
     let frames: Vec<Vec<u8>> = [
         b"profile".as_slice(),
         b"friends".as_slice(),
