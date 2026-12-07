@@ -76,7 +76,14 @@
 #   rejoin   b leaves the room and enters it again REJOIN_TIMES times (default 5) at once,
 #            as many after 1 s and after 5 s, then a does the same; both copies have their
 #            microphone on, and each time both measure from the moment the one leaving
-#            entered until the other's voice reaches them again: any over 6 s fails
+#            entered until the other's voice reaches them again: any over 6 s fails.
+#            Then, 1 s after the voice flows, each reads for 2 s how loud the other's voice
+#            plays (its statistics: the energy decoded at its gain, and the samples the audio
+#            device took) and how loud it sends its own; and what each copy played is
+#            recorded throughout (play-<role>.txt, every 100 ms). A voice whose packets
+#            arrive but that plays as silence, by the statistics or by what the copy's output
+#            played over the same 2 s, or a copy that sends silence, fails (item 52). Each
+#            copy's WebRTC log (WEBRTC_LOG, info by default) is kept in <role>.out
 #   echo     a shares its screen with the other applications' sound (the lab's own, noise
 #            from 5.3 to 6.5 kHz, from pw-cat), b watches it, leaves the room, enters it again and
 #            watches it again (ECHO_PAUSES, default "1 10": the seconds out of the room
@@ -225,8 +232,14 @@ if [ "${1:-}" = --inside ]; then
       ;;
     media) lab_copy a 2 1 FOGATA_TEST_MIC_CASE=media FOGATA_TEST_CAMERA=1; lab_copy b 2 off FOGATA_TEST_MIC_CASE=media ;;
     rejoin)
+      # Each copy's WebRTC log (FOGATA_WEBRTC_LOG, info unless WEBRTC_LOG says otherwise)
+      # tells how its playout and recording started and stopped; what each plays is
+      # measured throughout (lab_play_levels), against the windows each logs after every
+      # rejoin.
+      lab_play_levels "a b"
       for role in a b; do
-        lab_copy "$role" 2 1 FOGATA_TEST_MIC_CASE=rejoin FOGATA_TEST_REJOIN_TIMES="${REJOIN_TIMES:-5}"
+        lab_copy "$role" 2 1 FOGATA_TEST_MIC_CASE=rejoin FOGATA_TEST_REJOIN_TIMES="${REJOIN_TIMES:-5}" \
+          FOGATA_WEBRTC_LOG="${WEBRTC_LOG:-info}"
       done
       ;;
     echo)
@@ -406,6 +419,8 @@ if [ "${1:-}" = --inside ]; then
       if [ "$copies" = 3 ]; then lab_wait "a b c" 1800; else lab_wait "a b" 1800; fi
       lab_unmute_stop
       ;;
+    # Six rounds of REJOIN_TIMES, each up to a minute when slow.
+    rejoin) lab_wait "a b" $((900 + 60 * 6 * ${REJOIN_TIMES:-5})) ;;
     *) lab_wait "a b" 900 ;;
   esac
   sleep 1

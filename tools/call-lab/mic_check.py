@@ -362,6 +362,68 @@ elif check == "rejoin":
     for left in ("a", "b"):
         if len(times.get((left, "to"), [])) != len(times.get((left, "from"), [])):
             problems.append(f"{left} left: the copies measured a different number of times")
+    # Whether the voice that flows again is played (item 52): each copy logs, 1 s after
+    # the voice flows, a 2 s window with what its statistics read (call_test.dart,
+    # _rejoinLevel), and its own result fails on what they show wrong; here what its
+    # output played over the same window (play-<role>.txt, lab_play_levels: dBFS every
+    # 100 ms) must not be silence either while the packets arrive.
+    SILENT_DB = -60.0  # call_test.dart's _silentDb
+    for role in ("a", "b"):
+        levels = []
+        path = run / f"play-{role}.txt"
+        if path.exists():
+            for line in path.read_text().splitlines():
+                parts = line.split()
+                if len(parts) == 2:
+                    levels.append((int(parts[0]), float(parts[1])))
+        else:
+            problems.append(f"{role}: no recording of what it played (play-{role}.txt)")
+        windows = re.findall(
+            r"rejoin (\w+) level: window (\d+) (\d+), packets (-?\d+), heard (\S+) dBFS"
+            r".*?played by the device (\S+) samples.*?sent (\S+) dBFS",
+            log(role),
+        )
+        if not windows:
+            problems.append(f"{role}: no level measured after a rejoin")
+        played_db, heard_db, sent_db, device = [], [], [], []
+        for tag, start, end, packets, heard, samples, sent in windows:
+            # parec hands each tenth of a second over a moment after it played.
+            inside = [db for t, db in levels if int(start) + 100 <= t <= int(end) + 100]
+            power = sum(10 ** (db / 10) for db in inside) / len(inside) if inside else 0
+            db = 10 * math.log10(power) if power > 0 else -120.0
+            if inside:
+                played_db.append(db)
+            if heard != "none":
+                heard_db.append(float(heard))
+            if sent != "none":
+                sent_db.append(float(sent))
+            if samples != "none":
+                device.append(float(samples))
+            if int(packets) > 0 and levels and (not inside or db < SILENT_DB):
+                problems.append(
+                    f"{role}: the other's voice arrived ({packets} packets) but its output "
+                    f"played {db:.1f} dBFS over {int(end) - int(start)} ms ({tag}; by its "
+                    f"statistics {heard} dBFS)"
+                )
+        for name, values in (
+            ("played by its output", played_db),
+            ("heard by its statistics", heard_db),
+            ("sent", sent_db),
+        ):
+            if values:
+                values.sort()
+                notes.append(
+                    f"{role}: after each rejoin, {name}: min {values[0]:.1f} median "
+                    f"{values[len(values) // 2]:.1f} max {values[-1]:.1f} dBFS ({len(values)})"
+                )
+        if device:
+            device.sort()
+            notes.append(
+                f"{role}: samples its audio device took in each window: min {device[0]:.0f} "
+                f"median {device[len(device) // 2]:.0f} ({len(device)})"
+            )
+        else:
+            notes.append(f"{role}: no media-playout statistics (the audio device's samples)")
 elif check == "echo":
     # What each copy played in each stretch b marked (lab_phase_recorder: 16-bit mono at
     # 16 kHz, with the recording's start time by the clock in <stretch>-<role>.start),

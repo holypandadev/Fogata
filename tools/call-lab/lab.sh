@@ -559,6 +559,20 @@ lab_stalls() { # "ms,ms,..."
 # for every stretch copy $1 marks (mark-<$1>-<stretch>-start and -end, call_test.dart's
 # _mark), to $RUN/played/<stretch>-<role>.raw; and what plays into the server when the
 # first stretch starts, to $RUN/sink-inputs.json.
+# mic.sh rejoin: how loud each copy plays, every 100 ms for the whole run, from its output's
+# monitor (8 kHz, mono), to play-<role>.txt (play_level.py), for mic_check.py to judge what
+# each copy played after each rejoin against the windows the copies log.
+lab_play_levels() { # "roles"
+  local r pids=""
+  for r in $1; do
+    ( parec --device="lab${r}_quiet.monitor" --format=s16le --rate=8000 --channels=1 \
+        --raw --latency-msec=50 2> /dev/null |
+        python3 -I "$LAB_DIR/play_level.py" 8000 "$RUN/play-$r.txt" ) &
+    pids="$pids $!"
+  done
+  echo "$pids" > "$RUN/play-levels.pids"
+}
+
 lab_phase_recorder() { # marking role, "roles recorded"
   local marker=$1 roles=$2
   mkdir -p "$RUN/played"
@@ -781,7 +795,11 @@ lab_unmute_stop() {
 }
 
 lab_stop() {
-  local f
+  local f p
+  # The level recorders' pipelines (lab_play_levels): parec and play_level.py, then their shell.
+  if [ -e "$RUN/play-levels.pids" ]; then
+    for p in $(cat "$RUN/play-levels.pids"); do pkill -P "$p" 2> /dev/null; kill "$p" 2> /dev/null; done
+  fi
   for f in "$RUN"/[a-h].pid; do [ -e "$f" ] && lab_kill "$(cat "$f")" "$BUNDLE" KILL; done
   for f in "$RUN"/tone-?.pid "$RUN/tone-apps.pid" "$RUN/recorder.pid" "$RUN/phases.pid" \
     "$RUN/echo-proof.pid" "$RUN/moving.pid" "$RUN/stalls.pid"; do [ -e "$f" ] && lab_kill "$(cat "$f")" bash; done

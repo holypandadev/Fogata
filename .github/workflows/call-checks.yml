@@ -3,6 +3,10 @@
 #
 #   gh workflow run call-checks.yml --ref <branch or tag>
 #
+# (With -f parts=rejoin -f rejoin_times=<n>, only the profile build and the rejoin check
+# run, each copy leaving n times after each pause, to look into it: such a run never passes,
+# the other parts showing as not run.)
+#
 # On a clean checkout it makes a release build of the application and checks it as
 # tools/beta/release.py does, runs the video plugin's native tests, builds the call test
 # twice (profile and debug), and then, in the call lab (tools/call-lab), six copies'
@@ -25,6 +29,19 @@ name: Call checks
 
 on:
   workflow_dispatch:
+    inputs:
+      parts:
+        description: >-
+          all (the checks before a release), or rejoin (the builds it needs and the
+          rejoin check alone, to look into it: the parts left out show as not run, so such
+          a run never passes)
+        type: choice
+        options: [all, rejoin]
+        default: all
+      rejoin_times:
+        description: How many times each copy leaves after each pause in the rejoin check
+        required: false
+        default: "5"
 
 permissions:
   contents: read
@@ -204,6 +221,7 @@ jobs:
 
       - name: Release build
         id: release
+        if: ${{ inputs.parts != 'rejoin' }}
         timeout-minutes: 60
         run: |
           cd app
@@ -254,7 +272,7 @@ jobs:
 
       - name: Debug build of the call test
         id: debug
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && inputs.parts != 'rejoin' }}
         timeout-minutes: 60
         run: |
           cd app
@@ -274,7 +292,7 @@ jobs:
       # itself. glibc's getenv reads the environment with no lock: a start crashed in getenv
       # on the raster thread as a worker set RUST_BACKTRACE (2026-11-18).
       - name: The environment at the start, on the profile build
-        if: ${{ !cancelled() && steps.profile.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.profile.outcome == 'success' && inputs.parts != 'rejoin' }}
         timeout-minutes: 10
         run: |
           if STARTS_ENV_WATCH=1 BUNDLE=$PROFILE tools/call-lab/starts.sh 6 3 8 | tee "$RUNNER_TEMP/starts.out"; then
@@ -362,10 +380,17 @@ jobs:
             exit 1
           fi
 
+      # Each time both measure how soon the voice comes back and whether it is played
+      # (statistics and what each copy's output played: item 52); REJOIN_TIMES, the
+      # rejoin_times input, sets how many times each copy leaves after each pause.
       - name: Rejoining, on the profile build
         if: ${{ !cancelled() && steps.profile.outcome == 'success' }}
-        timeout-minutes: 30
+        timeout-minutes: 150
+        env:
+          REJOIN_TIMES: ${{ inputs.rejoin_times || '5' }}
         run: |
+          # Crashes are looked for from here on when the debug build did not run.
+          [[ -n ${LAB_START:-} ]] || echo "LAB_START=$(date +%s)" >> "$GITHUB_ENV"
           if BUNDLE=$PROFILE tools/call-lab/mic.sh rejoin | tee "$RUNNER_TEMP/mic.out"; then
             echo "mic rejoin (profile)|pass|" >> "$PARTS"
           else
@@ -410,7 +435,7 @@ jobs:
           done
 
       - name: Calls on the profile build
-        if: ${{ !cancelled() && steps.profile.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.profile.outcome == 'success' && inputs.parts != 'rejoin' }}
         timeout-minutes: 90
         run: |
           for copies in 4 4 4 6 6; do

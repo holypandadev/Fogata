@@ -5346,6 +5346,129 @@ Future<int> _voicePacketsFrom(CallPeer? peer) async {
   return packets;
 }
 
+/// Below this, a stretch of voice is silence: the lab's tones are at about -13 dBFS, and a
+/// voice played at its gain or sent through a microphone that hears is far above it.
+const _silentDb = -60.0;
+
+/// How long after the voice flows again its level is first read, and over how long.
+const _levelAfter = Duration(seconds: 1);
+const _levelOver = Duration(seconds: 2);
+
+/// What [peer]'s connection reports of the voice now: what arrives (mid 0's inbound-rtp:
+/// its packets, the energy and duration of what was decoded at the gain set for it, and
+/// the samples it gave), what the audio device took of it to play (the media-playout
+/// report's samples, libwebrtc's count of what the output asked for), and what this device
+/// sends (its audio media sources' energy, after its own processing). Null without a
+/// connection, or when its statistics do not come in time.
+Future<Map<String, num>?> _voiceNumbers(CallPeer? peer) async {
+  final connection = peer?.connection;
+  if (connection == null) return null;
+  final List<StatsReport> reports;
+  try {
+    reports = await connection.getStats().timeout(Call.statsWithin);
+  } catch (e) {
+    _log('statistics of ${peer!.id.substring(0, 8)}: $e');
+    return null;
+  }
+  final out = <String, num>{};
+  void add(String key, Object? value) {
+    if (value is num) out[key] = (out[key] ?? 0) + value;
+  }
+
+  String? playout;
+  for (final r in reports) {
+    final v = r.values;
+    if (r.type == 'inbound-rtp' && '${v['mid']}' == '0') {
+      add('packets', v['packetsReceived']);
+      add('energy', v['totalAudioEnergy']);
+      add('duration', v['totalSamplesDuration']);
+      add('samples', v['totalSamplesReceived']);
+      add('concealed', v['concealedSamples']);
+      if (v['audioLevel'] is num) out['level'] = v['audioLevel'] as num;
+      if (v['playoutId'] is String) playout = v['playoutId'] as String;
+    }
+    if (r.type == 'media-source' && v['kind'] == 'audio') {
+      add('sentEnergy', v['totalAudioEnergy']);
+      add('sentDuration', v['totalSamplesDuration']);
+    }
+  }
+  for (final r in reports) {
+    if (r.type == 'media-playout' && (playout == null || r.id == playout)) {
+      add('played', r.values['totalSamplesCount']);
+      add('playedDuration', r.values['totalSamplesDuration']);
+      add('synthesized', r.values['synthesizedSamplesDuration']);
+    }
+  }
+  return out;
+}
+
+/// The mean level in dBFS of [energy] (WebRTC's sum of the squared level times each
+/// sample's duration) over [seconds]; null with nothing to measure.
+double? _energyDb(num? energy, num? seconds) {
+  if (energy == null || seconds == null || seconds <= 0) return null;
+  final power = energy / seconds;
+  return power <= 0 ? -120 : 10 * math.log(power) / math.ln10;
+}
+
+/// Once [other]'s voice flows again after a rejoin ([tag]): how loud it is played here and
+/// how loud this device sends its own, read [_levelAfter] later over [_levelOver] from the
+/// statistics ([_voiceNumbers]), logged (`rejoin <tag> level:`) with the window's start and
+/// end by the clock, so that mic.sh's recording of what this copy played (`play-<role>.txt`)
+/// is judged over the same moments (mic_check.py). Returns what was wrong: packets arrive
+/// but what they carry is played as silence (the gain or the decoder), the audio device
+/// takes nothing of it, or this device sends silence with its microphone on.
+Future<List<String>> _rejoinLevel(
+  WidgetTester tester,
+  AppState state,
+  _Other other,
+  String tag,
+) async {
+  CallPeer? peer() => state.callState.call?.peers[other.id];
+  await _wait(tester, _levelAfter);
+  final from = DateTime.now().millisecondsSinceEpoch;
+  final before = await _voiceNumbers(peer());
+  await _wait(tester, _levelOver);
+  final after = await _voiceNumbers(peer());
+  final to = DateTime.now().millisecondsSinceEpoch;
+  if (before == null || after == null) {
+    _log('rejoin $tag level: no statistics');
+    return ['$tag: no statistics of ${other.name}\'s voice'];
+  }
+  num? delta(String key) => after[key] == null || before[key] == null
+      ? null
+      : after[key]! - before[key]!;
+  final packets = delta('packets') ?? 0;
+  final heard = _energyDb(delta('energy'), delta('duration'));
+  final sent = _energyDb(delta('sentEnergy'), delta('sentDuration'));
+  final played = delta('played');
+  String db(double? v) => v == null ? 'none' : v.toStringAsFixed(1);
+  _log(
+    'rejoin $tag level: window $from $to, packets $packets, heard ${db(heard)} dBFS, '
+    'samples ${delta('samples')}, concealed ${delta('concealed')}, audioLevel '
+    '${after['level']}, played by the device ${played ?? 'none'} samples '
+    '(${delta('playedDuration')} s, ${delta('synthesized')} s synthesized), sent '
+    '${db(sent)} dBFS',
+  );
+  final wrong = <String>[];
+  if (packets > 0 && (heard == null || heard < _silentDb)) {
+    wrong.add(
+      '$tag: ${other.name}\'s voice arrives ($packets packets) but plays as silence '
+      '(${db(heard)} dBFS)',
+    );
+  }
+  if (packets > 0 && played != null && played <= 0) {
+    wrong.add(
+      '$tag: the audio device played nothing of ${other.name}\'s voice',
+    );
+  }
+  if (state.callState.call?.mic == true && (sent == null || sent < _silentDb)) {
+    wrong.add(
+      '$tag: this device sends silence (${db(sent)} dBFS), its microphone on',
+    );
+  }
+  return wrong;
+}
+
 /// What [other] said in the room's chat after `test: [prefix] `, once it has.
 Future<String> _heardWith(
   WidgetTester tester,
@@ -5383,7 +5506,12 @@ Future<String> _heardWith(
 /// moment the other says it entered, by the other's clock (on two computers, as close as
 /// their clocks are). Each time is logged, the copies tell each other theirs, and each logs
 /// the least, the median and the most, for each direction and each that left. A time over
-/// [_rejoinWithin] fails the copy that measured it, once all are done.
+/// [_rejoinWithin] fails the copy that measured it, once all are done. Packets alone do not
+/// say the voice is heard (item 52: one that stayed got the other's packets after a rejoin
+/// and heard nothing until it deafened and heard again): each time, once the voice flows,
+/// both also read how loud it is played and how loud they send ([_rejoinLevel]); a voice
+/// that arrives but plays as silence, an audio device that plays none of it, or a copy
+/// that sends silence fails too.
 Future<void> _rejoin(WidgetTester tester, AppState state) async {
   if (_copies != 2) throw StateError('the rejoin check takes two copies');
   final call = state.callState.call!;
@@ -5397,6 +5525,8 @@ Future<void> _rejoin(WidgetTester tester, AppState state) async {
     name: _names[_role == 'a' ? 'b' : 'a']!,
   );
   final measured = <Map<String, Object>>[];
+  // What the voice's level showed wrong after each rejoin ([_rejoinLevel]).
+  final silent = <String>[];
   Future<void> poll() => _wait(tester, const Duration(milliseconds: 100));
   for (final leaving in ['b', 'a']) {
     for (final pause in [0, 1, 5]) {
@@ -5492,6 +5622,7 @@ Future<void> _rejoin(WidgetTester tester, AppState state) async {
           'rejoin $tag: $leaving left, pause $pause s, voice $direction the one '
           'that left after $ms ms',
         );
+        silent.addAll(await _rejoinLevel(tester, state, other, tag));
         measured.add({'l': leaving, 'p': pause, 'd': direction, 'ms': ms});
         await _say(state, 'rejoin $tag took $ms');
         final theirs = await _heardWith(
@@ -5533,12 +5664,16 @@ Future<void> _rejoin(WidgetTester tester, AppState state) async {
       if ((m['ms'] as int) > _rejoinWithin.inMilliseconds)
         '${m['l']} left, pause ${m['p']} s: ${m['ms']} ms',
   ];
-  if (late.isNotEmpty) {
-    throw StateError(
+  _log('rejoin silent: ${silent.length} ${jsonEncode(silent)}');
+  final wrong = [
+    if (late.isNotEmpty)
       'voice back later than ${_rejoinWithin.inSeconds} s after entering again: '
-      '${late.join(', ')}',
-    );
-  }
+          '${late.join(', ')}',
+    if (silent.isNotEmpty)
+      'voice silent after entering again (${silent.length}): '
+          '${silent.take(6).join('; ')}',
+  ];
+  if (wrong.isNotEmpty) throw StateError(wrong.join('. '));
 }
 
 /// tools/call-lab/mic.sh echo (two copies, both with the microphone on, each its own
