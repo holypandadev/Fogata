@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fogata/src/app_state.dart';
+import 'package:fogata/src/l10n.dart' show languages, useLanguage;
 import 'package:fogata/src/rust/api/recovery.dart';
 import 'package:fogata/src/rust/api/types.dart';
 import 'package:fogata/src/rust/frb_generated.dart';
@@ -954,6 +955,80 @@ void main() {
       );
       expect(core.calls, isNot(contains('stop')));
       await _end(tester, again);
+    },
+  );
+
+  testWidgets(
+    'the notice to upgrade old copies fits in every language, narrow and with '
+    'large text',
+    (tester) async {
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        const MethodChannel('window_manager'),
+        (call) async => false,
+      );
+      tester.view.physicalSize = const Size(1440, 1000);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      addTearDown(() => useLanguage('en'));
+      final problems = <String>[];
+      for (final code in languages.keys) {
+        useLanguage(code);
+        for (final (width, scale) in [
+          (640.0, 1.0),
+          (640.0, 2.0),
+          (420.0, 1.5),
+        ]) {
+          core.reset();
+          core.on = true;
+          core.classicOnly = true;
+          final state = fakeRoom(people: 1);
+          await tester.pumpWidget(
+            AppScope(
+              state: state,
+              child: MaterialApp(
+                theme: Fg.darkTokens.themeData,
+                home: MediaQuery(
+                  data: MediaQueryData(
+                    size: const Size(1440, 1000),
+                    textScaler: TextScaler.linear(scale),
+                  ),
+                  child: Material(
+                    child: Center(
+                      child: SizedBox(
+                        width: width,
+                        child: const SingleChildScrollView(
+                          child: RecoveryCopyPanel(),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.pump(const Duration(milliseconds: 500));
+          expect(
+            find.byKey(const ValueKey('recovery-upgrade-note')),
+            findsOneWidget,
+          );
+          // The wrong key's line too, under the field.
+          core.upgradeOtherKey = true;
+          await tester.enterText(
+            find.byKey(const ValueKey('recovery-upgrade-field')),
+            _key,
+          );
+          await tester.pump();
+          await tester.tap(find.byKey(const ValueKey('recovery-upgrade')));
+          await _settle(tester);
+          var e = tester.takeException();
+          while (e != null) {
+            problems.add('$code ${width}pt x$scale: $e'.split('\n').first);
+            e = tester.takeException();
+          }
+          await _end(tester, state);
+        }
+      }
+      expect(problems, isEmpty);
     },
   );
 }
