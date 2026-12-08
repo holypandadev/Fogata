@@ -356,6 +356,28 @@ impl Budget {
         }
     }
 
+    /// Whether entry `hash`, placed, was written where its author saw the raise to six (see
+    /// [`Self::after_six`]).
+    pub(crate) fn is_after_six(&self, hash: &EntryHash) -> bool {
+        self.after_six.contains(hash)
+    }
+
+    /// Whether `author` may write `entries` more entries of `bytes` in all, as they count in
+    /// its run and, from level five, under the ceiling: an estimate for what is about to be
+    /// written (what they bring in is not counted).
+    pub(crate) fn has_room(&self, author: &DevicePublicKey, entries: u32, bytes: usize) -> bool {
+        let (counted, held) = self
+            .runs
+            .get(author)
+            .map_or((0, 0), |run| (run.counted, run.bytes));
+        let in_run = counted.saturating_add(entries) <= self.room.entries
+            && held.saturating_add(bytes) <= self.room.bytes;
+        let under_ceiling = self.level < Level::Five
+            || (self.total_entries.saturating_add(entries) <= self.ceiling.entries
+                && self.total_bytes.saturating_add(bytes) <= self.ceiling.bytes);
+        in_run && under_ceiling
+    }
+
     /// Whether `entry` is signed, directly or through others, on a `Level` entry naming six
     /// or more that is part of a run (see [`Self::after_six`]).
     fn signed_on_six(&self, entry: &Entry) -> bool {

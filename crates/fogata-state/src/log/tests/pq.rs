@@ -101,35 +101,50 @@ fn members_publish_their_key_once_and_only_at_six() {
     );
     assert!(log.insert(forged).is_err());
     // A key of a member that is not the one it derives (written by hand here; a version
-    // that derived it otherwise would do the same) counts until the device publishes its own
-    // again: it is never locked out of the boxes it can open.
+    // that derived it otherwise would do the same) counts until the device publishes its own:
+    // it is never locked out of the boxes it can open.
     let stale = Entry::sign(
-        &bea.id,
+        &carlos.id,
         log.group_id(),
         log.heads(),
         14,
         PqKey {
-            key: carlos.id.pq_public(),
+            key: bea.id.pq_public(),
         }
         .body(),
     );
     log.insert(stale).unwrap();
-    assert_eq!(log.state().pq_keys[&bea.key()], carlos.id.pq_public());
-    let again = log.publish_pq_key(&bea.id, 15).unwrap().unwrap();
-    assert_eq!(PqKey::of(&again.body).unwrap().key, bea.id.pq_public());
-    assert_eq!(log.state().pq_keys[&bea.key()], bea.id.pq_public());
-    assert_eq!(log.publish_pq_key(&bea.id, 16).unwrap(), None);
-    // and the next epoch is hybrid to her own key: she reads it.
-    log.publish_pq_key(&carlos.id, 17).unwrap().unwrap();
-    let rotation = log.rotate(&ana.id, 18).unwrap();
+    assert_eq!(log.state().pq_keys[&carlos.key()], bea.id.pq_public());
+    let own = log.publish_pq_key(&carlos.id, 15).unwrap().unwrap();
+    assert_eq!(PqKey::of(&own.body).unwrap().key, carlos.id.pq_public());
+    assert_eq!(log.state().pq_keys[&carlos.key()], carlos.id.pq_public());
+    assert_eq!(log.publish_pq_key(&carlos.id, 16).unwrap(), None);
+    // Another install of Bea's identity that derives another key publishes it; this one,
+    // which published its own before, does not publish it again: they do not replace each
+    // other for ever, and the last one stands.
+    let other_install = Entry::sign(
+        &bea.id,
+        log.group_id(),
+        log.heads(),
+        17,
+        PqKey {
+            key: ana.id.pq_public(),
+        }
+        .body(),
+    );
+    log.insert(other_install).unwrap();
+    assert_eq!(log.state().pq_keys[&bea.key()], ana.id.pq_public());
+    assert_eq!(log.publish_pq_key(&bea.id, 18).unwrap(), None);
+    // and the next epoch is hybrid to Carlos's own key: he reads it.
+    let rotation = log.rotate(&ana.id, 19).unwrap();
     assert!(
         last_pq_boxes(&log, &rotation)
             .boxes
             .iter()
-            .any(|(k, _)| *k == bea.key())
+            .any(|(k, _)| *k == carlos.key())
     );
-    assert_eq!(keys_of(&log, &bea), keys_of(&log, &ana));
-    assert!(keys_of(&log, &bea).is_some());
+    assert_eq!(keys_of(&log, &carlos), keys_of(&log, &ana));
+    assert!(keys_of(&log, &carlos).is_some());
 }
 
 /// Boxes that do not fit (here the author's run has room for the rotation alone) take the
@@ -178,13 +193,59 @@ fn a_rotation_whose_boxes_do_not_fit_is_written_with_x25519_alone() {
         } else {
             assert_eq!(keys_of(&log, &carlos).unwrap(), keys);
         }
-        // Sealed with X25519 alone to members with a key: sealed again when there is room.
-        assert!(log.pq_rotation_due(14, true));
+        // Sealed with X25519 alone to members with a key: not sealed again at once, though
+        // every member has a key (it would not fit either), but after the wait, and only
+        // once the rotation and its boxes fit.
+        assert!(!log.pq_reseal_fits(&ana.key()));
+        assert!(!log.pq_rotation_due(14, true));
+        let since = log.state().current_epoch().unwrap().since_ms;
+        assert!(log.pq_rotation_due(since + PQ_ROTATION_WAIT_MS, true));
         log.set_run_room(RUN_ROOM.entries, RUN_ROOM.bytes);
-        let again = log.rotate(&ana.id, 15).unwrap();
+        assert!(log.pq_reseal_fits(&ana.key()));
+        let again = log.rotate(&ana.id, since + PQ_ROTATION_WAIT_MS).unwrap();
         assert!(!log.pq_boxes_of(&again.hash()).is_empty());
         assert!(!log.pq_rotation_due(u64::MAX, true));
     }
+}
+
+/// A manager's heartbeat, as the network runs it (`rotate_if_not_hybrid`: due, and the
+/// rotation and its boxes fit), never writes rotation after rotation sealed with X25519 alone
+/// when the boxes do not fit: at most one, however many heartbeats and days go by.
+#[test]
+fn a_reseal_that_does_not_fit_is_not_tried_again_and_again() {
+    let (mut log, ana, bea, carlos) = at_six();
+    for (d, t) in [(&ana, 10), (&bea, 11), (&carlos, 12)] {
+        log.publish_pq_key(&d.id, t).unwrap().unwrap();
+    }
+    log.set_run_room(RUN_ROOM.entries, 3_000);
+    assert_eq!(log.state().pq_keys.len(), 3);
+    let rotations = |log: &GroupLog| {
+        log.hashes()
+            .filter(|h| matches!(log.get(h).unwrap().body, Body::Rotate { .. }))
+            .count()
+    };
+    let before = rotations(&log);
+    for i in 0..40u64 {
+        // A heartbeat every hour, then a day apart.
+        let now = 13
+            + if i < 20 {
+                i * 3_600_000
+            } else {
+                i * PQ_ROTATION_WAIT_MS
+            };
+        if log.pq_rotation_due(now, true) && log.pq_reseal_fits(&ana.key()) {
+            log.rotate(&ana.id, now).unwrap();
+        }
+    }
+    assert!(
+        rotations(&log) - before <= 1,
+        "{}",
+        rotations(&log) - before
+    );
+    // Even written anyway (a rotation that falls back to X25519 alone), the next is not due
+    // at once.
+    log.rotate(&ana.id, 50 * PQ_ROTATION_WAIT_MS).unwrap();
+    assert!(!log.pq_rotation_due(50 * PQ_ROTATION_WAIT_MS + 1, true));
 }
 
 /// A key or boxes written where their author had not seen the raise to six (here a key by
