@@ -1481,7 +1481,7 @@
   "recoveryUpgradeNote": "Ваши копии можно защитить от будущих квантовых компьютеров: один раз введите ключ восстановления.",
   "recoveryUpgrade": "Защитить копии",
   "recoveryUpgraded": "Ваши копии теперь защищены и от будущих квантовых компьютеров.",
-  "recoveryUpgradeOtherKey": "Это не тот ключ восстановления, для которого делаются ваши копии.",
+  "recoveryUpgradeOtherKey": "Это не ключ восстановления ваших копий.",
   "recoveryFileType": "Копия Fogata",
   "recoveryLostComputer": "Потеряли компьютер?",
   "recoveryRestoreLink": "Восстановить из копии",

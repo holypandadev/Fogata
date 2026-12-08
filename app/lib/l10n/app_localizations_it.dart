@@ -6464,7 +6464,7 @@ class L10nIt extends L10n {
 
   @override
   String get recoveryUpgradeOtherKey =>
-      'Non è la chiave di recupero per cui vengono fatte le tue copie.';
+      'Non è la chiave di recupero delle tue copie.';
 
   @override
   String get recoveryFileType => 'Copia di Fogata';

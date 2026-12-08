@@ -9052,7 +9052,7 @@ abstract class L10n {
   /// Settings › Storage › Recovery copy: error under the key field when the key typed is a valid key but not the one this account's copies are made for.
   ///
   /// In en, this message translates to:
-  /// **'That isn’t the recovery key your copies are made for.'**
+  /// **'That isn’t the recovery key for your copies.'**
   String get recoveryUpgradeOtherKey;
 
   /// Name of the kind of file a recovery copy is, in the system's open and save dialogs.

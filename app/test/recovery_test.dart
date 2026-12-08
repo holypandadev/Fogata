@@ -927,7 +927,7 @@ void main() {
       await tester.tap(button);
       await _settle(tester);
       expect(
-        find.text('That isn’t the recovery key your copies are made for.'),
+        find.text('That isn’t the recovery key for your copies.'),
         findsOneWidget,
       );
       expect(

@@ -6512,7 +6512,7 @@ class L10nPt extends L10n {
 
   @override
   String get recoveryUpgradeOtherKey =>
-      'Essa não é a chave de recuperação para a qual suas cópias são feitas.';
+      'Essa não é a chave de recuperação das suas cópias.';
 
   @override
   String get recoveryFileType => 'Cópia do Fogata';

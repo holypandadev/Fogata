@@ -6618,7 +6618,7 @@ class L10nRu extends L10n {
 
   @override
   String get recoveryUpgradeOtherKey =>
-      'Это не тот ключ восстановления, для которого делаются ваши копии.';
+      'Это не ключ восстановления ваших копий.';
 
   @override
   String get recoveryFileType => 'Копия Fogata';

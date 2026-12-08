@@ -6112,7 +6112,7 @@ class L10nJa extends L10n {
   String get recoveryUpgraded => 'コピーは将来の量子コンピューターからも保護されるようになりました。';
 
   @override
-  String get recoveryUpgradeOtherKey => 'これはコピーの作成に使われている復元キーではありません。';
+  String get recoveryUpgradeOtherKey => 'これはコピーの復元キーではありません。';
 
   @override
   String get recoveryFileType => 'Fogataのコピー';

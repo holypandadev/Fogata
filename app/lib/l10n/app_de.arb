@@ -1481,7 +1481,7 @@
   "recoveryUpgradeNote": "Deine Kopien können gegen künftige Quantencomputer geschützt werden: Gib deinen Wiederherstellungsschlüssel einmal ein.",
   "recoveryUpgrade": "Kopien schützen",
   "recoveryUpgraded": "Deine Kopien sind jetzt auch gegen künftige Quantencomputer geschützt.",
-  "recoveryUpgradeOtherKey": "Das ist nicht der Wiederherstellungsschlüssel, für den deine Kopien erstellt werden.",
+  "recoveryUpgradeOtherKey": "Das ist nicht der Wiederherstellungsschlüssel deiner Kopien.",
   "recoveryFileType": "Fogata-Kopie",
   "recoveryLostComputer": "Computer verloren?",
   "recoveryRestoreLink": "Aus einer Kopie wiederherstellen",

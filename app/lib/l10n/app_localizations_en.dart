@@ -6340,7 +6340,7 @@ class L10nEn extends L10n {
 
   @override
   String get recoveryUpgradeOtherKey =>
-      'That isn’t the recovery key your copies are made for.';
+      'That isn’t the recovery key for your copies.';
 
   @override
   String get recoveryFileType => 'Fogata copy';
