@@ -6328,6 +6328,21 @@ class L10nEn extends L10n {
   String get recoveryDeleted => 'The replaced account was deleted.';
 
   @override
+  String get recoveryUpgradeNote =>
+      'Your copies can be protected against future quantum computers: type your recovery key once.';
+
+  @override
+  String get recoveryUpgrade => 'Protect copies';
+
+  @override
+  String get recoveryUpgraded =>
+      'Your copies are protected against future quantum computers too.';
+
+  @override
+  String get recoveryUpgradeOtherKey =>
+      'That isn’t the recovery key your copies are made for.';
+
+  @override
   String get recoveryFileType => 'Fogata copy';
 
   @override

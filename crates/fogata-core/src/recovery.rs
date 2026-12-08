@@ -303,26 +303,56 @@ fn write_key(store: &Store, key: &RecoveryKey) -> Result<()> {
     )
 }
 
-/// With the person's recovery key in hand (today only a restore calls this; the screens
-/// do not yet): a folder whose `recovery.bin` was written before hybrid copies, for that
-/// same key, gets the post-quantum half too, so that its copies are sealed with ML-KEM-768
-/// from now on without the person setting a new key. Returns whether it was rewritten. A
-/// folder with copies off, already at this version, or for another key is left as it is.
-pub fn upgrade_key(dir: &Path, key: &RecoveryKey) -> Result<bool> {
+/// Whether copies are on for the account of `dir` and the key it keeps was set before hybrid
+/// copies (no post-quantum half): its copies are sealed with X25519 alone until the person
+/// types their recovery key once ([`upgrade_key`]) or sets a new one.
+pub fn needs_upgrade(dir: &Path) -> Result<bool> {
+    needs_upgrade_with(dir, &vault::chosen())
+}
+
+pub(crate) fn needs_upgrade_with(dir: &Path, keychain: &Keychain) -> Result<bool> {
+    let store = Store::open_with(dir.to_path_buf(), keychain.clone())?;
+    Ok(folder_key(&store)?.is_some_and(|kept| kept.pq.is_none()))
+}
+
+/// What [`upgrade_key`] did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Upgrade {
+    /// The key file was rewritten with the post-quantum half.
+    Done,
+    /// The key typed is not the one copies of this folder are made for: nothing changed.
+    OtherKey,
+    /// Copies are off, or the key kept already has the post-quantum half.
+    Nothing,
+}
+
+/// With the person's recovery key in hand (after a restore, or typed once on the recovery
+/// screen when [`needs_upgrade`] says so): a folder whose `recovery.bin` was written before
+/// hybrid copies, for that same key, gets the post-quantum half too, so that its copies are
+/// sealed with ML-KEM-768 from now on without the person setting a new key. A folder with
+/// copies off, already at this version, or for another key is left as it is.
+pub fn upgrade_key(dir: &Path, key: &RecoveryKey) -> Result<Upgrade> {
     upgrade_key_with(dir, key, &vault::chosen())
 }
 
-pub(crate) fn upgrade_key_with(dir: &Path, key: &RecoveryKey, keychain: &Keychain) -> Result<bool> {
+pub(crate) fn upgrade_key_with(
+    dir: &Path,
+    key: &RecoveryKey,
+    keychain: &Keychain,
+) -> Result<Upgrade> {
     let store = Store::open_with(dir.to_path_buf(), keychain.clone())?;
     let Some(kept) = folder_key(&store)? else {
-        return Ok(false);
+        return Ok(Upgrade::Nothing);
     };
-    if kept.pq.is_some() || kept.public != key.public() || kept.auth[..] != key.auth_key()[..] {
-        return Ok(false);
+    if kept.pq.is_some() {
+        return Ok(Upgrade::Nothing);
+    }
+    if kept.public != key.public() || kept.auth[..] != key.auth_key()[..] {
+        return Ok(Upgrade::OtherKey);
     }
     write_key(&store, key)?;
     tracing::info!("recovery copies of this account are sealed against a quantum computer too");
-    Ok(true)
+    Ok(Upgrade::Done)
 }
 
 /// Whether `text` reads as a recovery key, before anything is opened with it.
@@ -1796,9 +1826,22 @@ mod tests {
         // So does the folder itself the first time the key is used there; not for another
         // key, and only once.
         let other = RecoveryKey::generate().unwrap();
-        assert!(!upgrade_key_with(&dir, &other, &keychain).unwrap());
-        assert!(upgrade_key_with(&dir, &key, &keychain).unwrap());
-        assert!(!upgrade_key_with(&dir, &key, &keychain).unwrap());
+        assert!(needs_upgrade_with(&dir, &keychain).unwrap());
+        assert_eq!(
+            upgrade_key_with(&dir, &other, &keychain).unwrap(),
+            Upgrade::OtherKey
+        );
+        assert!(needs_upgrade_with(&dir, &keychain).unwrap());
+        assert_eq!(
+            upgrade_key_with(&dir, &key, &keychain).unwrap(),
+            Upgrade::Done
+        );
+        assert!(!needs_upgrade_with(&dir, &keychain).unwrap());
+        assert_eq!(
+            upgrade_key_with(&dir, &key, &keychain).unwrap(),
+            Upgrade::Nothing
+        );
+        assert!(!needs_upgrade_with(&base.join("restored"), &keychain).unwrap());
         let upgraded = base.join("upgraded.fogata-copy");
         export_with(&dir, &upgraded, false, &keychain).unwrap();
         assert_eq!(
@@ -1819,6 +1862,34 @@ mod tests {
         let new_key = RecoveryKey::parse(&new.text()).unwrap();
         assert_eq!(open_copy(&hybrid, &new_key).unwrap().name, "Ana");
         assert_eq!(open_copy(&old, &key).unwrap().name, "Ana");
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// A folder with copies off, or whose key was set with the post-quantum half, has
+    /// nothing to upgrade, whatever key is typed.
+    #[test]
+    fn only_a_key_from_before_hybrid_copies_needs_an_upgrade() {
+        let base = folder("no-upgrade");
+        let (_, keychain) = keychain();
+        let dir = base.join("ana");
+        account(&dir, &keychain, "Ana");
+        assert!(!needs_upgrade_with(&dir, &keychain).unwrap());
+        let typed = RecoveryKey::generate().unwrap();
+        assert_eq!(
+            upgrade_key_with(&dir, &typed, &keychain).unwrap(),
+            Upgrade::Nothing
+        );
+        assert!(!is_on(&dir), "copies stay off");
+        let key = on(&dir, &keychain);
+        assert!(!needs_upgrade_with(&dir, &keychain).unwrap());
+        let kept = fs::read(dir.join(KEY_FILE)).unwrap();
+        for typed in [key, typed] {
+            assert_eq!(
+                upgrade_key_with(&dir, &typed, &keychain).unwrap(),
+                Upgrade::Nothing
+            );
+        }
+        assert_eq!(fs::read(dir.join(KEY_FILE)).unwrap(), kept);
         fs::remove_dir_all(&base).unwrap();
     }
 

@@ -6103,6 +6103,18 @@ class L10nJa extends L10n {
   String get recoveryDeleted => '置き換えられたアカウントを削除しました。';
 
   @override
+  String get recoveryUpgradeNote => 'コピーを将来の量子コンピューターから守れます。復元キーを一度入力してください。';
+
+  @override
+  String get recoveryUpgrade => 'コピーを保護';
+
+  @override
+  String get recoveryUpgraded => 'コピーは将来の量子コンピューターからも保護されるようになりました。';
+
+  @override
+  String get recoveryUpgradeOtherKey => 'これはコピーの作成に使われている復元キーではありません。';
+
+  @override
   String get recoveryFileType => 'Fogataのコピー';
 
   @override

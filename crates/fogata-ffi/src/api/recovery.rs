@@ -13,7 +13,9 @@ use std::{
 use anyhow::{Result, bail};
 use flutter_rust_bridge::frb;
 use fogata_core::{
-    recovery::{self, CopyProblem, KeyProblem, NewKey, RecoveryKey, Refused, RestoreOptions},
+    recovery::{
+        self, CopyProblem, KeyProblem, NewKey, RecoveryKey, Refused, RestoreOptions, Upgrade,
+    },
     vault::NoKeychain,
 };
 use zeroize::Zeroizing;
@@ -34,6 +36,10 @@ pub struct UiRecoveryState {
     pub key_id: Option<String>,
     /// The folder keeps the account a restore replaced.
     pub replaced_kept: bool,
+    /// Copies are on, but the key kept was set before hybrid copies: they are sealed with
+    /// X25519 alone until the person types their recovery key once
+    /// ([`recovery_upgrade_key`]).
+    pub classic_only: bool,
 }
 
 /// A recovery key just made, to show once.
@@ -52,6 +58,24 @@ pub enum UiKeyProblem {
     NotAKey,
     /// 53 letters and digits that are not a key: one of them is wrong.
     Mistyped,
+}
+
+/// What typing the recovery key did to a folder whose copies are sealed with X25519 alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UiUpgrade {
+    /// Copies are sealed against a quantum computer too from now on.
+    Upgraded,
+    /// The key typed is not the one copies of this account are made for: nothing changed.
+    OtherKey,
+    /// Copies are off, or already sealed against a quantum computer.
+    NothingToDo,
+}
+
+/// How typing the recovery key to upgrade copies went, or why the text is not a key.
+#[derive(Clone, Debug)]
+pub struct UiUpgradeOutcome {
+    pub upgrade: Option<UiUpgrade>,
+    pub key_problem: Option<UiKeyProblem>,
 }
 
 /// Why a copy does not open.
@@ -191,6 +215,7 @@ pub async fn recovery_state(data_dir: String) -> Result<UiRecoveryState> {
             is_on: on,
             key_id: if on { recovery::key_id(dir)? } else { None },
             replaced_kept: recovery::replaced_kept(dir),
+            classic_only: on && recovery::needs_upgrade(dir)?,
         })
     })
     .await?
@@ -243,6 +268,37 @@ fn take_new_key(id: &str) -> Result<NewKey> {
         Some(key) if key.id() == id => Ok(held.take().expect("checked")),
         Some(_) => bail!("this recovery key is not the one shown last: make a new one"),
         None => bail!("no recovery key is waiting: make a new one"),
+    }
+}
+
+/// With the recovery key the person typed, `key`: copies of a folder whose key was set before
+/// hybrid copies are sealed with ML-KEM-768 too from now on, without a new key. The core may
+/// run on the folder.
+pub async fn recovery_upgrade_key(data_dir: String, key: String) -> Result<UiUpgradeOutcome> {
+    use_keychain();
+    // Wiped once read, as the key it reads as is.
+    let key = Zeroizing::new(key);
+    let key = match RecoveryKey::parse(&key) {
+        Ok(key) => key,
+        Err(problem) => {
+            return Ok(UiUpgradeOutcome {
+                upgrade: None,
+                key_problem: Some(key_problem(problem)),
+            });
+        }
+    };
+    let upgraded = blocking(move || recovery::upgrade_key(Path::new(&data_dir), &key)).await??;
+    Ok(UiUpgradeOutcome {
+        upgrade: Some(ui_upgrade(upgraded)),
+        key_problem: None,
+    })
+}
+
+fn ui_upgrade(upgrade: Upgrade) -> UiUpgrade {
+    match upgrade {
+        Upgrade::Done => UiUpgrade::Upgraded,
+        Upgrade::OtherKey => UiUpgrade::OtherKey,
+        Upgrade::Nothing => UiUpgrade::NothingToDo,
     }
 }
 
@@ -506,6 +562,34 @@ mod tests {
         ));
         assert!(turned.is_err());
         assert!(!dir.exists());
+    }
+
+    /// Text that is not a key changes nothing and says why; a key typed for a folder with
+    /// copies off has nothing to do.
+    #[test]
+    fn an_upgrade_reads_the_typed_key_first() {
+        let dir = std::env::temp_dir().join(format!("fogata-ffi-upgrade-{}", std::process::id()));
+        let dir_text = dir.to_string_lossy().into_owned();
+        let out = RUNTIME
+            .block_on(recovery_upgrade_key(dir_text.clone(), "not a key".into()))
+            .unwrap();
+        assert_eq!(
+            (out.upgrade, out.key_problem),
+            (None, Some(UiKeyProblem::NotAKey))
+        );
+        assert!(!dir.exists(), "nothing was opened");
+        std::fs::create_dir_all(&dir).unwrap();
+        let key = NewKey::generate().unwrap();
+        let out = RUNTIME
+            .block_on(recovery_upgrade_key(dir_text, key.text().to_string()))
+            .unwrap();
+        assert_eq!(
+            (out.upgrade, out.key_problem),
+            (Some(UiUpgrade::NothingToDo), None)
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(ui_upgrade(Upgrade::Done), UiUpgrade::Upgraded);
+        assert_eq!(ui_upgrade(Upgrade::OtherKey), UiUpgrade::OtherKey);
     }
 
     #[test]

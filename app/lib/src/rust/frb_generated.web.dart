@@ -146,6 +146,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   UiUpdateFailure dco_decode_box_autoadd_ui_update_failure(dynamic raw);
 
   @protected
+  UiUpgrade dco_decode_box_autoadd_ui_upgrade(dynamic raw);
+
+  @protected
   UiVideo dco_decode_box_autoadd_ui_video(dynamic raw);
 
   @protected
@@ -336,6 +339,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UiUpdateFailure? dco_decode_opt_box_autoadd_ui_update_failure(dynamic raw);
+
+  @protected
+  UiUpgrade? dco_decode_opt_box_autoadd_ui_upgrade(dynamic raw);
 
   @protected
   UiVideo? dco_decode_opt_box_autoadd_ui_video(dynamic raw);
@@ -620,6 +626,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   UiUpdateState dco_decode_ui_update_state(dynamic raw);
 
   @protected
+  UiUpgrade dco_decode_ui_upgrade(dynamic raw);
+
+  @protected
+  UiUpgradeOutcome dco_decode_ui_upgrade_outcome(dynamic raw);
+
+  @protected
   UiVideo dco_decode_ui_video(dynamic raw);
 
   @protected
@@ -783,6 +795,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   UiUpdateFailure sse_decode_box_autoadd_ui_update_failure(
     SseDeserializer deserializer,
   );
+
+  @protected
+  UiUpgrade sse_decode_box_autoadd_ui_upgrade(SseDeserializer deserializer);
 
   @protected
   UiVideo sse_decode_box_autoadd_ui_video(SseDeserializer deserializer);
@@ -1029,6 +1044,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UiUpdateFailure? sse_decode_opt_box_autoadd_ui_update_failure(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  UiUpgrade? sse_decode_opt_box_autoadd_ui_upgrade(
     SseDeserializer deserializer,
   );
 
@@ -1323,6 +1343,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   UiUpdateState sse_decode_ui_update_state(SseDeserializer deserializer);
 
   @protected
+  UiUpgrade sse_decode_ui_upgrade(SseDeserializer deserializer);
+
+  @protected
+  UiUpgradeOutcome sse_decode_ui_upgrade_outcome(SseDeserializer deserializer);
+
+  @protected
   UiVideo sse_decode_ui_video(SseDeserializer deserializer);
 
   @protected
@@ -1532,6 +1558,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_ui_update_failure(
     UiUpdateFailure self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_ui_upgrade(
+    UiUpgrade self,
     SseSerializer serializer,
   );
 
@@ -1856,6 +1888,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_ui_update_failure(
     UiUpdateFailure? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_ui_upgrade(
+    UiUpgrade? self,
     SseSerializer serializer,
   );
 
@@ -2206,6 +2244,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_ui_update_state(UiUpdateState self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_ui_upgrade(UiUpgrade self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_ui_upgrade_outcome(
+    UiUpgradeOutcome self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_ui_video(UiVideo self, SseSerializer serializer);

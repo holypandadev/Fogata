@@ -6452,6 +6452,21 @@ class L10nIt extends L10n {
   String get recoveryDeleted => 'L’account sostituito è stato eliminato.';
 
   @override
+  String get recoveryUpgradeNote =>
+      'Le tue copie possono essere protette dai futuri computer quantistici: digita una volta la tua chiave di recupero.';
+
+  @override
+  String get recoveryUpgrade => 'Proteggi le copie';
+
+  @override
+  String get recoveryUpgraded =>
+      'Le tue copie sono protette anche dai futuri computer quantistici.';
+
+  @override
+  String get recoveryUpgradeOtherKey =>
+      'Non è la chiave di recupero per cui vengono fatte le tue copie.';
+
+  @override
   String get recoveryFileType => 'Copia di Fogata';
 
   @override

@@ -6606,6 +6606,21 @@ class L10nRu extends L10n {
   String get recoveryDeleted => 'Заменённый аккаунт удалён.';
 
   @override
+  String get recoveryUpgradeNote =>
+      'Ваши копии можно защитить от будущих квантовых компьютеров: один раз введите ключ восстановления.';
+
+  @override
+  String get recoveryUpgrade => 'Защитить копии';
+
+  @override
+  String get recoveryUpgraded =>
+      'Ваши копии теперь защищены и от будущих квантовых компьютеров.';
+
+  @override
+  String get recoveryUpgradeOtherKey =>
+      'Это не тот ключ восстановления, для которого делаются ваши копии.';
+
+  @override
   String get recoveryFileType => 'Копия Fogata';
 
   @override

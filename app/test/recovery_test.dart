@@ -25,6 +25,15 @@ class FakeCore implements RustLibApi {
   final calls = <String>[];
   bool on = false;
   bool replacedKept = false;
+
+  /// Copies are on with a key kept from before hybrid copies.
+  bool classicOnly = false;
+
+  /// The keys typed to upgrade copies, in order.
+  final upgrades = <String>[];
+
+  /// The core's own copy of a key typed to upgrade is not this one.
+  bool upgradeOtherKey = false;
   String? turnedOnWith;
   bool forgotKey = false;
   final exports = <(String, bool)>[];
@@ -49,6 +58,9 @@ class FakeCore implements RustLibApi {
     calls.clear();
     on = false;
     replacedKept = false;
+    classicOnly = false;
+    upgrades.clear();
+    upgradeOtherKey = false;
     turnedOnWith = null;
     forgotKey = false;
     exports.clear();
@@ -79,7 +91,27 @@ class FakeCore implements RustLibApi {
     isOn: on,
     keyId: on ? '7Q4M K2XR' : null,
     replacedKept: replacedKept,
+    classicOnly: on && classicOnly,
   );
+
+  @override
+  Future<UiUpgradeOutcome> crateApiRecoveryRecoveryUpgradeKey({
+    required String dataDir,
+    required String key,
+  }) async {
+    calls.add('upgrade');
+    final problem = crateApiRecoveryRecoveryKeyProblem(text: key);
+    if (problem != null) return UiUpgradeOutcome(keyProblem: problem);
+    upgrades.add(key);
+    if (!on || !classicOnly) {
+      return const UiUpgradeOutcome(upgrade: UiUpgrade.nothingToDo);
+    }
+    if (upgradeOtherKey) {
+      return const UiUpgradeOutcome(upgrade: UiUpgrade.otherKey);
+    }
+    classicOnly = false;
+    return const UiUpgradeOutcome(upgrade: UiUpgrade.upgraded);
+  }
 
   @override
   UiNewRecoveryKey crateApiRecoveryRecoveryNewKey() {
@@ -844,4 +876,84 @@ void main() {
     expect(field.controller.text, isEmpty);
     await _end(tester, state);
   });
+
+  testWidgets(
+    'copies kept the old way are upgraded once the right key is typed, '
+    'without stopping the core',
+    (tester) async {
+      core.on = true;
+      final state = await _show(
+        tester,
+        const RecoveryCopyPanel(),
+        fakeRoom(people: 1),
+      );
+      // No notice for copies already sealed against quantum computers.
+      expect(find.byKey(const ValueKey('recovery-upgrade-note')), findsNothing);
+      await _end(tester, state);
+
+      core.classicOnly = true;
+      final again = await _show(
+        tester,
+        const RecoveryCopyPanel(),
+        fakeRoom(people: 1),
+      );
+      expect(
+        find.textContaining('protected against future quantum computers'),
+        findsOneWidget,
+      );
+      final field = find.byKey(const ValueKey('recovery-upgrade-field'));
+      final button = find.byKey(const ValueKey('recovery-upgrade'));
+
+      // Not a key: said once submitted, and nothing asked of the core.
+      await tester.enterText(field, 'ABCD EFGH');
+      await tester.pump();
+      await tester.tap(button);
+      await _settle(tester);
+      expect(
+        find.byKey(const ValueKey('recovery-upgrade-problem')),
+        findsOneWidget,
+      );
+      expect(core.calls, isNot(contains('upgrade')));
+
+      // A key, but not this account's: said, and the notice stays.
+      core.upgradeOtherKey = true;
+      await tester.enterText(field, _key);
+      await tester.pump();
+      expect(
+        find.byKey(const ValueKey('recovery-upgrade-problem')),
+        findsNothing,
+      );
+      await tester.tap(button);
+      await _settle(tester);
+      expect(
+        find.text('That isn’t the recovery key your copies are made for.'),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('recovery-upgrade-note')),
+        findsOneWidget,
+      );
+
+      // The right one: upgraded, said, the field emptied and the notice gone.
+      core.upgradeOtherKey = false;
+      await tester.enterText(field, _key.toLowerCase());
+      await tester.pump();
+      await tester.tap(button);
+      await _settle(tester);
+      expect(core.upgrades, [_key, _key.toLowerCase()]);
+      expect(
+        _said(again),
+        contains(
+          'Your copies are protected against future quantum computers too.',
+        ),
+      );
+      expect(find.byKey(const ValueKey('recovery-upgrade-note')), findsNothing);
+      expect(
+        find.byKey(const ValueKey('recovery-upgrade-field')),
+        findsNothing,
+      );
+      expect(core.calls, isNot(contains('stop')));
+      await _end(tester, again);
+    },
+  );
 }

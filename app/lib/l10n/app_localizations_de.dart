@@ -6461,6 +6461,21 @@ class L10nDe extends L10n {
   String get recoveryDeleted => 'Das ersetzte Konto wurde gelöscht.';
 
   @override
+  String get recoveryUpgradeNote =>
+      'Deine Kopien können gegen künftige Quantencomputer geschützt werden: Gib deinen Wiederherstellungsschlüssel einmal ein.';
+
+  @override
+  String get recoveryUpgrade => 'Kopien schützen';
+
+  @override
+  String get recoveryUpgraded =>
+      'Deine Kopien sind jetzt auch gegen künftige Quantencomputer geschützt.';
+
+  @override
+  String get recoveryUpgradeOtherKey =>
+      'Das ist nicht der Wiederherstellungsschlüssel, für den deine Kopien erstellt werden.';
+
+  @override
   String get recoveryFileType => 'Fogata-Kopie';
 
   @override
