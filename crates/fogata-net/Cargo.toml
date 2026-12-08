@@ -9,9 +9,6 @@ publish.workspace = true
 
 [dependencies]
 blake3.workspace = true
-# The protocol names and errors of the two handshakes offered on TCP and relayed connections
-# (security.rs), as libp2p's own selection has them.
-either = "1.19.0"
 fogata-crypto.workspace = true
 fogata-friends.workspace = true
 fogata-proto.workspace = true

@@ -97,13 +97,11 @@ const PUNCH_SLOT: Duration = Duration::from_secs(10);
 /// How long one connection attempt may take; shorter than a slot.
 const PUNCH_ATTEMPT: Duration = Duration::from_secs(7);
 /// How long any connection may take to set up, in or out, before it is closed: a TCP
-/// connection takes about five round trips (TCP, the negotiation of TLS, which waits for its
-/// answer since Noise may follow, TLS and the negotiation of yamux), a QUIC one two, and one
-/// through a member's relay a few more, and a slow or lossy link (a satellite, a crowded
-/// mobile network) loses a packet or two on the way. TLS on TCP (see security.rs) takes one
-/// round trip more than Noise did, so this is half again what it was then. It bounds each
-/// punch's attempt too, which must have its whole [`PUNCH_ATTEMPT`]. An incoming TCP
-/// connection from a stranger gets less ([`strangers::STRANGER_SETUP`]).
+/// connection takes about four round trips (TCP, TLS with its negotiation sent along, and the
+/// negotiation of yamux), a QUIC one two, and one through a member's relay a few more, and a
+/// slow or lossy link (a satellite, a crowded mobile network) loses a packet or two on the
+/// way. It bounds each punch's attempt too, which must have its whole [`PUNCH_ATTEMPT`]. An
+/// incoming TCP connection from a stranger gets less ([`strangers::STRANGER_SETUP`]).
 pub(crate) const CONNECTION_TIMEOUT: Duration = Duration::from_secs(15);
 const _: () = assert!(PUNCH_ATTEMPT.as_millis() < CONNECTION_TIMEOUT.as_millis());
 /// Incoming QUIC connections being set up past which a new one must prove its address
@@ -504,8 +502,8 @@ pub(crate) fn start_with(
 /// default, and each stream of a member's can hold a task (and, for a file, a file) here.
 const MAX_STREAMS: usize = 256;
 
-/// TCP as the node has it: TLS 1.3 with the post-quantum key exchange first, Noise for
-/// older versions (see security.rs), then yamux.
+/// TCP as the node has it: TLS 1.3 with the post-quantum key exchange first (see security.rs),
+/// then yamux.
 pub(crate) fn tcp_transport(
     key: &libp2p::identity::Keypair,
 ) -> Result<libp2p::core::transport::Boxed<(PeerId, StreamMuxerBox)>, security::SetupError> {
