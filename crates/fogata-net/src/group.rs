@@ -1286,7 +1286,9 @@ impl GroupContext {
             let late = now_ms.saturating_sub(before_me.saturating_mul(KEY_LIFETIME_STAGGER_MS));
             self.log.pq_rotation_due(late, false)
         };
-        if !due {
+        // Only when the rotation and its boxes fit this device's run and the log's ceiling:
+        // otherwise the epoch would be sealed with X25519 alone again, for nothing.
+        if !due || !self.log.pq_reseal_fits(&me) {
             return Vec::new();
         }
         match self.log.rotate(&self.identity, now_ms) {

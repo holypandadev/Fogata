@@ -26,8 +26,9 @@ and the *post-quantum half*, the X-Wing public key (ML-KEM-768 with X25519, 1,21
 seed is HKDF-SHA256 of the secret half (`fogata/v1/recovery-xwing-seed`), so the person writes
 down nothing more. A `recovery.bin` of version 1 (public half and auth key only, set before
 hybrid copies) is still read, and copies made for it are of version 1 until the key is in
-hand again: a restore with it, or any screen that asks for it (`upgrade_key`), rewrites
-`recovery.bin` as version 2 for that same key, without the person setting a new one. It is sealed
+hand again: a restore with it rewrites `recovery.bin` as version 2 for that same key
+(`upgrade_key`), without the person setting a new one. (No other screen asks for the key yet;
+one that does can call it too.) It is sealed
 with the folder's data key as the identity is (and sealed again by a move, which takes it
 along). Making a copy needs only what the folder keeps, so it can be made at any time; only
 restoring asks for the key. Being random and 256 bits long, the key needs no slow hashing,
