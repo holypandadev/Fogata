@@ -14,7 +14,7 @@ use libp2p::{
     multiaddr::Protocol,
     noise,
     swarm::{NetworkBehaviour, SwarmEvent},
-    tcp, yamux,
+    tcp, tls, yamux,
 };
 
 use crate::{NetError, lan, rendezvous::AMINO_PROTOCOL};
@@ -164,9 +164,10 @@ pub async fn run_lab_dht(
     };
     let mut swarm = SwarmBuilder::with_existing_identity(identity)
         .with_tokio()
+        // TLS and Noise both, as nodes of the public DHT offer them; Fogata takes TLS alone.
         .with_tcp(
             tcp::Config::default(),
-            noise::Config::new,
+            (tls::Config::new, noise::Config::new),
             yamux::Config::default,
         )
         .map_err(|e| setup(&e))?

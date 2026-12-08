@@ -696,7 +696,7 @@ impl Bea {
             .with_tokio()
             .with_tcp(
                 libp2p::tcp::Config::default(),
-                libp2p::noise::Config::new,
+                libp2p::tls::Config::new,
                 libp2p::yamux::Config::default,
             )
             .unwrap()

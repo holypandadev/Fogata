@@ -6,99 +6,18 @@
 //! holds), and it still settles on X25519 with a peer that lacks ML-KEM. Every version released
 //! so far has it.
 //!
-//! TCP and relayed connections offer the same TLS 1.3 first and Noise second, which every
-//! version before this one has alone and whose key exchange is X25519 only: two current
-//! versions settle on TLS, and so on the hybrid exchange; an older one asks for Noise and still
-//! gets in. Which of the two is used is agreed in the clear, so someone in the path who rewrites
-//! it can push a connection down to Noise, which is still authenticated and private today; only
-//! a recording made in the meantime then waits for a quantum computer. Noise goes once versions
-//! without TLS on TCP have to update.
+//! TCP and relayed connections run the same TLS 1.3, and nothing else. Versions before TLS came
+//! to TCP had Noise there, whose key exchange is X25519 only; they are past the build every
+//! version must have, so they update, and until then still reach others over QUIC. With one
+//! handshake there is nothing for someone in the path to push a connection down to.
 
-use std::iter::{Chain, Map};
-
-use either::Either;
-use futures::{
-    TryFutureExt,
-    future::{self, MapOk},
-};
-use libp2p::{
-    PeerId,
-    core::{
-        either::EitherFuture,
-        upgrade::{InboundConnectionUpgrade, OutboundConnectionUpgrade, UpgradeInfo},
-    },
-    identity::Keypair,
-    noise, tls,
-};
+use libp2p::{identity::Keypair, tls};
 
 pub(crate) type SetupError = Box<dyn std::error::Error + Send + Sync>;
 
-/// The handshakes of TCP and relayed connections: TLS 1.3 with the hybrid exchange first, then
-/// Noise for older versions.
-pub(crate) fn upgrade(key: &Keypair) -> Result<Select<tls::Config, noise::Config>, SetupError> {
-    Ok(Select(tls::Config::new(key)?, noise::Config::new(key)?))
-}
-
-/// Either of two handshakes, the first preferred when dialing; a listener takes whichever the
-/// dialer asks for. libp2p's own (`SelectSecurityUpgrade`, MIT) is private to its builder,
-/// which cannot wrap TCP as the node does (see `strangers::StrangerSetup`).
-#[derive(Debug, Clone)]
-pub(crate) struct Select<A, B>(A, B);
-
-impl<A: UpgradeInfo, B: UpgradeInfo> UpgradeInfo for Select<A, B> {
-    type Info = Either<A::Info, B::Info>;
-    type InfoIter = Chain<
-        Map<<A::InfoIter as IntoIterator>::IntoIter, fn(A::Info) -> Self::Info>,
-        Map<<B::InfoIter as IntoIterator>::IntoIter, fn(B::Info) -> Self::Info>,
-    >;
-
-    fn protocol_info(&self) -> Self::InfoIter {
-        let a = self.0.protocol_info().into_iter();
-        let b = self.1.protocol_info().into_iter();
-        a.map(Either::Left as fn(A::Info) -> _)
-            .chain(b.map(Either::Right as fn(B::Info) -> _))
-    }
-}
-
-type Selected<FA, FB, TA, TB> = MapOk<
-    EitherFuture<FA, FB>,
-    fn(future::Either<(PeerId, TA), (PeerId, TB)>) -> (PeerId, future::Either<TA, TB>),
->;
-
-impl<C, A, B, TA, TB> InboundConnectionUpgrade<C> for Select<A, B>
-where
-    A: InboundConnectionUpgrade<C, Output = (PeerId, TA)>,
-    B: InboundConnectionUpgrade<C, Output = (PeerId, TB)>,
-{
-    type Output = (PeerId, future::Either<TA, TB>);
-    type Error = Either<A::Error, B::Error>;
-    type Future = Selected<A::Future, B::Future, TA, TB>;
-
-    fn upgrade_inbound(self, socket: C, info: Self::Info) -> Self::Future {
-        match info {
-            Either::Left(info) => EitherFuture::First(self.0.upgrade_inbound(socket, info)),
-            Either::Right(info) => EitherFuture::Second(self.1.upgrade_inbound(socket, info)),
-        }
-        .map_ok(future::Either::factor_first)
-    }
-}
-
-impl<C, A, B, TA, TB> OutboundConnectionUpgrade<C> for Select<A, B>
-where
-    A: OutboundConnectionUpgrade<C, Output = (PeerId, TA)>,
-    B: OutboundConnectionUpgrade<C, Output = (PeerId, TB)>,
-{
-    type Output = (PeerId, future::Either<TA, TB>);
-    type Error = Either<A::Error, B::Error>;
-    type Future = Selected<A::Future, B::Future, TA, TB>;
-
-    fn upgrade_outbound(self, socket: C, info: Self::Info) -> Self::Future {
-        match info {
-            Either::Left(info) => EitherFuture::First(self.0.upgrade_outbound(socket, info)),
-            Either::Right(info) => EitherFuture::Second(self.1.upgrade_outbound(socket, info)),
-        }
-        .map_ok(future::Either::factor_first)
-    }
+/// The handshake of TCP and relayed connections: TLS 1.3, with the hybrid exchange first.
+pub(crate) fn upgrade(key: &Keypair) -> Result<tls::Config, SetupError> {
+    Ok(tls::Config::new(key)?)
 }
 
 #[cfg(test)]
@@ -111,7 +30,7 @@ mod tests {
 
     use futures::StreamExt;
     use libp2p::{
-        Multiaddr, Swarm, SwarmBuilder,
+        Multiaddr, Swarm, SwarmBuilder, noise,
         swarm::{SwarmEvent, dummy},
         tcp, yamux,
     };
@@ -619,7 +538,7 @@ mod tests {
             .build()
     }
 
-    /// A peer as every version before this one has TCP: Noise alone.
+    /// A peer as versions before TLS on TCP have it: Noise alone.
     fn noise_only_peer() -> Swarm<dummy::Behaviour> {
         SwarmBuilder::with_new_identity()
             .with_tokio()
@@ -652,9 +571,9 @@ mod tests {
     }
 
     /// Over TCP a node and a peer with the current transports settle on TLS and its hybrid
-    /// exchange; a peer with Noise alone, as every older version has it, still gets in.
+    /// exchange.
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_node_settles_tcp_on_the_hybrid_exchange_and_older_versions_still_connect() {
+    async fn a_node_settles_tcp_on_the_hybrid_exchange() {
         let (_node, _events, port) = start_node();
         tokio::time::sleep(Duration::from_millis(500)).await;
         let (relay, recorded) = tcp_relay(([127, 0, 0, 1], port).into()).await;
@@ -665,17 +584,34 @@ mod tests {
             tcp_server_hello_group(&recorded.lock().unwrap()),
             Some(X25519MLKEM768)
         );
-
-        let (relay, recorded) = tcp_relay(([127, 0, 0, 1], port).into()).await;
-        let mut older = noise_only_peer();
-        let address = format!("/ip4/127.0.0.1/tcp/{}", relay.port());
-        assert!(connects(&mut older, address.parse().unwrap()).await);
-        assert_eq!(tcp_server_hello_group(&recorded.lock().unwrap()), None);
     }
 
-    /// A current peer dialing an older version over TCP falls back to Noise and gets in.
+    /// Dials `address` and waits for the connection to fail.
+    async fn refused(swarm: &mut Swarm<dummy::Behaviour>, address: Multiaddr) -> bool {
+        swarm.dial(address).unwrap();
+        tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                match swarm.select_next_some().await {
+                    SwarmEvent::ConnectionEstablished { .. } => return false,
+                    SwarmEvent::OutgoingConnectionError { .. } => return true,
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .unwrap_or(false)
+    }
+
+    /// Noise is gone from TCP: a peer with Noise alone, as versions before TLS on TCP have it,
+    /// gets no connection either way, so none is ever made with X25519 only.
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_current_peer_reaches_an_older_version_over_tcp() {
+    async fn older_versions_with_noise_alone_get_no_tcp_connection() {
+        let (_node, _events, port) = start_node();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let mut older = noise_only_peer();
+        let address = format!("/ip4/127.0.0.1/tcp/{port}");
+        assert!(refused(&mut older, address.parse().unwrap()).await);
+
         let mut older = noise_only_peer();
         older
             .listen_on("/ip4/127.0.0.1/tcp/0".parse().unwrap())
@@ -685,18 +621,12 @@ mod tests {
                 break address;
             }
         };
-        let accepted = tokio::spawn(async move {
+        tokio::spawn(async move {
             loop {
-                if let SwarmEvent::ConnectionEstablished { .. } = older.select_next_some().await {
-                    return;
-                }
+                older.select_next_some().await;
             }
         });
         let mut peer = current_peer();
-        assert!(connects(&mut peer, listening).await);
-        tokio::time::timeout(Duration::from_secs(20), accepted)
-            .await
-            .expect("the older version took the connection")
-            .unwrap();
+        assert!(refused(&mut peer, listening).await);
     }
 }
