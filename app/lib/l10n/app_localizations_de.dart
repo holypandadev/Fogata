@@ -6473,7 +6473,7 @@ class L10nDe extends L10n {
 
   @override
   String get recoveryUpgradeOtherKey =>
-      'Das ist nicht der Wiederherstellungsschlüssel, für den deine Kopien erstellt werden.';
+      'Das ist nicht der Wiederherstellungsschlüssel deiner Kopien.';
 
   @override
   String get recoveryFileType => 'Fogata-Kopie';

@@ -1481,7 +1481,7 @@
   "recoveryUpgradeNote": "Tes copies peuvent être protégées contre les futurs ordinateurs quantiques : saisis ta clé de secours une fois.",
   "recoveryUpgrade": "Protéger les copies",
   "recoveryUpgraded": "Tes copies sont aussi protégées contre les futurs ordinateurs quantiques.",
-  "recoveryUpgradeOtherKey": "Ce n’est pas la clé de secours pour laquelle tes copies sont faites.",
+  "recoveryUpgradeOtherKey": "Ce n’est pas la clé de secours de tes copies.",
   "recoveryFileType": "Copie Fogata",
   "recoveryLostComputer": "Tu as perdu ton ordinateur ?",
   "recoveryRestoreLink": "Restaurer depuis une copie",

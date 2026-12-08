@@ -1481,7 +1481,7 @@
   "recoveryUpgradeNote": "Suas cópias podem ser protegidas contra futuros computadores quânticos: digite sua chave de recuperação uma vez.",
   "recoveryUpgrade": "Proteger cópias",
   "recoveryUpgraded": "Suas cópias também estão protegidas contra futuros computadores quânticos.",
-  "recoveryUpgradeOtherKey": "Essa não é a chave de recuperação para a qual suas cópias são feitas.",
+  "recoveryUpgradeOtherKey": "Essa não é a chave de recuperação das suas cópias.",
   "recoveryFileType": "Cópia do Fogata",
   "recoveryLostComputer": "Perdeu seu computador?",
   "recoveryRestoreLink": "Restaurar de uma cópia",

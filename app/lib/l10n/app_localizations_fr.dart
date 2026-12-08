@@ -6515,7 +6515,7 @@ class L10nFr extends L10n {
 
   @override
   String get recoveryUpgradeOtherKey =>
-      'Ce n’est pas la clé de secours pour laquelle tes copies sont faites.';
+      'Ce n’est pas la clé de secours de tes copies.';
 
   @override
   String get recoveryFileType => 'Copie Fogata';

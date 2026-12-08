@@ -1481,7 +1481,7 @@
   "recoveryUpgradeNote": "コピーを将来の量子コンピューターから守れます。復元キーを一度入力してください。",
   "recoveryUpgrade": "コピーを保護",
   "recoveryUpgraded": "コピーは将来の量子コンピューターからも保護されるようになりました。",
-  "recoveryUpgradeOtherKey": "これはコピーの作成に使われている復元キーではありません。",
+  "recoveryUpgradeOtherKey": "これはコピーの復元キーではありません。",
   "recoveryFileType": "Fogataのコピー",
   "recoveryLostComputer": "パソコンをなくしましたか？",
   "recoveryRestoreLink": "コピーから復元",
