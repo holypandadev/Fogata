@@ -6018,6 +6018,18 @@ class L10nZh extends L10n {
   String get recoveryDeleted => '已删除被替换的账号。';
 
   @override
+  String get recoveryUpgradeNote => '你的副本可以防护未来的量子计算机：输入一次你的恢复密钥即可。';
+
+  @override
+  String get recoveryUpgrade => '保护副本';
+
+  @override
+  String get recoveryUpgraded => '你的副本现在也能防护未来的量子计算机了。';
+
+  @override
+  String get recoveryUpgradeOtherKey => '这不是你的副本所用的恢复密钥。';
+
+  @override
   String get recoveryFileType => 'Fogata副本';
 
   @override

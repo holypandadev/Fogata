@@ -9031,6 +9031,30 @@ abstract class L10n {
   /// **'The replaced account was deleted.'**
   String get recoveryDeleted;
 
+  /// Settings › Storage › Recovery copy: note shown when copies are on but sealed the old way (before post-quantum protection), above a field for the recovery key. Room for two lines.
+  ///
+  /// In en, this message translates to:
+  /// **'Your copies can be protected against future quantum computers: type your recovery key once.'**
+  String get recoveryUpgradeNote;
+
+  /// Settings › Storage › Recovery copy: short button beside the recovery key field that upgrades copies to post-quantum protection.
+  ///
+  /// In en, this message translates to:
+  /// **'Protect copies'**
+  String get recoveryUpgrade;
+
+  /// Settings › Storage › Recovery copy: toast once copies are upgraded to post-quantum protection.
+  ///
+  /// In en, this message translates to:
+  /// **'Your copies are protected against future quantum computers too.'**
+  String get recoveryUpgraded;
+
+  /// Settings › Storage › Recovery copy: error under the key field when the key typed is a valid key but not the one this account's copies are made for.
+  ///
+  /// In en, this message translates to:
+  /// **'That isn’t the recovery key your copies are made for.'**
+  String get recoveryUpgradeOtherKey;
+
   /// Name of the kind of file a recovery copy is, in the system's open and save dialogs.
   ///
   /// In en, this message translates to:

@@ -7,8 +7,8 @@ import '../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `copy_problem`, `find`, `in_folder`, `key_problem`, `outcome`, `restore_options`, `restore_outcome`, `take_new_key`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These functions are ignored because they are not marked as `pub`: `copy_problem`, `find`, `in_folder`, `key_problem`, `outcome`, `restore_options`, `restore_outcome`, `take_new_key`, `ui_upgrade`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 /// Where the folder stands with copies.
 Future<UiRecoveryState> recoveryState({required String dataDir}) =>
@@ -30,6 +30,17 @@ Future<void> recoveryTurnOn({required String dataDir, required String id}) =>
       dataDir: dataDir,
       id: id,
     );
+
+/// With the recovery key the person typed, `key`: copies of a folder whose key was set before
+/// hybrid copies are sealed with ML-KEM-768 too from now on, without a new key. The core may
+/// run on the folder.
+Future<UiUpgradeOutcome> recoveryUpgradeKey({
+  required String dataDir,
+  required String key,
+}) => RustLib.instance.api.crateApiRecoveryRecoveryUpgradeKey(
+  dataDir: dataDir,
+  key: key,
+);
 
 /// Why `text` is not a recovery key, as said while it is typed; `None` for one that reads.
 UiKeyProblem? recoveryKeyProblem({required String text}) =>
@@ -303,14 +314,24 @@ class UiRecoveryState {
   /// The folder keeps the account a restore replaced.
   final bool replacedKept;
 
+  /// Copies are on, but the key kept was set before hybrid copies: they are sealed with
+  /// X25519 alone until the person types their recovery key once
+  /// ([`recovery_upgrade_key`]).
+  final bool classicOnly;
+
   const UiRecoveryState({
     required this.isOn,
     this.keyId,
     required this.replacedKept,
+    required this.classicOnly,
   });
 
   @override
-  int get hashCode => isOn.hashCode ^ keyId.hashCode ^ replacedKept.hashCode;
+  int get hashCode =>
+      isOn.hashCode ^
+      keyId.hashCode ^
+      replacedKept.hashCode ^
+      classicOnly.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -319,7 +340,8 @@ class UiRecoveryState {
           runtimeType == other.runtimeType &&
           isOn == other.isOn &&
           keyId == other.keyId &&
-          replacedKept == other.replacedKept;
+          replacedKept == other.replacedKept &&
+          classicOnly == other.classicOnly;
 }
 
 /// How a restore went: restored, refused before anything changed, or a copy that does not
@@ -415,4 +437,35 @@ class UiRestored {
           name == other.name &&
           files == other.files &&
           replaced == other.replaced;
+}
+
+/// What typing the recovery key did to a folder whose copies are sealed with X25519 alone.
+enum UiUpgrade {
+  /// Copies are sealed against a quantum computer too from now on.
+  upgraded,
+
+  /// The key typed is not the one copies of this account are made for: nothing changed.
+  otherKey,
+
+  /// Copies are off, or already sealed against a quantum computer.
+  nothingToDo,
+}
+
+/// How typing the recovery key to upgrade copies went, or why the text is not a key.
+class UiUpgradeOutcome {
+  final UiUpgrade? upgrade;
+  final UiKeyProblem? keyProblem;
+
+  const UiUpgradeOutcome({this.upgrade, this.keyProblem});
+
+  @override
+  int get hashCode => upgrade.hashCode ^ keyProblem.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is UiUpgradeOutcome &&
+          runtimeType == other.runtimeType &&
+          upgrade == other.upgrade &&
+          keyProblem == other.keyProblem;
 }

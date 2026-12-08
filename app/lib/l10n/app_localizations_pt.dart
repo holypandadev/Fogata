@@ -6500,6 +6500,21 @@ class L10nPt extends L10n {
   String get recoveryDeleted => 'A conta substituída foi excluída.';
 
   @override
+  String get recoveryUpgradeNote =>
+      'Suas cópias podem ser protegidas contra futuros computadores quânticos: digite sua chave de recuperação uma vez.';
+
+  @override
+  String get recoveryUpgrade => 'Proteger cópias';
+
+  @override
+  String get recoveryUpgraded =>
+      'Suas cópias também estão protegidas contra futuros computadores quânticos.';
+
+  @override
+  String get recoveryUpgradeOtherKey =>
+      'Essa não é a chave de recuperação para a qual suas cópias são feitas.';
+
+  @override
   String get recoveryFileType => 'Cópia do Fogata';
 
   @override

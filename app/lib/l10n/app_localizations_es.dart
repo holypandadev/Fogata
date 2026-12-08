@@ -6510,6 +6510,21 @@ class L10nEs extends L10n {
   String get recoveryDeleted => 'Se eliminó la cuenta reemplazada.';
 
   @override
+  String get recoveryUpgradeNote =>
+      'Tus copias pueden protegerse contra la futura computación cuántica: escribe tu clave de recuperación una vez.';
+
+  @override
+  String get recoveryUpgrade => 'Proteger copias';
+
+  @override
+  String get recoveryUpgraded =>
+      'Tus copias también están protegidas contra la futura computación cuántica.';
+
+  @override
+  String get recoveryUpgradeOtherKey =>
+      'Esa no es la clave de recuperación para la que se hacen tus copias.';
+
+  @override
   String get recoveryFileType => 'Copia de Fogata';
 
   @override

@@ -60,6 +60,7 @@ String copyProblemWords(api.UiCopyProblem problem) => switch (problem) {
 /// A note in a soft colour with its icon: amber for a warning, plain otherwise.
 class _Note extends StatelessWidget {
   const _Note({
+    super.key,
     required this.icon,
     required this.text,
     this.more,
@@ -200,11 +201,83 @@ class _RecoveryCopyPanelState extends State<RecoveryCopyPanel> {
   /// Why the folder's copies could not be read.
   String? _problem;
 
+  /// The recovery key typed to seal copies against quantum computers too, when the key
+  /// kept was set before (`classicOnly`).
+  final _upgradeKey = TextEditingController();
+  bool _upgradeSubmitted = false;
+  bool _upgrading = false;
+
+  /// Why the key typed did not upgrade them.
+  String? _upgradeError;
+
   @override
   void initState() {
     super.initState();
     _app = AppScope.read(context);
+    _upgradeKey.addListener(_upgradeTyped);
     unawaited(_load());
+  }
+
+  @override
+  void dispose() {
+    _upgradeKey.dispose();
+    super.dispose();
+  }
+
+  void _upgradeTyped() => setState(() => _upgradeError = null);
+
+  /// Said while the key is typed, as on the restore: a wrong character as soon as the key
+  /// is whole, anything else once it was submitted.
+  String? get _upgradeKeyProblem {
+    if (_upgradeError != null) return _upgradeError;
+    final problem = api.recoveryKeyProblem(text: _upgradeKey.text);
+    if (problem == api.UiKeyProblem.mistyped || _upgradeSubmitted) {
+      return keyProblemWords(problem);
+    }
+    return null;
+  }
+
+  /// Seals copies against quantum computers too with the key the person typed, which must
+  /// be the one copies are made for now. The core keeps running.
+  Future<void> _upgrade() async {
+    if (_upgrading) return;
+    setState(() => _upgradeSubmitted = true);
+    if (api.recoveryKeyProblem(text: _upgradeKey.text) != null) return;
+    setState(() => _upgrading = true);
+    try {
+      final out = await api.recoveryUpgradeKey(
+        dataDir: _app.dataDir,
+        key: _upgradeKey.text,
+      );
+      if (!mounted) return;
+      final error =
+          keyProblemWords(out.keyProblem) ??
+          switch (out.upgrade) {
+            api.UiUpgrade.otherKey => l10n.recoveryUpgradeOtherKey,
+            _ => null,
+          };
+      if (error != null) {
+        setState(() {
+          _upgrading = false;
+          _upgradeError = error;
+        });
+        return;
+      }
+      // Upgraded, or nothing left to do: the key typed goes from the field.
+      _upgradeKey.clear();
+      setState(() {
+        _upgrading = false;
+        _upgradeSubmitted = false;
+        _upgradeError = null;
+      });
+      if (out.upgrade == api.UiUpgrade.upgraded) {
+        _app.say(l10n.recoveryUpgraded);
+      }
+      await _load();
+    } catch (e) {
+      if (mounted) setState(() => _upgrading = false);
+      _app.say(explain(e), error: true);
+    }
   }
 
   Future<void> _load() async {
@@ -221,7 +294,11 @@ class _RecoveryCopyPanelState extends State<RecoveryCopyPanel> {
       // turning copies on again makes a new one.
       if (mounted) {
         setState(() {
-          _state = const api.UiRecoveryState(isOn: false, replacedKept: false);
+          _state = const api.UiRecoveryState(
+            isOn: false,
+            replacedKept: false,
+            classicOnly: false,
+          );
           _problem = explain(e);
         });
       }
@@ -325,6 +402,70 @@ class _RecoveryCopyPanelState extends State<RecoveryCopyPanel> {
     if (mounted) await _load();
   }
 
+  /// Copies sealed with X25519 alone, as made before hybrid copies: the key typed once
+  /// seals them against quantum computers too.
+  List<Widget> _upgradeSection(bool busy) {
+    final c = context.fg;
+    final problem = _upgradeKeyProblem;
+    return [
+      Padding(
+        padding: const EdgeInsets.symmetric(vertical: 14),
+        child: Container(height: 1, color: c.border),
+      ),
+      _Note(
+        key: const ValueKey('recovery-upgrade-note'),
+        icon: Ic.shield,
+        text: l10n.recoveryUpgradeNote,
+        warning: false,
+      ),
+      const SizedBox(height: 10),
+      Row(
+        children: [
+          Expanded(
+            child: DecoratedBox(
+              position: DecorationPosition.foreground,
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(8),
+                border: problem != null
+                    ? Border.all(color: c.red.withValues(alpha: .7))
+                    : null,
+              ),
+              child: FgField(
+                key: const ValueKey('recovery-upgrade-field'),
+                controller: _upgradeKey,
+                placeholder: 'XXXX XXXX XXXX …',
+                monospace: true,
+                height: 34,
+                fontSize: 13,
+                label: l10n.recoveryKeyField,
+                background: c.bg2,
+                onSubmitted: busy ? null : (_) => _upgrade(),
+              ),
+            ),
+          ),
+          const SizedBox(width: 10),
+          FgButton(
+            key: const ValueKey('recovery-upgrade'),
+            text: l10n.recoveryUpgrade,
+            kind: Kind.primary,
+            height: 34,
+            fontSize: 13,
+            busy: _upgrading,
+            onTap: busy || _upgradeKey.text.trim().isEmpty ? null : _upgrade,
+          ),
+        ],
+      ),
+      if (problem != null) ...[
+        const SizedBox(height: 8),
+        Text(
+          problem,
+          key: const ValueKey('recovery-upgrade-problem'),
+          style: tx(c.red, size: 12),
+        ),
+      ],
+    ];
+  }
+
   @override
   Widget build(BuildContext context) {
     final c = context.fg;
@@ -394,6 +535,7 @@ class _RecoveryCopyPanelState extends State<RecoveryCopyPanel> {
                 ),
               ],
             ),
+            if (s.isOn && s.classicOnly) ..._upgradeSection(busy),
             if (s.replacedKept) ...[
               Padding(
                 padding: const EdgeInsets.symmetric(vertical: 14),
