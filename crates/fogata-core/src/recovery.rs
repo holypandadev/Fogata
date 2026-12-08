@@ -303,11 +303,11 @@ fn write_key(store: &Store, key: &RecoveryKey) -> Result<()> {
     )
 }
 
-/// Whenever the person's recovery key is in hand (a restore, or a screen that asks for it):
-/// a folder whose `recovery.bin` was written before hybrid copies, for that same key, gets
-/// the post-quantum half too, so that its copies are sealed with ML-KEM-768 from now on
-/// without the person setting a new key. Returns whether it was rewritten. A folder with
-/// copies off, already at this version, or for another key is left as it is.
+/// With the person's recovery key in hand (today only a restore calls this; the screens
+/// do not yet): a folder whose `recovery.bin` was written before hybrid copies, for that
+/// same key, gets the post-quantum half too, so that its copies are sealed with ML-KEM-768
+/// from now on without the person setting a new key. Returns whether it was rewritten. A
+/// folder with copies off, already at this version, or for another key is left as it is.
 pub fn upgrade_key(dir: &Path, key: &RecoveryKey) -> Result<bool> {
     upgrade_key_with(dir, key, &vault::chosen())
 }
