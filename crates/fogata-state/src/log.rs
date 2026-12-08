@@ -1957,9 +1957,62 @@ impl GroupLog {
             .classic_holders(&state, &current.id)
             .into_iter()
             .any(|m| state.is_member(&m) && state.pq_keys.contains_key(&m));
+        let waited = now_ms >= current.since_ms.saturating_add(PQ_ROTATION_WAIT_MS);
+        // An epoch started at six without hybrid boxes, though members had keys (its boxes
+        // did not fit: see `append_rotation`), is sealed again only after the wait, never at
+        // once: what did not fit then would not now either, and a manager would write a
+        // rotation sealed with X25519 alone every heartbeat until its run was full.
+        let fallback = self.started_at_six_without_boxes(&state, &current.id);
         exposed
-            && ((first && state.members.keys().all(|m| state.pq_keys.contains_key(m)))
-                || now_ms >= current.since_ms.saturating_add(PQ_ROTATION_WAIT_MS))
+            && ((first && !fallback && state.members.keys().all(|m| state.pq_keys.contains_key(m)))
+                || waited)
+    }
+
+    /// Whether epoch `epoch` was started by a rotation written where its author saw the
+    /// group at six, with no hybrid boxes beside it.
+    fn started_at_six_without_boxes(&self, state: &GroupState, epoch: &EpochId) -> bool {
+        let budget = &self.full().budget;
+        state.applied.iter().any(|h| match &self.entries[h].body {
+            Body::Remove { rotation, .. } | Body::Rotate { rotation } => {
+                rotation.epoch == *epoch && budget.is_after_six(h) && self.pq_boxes_of(h).is_empty()
+            }
+            _ => false,
+        })
+    }
+
+    /// Whether `author` has room, in its run and under the log's ceiling, for a rotation of
+    /// the group as it is now and the hybrid boxes beside it (an estimate on the safe side):
+    /// a manager starts an epoch only to seal it again when they fit
+    /// ([`Self::pq_rotation_due`]), and a rotation is written hybrid only then.
+    pub fn pq_reseal_fits(&self, author: &DevicePublicKey) -> bool {
+        let state = self.state();
+        let members = state.members.len();
+        let with_keys = state
+            .members
+            .keys()
+            .filter(|m| state.pq_keys.contains_key(m))
+            .count();
+        Self::rotation_fits(
+            &self.full().budget,
+            author,
+            self.heads().len(),
+            members,
+            with_keys,
+        )
+    }
+
+    fn rotation_fits(
+        budget: &crate::budget::Budget,
+        author: &DevicePublicKey,
+        parents: usize,
+        members: usize,
+        with_keys: usize,
+    ) -> bool {
+        // An entry's signature, author, group and time, its parents, and a box of 140 bytes
+        // a member in the rotation; the boxes beside it, on the rotation.
+        let rotation = 256 + 32 * parents + 140 * members;
+        let boxes = 256 + 32 + PqBoxes::BOX_LEN * with_keys;
+        budget.has_room(author, 2, rotation + boxes)
     }
 
     /// Whether this device lacks the current epoch's secret only because the hybrid boxes
@@ -1996,8 +2049,8 @@ impl GroupLog {
 
     /// Publishes this device's post-quantum key ([`PqKey`]) in a group at level six it is a
     /// member of, unless the group has that key for it already (one it holds that differs,
-    /// written by hand or derived otherwise, is replaced). Returns the entry written, if
-    /// any.
+    /// written by hand or derived otherwise, is replaced, once: a key this device published
+    /// before is not published again). Returns the entry written, if any.
     pub fn publish_pq_key(
         &mut self,
         identity: &DeviceIdentity,
@@ -2008,6 +2061,16 @@ impl GroupLog {
         let key = identity.pq_public();
         if state.level < Level::Six || !state.is_member(&me) || state.pq_keys.get(&me) == Some(&key)
         {
+            return Ok(None);
+        }
+        // Published already, and replaced since by another key of this device: another
+        // install of the same identity that derives its key otherwise. Each publishes once,
+        // rather than both replacing each other for ever; the last one stands.
+        let published = state.applied.iter().any(|h| {
+            let entry = &self.entries[h];
+            entry.author == me && PqKey::of(&entry.body).is_some_and(|k| k.key == key)
+        });
+        if published {
             return Ok(None);
         }
         let body = PqKey { key }.body();
@@ -2047,7 +2110,18 @@ impl GroupLog {
         now_ms: u64,
     ) -> Result<Entry, StateError> {
         let state = self.state();
-        if state.level >= Level::Six {
+        let with_keys = members
+            .iter()
+            .filter(|m| state.pq_keys.contains_key(m))
+            .count();
+        let fits = Self::rotation_fits(
+            &self.full().budget,
+            &identity.public_key(),
+            parents.len(),
+            members.len(),
+            with_keys,
+        );
+        if state.level >= Level::Six && (with_keys == 0 || fits) {
             let (rotation, boxes, _) =
                 Rotation::new_hybrid(&self.group_id, members.clone(), &state.pq_keys)?;
             let entry = self.append_on(identity, parents.clone(), make(rotation), now_ms)?;
