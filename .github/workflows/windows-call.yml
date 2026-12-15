@@ -198,7 +198,7 @@ jobs:
           $env:FOGATA_TEST_MIC = 'system'
           $env:FOGATA_TEST_INPUT = 'CABLE Output'
           $env:FOGATA_TEST_PATIENCE = '2'
-          $env:RUST_LOG = 'warn'
+          $env:RUST_LOG = 'warn,fogata_net=debug,libp2p_relay=debug,libp2p_dcutr=debug'
           # A tone of 440 Hz into the cable (the system's output, CABLE Input), so that the
           # microphone, its other end, hears something: 2 s of it, again and again.
           $wav = Join-Path $env:RUNNER_TEMP 'tone.wav'
@@ -332,7 +332,7 @@ jobs:
           echo "RUN_DIR=$run" >> "$GITHUB_ENV"
           env -u WAYLAND_DISPLAY DISPLAY=:99 XDG_SESSION_TYPE=x11 GDK_BACKEND=x11 \
             FOGATA_ROLE=a FOGATA_PEERS=2 FOGATA_CALL="$run/meet" FOGATA_DATA_DIR="$run/a" \
-            FOGATA_DOWNLOADS="$run/a" FOGATA_CALL_LOG=1 FOGATA_TEST_PATIENCE=2 RUST_LOG=warn \
+            FOGATA_DOWNLOADS="$run/a" FOGATA_CALL_LOG=1 FOGATA_TEST_PATIENCE=2 RUST_LOG=warn,fogata_net=debug,libp2p_relay=debug,libp2p_dcutr=debug \
             nohup app/build/linux/x64/debug/bundle/fogata > "$run/a.out" 2> "$run/a.err" &
           echo $! > "$run/a.pid"
           for _ in $(seq 300); do
