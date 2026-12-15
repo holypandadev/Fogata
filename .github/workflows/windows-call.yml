@@ -48,6 +48,15 @@ jobs:
         with:
           persist-credentials: false
 
+      # The image's screen is 1024x768, small enough that the room counts as small and the
+      # tests' windows lose controls; the Windows 11 VM the release checks use is larger.
+      - name: A bigger screen
+        shell: pwsh
+        run: |
+          Get-CimInstance Win32_VideoController | Select-Object Name, CurrentHorizontalResolution, CurrentVerticalResolution | Format-List
+          Set-DisplayResolution -Width 1920 -Height 1080 -Force
+          Get-CimInstance Win32_VideoController | Select-Object Name, CurrentHorizontalResolution, CurrentVerticalResolution | Format-List
+
       # The image's sound services are off and it has no sound device. VB-Cable's driver,
       # its publisher trusted first so that Windows installs it without asking; checked by
       # SHA-256 (printed, to pin).
@@ -294,6 +303,8 @@ jobs:
             C:/fogata/pair/*.err
             C:/fogata/pair/*.out
             C:/fogata/smoke/meet
+            C:/fogata/smoke/a/diagnostics
+            C:/fogata/smoke/b/diagnostics
             C:/fogata/smoke/*.log
             C:/fogata/smoke/*.err
             C:/fogata/smoke/*.out
