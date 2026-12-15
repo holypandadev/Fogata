@@ -287,7 +287,9 @@ jobs:
             C:/fogata/call/meet
             C:/fogata/call/b.err
             C:/fogata/call/b.out
-            C:/fogata/call/b/*.log
+            C:/fogata/call/b/diagnostics
+            C:/fogata/pair/a/diagnostics
+            C:/fogata/pair/b/diagnostics
             C:/fogata/pair/meet
             C:/fogata/pair/*.err
             C:/fogata/pair/*.out
