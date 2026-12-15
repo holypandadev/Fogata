@@ -255,6 +255,7 @@ jobs:
             $env:FOGATA_DATA_DIR = "$run\$role"
             $env:FOGATA_DOWNLOADS = "$run\$role"
             $env:FOGATA_CALL_LOG = '1'
+            $env:FOGATA_CLIP = Join-Path $env:GITHUB_WORKSPACE 'app\integration_test\clip.mp4'
             $env:RUST_LOG = 'warn'
             if ($role -eq 'b') { $env:FOGATA_TEST_MIC = 'system'; $env:FOGATA_TEST_INPUT = 'CABLE Output' }
             else { Remove-Item Env:FOGATA_TEST_MIC, Env:FOGATA_TEST_INPUT -ErrorAction SilentlyContinue }
@@ -398,7 +399,7 @@ jobs:
           mkdir -p "$run/meet" "$run/a"
           echo "RUN_DIR=$run" >> "$GITHUB_ENV"
           env -u WAYLAND_DISPLAY DISPLAY=:99 XDG_SESSION_TYPE=x11 GDK_BACKEND=x11 \
-            FOGATA_ROLE=a FOGATA_PEERS=2 FOGATA_CALL="$run/meet" FOGATA_DATA_DIR="$run/a" \
+            FOGATA_ROLE=a FOGATA_PEERS=2 FOGATA_CLIP="$GITHUB_WORKSPACE/app/integration_test/clip.mp4" FOGATA_CALL="$run/meet" FOGATA_DATA_DIR="$run/a" \
             FOGATA_DOWNLOADS="$run/a" FOGATA_CALL_LOG=1 FOGATA_TEST_PATIENCE=2 RUST_LOG=warn,fogata_net=debug,libp2p_relay=debug,libp2p_dcutr=debug \
             nohup app/build/linux/x64/debug/bundle/fogata > "$run/a.out" 2> "$run/a.err" &
           echo $! > "$run/a.pid"
