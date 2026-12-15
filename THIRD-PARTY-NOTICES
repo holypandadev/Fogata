@@ -10967,7 +10967,7 @@ Licence text: the same as security-framework 3.7.0's, above.
 
 -------------------------------------------------------------------------------
 
-serde 1.0.229
+serde 1.0.230
 https://github.com/serde-rs/serde
 Licence: MIT OR Apache-2.0 (here: MIT)
 Licence text: the same as adler2 2.0.1's, above.
@@ -10981,14 +10981,14 @@ Licence text: the same as adler2 2.0.1's, above.
 
 -------------------------------------------------------------------------------
 
-serde_core 1.0.229
+serde_core 1.0.230
 https://github.com/serde-rs/serde
 Licence: MIT OR Apache-2.0 (here: MIT)
 Licence text: the same as adler2 2.0.1's, above.
 
 -------------------------------------------------------------------------------
 
-serde_derive 1.0.229
+serde_derive 1.0.230
 https://github.com/serde-rs/serde
 Licence: MIT OR Apache-2.0 (here: MIT)
 Licence text: the same as adler2 2.0.1's, above.
