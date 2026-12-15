@@ -22,6 +22,9 @@ name: Windows call
 
 on:
   workflow_dispatch:
+  # For its first runs, before a hand start can find it: a push to its own branch.
+  push:
+    branches: ["lab/windows-call"]
 
 permissions:
   contents: read
