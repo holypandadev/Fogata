@@ -57,7 +57,7 @@ jobs:
           foreach ($s in 'AudioEndpointBuilder', 'Audiosrv') {
             Set-Service $s -StartupType Automatic
             Start-Service $s
-            "$s: $((Get-Service $s).Status)"
+            "${s}: $((Get-Service $s).Status)"
           }
           $dir = Join-Path $env:RUNNER_TEMP 'vbcable'
           New-Item -ItemType Directory -Force $dir | Out-Null
@@ -69,7 +69,7 @@ jobs:
               "pack $v, sha256 $((Get-FileHash $zip -Algorithm SHA256).Hash)"
               $got = $true
               break
-            } catch { "pack $v: $_" }
+            } catch { "pack ${v}: $_" }
           }
           if (-not $got) { exit 1 }
           Expand-Archive $zip -DestinationPath $dir -Force
@@ -129,6 +129,7 @@ jobs:
           key: windows-webrtc-${{ hashFiles('app/third_party/flutter_webrtc/third_party/libwebrtc_version.ini') }}
 
       - name: Build the call test
+        id: build
         shell: pwsh
         working-directory: app
         run: |
@@ -201,7 +202,7 @@ jobs:
           if ("$result" -notmatch '^passed') { exit 1 }
 
       - name: tools/smoke-windows.ps1
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         shell: pwsh
         run: |
           powershell -NoProfile -ExecutionPolicy Bypass -File tools\smoke-windows.ps1 -Out C:\fogata\smoke
