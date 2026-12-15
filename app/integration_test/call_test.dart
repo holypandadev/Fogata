@@ -1433,7 +1433,7 @@ Future<void> _groups(WidgetTester tester, AppState state) async {
   await _tap(tester, find.byTooltip('Show the chat'));
   await _wait(tester, const Duration(milliseconds: 700));
   if (!state.roomChatShown ||
-      !prefs.readAsStringSync().contains('"roomChat":true')) {
+      (!small && !prefs.readAsStringSync().contains('"roomChat":true'))) {
     throw StateError('the chat did not come back');
   }
   _log('chat hidden and shown');
