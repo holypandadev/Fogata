@@ -220,6 +220,8 @@ jobs:
           if (-not $copy.HasExited) { Stop-Process -Force -Id $copy.Id }
           else { "copy b ended by itself, exit code $($copy.ExitCode)" }
           Get-Content "$run\meet\b.log" -Tail 60 -ErrorAction SilentlyContinue
+          # What copy b's data folder holds, by name and size only.
+          Get-ChildItem "$run\b" -Recurse -File -ErrorAction SilentlyContinue | ForEach-Object { "$($_.FullName) $($_.Length) $($_.LastWriteTime.ToString('HH:mm:ss.fff'))" }
           $result = Get-Content "$run\meet\b-result.txt" -ErrorAction SilentlyContinue
           "b: $result"
           if ("$result" -notmatch '^passed') { exit 1 }
