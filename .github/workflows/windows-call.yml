@@ -94,6 +94,16 @@ jobs:
             Write-Output '::error::no CABLE Output input'
             exit 1
           }
+          # Windows Server keeps the microphone off for apps (Settings › Privacy & security ›
+          # Microphone): on, for this user, desktop apps and the computer.
+          $store = 'SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone'
+          foreach ($k in "HKLM:\$store", "HKCU:\$store", "HKCU:\$store\NonPackaged") {
+            if (-not (Test-Path $k)) { New-Item -Force $k | Out-Null }
+            "$k was $((Get-ItemProperty $k -ErrorAction SilentlyContinue).Value)"
+            Set-ItemProperty $k -Name Value -Value 'Allow'
+          }
+          $policy = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\AppPrivacy'
+          "policy: $((Get-ItemProperty $policy -ErrorAction SilentlyContinue | Out-String).Trim())"
 
       # The windows-2025 image of mid-December 2026 has no unzip, which flutter-action's setup needs.
       - name: Put unzip on the path
@@ -189,11 +199,24 @@ jobs:
           $env:FOGATA_TEST_INPUT = 'CABLE Output'
           $env:FOGATA_TEST_PATIENCE = '2'
           $env:RUST_LOG = 'warn'
+          # A tone of 440 Hz into the cable (the system's output, CABLE Input), so that the
+          # microphone, its other end, hears something: 2 s of it, again and again.
+          $wav = Join-Path $env:RUNNER_TEMP 'tone.wav'
+          $rate = 48000; $n = $rate * 2
+          $w = [IO.BinaryWriter]::new([IO.File]::Create($wav))
+          $w.Write([Text.Encoding]::ASCII.GetBytes('RIFF')); $w.Write([int](36 + $n * 2))
+          $w.Write([Text.Encoding]::ASCII.GetBytes('WAVEfmt ')); $w.Write([int]16); $w.Write([int16]1); $w.Write([int16]1)
+          $w.Write([int]$rate); $w.Write([int]($rate * 2)); $w.Write([int16]2); $w.Write([int16]16)
+          $w.Write([Text.Encoding]::ASCII.GetBytes('data')); $w.Write([int]($n * 2))
+          for ($i = 0; $i -lt $n; $i++) { $w.Write([int16](8000 * [Math]::Sin(2 * [Math]::PI * 440 * $i / $rate))) }
+          $w.Close()
+          $tone = Start-Process powershell -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile', '-Command', "(New-Object Media.SoundPlayer '$wav').PlayLooping(); Start-Sleep 7200"
           $exe = Join-Path $env:GITHUB_WORKSPACE 'app\build\windows\x64\runner\Debug\fogata.exe'
           $copy = Start-Process $exe -PassThru -RedirectStandardError "$run\b.err" -RedirectStandardOutput "$run\b.out"
           $end = (Get-Date).AddMinutes([int]$env:WAIT_CALL_MINUTES)
           while ((Get-Date) -lt $end -and -not (Test-Path "$run\meet\b-result.txt") -and -not $copy.HasExited) { Start-Sleep 5 }
           Start-Sleep 5
+          if (-not $tone.HasExited) { Stop-Process -Force -Id $tone.Id }
           if (-not $copy.HasExited) { Stop-Process -Force -Id $copy.Id }
           else { "copy b ended by itself, exit code $($copy.ExitCode)" }
           Get-Content "$run\meet\b.log" -Tail 60 -ErrorAction SilentlyContinue
@@ -217,6 +240,7 @@ jobs:
             C:/fogata/call/meet
             C:/fogata/call/b.err
             C:/fogata/call/b.out
+            C:/fogata/call/b/*.log
             C:/fogata/smoke/meet
             C:/fogata/smoke/*.log
             C:/fogata/smoke/*.err
