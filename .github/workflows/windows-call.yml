@@ -224,6 +224,51 @@ jobs:
           "b: $result"
           if ("$result" -notmatch '^passed') { exit 1 }
 
+      # Windows' own sound path apart from the network between GitHub's computers (which
+      # change their ports per destination, so the two jobs reach each other only some
+      # days): copy a muted and copy b on the cable's microphone with its tone, both here.
+      - name: Two copies on Windows
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: pwsh
+        run: |
+          $run = 'C:\fogata\pair'
+          New-Item -ItemType Directory -Force "$run\meet", "$run\a", "$run\b" | Out-Null
+          $wav = Join-Path $env:RUNNER_TEMP 'tone.wav'
+          $tone = Start-Process powershell -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile', '-Command', "(New-Object Media.SoundPlayer '$wav').PlayLooping(); Start-Sleep 7200"
+          $exe = Join-Path $env:GITHUB_WORKSPACE 'app\build\windows\x64\runner\Debug\fogata.exe'
+          $copies = @()
+          foreach ($role in 'a', 'b') {
+            $env:FOGATA_ROLE = $role
+            $env:FOGATA_PEERS = '2'
+            $env:FOGATA_CALL = "$run\meet"
+            $env:FOGATA_DATA_DIR = "$run\$role"
+            $env:FOGATA_DOWNLOADS = "$run\$role"
+            $env:FOGATA_CALL_LOG = '1'
+            $env:RUST_LOG = 'warn'
+            if ($role -eq 'b') { $env:FOGATA_TEST_MIC = 'system'; $env:FOGATA_TEST_INPUT = 'CABLE Output' }
+            else { Remove-Item Env:FOGATA_TEST_MIC, Env:FOGATA_TEST_INPUT -ErrorAction SilentlyContinue }
+            $copies += Start-Process $exe -PassThru -RedirectStandardError "$run\$role.err" -RedirectStandardOutput "$run\$role.out"
+          }
+          $end = (Get-Date).AddMinutes(15)
+          while ((Get-Date) -lt $end) {
+            $done = @('a', 'b' | Where-Object { Test-Path "$run\meet\$_-result.txt" }).Count
+            $alive = @($copies | Where-Object { -not $_.HasExited }).Count
+            if ($done -eq 2 -or $alive -eq 0) { break }
+            Start-Sleep 3
+          }
+          Start-Sleep 3
+          foreach ($c in $copies) { if (-not $c.HasExited) { Stop-Process -Force -Id $c.Id } }
+          if (-not $tone.HasExited) { Stop-Process -Force -Id $tone.Id }
+          Select-String -Path "$run\b.err" -Pattern 'voice with|microphone' -ErrorAction SilentlyContinue | Select-Object -First 8 | ForEach-Object { $_.Line }
+          Select-String -Path "$run\meet\a.log" -Pattern 'audio packets' -ErrorAction SilentlyContinue | ForEach-Object { $_.Line }
+          $bad = 0
+          foreach ($role in 'a', 'b') {
+            $r = Get-Content "$run\meet\$role-result.txt" -ErrorAction SilentlyContinue
+            "${role}: $r"
+            if ("$r" -notmatch '^passed') { $bad = 1 }
+          }
+          exit $bad
+
       - name: tools/smoke-windows.ps1
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         shell: pwsh
@@ -241,6 +286,9 @@ jobs:
             C:/fogata/call/b.err
             C:/fogata/call/b.out
             C:/fogata/call/b/*.log
+            C:/fogata/pair/meet
+            C:/fogata/pair/*.err
+            C:/fogata/pair/*.out
             C:/fogata/smoke/meet
             C:/fogata/smoke/*.log
             C:/fogata/smoke/*.err
