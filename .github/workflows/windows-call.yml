@@ -282,8 +282,12 @@ jobs:
           nohup wireplumber > "$RUNNER_TEMP/wireplumber.log" 2>&1 &
           nohup pipewire-pulse > "$RUNNER_TEMP/pipewire-pulse.log" 2>&1 &
           for _ in $(seq 30); do pactl info > /dev/null 2>&1 && break; sleep 1; done
-          pactl load-module module-null-sink sink_name=drain sink_properties=device.description=Drain > /dev/null
-          pactl set-default-sink drain
+          # Once in four runs the server refused it at first ("Not supported"): tried again.
+          for _ in $(seq 10); do
+            pactl load-module module-null-sink sink_name=drain sink_properties=device.description=Drain > /dev/null && break
+            sleep 2
+          done
+          pactl set-default-sink drain || true
           pactl info
           nohup Xvfb :99 -screen 0 1600x900x24 -nolisten tcp > "$RUNNER_TEMP/xvfb.log" 2>&1 &
           echo "XDG_RUNTIME_DIR=$runtime" >> "$GITHUB_ENV"
