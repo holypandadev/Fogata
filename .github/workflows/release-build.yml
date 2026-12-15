@@ -199,6 +199,15 @@ jobs:
         with:
           persist-credentials: false
 
+      # The windows-2025 image of mid-December 2026 has no unzip, which flutter-action's setup needs.
+      - name: Put unzip on the path
+        shell: pwsh
+        run: |
+          if (-not (Get-Command unzip -ErrorAction SilentlyContinue)) {
+            choco install unzip -y --no-progress
+            exit $LASTEXITCODE
+          }
+
       - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
