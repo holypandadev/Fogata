@@ -15,8 +15,10 @@ set -uo pipefail
 system=${1:?usage: tools/toolchain.sh <linux|macos|windows> [<build folder>]}
 build=${2:-app/build/windows/x64}
 
-# The first line of what the command says, or "missing".
-first() { local out; out=$("$@" 2> /dev/null | head -n 1) && [[ -n $out ]] && echo "$out" || echo missing; }
+# The first line of what the command says, or "missing". Read whole, not through head: head
+# leaves after one line, and a tool still writing its second (cmake) then dies of SIGPIPE,
+# which pipefail turned into "missing" some of the time.
+first() { local out; out=$("$@" 2> /dev/null); out=${out%%$'\n'*}; [[ -n $out ]] && echo "$out" || echo missing; }
 
 echo "image: ${ImageOS:-unknown} ${ImageVersion:-unknown}"
 machine=$(flutter --version --machine 2> /dev/null)
