@@ -10,9 +10,11 @@
 # the group. The two jobs run at the same time and carry what they must tell each other
 # through the names of tiny artifacts of this run, which anyone may list but only the jobs
 # write (the job's token reads the repository and nothing else, so it cannot download an
-# artifact): Windows says it is ready (win-ready), then Linux gives the friend link, cut in
-# pieces (link-<piece>-<pieces>-<text>; a friend link is base64url after its prefix, which
-# an artifact's name may hold). Each copy writes its result; both must say passed. Then
+# artifact): Windows says it is ready (win-ready-<attempt>), then Linux gives the friend
+# link, cut in pieces (link-<attempt>-<piece>-<pieces>-<text>; a friend link is base64url
+# after its prefix, which an artifact's name may hold). The attempt is in the names because
+# a rerun keeps the artifacts of the attempts before it: a name without it found an earlier
+# attempt's ready, or its link, long expired. Each copy writes its result; both must say passed. Then
 # tools/smoke-windows.ps1 on the same Windows computer. The copies' folders, without their
 # data, are the run's artifacts.
 #
@@ -155,7 +157,7 @@ jobs:
         run: echo ready > "$RUNNER_TEMP/win-ready.txt"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: win-ready
+          name: win-ready-${{ github.run_attempt }}
           path: ${{ runner.temp }}/win-ready.txt
           retention-days: 1
 
@@ -170,11 +172,11 @@ jobs:
           mkdir -p "$meet"
           end=$(( $(date +%s) + WAIT_BUILD_MINUTES * 60 ))
           while (( $(date +%s) < end )); do
-            names=$({ gh api "repos/$REPO/actions/runs/$RUN/artifacts?per_page=100" --jq '.artifacts[].name' 2> /dev/null || curl -fsS "https://api.github.com/repos/$REPO/actions/runs/$RUN/artifacts?per_page=100" | jq -r '.artifacts[].name'; } | grep '^link-' || true)
+            names=$({ gh api "repos/$REPO/actions/runs/$RUN/artifacts?per_page=100" --jq '.artifacts[].name' 2> /dev/null || curl -fsS "https://api.github.com/repos/$REPO/actions/runs/$RUN/artifacts?per_page=100" | jq -r '.artifacts[].name'; } | grep "^link-$GITHUB_RUN_ATTEMPT-" || true)
             if [[ -n $names ]]; then
-              total=$(head -n 1 <<< "$names" | cut -d- -f3)
+              total=$(head -n 1 <<< "$names" | cut -d- -f4)
               if (( $(wc -l <<< "$names") == total )); then
-                link=$(sort -t- -k2,2n <<< "$names" | cut -d- -f4- | tr -d '\n')
+                link=$(sort -t- -k3,3n <<< "$names" | cut -d- -f5- | tr -d '\n')
                 printf 'fogata:friend:%s' "$link" > "$meet/link-b.txt"
                 echo "link: ${#link} characters in $total pieces"
                 exit 0
@@ -381,7 +383,7 @@ jobs:
         run: |
           end=$(( $(date +%s) + WAIT_BUILD_MINUTES * 60 ))
           while (( $(date +%s) < end )); do
-            { gh api "repos/$REPO/actions/runs/$RUN/artifacts?per_page=100" --jq '.artifacts[].name' 2> /dev/null || curl -fsS "https://api.github.com/repos/$REPO/actions/runs/$RUN/artifacts?per_page=100" | jq -r '.artifacts[].name'; } | grep -qx win-ready && { echo "Windows is ready $(date +%T)"; exit 0; }
+            { gh api "repos/$REPO/actions/runs/$RUN/artifacts?per_page=100" --jq '.artifacts[].name' 2> /dev/null || curl -fsS "https://api.github.com/repos/$REPO/actions/runs/$RUN/artifacts?per_page=100" | jq -r '.artifacts[].name'; } | grep -qx "win-ready-$GITHUB_RUN_ATTEMPT" && { echo "Windows is ready $(date +%T)"; exit 0; }
             state=$(gh api "repos/$REPO/actions/runs/$RUN/jobs" --jq '.jobs[] | select(.name == "windows") | .status' 2> /dev/null || true)
             [[ $state == completed ]] && { echo "::error::the Windows job ended before it was ready"; exit 1; }
             sleep 15
@@ -412,7 +414,7 @@ jobs:
           echo "link: ${#link} characters, $pieces pieces"
           for i in $(seq 1 8); do
             if (( i <= pieces )); then
-              echo "LINK_$i=link-$i-$pieces-${link:$(( (i - 1) * 180 )):180}" >> "$GITHUB_ENV"
+              echo "LINK_$i=link-$GITHUB_RUN_ATTEMPT-$i-$pieces-${link:$(( (i - 1) * 180 )):180}" >> "$GITHUB_ENV"
               echo x > "$RUNNER_TEMP/piece-$i"
             fi
           done
