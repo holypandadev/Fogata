@@ -28,7 +28,6 @@ on:
 
 permissions:
   contents: read
-  actions: read
 
 defaults:
   run:
@@ -40,6 +39,10 @@ env:
 jobs:
   windows:
     runs-on: windows-2025
+    # The other run's artifacts are read through the API, which needs actions: read.
+    permissions:
+      contents: read
+      actions: read
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -144,6 +147,10 @@ jobs:
 
   macos:
     runs-on: macos-15
+    # The other run's artifacts are read through the API, which needs actions: read.
+    permissions:
+      contents: read
+      actions: read
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

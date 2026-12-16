@@ -526,7 +526,10 @@ class Workflows(unittest.TestCase):
     # builds of its own run (actions: read) and have GitHub sign their attestations. It
     # checks out nothing and runs none of the build's code.
     WIDER = {("release-build.yml", "attest"): [
-        "contents: read", "actions: read", "id-token: write", "attestations: write"]}
+        "contents: read", "actions: read", "id-token: write", "attestations: write"],
+        # Read another run's artifacts (ci_builds.py fetch), nothing more.
+        ("release-open.yml", "windows"): ["contents: read", "actions: read"],
+        ("release-open.yml", "macos"): ["contents: read", "actions: read"]}
 
     def job_permissions(self, text):
         """Each job's own permissions, as {job: [lines]}; a permissions: that is not a list
