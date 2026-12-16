@@ -1,0 +1,269 @@
+# The release builds of a pre-release, opened on GitHub's computers (docs/releasing-beta.md,
+# "Checks before a release", 4 and 5), started by hand with the run of release-build.yml
+# that made them:
+#
+#   gh workflow run release-open.yml -f run=<release-build run id>
+#
+#   windows  the Windows zip, fetched and verified by tools/beta/ci_builds.py (the run passed,
+#            the zip's SHA-256 is the one the run listed and GitHub's attestation of it
+#            verifies), unpacked and fogata.exe started with a data folder of its own.
+#   macos    the universal macOS zip, fetched and verified the same way, and the app started
+#            under Rosetta (`arch -x86_64`): its Intel code under translation, on an Apple
+#            computer. Not an Intel Mac, which GitHub no longer has.
+#
+# Each passes when, within 90 s, the application is running with a window of its own on the
+# screen and its new profile's key (identity.key) in its data folder, and is still running
+# 5 s later: the same test as ci.yml's "Start the application", on the builds that will be
+# released rather than on a build made for the check. The builds are the unsigned ones; the
+# Mac signs its copy afterwards (tools/sign-macos.sh), which changes no code. The token reads
+# the repository and the other run's artifacts, nothing more.
+name: Release open
+
+on:
+  workflow_dispatch:
+    inputs:
+      run:
+        description: The id of the release-build.yml run whose builds are opened
+        required: true
+
+permissions:
+  contents: read
+  actions: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  RUN: ${{ inputs.run }}
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # ci_builds.py fetch, as on the computer that signs a release: the run is a run of
+      # release-build.yml that passed, for the commit it names, and the zip is the one it
+      # listed and attested. The commit is the run's own, not the one checked out here.
+      - name: Fetch and verify the Windows build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ $RUN =~ ^[0-9]+$ ]] || { echo "::error::run must be a run id, not $RUN"; exit 1; }
+          commit=$(gh run view "$RUN" --repo "$GITHUB_REPOSITORY" --json headSha --jq .headSha)
+          echo "Run $RUN, commit $commit" | tee -a "$GITHUB_STEP_SUMMARY"
+          python -I -B tools/beta/ci_builds.py fetch "$RUN" --only windows --commit "$commit" \
+            --out "$RUNNER_TEMP/builds"
+          cat "$RUNNER_TEMP/builds/SHA256SUMS"
+
+      # The image's screen is 1024x768; the computers people use are larger (windows-call.yml).
+      - name: A bigger screen
+        shell: pwsh
+        run: Set-DisplayResolution -Width 1920 -Height 1080 -Force
+
+      - name: Start the application
+        shell: pwsh
+        run: |
+          $work = Join-Path $env:RUNNER_TEMP 'open'
+          $app = Join-Path $work 'app'
+          $data = Join-Path $work 'data'
+          New-Item -ItemType Directory -Force $app, $data | Out-Null
+          Expand-Archive (Join-Path $env:RUNNER_TEMP 'builds\Fogata-windows-x64.zip') -DestinationPath $app
+          $exe = Join-Path $app 'fogata.exe'
+          if (-not (Test-Path $exe)) { Write-Output "::error::the zip holds no fogata.exe at its top"; exit 1 }
+          # The visible top-level windows of a process, with their titles: what a person sees
+          # on the task bar.
+          Add-Type -TypeDefinition @'
+          using System;
+          using System.Collections.Generic;
+          using System.Runtime.InteropServices;
+          using System.Text;
+          public static class Wins {
+            delegate bool EnumProc(IntPtr hwnd, IntPtr lparam);
+            [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc proc, IntPtr lparam);
+            [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+            [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
+            [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr hwnd, StringBuilder text, int max);
+            public static List<string> Of(int pid) {
+              var found = new List<string>();
+              EnumWindows((hwnd, _) => {
+                uint owner;
+                GetWindowThreadProcessId(hwnd, out owner);
+                if (owner == pid && IsWindowVisible(hwnd)) {
+                  var text = new StringBuilder(256);
+                  GetWindowText(hwnd, text, 256);
+                  found.Add(text.ToString());
+                }
+                return true;
+              }, IntPtr.Zero);
+              return found;
+            }
+          }
+          '@
+          $env:FOGATA_DATA_DIR = $data
+          $p = Start-Process $exe -PassThru -RedirectStandardOutput (Join-Path $work 'out.txt') `
+            -RedirectStandardError (Join-Path $work 'err.txt')
+          # Read now, or ExitCode stays empty once it has quit.
+          $null = $p.Handle
+          Write-Output "fogata.exe is process $($p.Id), data folder $data"
+          $started = 0
+          $why = 'it had not started in 90 s'
+          foreach ($second in 1..90) {
+            Start-Sleep 1
+            if ($p.HasExited) { $why = ("it quit {0} s after starting, exit code 0x{1:X8}" -f $second, $p.ExitCode); break }
+            $wins = [Wins]::Of($p.Id)
+            if ((Test-Path (Join-Path $data 'identity.key')) -and $wins.Count -gt 0) {
+              $started = $second
+              Start-Sleep 5
+              if ($p.HasExited) { $why = ("it quit 5 s after starting, exit code 0x{0:X8}" -f $p.ExitCode); $started = 0 }
+              break
+            }
+          }
+          $wins = if ($p.HasExited) { @() } else { [Wins]::Of($p.Id) }
+          if ($started) {
+            Write-Output "windows of it on the screen: $($wins.Count) ($(($wins | ForEach-Object { "'$_'" }) -join ', '))"
+            Write-Output "identity.key: $((Get-Item (Join-Path $data 'identity.key')).Length) bytes"
+            Write-Output "Fogata started in $started s (its key made, a window showing) and was running 5 s later"
+            "Windows: Fogata started in $started s (identity.key made, a window showing) and was running 5 s later" >> $env:GITHUB_STEP_SUMMARY
+            Stop-Process -Force -Id $p.Id
+            exit 0
+          }
+          Write-Output "::error::Fogata did not start: $why"
+          Write-Output "windows of it on the screen at the end: $($wins.Count)"
+          Write-Output '--- its output'; Get-Content (Join-Path $work 'out.txt'), (Join-Path $work 'err.txt') -Tail 60 -ErrorAction SilentlyContinue
+          Write-Output "--- its data folder, $data"; Get-ChildItem -Recurse -Force $data | Format-Table Length, FullName -AutoSize
+          Get-ChildItem (Join-Path $data 'logs') -File -ErrorAction SilentlyContinue | ForEach-Object { "--- $($_.FullName)"; Get-Content $_.FullName -Tail 40 }
+          Get-WinEvent -FilterHashtable @{ LogName = 'Application'; StartTime = (Get-Date).AddMinutes(-5) } -ErrorAction SilentlyContinue |
+            Where-Object { $_.Message -match 'fogata' } | Select-Object -First 5 | Format-List TimeCreated, Id, Message
+          if (-not $p.HasExited) { Stop-Process -Force -Id $p.Id }
+          exit 1
+
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # As the Windows job.
+      - name: Fetch and verify the macOS build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ $RUN =~ ^[0-9]+$ ]] || { echo "::error::run must be a run id, not $RUN"; exit 1; }
+          commit=$(gh run view "$RUN" --repo "$GITHUB_REPOSITORY" --json headSha --jq .headSha)
+          echo "Run $RUN, commit $commit" | tee -a "$GITHUB_STEP_SUMMARY"
+          python3 -I -B tools/beta/ci_builds.py fetch "$RUN" --only macos --commit "$commit" \
+            --out "$RUNNER_TEMP/builds"
+          cat "$RUNNER_TEMP/builds/SHA256SUMS"
+
+      # This computer is an Apple one; Rosetta runs the app's Intel code. Installed when the
+      # image lacks it.
+      - name: Rosetta
+        run: |
+          echo "this computer: $(uname -m)"
+          if ! /usr/bin/pgrep -q oahd; then
+            softwareupdate --install-rosetta --agree-to-license
+          fi
+          /usr/bin/arch -x86_64 /usr/bin/true && echo "Rosetta runs Intel code here"
+
+      # ci.yml's "Start the application" (read its comments for the sandbox's data folder and
+      # the keychain), with the program started under Rosetta, and the process checked to be
+      # translated (its P_TRANSLATED flag, which the kernel sets on a process Rosetta runs;
+      # ps has no column for it).
+      - name: Start the application under Rosetta
+        run: |
+          set +e -uo pipefail
+          app=$RUNNER_TEMP/builds/macos/Fogata.app
+          program=$app/Contents/MacOS/Fogata
+          work=$RUNNER_TEMP/launch
+          mkdir -p "$work"
+          file "$program"
+          lipo -archs "$program" | tr ' ' '\n' | grep -qx x86_64 || { echo "::error::the program has no x86_64 code"; exit 1; }
+          id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist") || exit 1
+          data=$HOME/Library/Containers/$id/Data/release-open
+          cat > "$work/windows.swift" <<'EOF'
+          import CoreGraphics
+          let all = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+          if CommandLine.arguments[1] == "all" {
+            for w in all { print("\(w[kCGWindowOwnerName as String] ?? "?") pid \(w[kCGWindowOwnerPID as String] ?? "?") layer \(w[kCGWindowLayer as String] ?? "?")") }
+          } else {
+            let pid = Int(CommandLine.arguments[1])!
+            print(all.filter { ($0[kCGWindowOwnerPID as String] as? Int) == pid && ($0[kCGWindowLayer as String] as? Int) == 0 }.count)
+          }
+          EOF
+          xcrun swiftc -O -o "$work/windows" "$work/windows.swift" || exit 1
+          cat > "$work/translated.c" <<'EOF'
+          #include <stdio.h>
+          #include <stdlib.h>
+          #include <sys/sysctl.h>
+          #include <sys/proc.h>
+          int main(int argc, char **argv) {
+            int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, atoi(argv[1])};
+            struct kinfo_proc info;
+            size_t size = sizeof info;
+            if (sysctl(mib, 4, &info, &size, NULL, 0) != 0 || size == 0) { perror("sysctl"); return 2; }
+            puts(info.kp_proc.p_flag & P_TRANSLATED ? "translated" : "native");
+            return 0;
+          }
+          EOF
+          xcrun clang -O -o "$work/translated" "$work/translated.c" || exit 1
+          login=$HOME/Library/Keychains/login.keychain-db
+          security delete-keychain "$login" 2> /dev/null
+          security create-keychain -p ci "$login" &&
+            security set-keychain-settings "$login" &&
+            security unlock-keychain -p ci "$login" &&
+            security list-keychains -d user -s "$login" &&
+            security default-keychain -d user -s "$login" || exit 1
+          perl -e 'alarm 20; exec @ARGV' security add-generic-password -s fogata-ci-probe -a probe -w probe &&
+            security delete-generic-password -s fogata-ci-probe > /dev/null || exit 1
+          # arch replaces itself with the program: $! is the application's own process.
+          FOGATA_DATA_DIR=$data /usr/bin/arch -x86_64 "$program" > "$work/out" 2>&1 &
+          pid=$!
+          started='' why="it had not started in 90 s" how=''
+          for second in $(seq 90); do
+            sleep 1
+            if ! kill -0 "$pid" 2> /dev/null; then
+              wait "$pid"
+              why="it quit $second s after starting, status $?"
+              break
+            fi
+            [[ -n $how ]] || how=$("$work/translated" "$pid")
+            if [[ -e $data/identity.key && $("$work/windows" "$pid") -gt 0 ]]; then
+              started=$second
+              sleep 5
+              if ! kill -0 "$pid" 2> /dev/null; then
+                wait "$pid"
+                why="it quit 5 s after starting, status $?"
+                started=
+              fi
+              break
+            fi
+          done
+          wins=$("$work/windows" "$pid" 2> /dev/null)
+          now=$("$work/translated" "$pid" 2> /dev/null)
+          echo "process $pid: $(ps -o comm= -p "$pid"), $how at its start, ${now:-gone} at the end"
+          if [[ -n $started && $how == translated && $now == translated ]]; then
+            echo "windows of it on the screen: $wins"
+            echo "identity.key: $(stat -f %z "$data/identity.key") bytes"
+            echo "Fogata (x86_64, translated by Rosetta) started in $started s (its key made, a window showing) and was running 5 s later"
+            echo "macOS under Rosetta: Fogata, translated, started in $started s (identity.key made, a window showing) and was running 5 s later" >> "$GITHUB_STEP_SUMMARY"
+            kill "$pid" 2> /dev/null
+            exit 0
+          fi
+          [[ -n $started ]] && why="it started, but its process was $how, not translated"
+          echo "::error::Fogata did not start under Rosetta: $why"
+          echo "windows of it on the screen at the end: ${wins:-none}"
+          echo "--- its output"; tail -n 60 "$work/out"
+          echo "--- its data folder, $data"; ls -laR "$data"
+          echo "--- windows on the screen"; "$work/windows" all
+          for log in "$data"/logs/*; do [[ -f $log ]] && { echo "--- $log"; tail -n 40 "$log"; }; done
+          kill "$pid" 2> /dev/null
+          report=$(find "$HOME/Library/Logs/DiagnosticReports" -name 'Fogata*' -newer "$work/windows" 2> /dev/null | head -n 1)
+          [[ -n $report ]] && { echo "--- $report"; head -n 120 "$report"; }
+          exit 1
