@@ -1,0 +1,468 @@
+# A real call from Windows (docs/releasing-beta.md, "Checks before a release", 4) on two of
+# GitHub's computers, started by hand on the commit to be released:
+#
+#   gh workflow run windows-call.yml --ref <branch or tag>
+#
+# The Windows job builds the call test (integration_test/call_test.dart, debug), gives the
+# computer a virtual sound cable (VB-Cable: its "CABLE Output" is the microphone the copy
+# opens, FOGATA_TEST_MIC=system and FOGATA_TEST_INPUT naming it) and starts copy b; the
+# Linux job builds the same test and starts copy a, the one that makes the friend link and
+# the group. The two jobs run at the same time and carry what they must tell each other
+# through the names of tiny artifacts of this run, which anyone may list but only the jobs
+# write (the job's token reads the repository and nothing else, so it cannot download an
+# artifact): Windows says it is ready (win-ready), then Linux gives the friend link, cut in
+# pieces (link-<piece>-<pieces>-<text>; a friend link is base64url after its prefix, which
+# an artifact's name may hold). Each copy writes its result; both must say passed. Then
+# tools/smoke-windows.ps1 on the same Windows computer. The copies' folders, without their
+# data, are the run's artifacts.
+#
+# A friend link names the copy's addresses on GitHub's computer and its keys, made for this
+# run only; it lasts ten minutes. Nothing here signs or publishes anything.
+name: Windows call
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  FLUTTER_VERSION: 3.47.8
+  CARGO_TERM_COLOR: never
+  FOGATA_UPDATE_WEB: "off"
+  # Waits for the other job: its build, then its copy.
+  WAIT_BUILD_MINUTES: "150"
+  WAIT_CALL_MINUTES: "40"
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 300
+    steps:
+      - name: Keep line endings as committed
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The image's screen is 1024x768, small enough that the room counts as small and the
+      # tests' windows lose controls; the Windows 11 VM the release checks use is larger.
+      - name: A bigger screen
+        shell: pwsh
+        run: |
+          Get-CimInstance Win32_VideoController | Select-Object Name, CurrentHorizontalResolution, CurrentVerticalResolution | Format-List
+          Set-DisplayResolution -Width 1920 -Height 1080 -Force
+          Get-CimInstance Win32_VideoController | Select-Object Name, CurrentHorizontalResolution, CurrentVerticalResolution | Format-List
+
+      # The image's sound services are off and it has no sound device. VB-Cable's driver,
+      # its publisher trusted first so that Windows installs it without asking; the pack is
+      # refused unless its SHA-256 is the one pinned here (pack 4.5, as downloaded Dec 2026).
+      - name: A virtual sound cable
+        shell: pwsh
+        run: |
+          foreach ($s in 'AudioEndpointBuilder', 'Audiosrv') {
+            Set-Service $s -StartupType Automatic
+            Start-Service $s
+            "${s}: $((Get-Service $s).Status)"
+          }
+          $dir = Join-Path $env:RUNNER_TEMP 'vbcable'
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          $zip = Join-Path $env:RUNNER_TEMP 'vbcable.zip'
+          Invoke-WebRequest 'https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack45.zip' -OutFile $zip -UseBasicParsing
+          $sum = (Get-FileHash $zip -Algorithm SHA256).Hash
+          if ($sum -ne 'B950E39F01AF1D04EA623C8F6D8EB9B6EA5C477C637295FABF20631C85116BFB') {
+            "VB-Cable pack: sha256 $sum is not the one pinned"
+            exit 1
+          }
+          Expand-Archive $zip -DestinationPath $dir -Force
+          Get-ChildItem $dir | Select-Object Name, Length | Format-Table | Out-String
+          $cat = Get-ChildItem $dir -Filter '*64*.cat' | Select-Object -First 1
+          if (-not $cat) { $cat = Get-ChildItem $dir -Filter '*.cat' | Select-Object -First 1 }
+          $cert = (Get-AuthenticodeSignature $cat.FullName).SignerCertificate
+          "signer: $($cert.Subject)"
+          $cer = Join-Path $env:RUNNER_TEMP 'vbcable.cer'
+          Export-Certificate -Cert $cert -FilePath $cer | Out-Null
+          Import-Certificate -FilePath $cer -CertStoreLocation Cert:\LocalMachine\TrustedPublisher | Out-Null
+          $setup = Join-Path $dir 'VBCABLE_Setup_x64.exe'
+          $p = Start-Process $setup -ArgumentList '-i', '-h' -Wait -PassThru
+          "setup exit $($p.ExitCode)"
+          for ($i = 0; $i -lt 30; $i++) {
+            $found = @(Get-PnpDevice -Class AudioEndpoint -ErrorAction SilentlyContinue | Where-Object { $_.FriendlyName -like '*CABLE*' })
+            if ($found.Count -ge 2) { break }
+            Start-Sleep 2
+          }
+          Get-PnpDevice -Class AudioEndpoint -ErrorAction SilentlyContinue | Format-Table Status, FriendlyName, InstanceId -AutoSize | Out-String -Width 300
+          if (-not (Get-PnpDevice -Class AudioEndpoint -ErrorAction SilentlyContinue | Where-Object { $_.FriendlyName -like '*CABLE Output*' -and $_.Status -eq 'OK' })) {
+            Write-Output '::error::no CABLE Output input'
+            exit 1
+          }
+          # Windows Server keeps the microphone off for apps (Settings › Privacy & security ›
+          # Microphone): on, for this user, desktop apps and the computer.
+          $store = 'SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone'
+          foreach ($k in "HKLM:\$store", "HKCU:\$store", "HKCU:\$store\NonPackaged") {
+            if (-not (Test-Path $k)) { New-Item -Force $k | Out-Null }
+            "$k was $((Get-ItemProperty $k -ErrorAction SilentlyContinue).Value)"
+            Set-ItemProperty $k -Name Value -Value 'Allow'
+          }
+          $policy = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\AppPrivacy'
+          "policy: $((Get-ItemProperty $policy -ErrorAction SilentlyContinue | Out-String).Trim())"
+
+      # The windows-2025 image of mid-December 2026 has no unzip, which flutter-action's setup needs.
+      - name: Put unzip on the path
+        shell: pwsh
+        run: |
+          if (-not (Get-Command unzip -ErrorAction SilentlyContinue)) {
+            choco install unzip -y --no-progress
+            exit $LASTEXITCODE
+          }
+
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: false
+
+      - name: Install the Rust of rust-toolchain.toml
+        shell: pwsh
+        run: |
+          rustup show active-toolchain
+          if ($LASTEXITCODE -ne 0) { rustup toolchain install }
+          exit $LASTEXITCODE
+
+      # ci.yml's Windows job's builds of the dependencies (the same job name), never saved here.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-bin: "false"
+          save-if: "false"
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: app/third_party/flutter_webrtc/third_party/downloads
+          key: windows-webrtc-${{ hashFiles('app/third_party/flutter_webrtc/third_party/libwebrtc_version.ini') }}
+
+      - name: Build the call test
+        id: build
+        shell: pwsh
+        working-directory: app
+        run: |
+          flutter pub get
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          flutter build windows --debug -t integration_test/call_test.dart
+          exit $LASTEXITCODE
+
+      - name: Say it is ready
+        shell: bash
+        run: echo ready > "$RUNNER_TEMP/win-ready.txt"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: win-ready
+          path: ${{ runner.temp }}/win-ready.txt
+          retention-days: 1
+
+      - name: Take the friend link
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN: ${{ github.run_id }}
+        run: |
+          meet=C:/fogata/call/meet
+          mkdir -p "$meet"
+          end=$(( $(date +%s) + WAIT_BUILD_MINUTES * 60 ))
+          while (( $(date +%s) < end )); do
+            names=$({ gh api "repos/$REPO/actions/runs/$RUN/artifacts?per_page=100" --jq '.artifacts[].name' 2> /dev/null || curl -fsS "https://api.github.com/repos/$REPO/actions/runs/$RUN/artifacts?per_page=100" | jq -r '.artifacts[].name'; } | grep '^link-' || true)
+            if [[ -n $names ]]; then
+              total=$(head -n 1 <<< "$names" | cut -d- -f3)
+              if (( $(wc -l <<< "$names") == total )); then
+                link=$(sort -t- -k2,2n <<< "$names" | cut -d- -f4- | tr -d '\n')
+                printf 'fogata:friend:%s' "$link" > "$meet/link-b.txt"
+                echo "link: ${#link} characters in $total pieces"
+                exit 0
+              fi
+            fi
+            state=$(gh api "repos/$REPO/actions/runs/$RUN/jobs" --jq '.jobs[] | select(.name == "linux") | .status' 2> /dev/null || true)
+            [[ $state == completed ]] && { echo "::error::the Linux job ended without a link"; exit 1; }
+            sleep 15
+          done
+          echo "::error::no link in time"; exit 1
+
+      - name: Copy b, from Windows
+        shell: pwsh
+        run: |
+          $run = 'C:\fogata\call'
+          New-Item -ItemType Directory -Force "$run\b" | Out-Null
+          $env:FOGATA_ROLE = 'b'
+          $env:FOGATA_PEERS = '2'
+          $env:FOGATA_CALL = "$run\meet"
+          $env:FOGATA_DATA_DIR = "$run\b"
+          $env:FOGATA_DOWNLOADS = "$run\b"
+          $env:FOGATA_CALL_LOG = '1'
+          $env:FOGATA_TEST_MIC = 'system'
+          $env:FOGATA_TEST_INPUT = 'CABLE Output'
+          $env:FOGATA_TEST_PATIENCE = '2'
+          $env:RUST_LOG = 'warn,fogata_net=info'
+          # A tone of 440 Hz into the cable (the system's output, CABLE Input), so that the
+          # microphone, its other end, hears something: 2 s of it, again and again.
+          $wav = Join-Path $env:RUNNER_TEMP 'tone.wav'
+          $rate = 48000; $n = $rate * 2
+          $w = [IO.BinaryWriter]::new([IO.File]::Create($wav))
+          $w.Write([Text.Encoding]::ASCII.GetBytes('RIFF')); $w.Write([int](36 + $n * 2))
+          $w.Write([Text.Encoding]::ASCII.GetBytes('WAVEfmt ')); $w.Write([int]16); $w.Write([int16]1); $w.Write([int16]1)
+          $w.Write([int]$rate); $w.Write([int]($rate * 2)); $w.Write([int16]2); $w.Write([int16]16)
+          $w.Write([Text.Encoding]::ASCII.GetBytes('data')); $w.Write([int]($n * 2))
+          for ($i = 0; $i -lt $n; $i++) { $w.Write([int16](8000 * [Math]::Sin(2 * [Math]::PI * 440 * $i / $rate))) }
+          $w.Close()
+          $tone = Start-Process powershell -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile', '-Command', "(New-Object Media.SoundPlayer '$wav').PlayLooping(); Start-Sleep 7200"
+          $exe = Join-Path $env:GITHUB_WORKSPACE 'app\build\windows\x64\runner\Debug\fogata.exe'
+          $copy = Start-Process $exe -PassThru -RedirectStandardError "$run\b.err" -RedirectStandardOutput "$run\b.out"
+          $end = (Get-Date).AddMinutes([int]$env:WAIT_CALL_MINUTES)
+          while ((Get-Date) -lt $end -and -not (Test-Path "$run\meet\b-result.txt") -and -not $copy.HasExited) { Start-Sleep 5 }
+          Start-Sleep 5
+          if (-not $tone.HasExited) { Stop-Process -Force -Id $tone.Id }
+          if (-not $copy.HasExited) { Stop-Process -Force -Id $copy.Id }
+          else { "copy b ended by itself, exit code $($copy.ExitCode)" }
+          Get-Content "$run\meet\b.log" -Tail 60 -ErrorAction SilentlyContinue
+          # What copy b's data folder holds, by name and size only.
+          Get-ChildItem "$run\b" -Recurse -File -ErrorAction SilentlyContinue | ForEach-Object { "$($_.FullName) $($_.Length) $($_.LastWriteTime.ToString('HH:mm:ss.fff'))" }
+          $result = Get-Content "$run\meet\b-result.txt" -ErrorAction SilentlyContinue
+          "b: $result"
+          if ("$result" -notmatch '^passed') { exit 1 }
+
+      # Windows' own sound path apart from the network between GitHub's computers (which
+      # change their ports per destination, so the two jobs reach each other only some
+      # days): copy a muted and copy b on the cable's microphone with its tone, both here.
+      - name: Two copies on Windows
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: pwsh
+        run: |
+          $run = 'C:\fogata\pair'
+          New-Item -ItemType Directory -Force "$run\meet", "$run\a", "$run\b" | Out-Null
+          $wav = Join-Path $env:RUNNER_TEMP 'tone.wav'
+          $tone = Start-Process powershell -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile', '-Command', "(New-Object Media.SoundPlayer '$wav').PlayLooping(); Start-Sleep 7200"
+          $exe = Join-Path $env:GITHUB_WORKSPACE 'app\build\windows\x64\runner\Debug\fogata.exe'
+          $copies = @()
+          foreach ($role in 'a', 'b') {
+            $env:FOGATA_ROLE = $role
+            $env:FOGATA_PEERS = '2'
+            $env:FOGATA_CALL = "$run\meet"
+            $env:FOGATA_DATA_DIR = "$run\$role"
+            $env:FOGATA_DOWNLOADS = "$run\$role"
+            $env:FOGATA_CALL_LOG = '1'
+            $env:FOGATA_CLIP = Join-Path $env:GITHUB_WORKSPACE 'app\integration_test\clip.mp4'
+            $env:RUST_LOG = 'warn'
+            if ($role -eq 'b') { $env:FOGATA_TEST_MIC = 'system'; $env:FOGATA_TEST_INPUT = 'CABLE Output' }
+            else { Remove-Item Env:FOGATA_TEST_MIC, Env:FOGATA_TEST_INPUT -ErrorAction SilentlyContinue }
+            $copies += Start-Process $exe -PassThru -RedirectStandardError "$run\$role.err" -RedirectStandardOutput "$run\$role.out"
+          }
+          $end = (Get-Date).AddMinutes(15)
+          while ((Get-Date) -lt $end) {
+            $done = @('a', 'b' | Where-Object { Test-Path "$run\meet\$_-result.txt" }).Count
+            $alive = @($copies | Where-Object { -not $_.HasExited }).Count
+            if ($done -eq 2 -or $alive -eq 0) { break }
+            Start-Sleep 3
+          }
+          Start-Sleep 3
+          foreach ($c in $copies) { if (-not $c.HasExited) { Stop-Process -Force -Id $c.Id } }
+          if (-not $tone.HasExited) { Stop-Process -Force -Id $tone.Id }
+          Select-String -Path "$run\b.err" -Pattern 'voice with|microphone' -ErrorAction SilentlyContinue | Select-Object -First 8 | ForEach-Object { $_.Line }
+          Select-String -Path "$run\meet\a.log" -Pattern 'audio packets' -ErrorAction SilentlyContinue | ForEach-Object { $_.Line }
+          $bad = 0
+          foreach ($role in 'a', 'b') {
+            $r = Get-Content "$run\meet\$role-result.txt" -ErrorAction SilentlyContinue
+            "${role}: $r"
+            if ("$r" -notmatch '^passed') { $bad = 1 }
+          }
+          exit $bad
+
+      - name: tools/smoke-windows.ps1
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: pwsh
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File tools\smoke-windows.ps1 -Out C:\fogata\smoke
+          exit $LASTEXITCODE
+
+      - name: Keep the folders
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-call-windows
+          path: |
+            C:/fogata/call/meet
+            C:/fogata/call/b.err
+            C:/fogata/call/b.out
+            C:/fogata/call/b/diagnostics
+            C:/fogata/pair/a/diagnostics
+            C:/fogata/pair/b/diagnostics
+            C:/fogata/pair/meet
+            C:/fogata/pair/*.err
+            C:/fogata/pair/*.out
+            C:/fogata/smoke/meet
+            C:/fogata/smoke/a/diagnostics
+            C:/fogata/smoke/b/diagnostics
+            C:/fogata/smoke/*.log
+            C:/fogata/smoke/*.err
+            C:/fogata/smoke/*.out
+          if-no-files-found: ignore
+          retention-days: 14
+
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    env:
+      CI_APT_SNAPSHOT: 20261201T152124Z
+      APT_PACKAGES: >-
+        clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libstdc++-12-dev
+        libasound2-dev libpulse-dev libpipewire-0.3-dev xvfb x11-utils dbus-x11 pipewire
+        pipewire-pulse wireplumber pulseaudio-utils pipewire-alsa libasound2-plugins ffmpeg
+        gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good
+        gstreamer1.0-plugins-bad gstreamer1.0-libav
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the system packages
+        timeout-minutes: 20
+        run: |
+          # shellcheck disable=SC2086
+          tools/ci-apt.sh $APT_PACKAGES
+
+      # A sound server of the job's own, with a sink nothing hears; copy a enters muted.
+      - name: Start a sound server and a display
+        run: |
+          runtime=$RUNNER_TEMP/xdg-runtime
+          mkdir -p "$runtime" && chmod 700 "$runtime"
+          export XDG_RUNTIME_DIR=$runtime
+          bus=unix:path=$runtime/bus
+          dbus-daemon --session --fork --address="$bus"
+          export DBUS_SESSION_BUS_ADDRESS=$bus
+          nohup pipewire > "$RUNNER_TEMP/pipewire.log" 2>&1 &
+          sleep 1
+          nohup wireplumber > "$RUNNER_TEMP/wireplumber.log" 2>&1 &
+          nohup pipewire-pulse > "$RUNNER_TEMP/pipewire-pulse.log" 2>&1 &
+          for _ in $(seq 30); do pactl info > /dev/null 2>&1 && break; sleep 1; done
+          # Once in four runs the server refused it at first ("Not supported"): tried again.
+          for _ in $(seq 10); do
+            pactl load-module module-null-sink sink_name=drain sink_properties=device.description=Drain > /dev/null && break
+            sleep 2
+          done
+          pactl set-default-sink drain || true
+          pactl info
+          nohup Xvfb :99 -screen 0 1600x900x24 -nolisten tcp > "$RUNNER_TEMP/xvfb.log" 2>&1 &
+          echo "XDG_RUNTIME_DIR=$runtime" >> "$GITHUB_ENV"
+          echo "DBUS_SESSION_BUS_ADDRESS=$bus" >> "$GITHUB_ENV"
+
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - name: Install the Rust of rust-toolchain.toml
+        run: rustup show active-toolchain || rustup toolchain install
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: app/third_party/flutter_webrtc/third_party/downloads
+          key: linux-webrtc-${{ hashFiles('app/third_party/flutter_webrtc/third_party/libwebrtc_version.ini') }}
+
+      - name: Build the call test
+        timeout-minutes: 90
+        run: |
+          cd app
+          flutter pub get
+          flutter build linux --debug -t integration_test/call_test.dart
+
+      - name: Wait for Windows
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN: ${{ github.run_id }}
+        run: |
+          end=$(( $(date +%s) + WAIT_BUILD_MINUTES * 60 ))
+          while (( $(date +%s) < end )); do
+            { gh api "repos/$REPO/actions/runs/$RUN/artifacts?per_page=100" --jq '.artifacts[].name' 2> /dev/null || curl -fsS "https://api.github.com/repos/$REPO/actions/runs/$RUN/artifacts?per_page=100" | jq -r '.artifacts[].name'; } | grep -qx win-ready && { echo "Windows is ready $(date +%T)"; exit 0; }
+            state=$(gh api "repos/$REPO/actions/runs/$RUN/jobs" --jq '.jobs[] | select(.name == "windows") | .status' 2> /dev/null || true)
+            [[ $state == completed ]] && { echo "::error::the Windows job ended before it was ready"; exit 1; }
+            sleep 15
+          done
+          echo "::error::Windows not ready in time"; exit 1
+
+      - name: Copy a, from Linux
+        run: |
+          run=$RUNNER_TEMP/call
+          mkdir -p "$run/meet" "$run/a"
+          echo "RUN_DIR=$run" >> "$GITHUB_ENV"
+          env -u WAYLAND_DISPLAY DISPLAY=:99 XDG_SESSION_TYPE=x11 GDK_BACKEND=x11 \
+            FOGATA_ROLE=a FOGATA_PEERS=2 FOGATA_CLIP="$GITHUB_WORKSPACE/app/integration_test/clip.mp4" FOGATA_CALL="$run/meet" FOGATA_DATA_DIR="$run/a" \
+            FOGATA_DOWNLOADS="$run/a" FOGATA_CALL_LOG=1 FOGATA_TEST_PATIENCE=2 RUST_LOG=warn,fogata_net=info \
+            nohup app/build/linux/x64/debug/bundle/fogata > "$run/a.out" 2> "$run/a.err" &
+          echo $! > "$run/a.pid"
+          for _ in $(seq 300); do
+            [[ -s $run/meet/link-b.txt ]] && break
+            kill -0 "$(cat "$run/a.pid")" 2> /dev/null || { echo "::error::copy a ended"; tail -n 40 "$run/a.err"; exit 1; }
+            sleep 2
+          done
+          [[ -s $run/meet/link-b.txt ]] || { echo "::error::no link from copy a"; exit 1; }
+          link=$(cat "$run/meet/link-b.txt")
+          link=${link#fogata:friend:}
+          [[ $link =~ ^[A-Za-z0-9_-]+$ ]] || { echo "::error::the link is not base64url after its prefix"; exit 1; }
+          pieces=$(( (${#link} + 179) / 180 ))
+          (( pieces <= 8 )) || { echo "::error::the link needs $pieces pieces, more than 8"; exit 1; }
+          echo "link: ${#link} characters, $pieces pieces"
+          for i in $(seq 1 8); do
+            if (( i <= pieces )); then
+              echo "LINK_$i=link-$i-$pieces-${link:$(( (i - 1) * 180 )):180}" >> "$GITHUB_ENV"
+              echo x > "$RUNNER_TEMP/piece-$i"
+            fi
+          done
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.LINK_1 != ''
+        with: { name: "${{ env.LINK_1 }}", path: "${{ runner.temp }}/piece-1", retention-days: 1 }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.LINK_2 != ''
+        with: { name: "${{ env.LINK_2 }}", path: "${{ runner.temp }}/piece-2", retention-days: 1 }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.LINK_3 != ''
+        with: { name: "${{ env.LINK_3 }}", path: "${{ runner.temp }}/piece-3", retention-days: 1 }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.LINK_4 != ''
+        with: { name: "${{ env.LINK_4 }}", path: "${{ runner.temp }}/piece-4", retention-days: 1 }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.LINK_5 != ''
+        with: { name: "${{ env.LINK_5 }}", path: "${{ runner.temp }}/piece-5", retention-days: 1 }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.LINK_6 != ''
+        with: { name: "${{ env.LINK_6 }}", path: "${{ runner.temp }}/piece-6", retention-days: 1 }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.LINK_7 != ''
+        with: { name: "${{ env.LINK_7 }}", path: "${{ runner.temp }}/piece-7", retention-days: 1 }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.LINK_8 != ''
+        with: { name: "${{ env.LINK_8 }}", path: "${{ runner.temp }}/piece-8", retention-days: 1 }
+
+      - name: The call
+        run: |
+          run=$RUN_DIR
+          end=$(( $(date +%s) + WAIT_CALL_MINUTES * 60 ))
+          while (( $(date +%s) < end )) && [[ ! -e $run/meet/a-result.txt ]] && kill -0 "$(cat "$run/a.pid")" 2> /dev/null; do sleep 5; done
+          sleep 5
+          kill "$(cat "$run/a.pid")" 2> /dev/null || true
+          tail -n 60 "$run/meet/a.log" 2> /dev/null || true
+          result=$(cat "$run/meet/a-result.txt" 2> /dev/null || true)
+          echo "a: $result"
+          [[ $result == passed* ]]
+
+      - name: Keep the folders
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-call-linux
+          path: |
+            ${{ runner.temp }}/call/meet
+            ${{ runner.temp }}/call/a.out
+            ${{ runner.temp }}/call/a.err
+            ${{ runner.temp }}/*.log
+          if-no-files-found: ignore
+          retention-days: 14
