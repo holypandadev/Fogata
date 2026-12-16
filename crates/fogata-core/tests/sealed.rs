@@ -546,6 +546,7 @@ async fn has_line(core: &Core, group: fogata_crypto::GroupId, text: &str) -> boo
 #[tokio::test(flavor = "multi_thread")]
 async fn a_room_line_said_while_out_of_reach_is_delivered_by_the_next_start() {
     let _one = ONE_AT_A_TIME.lock().await;
+    trace();
     keychain();
     let base = std::env::temp_dir().join(format!("fogata-sealed-lines-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
@@ -625,4 +626,14 @@ async fn a_room_line_said_while_out_of_reach_is_delivered_by_the_next_start() {
     ana.shutdown().await.unwrap();
     bea.shutdown().await.unwrap();
     let _ = std::fs::remove_dir_all(&base);
+}
+
+/// Traces with FOGATA_TRACE set (an env filter), shown with a failing test's output.
+fn trace() {
+    if let Ok(filter) = std::env::var("FOGATA_TRACE") {
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter(tracing_subscriber::EnvFilter::new(filter))
+            .with_test_writer()
+            .try_init();
+    }
 }
