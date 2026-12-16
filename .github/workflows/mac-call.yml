@@ -1,0 +1,528 @@
+# A real call from macOS (docs/releasing-beta.md, "Checks before a release", 5) on two of
+# GitHub's computers, started by hand on the commit to be released:
+#
+#   gh workflow run mac-call.yml --ref <branch or tag>
+#
+# The macOS job builds the call test (integration_test/call_test.dart, debug), gives the
+# computer a virtual sound device (BlackHole 2ch: what plays into it comes back out of its
+# input, which the copy opens as its microphone, FOGATA_TEST_MIC=system and
+# FOGATA_TEST_INPUT naming it) and starts copy b; the Linux job builds the same test and
+# starts copy a, the one that makes the friend link and the group. The two jobs run at the
+# same time and carry what they must tell each other through the names of tiny artifacts of
+# this run, as windows-call.yml does: macOS says it is ready (mac-ready-<attempt>), then
+# Linux gives the friend link, cut in pieces (link-<attempt>-<piece>-<pieces>-<text>). The
+# attempt is in the names because a rerun keeps the artifacts of the attempts before it: a
+# name without it found an earlier attempt's ready, or its link, long expired. Each copy
+# writes its result; both must say passed. Then two copies on the same macOS computer. The copies'
+# folders, without their data, are the run's artifacts.
+#
+# The microphone: a copy left without FOGATA_TEST_MIC only connects, muted, with no sound
+# checked; and the sound devices of GitHub's macOS image (Apple's virtual one and a null
+# one, Dec 2026) give an input nothing can be played into, so a copy on them sends silence
+# and the other side cannot tell it from a microphone that works. So BlackHole, its package
+# refused unless its SHA-256 is the one pinned here (Homebrew's cask has the same), is the
+# microphone, with a tone of 440 Hz played into it. macOS asks a person before an app opens
+# a microphone (TCC); nobody can answer here, so the job writes the answer into the user's
+# permission database beforehand, as GitHub's own image does for its tools: allowed, for the
+# app's bundle identifier and for the processes that start it.
+#
+# A friend link names the copy's addresses on GitHub's computer and its keys, made for this
+# run only; it lasts ten minutes. Nothing here signs or publishes anything.
+#
+# GitHub's computers change their ports per destination, so the two jobs reach each other
+# only some days: a run whose cross call failed while the two copies on macOS passed is run
+# again (gh run rerun <id> --failed), a few times, before it counts as a failure.
+name: Mac call
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  FLUTTER_VERSION: 3.47.8
+  # The Xcode of ci.yml's macOS job.
+  XCODE_VERSION: "16.4"
+  CARGO_TERM_COLOR: never
+  FOGATA_UPDATE_WEB: "off"
+  # Waits for the other job: its build, then its copy.
+  WAIT_BUILD_MINUTES: "150"
+  WAIT_CALL_MINUTES: "40"
+
+jobs:
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Use the Xcode of XCODE_VERSION
+        run: |
+          xcode=/Applications/Xcode_$XCODE_VERSION.app
+          [[ -d $xcode ]] || {
+            echo "::error::no $xcode on this image; it has: $(cd /Applications && echo Xcode_*.app)"
+            exit 1
+          }
+          echo "DEVELOPER_DIR=$xcode/Contents/Developer" >> "$GITHUB_ENV"
+
+      # As in ci.yml: the CocoaPods that wrote Podfile.lock, beside the image's.
+      - name: Use the CocoaPods of Podfile.lock
+        run: |
+          version=$(sed -n 's/^COCOAPODS: \([0-9.]*\)$/\1/p' app/macos/Podfile.lock)
+          [[ -n $version ]] || { echo "::error::Podfile.lock names no CocoaPods version"; exit 1; }
+          gem install --user-install --no-document cocoapods -v "$version"
+          bin=$RUNNER_TEMP/cocoapods-bin
+          mkdir -p "$bin"
+          printf '#!/bin/sh\nexec "%s/bin/pod" _%s_ "$@"\n' "$(ruby -e 'print Gem.user_dir')" "$version" > "$bin/pod"
+          chmod +x "$bin/pod"
+          [[ $("$bin/pod" --version) == "$version" ]] || { echo "::error::pod is not $version"; exit 1; }
+          echo "$bin" >> "$GITHUB_PATH"
+
+      # BlackHole 2ch 0.7.1, the package Homebrew's cask names, with its SHA-256. The sound
+      # server loads a new driver only when it starts again. Then BlackHole is every default
+      # (input, output, the system's sounds), set through Core Audio by the small program
+      # below, which also lists the devices.
+      - name: A virtual sound device
+        run: |
+          pkg=$RUNNER_TEMP/BlackHole2ch.pkg
+          curl -fsSL --retry 3 -o "$pkg" https://existential.audio/downloads/BlackHole2ch-0.7.1.pkg
+          sum=$(shasum -a 256 "$pkg" | cut -d' ' -f1)
+          [[ $sum == 57b540f27a3e29c37e310e01bee0fdfab76733087e47f997ef9dccf851400dcf ]] || {
+            echo "::error::BlackHole package: sha256 $sum is not the one pinned"
+            exit 1
+          }
+          sudo installer -pkg "$pkg" -target /
+          sudo killall coreaudiod || true
+          mkdir -p "$RUNNER_TEMP/audio"
+          cat > "$RUNNER_TEMP/audio/audio.swift" <<'EOF'
+          import CoreAudio
+          let system = AudioObjectID(kAudioObjectSystemObject)
+          func address(_ selector: AudioObjectPropertySelector, _ scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal) -> AudioObjectPropertyAddress {
+            AudioObjectPropertyAddress(mSelector: selector, mScope: scope, mElement: kAudioObjectPropertyElementMain)
+          }
+          func name(_ id: AudioDeviceID) -> String {
+            var a = address(kAudioObjectPropertyName)
+            var value: Unmanaged<CFString>?
+            var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+            guard AudioObjectGetPropertyData(id, &a, 0, nil, &size, &value) == noErr, let value else { return "?" }
+            return value.takeRetainedValue() as String
+          }
+          func streams(_ id: AudioDeviceID, _ scope: AudioObjectPropertyScope) -> Int {
+            var a = address(kAudioDevicePropertyStreams, scope)
+            var size: UInt32 = 0
+            guard AudioObjectGetPropertyDataSize(id, &a, 0, nil, &size) == noErr else { return 0 }
+            return Int(size) / MemoryLayout<AudioStreamID>.size
+          }
+          var a = address(kAudioHardwarePropertyDevices)
+          var size: UInt32 = 0
+          AudioObjectGetPropertyDataSize(system, &a, 0, nil, &size)
+          var ids = [AudioDeviceID](repeating: 0, count: Int(size) / MemoryLayout<AudioDeviceID>.size)
+          AudioObjectGetPropertyData(system, &a, 0, nil, &size, &ids)
+          let selectors: [(String, AudioObjectPropertySelector)] = [
+            ("input", kAudioHardwarePropertyDefaultInputDevice),
+            ("output", kAudioHardwarePropertyDefaultOutputDevice),
+            ("system output", kAudioHardwarePropertyDefaultSystemOutputDevice),
+          ]
+          if CommandLine.arguments.count > 1 {
+            let wanted = CommandLine.arguments[1]
+            guard let target = ids.first(where: { name($0).contains(wanted) }) else {
+              print("no device called \(wanted)")
+              exit(1)
+            }
+            for (what, selector) in selectors {
+              var s = address(selector)
+              var device = target
+              let status = AudioObjectSetPropertyData(system, &s, 0, nil, UInt32(MemoryLayout<AudioDeviceID>.size), &device)
+              if status != noErr { print("default \(what): status \(status)"); exit(1) }
+            }
+          }
+          for id in ids {
+            print("device \(id): \(name(id)), \(streams(id, kAudioObjectPropertyScopeInput)) input streams, \(streams(id, kAudioObjectPropertyScopeOutput)) output streams")
+          }
+          for (what, selector) in selectors {
+            var s = address(selector)
+            var device = AudioDeviceID(0)
+            var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+            AudioObjectGetPropertyData(system, &s, 0, nil, &size, &device)
+            print("default \(what): \(device == 0 ? "none" : name(device))")
+          }
+          EOF
+          xcrun swiftc -O -o "$RUNNER_TEMP/audio/audio" "$RUNNER_TEMP/audio/audio.swift"
+          for _ in $(seq 30); do
+            "$RUNNER_TEMP/audio/audio" BlackHole > /dev/null 2>&1 && break
+            sleep 2
+          done
+          "$RUNNER_TEMP/audio/audio" BlackHole
+          # The tone, 2 s of 440 Hz, played into BlackHole again and again by the copies' steps.
+          python3 -I - "$RUNNER_TEMP/tone.wav" <<'EOF'
+          import math, struct, sys, wave
+          rate = 48000
+          with wave.open(sys.argv[1], "wb") as w:
+              w.setnchannels(1)
+              w.setsampwidth(2)
+              w.setframerate(rate)
+              w.writeframes(b"".join(struct.pack("<h", int(8000 * math.sin(2 * math.pi * 440 * i / rate))) for i in range(rate * 2)))
+          EOF
+
+      # The answer macOS would ask a person for: the microphone allowed, in the user's
+      # permission database (and the computer's), for the app's bundle identifier and for
+      # every process above this step, one of which macOS may hold responsible for a copy
+      # started from here.
+      - name: Let the copies open the microphone
+        run: |
+          echo "System Integrity Protection: $(csrutil status 2>&1)"
+          user_db="$HOME/Library/Application Support/com.apple.TCC/TCC.db"
+          system_db="/Library/Application Support/com.apple.TCC/TCC.db"
+          clients=("0 dev.holypanda.fogata")
+          pid=$$
+          while (( pid > 1 )); do
+            path=$(ps -o comm= -p "$pid")
+            echo "above: $pid $path"
+            [[ $path == /* ]] && clients+=("1 $path")
+            pid=$(ps -o ppid= -p "$pid" | tr -d ' ')
+          done
+          now=$(date +%s)
+          for db in "$user_db" "$system_db"; do
+            echo "--- $db, microphone and full disk entries before"
+            sudo sqlite3 "$db" "select service, client, client_type, auth_value from access where service in ('kTCCServiceMicrophone', 'kTCCServiceSystemPolicyAllFiles')" || true
+            for client in "${clients[@]}"; do
+              type=${client%% *} id=${client#* }
+              sudo sqlite3 "$db" "insert or replace into access (service, client, client_type, auth_value, auth_reason, auth_version, flags, last_modified) values ('kTCCServiceMicrophone', '$id', $type, 2, 4, 1, 0, $now)" ||
+                echo "::warning::could not write $db for $id"
+            done
+            echo "--- after"
+            sudo sqlite3 "$db" "select service, client, client_type, auth_value from access where service = 'kTCCServiceMicrophone'" || true
+          done
+          # The permission daemons read their databases again.
+          killall tccd 2> /dev/null || true
+          sudo killall tccd 2> /dev/null || true
+
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: false
+
+      - name: Install the Rust of rust-toolchain.toml
+        run: rustup show active-toolchain || rustup toolchain install
+
+      # ci.yml's macOS job's builds of the dependencies (the same job name), never saved here.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-bin: "false"
+          save-if: "false"
+
+      - name: Build the call test
+        id: build
+        working-directory: app
+        run: |
+          flutter pub get
+          flutter build macos --debug -t integration_test/call_test.dart
+
+      # As in ci.yml's "Start the application": the runner's login keychain is locked, its
+      # password unknown, and the welcome page waits for a person to unlock it. So it is made
+      # anew, with a password known here, and unlocked, as a person's is once they log in.
+      - name: An unlocked keychain
+        run: |
+          login=$HOME/Library/Keychains/login.keychain-db
+          security delete-keychain "$login" 2> /dev/null || true
+          security create-keychain -p ci "$login"
+          security set-keychain-settings "$login"
+          security unlock-keychain -p ci "$login"
+          security list-keychains -d user -s "$login"
+          security default-keychain -d user -s "$login"
+          perl -e 'alarm 20; exec @ARGV' security add-generic-password -s fogata-ci-probe -a probe -w probe
+          security delete-generic-password -s fogata-ci-probe > /dev/null
+
+      - name: Say it is ready
+        run: echo ready > "$RUNNER_TEMP/mac-ready.txt"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mac-ready-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/mac-ready.txt
+          retention-days: 1
+
+      - name: Take the friend link
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN: ${{ github.run_id }}
+        run: |
+          meet=$RUNNER_TEMP/call/meet
+          mkdir -p "$meet"
+          end=$(( $(date +%s) + WAIT_BUILD_MINUTES * 60 ))
+          while (( $(date +%s) < end )); do
+            names=$({ gh api "repos/$REPO/actions/runs/$RUN/artifacts?per_page=100" --jq '.artifacts[].name' 2> /dev/null || curl -fsS "https://api.github.com/repos/$REPO/actions/runs/$RUN/artifacts?per_page=100" | jq -r '.artifacts[].name'; } | grep "^link-$GITHUB_RUN_ATTEMPT-" || true)
+            if [[ -n $names ]]; then
+              total=$(head -n 1 <<< "$names" | cut -d- -f4)
+              if (( $(wc -l <<< "$names") == total )); then
+                link=$(sort -t- -k3,3n <<< "$names" | cut -d- -f5- | tr -d '\n')
+                printf 'fogata:friend:%s' "$link" > "$meet/link-b.txt"
+                echo "link: ${#link} characters in $total pieces"
+                exit 0
+              fi
+            fi
+            state=$(gh api "repos/$REPO/actions/runs/$RUN/jobs" --jq '.jobs[] | select(.name == "linux") | .status' 2> /dev/null || true)
+            [[ $state == completed ]] && { echo "::error::the Linux job ended without a link"; exit 1; }
+            sleep 15
+          done
+          echo "::error::no link in time"; exit 1
+
+      # Copy b fails here too when macOS refused it the microphone (the test only notes that
+      # in its log and goes on, muted in all but name).
+      - name: Copy b, from macOS
+        run: |
+          run=$RUNNER_TEMP/call
+          mkdir -p "$run/b"
+          app=$GITHUB_WORKSPACE/app/build/macos/Build/Products/Debug/Fogata.app/Contents/MacOS/Fogata
+          (while :; do afplay "$RUNNER_TEMP/tone.wav"; done) &
+          tone=$!
+          FOGATA_ROLE=b FOGATA_PEERS=2 FOGATA_CALL="$run/meet" FOGATA_DATA_DIR="$run/b" \
+            FOGATA_DOWNLOADS="$run/b" FOGATA_CALL_LOG=1 FOGATA_TEST_MIC=system FOGATA_TEST_INPUT=BlackHole \
+            FOGATA_TEST_PATIENCE=2 RUST_LOG=warn,fogata_net=info \
+            "$app" > "$run/b.out" 2> "$run/b.err" &
+          copy=$!
+          end=$(( $(date +%s) + WAIT_CALL_MINUTES * 60 ))
+          while (( $(date +%s) < end )) && [[ ! -e $run/meet/b-result.txt ]] && kill -0 "$copy" 2> /dev/null; do sleep 5; done
+          sleep 5
+          kill "$tone" 2> /dev/null; pkill afplay || true
+          if kill -0 "$copy" 2> /dev/null; then kill "$copy"; else wait "$copy"; echo "copy b ended by itself, exit code $?"; fi
+          tail -n 60 "$run/meet/b.log" 2> /dev/null || true
+          # What copy b's data folder holds, by name and size only.
+          find "$run/b" -type f -exec stat -f '%N %z' {} + 2> /dev/null || true
+          result=$(cat "$run/meet/b-result.txt" 2> /dev/null || true)
+          echo "b: $result"
+          if grep -q 'devices refused' "$run/meet/b.log" 2> /dev/null; then
+            echo "::error::macOS refused copy b the microphone"
+            exit 1
+          fi
+          [[ $result == passed* ]]
+
+      # macOS' own sound path apart from the network between GitHub's computers (which
+      # change their ports per destination, so the two jobs reach each other only some
+      # days): copy a muted and copy b on BlackHole's microphone with its tone, both here.
+      - name: Two copies on macOS
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          run=$RUNNER_TEMP/pair
+          mkdir -p "$run/meet" "$run/a" "$run/b"
+          app=$GITHUB_WORKSPACE/app/build/macos/Build/Products/Debug/Fogata.app/Contents/MacOS/Fogata
+          (while :; do afplay "$RUNNER_TEMP/tone.wav"; done) &
+          tone=$!
+          pids=()
+          for role in a b; do
+            mic=()
+            [[ $role == b ]] && mic=(FOGATA_TEST_MIC=system FOGATA_TEST_INPUT=BlackHole)
+            env FOGATA_ROLE=$role FOGATA_PEERS=2 FOGATA_CALL="$run/meet" FOGATA_DATA_DIR="$run/$role" \
+              FOGATA_DOWNLOADS="$run/$role" FOGATA_CALL_LOG=1 \
+              FOGATA_CLIP="$GITHUB_WORKSPACE/app/integration_test/clip.mp4" RUST_LOG=warn "${mic[@]}" \
+              "$app" > "$run/$role.out" 2> "$run/$role.err" &
+            pids+=($!)
+          done
+          end=$(( $(date +%s) + 15 * 60 ))
+          while (( $(date +%s) < end )); do
+            done=0 alive=0
+            for role in a b; do [[ -e $run/meet/$role-result.txt ]] && done=$(( done + 1 )); done
+            for p in "${pids[@]}"; do kill -0 "$p" 2> /dev/null && alive=$(( alive + 1 )); done
+            (( done == 2 || alive == 0 )) && break
+            sleep 3
+          done
+          sleep 3
+          for p in "${pids[@]}"; do kill "$p" 2> /dev/null || true; done
+          kill "$tone" 2> /dev/null; pkill afplay || true
+          grep -h 'devices\|refused' "$run/meet/b.log" 2> /dev/null | head -n 8 || true
+          grep -h 'audio packets\|heard speaking\|nothing heard' "$run/meet/a.log" 2> /dev/null || true
+          bad=0
+          for role in a b; do
+            r=$(cat "$run/meet/$role-result.txt" 2> /dev/null || true)
+            echo "$role: $r"
+            [[ $r == passed* ]] || bad=1
+          done
+          if grep -q 'devices refused' "$run/meet/b.log" 2> /dev/null; then
+            echo "::error::macOS refused copy b the microphone"
+            bad=1
+          fi
+          exit $bad
+
+      - name: Keep the folders
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mac-call-macos
+          path: |
+            ${{ runner.temp }}/call/meet
+            ${{ runner.temp }}/call/b.err
+            ${{ runner.temp }}/call/b.out
+            ${{ runner.temp }}/call/b/diagnostics
+            ${{ runner.temp }}/pair/a/diagnostics
+            ${{ runner.temp }}/pair/b/diagnostics
+            ${{ runner.temp }}/pair/meet
+            ${{ runner.temp }}/pair/*.err
+            ${{ runner.temp }}/pair/*.out
+          if-no-files-found: ignore
+          retention-days: 14
+
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    env:
+      CI_APT_SNAPSHOT: 20261201T152124Z
+      APT_PACKAGES: >-
+        clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libstdc++-12-dev
+        libasound2-dev libpulse-dev libpipewire-0.3-dev xvfb x11-utils dbus-x11 pipewire
+        pipewire-pulse wireplumber pulseaudio-utils pipewire-alsa libasound2-plugins ffmpeg
+        gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good
+        gstreamer1.0-plugins-bad gstreamer1.0-libav
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the system packages
+        timeout-minutes: 20
+        run: |
+          # shellcheck disable=SC2086
+          tools/ci-apt.sh $APT_PACKAGES
+
+      # A sound server of the job's own, with a sink nothing hears; copy a enters muted.
+      - name: Start a sound server and a display
+        run: |
+          runtime=$RUNNER_TEMP/xdg-runtime
+          mkdir -p "$runtime" && chmod 700 "$runtime"
+          export XDG_RUNTIME_DIR=$runtime
+          bus=unix:path=$runtime/bus
+          dbus-daemon --session --fork --address="$bus"
+          export DBUS_SESSION_BUS_ADDRESS=$bus
+          nohup pipewire > "$RUNNER_TEMP/pipewire.log" 2>&1 &
+          sleep 1
+          nohup wireplumber > "$RUNNER_TEMP/wireplumber.log" 2>&1 &
+          nohup pipewire-pulse > "$RUNNER_TEMP/pipewire-pulse.log" 2>&1 &
+          for _ in $(seq 30); do pactl info > /dev/null 2>&1 && break; sleep 1; done
+          # Once in four runs the server refused it at first ("Not supported"): tried again.
+          for _ in $(seq 10); do
+            pactl load-module module-null-sink sink_name=drain sink_properties=device.description=Drain > /dev/null && break
+            sleep 2
+          done
+          pactl set-default-sink drain || true
+          pactl info
+          nohup Xvfb :99 -screen 0 1600x900x24 -nolisten tcp > "$RUNNER_TEMP/xvfb.log" 2>&1 &
+          echo "XDG_RUNTIME_DIR=$runtime" >> "$GITHUB_ENV"
+          echo "DBUS_SESSION_BUS_ADDRESS=$bus" >> "$GITHUB_ENV"
+
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - name: Install the Rust of rust-toolchain.toml
+        run: rustup show active-toolchain || rustup toolchain install
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: app/third_party/flutter_webrtc/third_party/downloads
+          key: linux-webrtc-${{ hashFiles('app/third_party/flutter_webrtc/third_party/libwebrtc_version.ini') }}
+
+      - name: Build the call test
+        timeout-minutes: 90
+        run: |
+          cd app
+          flutter pub get
+          flutter build linux --debug -t integration_test/call_test.dart
+
+      - name: Wait for macOS
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN: ${{ github.run_id }}
+        run: |
+          end=$(( $(date +%s) + WAIT_BUILD_MINUTES * 60 ))
+          while (( $(date +%s) < end )); do
+            { gh api "repos/$REPO/actions/runs/$RUN/artifacts?per_page=100" --jq '.artifacts[].name' 2> /dev/null || curl -fsS "https://api.github.com/repos/$REPO/actions/runs/$RUN/artifacts?per_page=100" | jq -r '.artifacts[].name'; } | grep -qx "mac-ready-$GITHUB_RUN_ATTEMPT" && { echo "macOS is ready $(date +%T)"; exit 0; }
+            state=$(gh api "repos/$REPO/actions/runs/$RUN/jobs" --jq '.jobs[] | select(.name == "macos") | .status' 2> /dev/null || true)
+            [[ $state == completed ]] && { echo "::error::the macOS job ended before it was ready"; exit 1; }
+            sleep 15
+          done
+          echo "::error::macOS not ready in time"; exit 1
+
+      - name: Copy a, from Linux
+        run: |
+          run=$RUNNER_TEMP/call
+          mkdir -p "$run/meet" "$run/a"
+          echo "RUN_DIR=$run" >> "$GITHUB_ENV"
+          env -u WAYLAND_DISPLAY DISPLAY=:99 XDG_SESSION_TYPE=x11 GDK_BACKEND=x11 \
+            FOGATA_ROLE=a FOGATA_PEERS=2 FOGATA_CLIP="$GITHUB_WORKSPACE/app/integration_test/clip.mp4" FOGATA_CALL="$run/meet" FOGATA_DATA_DIR="$run/a" \
+            FOGATA_DOWNLOADS="$run/a" FOGATA_CALL_LOG=1 FOGATA_TEST_PATIENCE=2 RUST_LOG=warn,fogata_net=info \
+            nohup app/build/linux/x64/debug/bundle/fogata > "$run/a.out" 2> "$run/a.err" &
+          echo $! > "$run/a.pid"
+          for _ in $(seq 300); do
+            [[ -s $run/meet/link-b.txt ]] && break
+            kill -0 "$(cat "$run/a.pid")" 2> /dev/null || { echo "::error::copy a ended"; tail -n 40 "$run/a.err"; exit 1; }
+            sleep 2
+          done
+          [[ -s $run/meet/link-b.txt ]] || { echo "::error::no link from copy a"; exit 1; }
+          link=$(cat "$run/meet/link-b.txt")
+          link=${link#fogata:friend:}
+          [[ $link =~ ^[A-Za-z0-9_-]+$ ]] || { echo "::error::the link is not base64url after its prefix"; exit 1; }
+          pieces=$(( (${#link} + 179) / 180 ))
+          (( pieces <= 8 )) || { echo "::error::the link needs $pieces pieces, more than 8"; exit 1; }
+          echo "link: ${#link} characters, $pieces pieces"
+          for i in $(seq 1 8); do
+            if (( i <= pieces )); then
+              echo "LINK_$i=link-$GITHUB_RUN_ATTEMPT-$i-$pieces-${link:$(( (i - 1) * 180 )):180}" >> "$GITHUB_ENV"
+              echo x > "$RUNNER_TEMP/piece-$i"
+            fi
+          done
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.LINK_1 != ''
+        with: { name: "${{ env.LINK_1 }}", path: "${{ runner.temp }}/piece-1", retention-days: 1 }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.LINK_2 != ''
+        with: { name: "${{ env.LINK_2 }}", path: "${{ runner.temp }}/piece-2", retention-days: 1 }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.LINK_3 != ''
+        with: { name: "${{ env.LINK_3 }}", path: "${{ runner.temp }}/piece-3", retention-days: 1 }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.LINK_4 != ''
+        with: { name: "${{ env.LINK_4 }}", path: "${{ runner.temp }}/piece-4", retention-days: 1 }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.LINK_5 != ''
+        with: { name: "${{ env.LINK_5 }}", path: "${{ runner.temp }}/piece-5", retention-days: 1 }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.LINK_6 != ''
+        with: { name: "${{ env.LINK_6 }}", path: "${{ runner.temp }}/piece-6", retention-days: 1 }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.LINK_7 != ''
+        with: { name: "${{ env.LINK_7 }}", path: "${{ runner.temp }}/piece-7", retention-days: 1 }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.LINK_8 != ''
+        with: { name: "${{ env.LINK_8 }}", path: "${{ runner.temp }}/piece-8", retention-days: 1 }
+
+      - name: The call
+        run: |
+          run=$RUN_DIR
+          end=$(( $(date +%s) + WAIT_CALL_MINUTES * 60 ))
+          while (( $(date +%s) < end )) && [[ ! -e $run/meet/a-result.txt ]] && kill -0 "$(cat "$run/a.pid")" 2> /dev/null; do sleep 5; done
+          sleep 5
+          kill "$(cat "$run/a.pid")" 2> /dev/null || true
+          tail -n 60 "$run/meet/a.log" 2> /dev/null || true
+          result=$(cat "$run/meet/a-result.txt" 2> /dev/null || true)
+          echo "a: $result"
+          [[ $result == passed* ]]
+
+      - name: Keep the folders
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mac-call-linux
+          path: |
+            ${{ runner.temp }}/call/meet
+            ${{ runner.temp }}/call/a.out
+            ${{ runner.temp }}/call/a.err
+            ${{ runner.temp }}/*.log
+          if-no-files-found: ignore
+          retention-days: 14
