@@ -1269,6 +1269,11 @@ impl GroupContext {
     /// `GroupLog::pq_rotation_due`), later for each manager above it on the ladder that
     /// holds it, as [`Self::rotate_if_old`]. Returns the new entries.
     pub(crate) fn rotate_if_not_hybrid(&mut self, now_ms: u64) -> Vec<EntryHash> {
+        // Aged as the weekly rotation ages it: an epoch dated far ahead does not put off its
+        // sealing again for as long as its author's clock ran ahead.
+        let Some(began) = self.epoch_began(now_ms) else {
+            return Vec::new();
+        };
         if !self.i_am_manager() || self.current.is_none() {
             return Vec::new();
         }
@@ -1281,10 +1286,10 @@ impl GroupContext {
             .take_while(|k| *k != me)
             .count() as u64;
         let due = if before_me == 0 {
-            self.log.pq_rotation_due(now_ms, true)
+            self.log.pq_rotation_due_since(now_ms, Some(began), true)
         } else {
             let late = now_ms.saturating_sub(before_me.saturating_mul(KEY_LIFETIME_STAGGER_MS));
-            self.log.pq_rotation_due(late, false)
+            self.log.pq_rotation_due_since(late, Some(began), false)
         };
         // Only when the rotation and its boxes fit this device's run and the log's ceiling:
         // otherwise the epoch would be sealed with X25519 alone again, for nothing.
@@ -2857,6 +2862,31 @@ mod tests {
         let log = at_ana.log().clone();
         assert!(log.current_keys(&leo).is_some());
         assert!(ctx(&bea, &log).rotate_if_not_hybrid(u64::MAX).is_empty());
+    }
+
+    /// An epoch whose author dated it ahead, within what clocks may differ by, is sealed
+    /// again a day after this device first saw it, as the weekly rotation ages it, not a day
+    /// after the time its author put on it.
+    #[test]
+    fn an_epoch_dated_ahead_is_sealed_again_a_day_after_it_was_seen() {
+        let day = fogata_state::PQ_ROTATION_WAIT_MS;
+        let ana = Arc::new(DeviceIdentity::generate().unwrap());
+        let bea = Arc::new(DeviceIdentity::generate().unwrap());
+        let leo = Arc::new(DeviceIdentity::generate().unwrap());
+        let mut log = GroupLog::create(&ana, "g", 1).unwrap();
+        log.add(&ana, bea.public_key(), "bea", 2).unwrap();
+        log.add(&ana, leo.public_key(), "leo", 3).unwrap();
+        log.raise_level(&ana, fogata_state::Level::Five, 4).unwrap();
+        log.raise_level(&ana, fogata_state::Level::Six, 5).unwrap();
+        // Seen here at `now`, dated 20 hours later; Bea publishes a key after it, Leo none.
+        let now = 10 * day;
+        let ahead = now + 20 * 3600 * 1000;
+        log.rotate(&ana, ahead).unwrap();
+        log.publish_pq_key(&bea, ahead + 1).unwrap().unwrap();
+        let mut at_ana = ctx(&ana, &log);
+        assert!(at_ana.rotate_if_not_hybrid(now).is_empty());
+        assert!(at_ana.rotate_if_not_hybrid(now + day - 1).is_empty());
+        assert_eq!(at_ana.rotate_if_not_hybrid(now + day).len(), 2);
     }
 
     /// A member given a rotation at six before the hybrid boxes beside it neither tells the

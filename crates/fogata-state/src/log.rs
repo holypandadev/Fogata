@@ -1951,6 +1951,13 @@ impl GroupLog {
     /// that is not the first expected to rotate), only the second: managers do not all
     /// rotate at once.
     pub fn pq_rotation_due(&self, now_ms: u64, first: bool) -> bool {
+        self.pq_rotation_due_since(now_ms, None, first)
+    }
+
+    /// [`Self::pq_rotation_due`], with the epoch aged from `began` when given rather than
+    /// from the time its author put on it: a device that started it with its clock far
+    /// ahead would otherwise keep it sealed with X25519 alone for as long as it ran ahead.
+    pub fn pq_rotation_due_since(&self, now_ms: u64, began: Option<u64>, first: bool) -> bool {
         let state = self.state();
         if state.level < Level::Six {
             return false;
@@ -1958,11 +1965,12 @@ impl GroupLog {
         let Some(current) = state.current_epoch() else {
             return false;
         };
+        let began = began.unwrap_or(current.since_ms);
         let exposed = self
             .classic_holders(&state, &current.id)
             .into_iter()
             .any(|m| state.is_member(&m) && state.pq_keys.contains_key(&m));
-        let waited = now_ms >= current.since_ms.saturating_add(PQ_ROTATION_WAIT_MS);
+        let waited = now_ms >= began.saturating_add(PQ_ROTATION_WAIT_MS);
         // An epoch started at six without hybrid boxes, though members had keys (its boxes
         // did not fit: see `append_rotation`), is sealed again only after the wait, never at
         // once: what did not fit then would not now either, and a manager would write a

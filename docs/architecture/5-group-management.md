@@ -613,7 +613,9 @@ decrypt later"). At six:
   newcomer has no key yet). Once the current secret was given that way to a member that has
   published a key since, the first manager among those holding it rotates as soon as every
   member has a key, the others a day after the epoch began, an hour apart
-  (`GroupLog::pq_rotation_due`, `PQ_ROTATION_WAIT_MS`). A manager given a rotation before the
+  (`GroupLog::pq_rotation_due`, `PQ_ROTATION_WAIT_MS`); the epoch is aged as for the weekly
+  rotation (5.4), from when the manager first saw it if that was earlier than the time its
+  author put on it, so a clock ahead does not keep it sealed with X25519 alone longer. A manager given a rotation before the
   boxes beside it waits for them as for a manager above it (`GroupLog::awaiting_pq_boxes`),
   and a member does not report its key broken meanwhile.
 - *both or neither*: when the boxes do not fit (the author's run or the log's ceiling has
