@@ -101,7 +101,9 @@ window hidden in the tray comes back. The icon
 is made only where the desktop shows tray icons, that is where a StatusNotifier host is
 registered with the watcher: elsewhere (GNOME without its AppIndicator extension, an X11
 desktop with only an old XEmbed tray, no session bus) closing the window quits, and
-Settings says why.
+Settings says why. The icon is made again with its menu when the language changes: one that
+cannot be made then leaves the icon shown before, while a desktop that no longer shows tray
+icons takes that one away too, and closing the window quits from then on.
 
 One device is one identity for now. Later: several devices linked to one identity. An
 identity can move to another computer whole (5e); the old computer then stops using it.

@@ -16,7 +16,7 @@ use std::{
     time::Duration,
 };
 
-use fogata_tray::{Event, ITEM_PATH, Item, MENU_PATH, Pixmap, Spec, Tray, WATCHER};
+use fogata_tray::{Event, ITEM_PATH, Item, MENU_PATH, Pixmap, Shown, Spec, WATCHER};
 use zbus::{
     connection, fdo, interface,
     message::Header,
@@ -162,7 +162,7 @@ fn spec() -> Spec {
     }
 }
 
-async fn start(bus: &Bus) -> (Option<Tray>, Arc<Mutex<Vec<Event>>>) {
+async fn start(bus: &Bus) -> (Shown, Arc<Mutex<Vec<Event>>>) {
     let events = Arc::new(Mutex::new(Vec::new()));
     let seen = events.clone();
     let tray = fogata_tray::start_at(&bus.address, spec(), move |e| seen.lock().unwrap().push(e))
@@ -218,11 +218,11 @@ const MENU: &str = "com.canonical.dbusmenu";
 async fn no_icon_without_a_watcher_or_a_host() {
     let Some(bus) = Bus::start() else { return };
     let (tray, _) = start(&bus).await;
-    assert!(tray.is_none(), "no watcher runs");
+    assert!(matches!(tray, Shown::NoHost), "no watcher runs");
 
     let (_watcher, registered) = watcher(&bus, false).await;
     let (tray, _) = start(&bus).await;
-    assert!(tray.is_none(), "no host shows icons");
+    assert!(matches!(tray, Shown::NoHost), "no host shows icons");
     assert!(registered.lock().unwrap().is_empty());
 }
 
@@ -231,7 +231,7 @@ async fn a_host_reads_the_icon_and_its_menu_and_clicks() {
     let Some(bus) = Bus::start() else { return };
     let (_watcher, registered) = watcher(&bus, true).await;
     let (tray, events) = start(&bus).await;
-    let tray = tray.expect("shown");
+    let tray = tray.tray().expect("shown");
     assert_eq!(*registered.lock().unwrap(), vec![tray.name()]);
     let item = tray.name();
     let host = client(&bus).await;
@@ -407,7 +407,7 @@ async fn the_icon_registers_again_when_the_watcher_starts_again_and_goes_when_dr
     let Some(bus) = Bus::start() else { return };
     let (first, registered) = watcher(&bus, true).await;
     let (tray, _) = start(&bus).await;
-    let tray = tray.expect("shown");
+    let tray = tray.tray().expect("shown");
     let name = tray.name();
     assert_eq!(*registered.lock().unwrap(), vec![name.clone()]);
 

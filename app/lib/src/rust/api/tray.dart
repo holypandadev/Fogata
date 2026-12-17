@@ -16,8 +16,9 @@ Stream<UiTrayEvent> trayEvents() =>
 
 /// Shows the icon, a `width` × `height` picture in rows of red, green, blue and alpha
 /// bytes, named `title`, with the menu `items`, in place of one shown before. False when
-/// the desktop shows no tray icons (no StatusNotifier host, or no session bus): none is
-/// made then, and one shown before stays as it was.
+/// no icon is shown: none could be made (no session bus, say), and none was shown before,
+/// or the desktop shows no tray icons now (no StatusNotifier host), when one shown before
+/// is taken away too, as nobody sees it.
 Future<bool> showTray({
   required String title,
   required int width,

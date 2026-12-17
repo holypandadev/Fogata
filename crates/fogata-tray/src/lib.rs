@@ -91,14 +91,36 @@ impl Drop for Tray {
     }
 }
 
-/// Shows the icon on the session bus. `None` when the desktop shows no tray icons there (no
-/// watcher, or no host registered with it): an icon made then would never be seen. Needs a
-/// Tokio runtime, which keeps the item registered when the watcher starts again (Plasma
-/// starting again, say). `on_event` runs on the bus's own thread and should return soon.
+/// What came of [`start`].
+#[derive(Debug)]
+pub enum Shown {
+    /// The icon is shown.
+    Icon(Tray),
+    /// The desktop shows no tray icons there now (no watcher, or no host registered with
+    /// it): an icon made then would never be seen, nor is one made before.
+    NoHost,
+    /// The watcher did not take the icon.
+    Refused,
+}
+
+impl Shown {
+    /// The icon, when it is shown.
+    pub fn tray(self) -> Option<Tray> {
+        match self {
+            Shown::Icon(tray) => Some(tray),
+            Shown::NoHost | Shown::Refused => None,
+        }
+    }
+}
+
+/// Shows the icon on the session bus; [`Shown::NoHost`] when the desktop shows no tray icons
+/// there. An error when the icon cannot be made (no session bus, say). Needs a Tokio
+/// runtime, which keeps the item registered when the watcher starts again (Plasma starting
+/// again, say). `on_event` runs on the bus's own thread and should return soon.
 pub async fn start(
     spec: Spec,
     on_event: impl Fn(Event) + Send + Sync + 'static,
-) -> zbus::Result<Option<Tray>> {
+) -> zbus::Result<Shown> {
     start_with(connection::Builder::session()?, spec, Arc::new(on_event)).await
 }
 
@@ -107,7 +129,7 @@ pub async fn start_at(
     address: &str,
     spec: Spec,
     on_event: impl Fn(Event) + Send + Sync + 'static,
-) -> zbus::Result<Option<Tray>> {
+) -> zbus::Result<Shown> {
     start_with(
         connection::Builder::address(address)?,
         spec,
@@ -120,7 +142,7 @@ async fn start_with(
     builder: connection::Builder<'_>,
     spec: Spec,
     on_event: OnEvent,
-) -> zbus::Result<Option<Tray>> {
+) -> zbus::Result<Shown> {
     let item = StatusNotifierItem {
         id: spec.id,
         title: spec.title,
@@ -146,7 +168,7 @@ async fn start_with(
         .await
         .unwrap_or(false)
     {
-        return Ok(None);
+        return Ok(Shown::NoHost);
     }
     // Listened to before registering, so a watcher that starts again in between is not missed.
     let mut owners = fdo::DBusProxy::new(&connection)
@@ -159,7 +181,7 @@ async fn start_with(
         .ok_or_else(|| zbus::Error::Failure("no name on the bus".into()))?;
     if let Err(e) = watcher.register_status_notifier_item(&name).await {
         tracing::debug!("the tray's watcher did not take the icon: {e}");
-        return Ok(None);
+        return Ok(Shown::Refused);
     }
     let reregister = tokio::spawn(async move {
         while let Some(change) = owners.next().await {
@@ -173,7 +195,7 @@ async fn start_with(
             }
         }
     });
-    Ok(Some(Tray {
+    Ok(Shown::Icon(Tray {
         connection,
         reregister,
     }))
