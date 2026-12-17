@@ -292,7 +292,7 @@ class _RecoveryCopyPanelState extends State<RecoveryCopyPanel> {
     try {
       final s = await api.recoveryState(dataDir: _app.dataDir);
       // The bell's invitation to make a copy goes once copies are on.
-      _app.noteRecovery(s.isOn);
+      _app.noteRecovery(s.isOn, classicOnly: s.classicOnly);
       if (mounted) {
         setState(() {
           _state = s;

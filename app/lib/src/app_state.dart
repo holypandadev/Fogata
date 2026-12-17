@@ -270,6 +270,7 @@ class AppState extends ChangeNotifier {
     } else {
       notices.warnings.removeWhere((w) => w.key == 'sealing');
     }
+    _warnRecoveryUpgrade();
     if (prefs.setAsideMs case final at?) {
       warn(
         Warning(
@@ -911,7 +912,8 @@ class AppState extends ChangeNotifier {
       await _shareBanner();
       await _shareMoving();
       try {
-        noteRecovery((await recovery.recoveryState(dataDir: dataDir)).isOn);
+        final copies = await recovery.recoveryState(dataDir: dataDir);
+        noteRecovery(copies.isOn, classicOnly: copies.classicOnly);
       } catch (e) {
         debugPrint('whether recovery copies are on could not be read: $e');
       }
@@ -2337,10 +2339,35 @@ class AppState extends ChangeNotifier {
 
   /// Whether recovery copies are on, as the core said at start or the recovery settings
   /// say after a change: while they are off, the bell invites the person to make one.
-  void noteRecovery(bool on) {
+  /// [classicOnly]: they are on with a key set before hybrid copies, which the bell says
+  /// ([_warnRecoveryUpgrade]).
+  void noteRecovery(bool on, {bool classicOnly = false}) {
     notices.recoveryOn = on;
+    recoveryClassicOnly = on && classicOnly;
     _noteRecoveryInvite();
+    _warnRecoveryUpgrade();
     notices.changed();
+  }
+
+  /// Copies are on with a recovery key set before hybrid copies: they are still sealed
+  /// with X25519 alone (version 1) until the person types the key once in the recovery
+  /// settings.
+  @visibleForTesting
+  bool recoveryClassicOnly = false;
+
+  /// Says in the bell, while [recoveryClassicOnly], that typing the recovery key once
+  /// protects the copies against future quantum computers; nothing once it was typed.
+  void _warnRecoveryUpgrade() {
+    notices.warnings.removeWhere((w) => w.key == 'recoveryUpgrade');
+    if (!recoveryClassicOnly) return;
+    notices.warnings.add(
+      Warning(
+        'recoveryUpgrade',
+        l10n.recoveryUpgrade,
+        l10n.recoveryUpgradeNote,
+        DateTime.now().millisecondsSinceEpoch,
+      ),
+    );
   }
 
   /// Notes, once and for good, when the invitation to make a recovery copy first became

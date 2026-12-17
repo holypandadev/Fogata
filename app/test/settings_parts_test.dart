@@ -385,6 +385,28 @@ void main() {
     expect(state.notices.list, isEmpty);
   });
 
+  test(
+    'copies made with a key from before hybrid copies are said in the bell',
+    () async {
+      final dir = await Directory.systemTemp.createTemp('fogata-prefs');
+      addTearDown(() => dir.delete(recursive: true));
+      final state = AppState(dir.path);
+      await state.prefs.load();
+      state.noteRecovery(true, classicOnly: true);
+      state.warnAtStart();
+      final notice = state.notices.list.single;
+      expect(notice.warning!.title, 'Protect copies');
+      expect(notice.warning!.text, contains('type your recovery key once'));
+      // Typed once, the copies are hybrid: nothing is said.
+      state.noteRecovery(true);
+      expect(state.notices.list, isEmpty);
+      // Off, there is nothing to protect.
+      state.noteRecovery(false, classicOnly: true);
+      state.warnAtStart();
+      expect(state.notices.list.where((n) => n.warning != null), isEmpty);
+    },
+  );
+
   test('app.json that is not a settings file is put aside', () async {
     final dir = await Directory.systemTemp.createTemp('fogata-prefs');
     addTearDown(() => dir.delete(recursive: true));
