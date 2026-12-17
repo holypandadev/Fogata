@@ -191,17 +191,27 @@ pub enum Level {
     /// A device whose copy does not judge at six cannot be in a group at six: it stops at
     /// the raise and is told to update, as at every level, rather than miss keys.
     Six,
+    /// Level six, and (see the architecture document, 5.1 and [`crate::budget`]), in a log
+    /// ordered at seven:
+    /// - the hybrid boxes beside a rotation, by its author, signed on it and the first such
+    ///   for it, go as far past the ceiling as a removal does: a rotation that applies is
+    ///   never left without the boxes its members with a key need to read its epoch;
+    /// - only what can count does: a [`crate::PqKey`] that repeats its author's latest key,
+    ///   boxes that are not those of a rotation that counts, and MLS Commits and Resyncs,
+    ///   which apply to nothing, are part of no run, so none of them fills a log.
+    Seven,
 }
 
 impl Level {
     /// The highest level this version judges at, and the one the groups it creates start
     /// at.
-    pub const CURRENT: Level = Level::Six;
+    pub const CURRENT: Level = Level::Seven;
 
-    /// The highest level a manager's device raises its groups to, by itself or anyway: six,
-    /// so that a group's epoch secrets are sealed with the hybrid seal once every member's
-    /// copy judges at six.
-    pub const RAISED_TO: Level = Level::Six;
+    /// The highest level a manager's device raises its groups to, by itself or anyway:
+    /// seven, so that a group's epoch secrets are sealed with the hybrid seal, and its log
+    /// holds the boxes of every rotation that applies, once every member's copy judges at
+    /// seven.
+    pub const RAISED_TO: Level = Level::Seven;
 
     /// The number this level has in a `Level` entry and among the network's capability
     /// levels: a level of judgment comes with the capability level of its number, so a
@@ -213,6 +223,7 @@ impl Level {
             Level::Four => 4,
             Level::Five => 5,
             Level::Six => 6,
+            Level::Seven => 7,
         }
     }
 
@@ -224,6 +235,7 @@ impl Level {
             4 => Level::Four,
             5 => Level::Five,
             6 => Level::Six,
+            7 => Level::Seven,
             _ => return None,
         };
         (level <= Level::highest()).then_some(level)
@@ -248,21 +260,23 @@ impl Level {
     /// not a limit of the earlier levels changed.)
     pub fn caps(self) -> Caps {
         match self {
-            Level::Two | Level::Three | Level::Four | Level::Five | Level::Six => Caps {
-                members: MAX_MEMBERS,
-                in_room: MAX_IN_ROOM,
-                rooms: MAX_ROOMS,
-                room_name_chars: MAX_ROOM_NAME_CHARS,
-                group_name_chars: MAX_GROUP_NAME_CHARS,
-                member_name_chars: MAX_MEMBER_NAME_CHARS,
-                picture_bytes: MAX_PICTURE_BYTES,
-                entry_bytes: crate::entry::MAX_ENTRY_BYTES,
-                key_package_bytes: crate::entry::MAX_KEY_PACKAGE_BYTES,
-                parents: crate::log::MAX_PARENTS,
-                run_entries: crate::budget::MAX_RUN_ENTRIES,
-                run_bytes: crate::budget::MAX_RUN_BYTES,
-                update_gap_ms: crate::chain::MIN_UPDATE_GAP_MS,
-            },
+            Level::Two | Level::Three | Level::Four | Level::Five | Level::Six | Level::Seven => {
+                Caps {
+                    members: MAX_MEMBERS,
+                    in_room: MAX_IN_ROOM,
+                    rooms: MAX_ROOMS,
+                    room_name_chars: MAX_ROOM_NAME_CHARS,
+                    group_name_chars: MAX_GROUP_NAME_CHARS,
+                    member_name_chars: MAX_MEMBER_NAME_CHARS,
+                    picture_bytes: MAX_PICTURE_BYTES,
+                    entry_bytes: crate::entry::MAX_ENTRY_BYTES,
+                    key_package_bytes: crate::entry::MAX_KEY_PACKAGE_BYTES,
+                    parents: crate::log::MAX_PARENTS,
+                    run_entries: crate::budget::MAX_RUN_ENTRIES,
+                    run_bytes: crate::budget::MAX_RUN_BYTES,
+                    update_gap_ms: crate::chain::MIN_UPDATE_GAP_MS,
+                }
+            }
         }
     }
 }
@@ -875,7 +889,7 @@ impl GroupState {
     /// [`Level`]), and what it changes if so.
     fn check_rule(&mut self, entry: &Entry, stand: RuleStand) -> Result<(), &'static str> {
         match self.level {
-            Level::Two | Level::Three | Level::Four | Level::Five | Level::Six => {
+            Level::Two | Level::Three | Level::Four | Level::Five | Level::Six | Level::Seven => {
                 self.check_rule_at_two(entry, stand)
             }
         }
@@ -1218,7 +1232,7 @@ impl GroupState {
             Level::Three => self.check_and_apply_at_three(hash, entry, seen, before),
             // What level four changes is held above, for the whole log raised to it, and what
             // level five changes, here above.
-            Level::Four | Level::Five | Level::Six => {
+            Level::Four | Level::Five | Level::Six | Level::Seven => {
                 self.check_and_apply_at_three(hash, entry, seen, before)
             }
         }

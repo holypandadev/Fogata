@@ -629,12 +629,17 @@ impl GroupLog {
         // Below a judged `Level` entry naming five, the entries before were placed at the
         // level below, and whether that entry is part of a run at five depends on the whole
         // order at five: worked out from the start, as a fresh copy does.
-        let below_five = after.level() < Level::Five
-            && (order.hashes.iter().chain([&hash])).any(|h| {
-                !self.unjudged.contains(h)
-                    && matches!(self.entries[h].body, Body::Level { level }
-                        if Level::numbered(level) >= Some(Level::Five))
-            });
+        // So too below one naming seven, which counts entries anywhere in the order
+        // otherwise than six.
+        let below = |at: Level| {
+            after.level() < at
+                && (order.hashes.iter().chain([&hash])).any(|h| {
+                    !self.unjudged.contains(h)
+                        && matches!(self.entries[h].body, Body::Level { level }
+                            if Level::numbered(level) >= Some(at))
+                })
+        };
+        let below_five = below(Level::Five) || below(Level::Seven);
         if below_five || after.level() != budget.level() {
             // A `Level` entry ordered again went past a run, or back into one: the entries
             // before were placed at another level.
@@ -735,7 +740,7 @@ impl GroupLog {
         let mut budget = Budget::new(self.run_room, self.ceiling, level);
         let mut ready: BTreeSet<(Reverse<u64>, EntryHash)> = BTreeSet::new();
         let key = |hash: &EntryHash, budget: &Budget| match level {
-            Level::Two | Level::Three | Level::Four | Level::Five | Level::Six => {
+            Level::Two | Level::Three | Level::Four | Level::Five | Level::Six | Level::Seven => {
                 budget.key(&self.entries[hash].author, *hash)
             }
         };

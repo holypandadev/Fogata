@@ -59,6 +59,15 @@
 //! held like the rest, so that a manager cannot fill the log with them. A log at five
 //! therefore never holds more than [`CEILING_ENTRIES`], [`SLACK`] and [`RESERVE`] together:
 //! under what every release takes from a friend.
+//!
+//! From level seven, in a log ordered at it, the hybrid boxes of a rotation that counts (its
+//! author's `Rotate` or `Remove`, part of a run, which they are signed on directly, the first
+//! such for it) go into the slack as a removal does: a rotation the order puts under the
+//! ceiling, or a removal past it, is never left without the boxes its members with a key read
+//! its epoch with, whoever filled the log on what they saw before it. And only what can count
+//! does: a post-quantum key that repeats its author's latest that counted, boxes that are not
+//! those of a rotation that counts, and MLS Commits and Resyncs, which apply to nothing, are
+//! part of no run, like a kind that never applies here.
 
 use std::{
     cmp::Reverse,
@@ -66,7 +75,7 @@ use std::{
     hash::{BuildHasherDefault, Hasher},
 };
 
-use fogata_crypto::DevicePublicKey;
+use fogata_crypto::{DevicePublicKey, PqPublicKey};
 
 use crate::{
     entry::{Body, Entry, EntryHash, Moved, NamedInvite, PqBoxes, PqKey},
@@ -257,6 +266,12 @@ pub(crate) struct Budget {
     /// written before the raise, or apart from it, stays a kind its author's level did not
     /// know, as at five.
     after_six: Entries,
+    /// From level seven, the latest post-quantum key of each device that counted: one
+    /// that repeats it is part of no run (see [`Self::kind`]).
+    pq_keys: HashMap<DevicePublicKey, PqPublicKey>,
+    /// From level seven, the rotations whose boxes counted already: only the first boxes
+    /// of a rotation count (see [`Self::kind`]).
+    boxed: Entries,
 }
 
 impl std::fmt::Debug for Budget {
@@ -337,6 +352,26 @@ impl Budget {
             {
                 Kind::Counted
             }
+            // From level seven, only what can count does: a key that repeats its author's
+            // latest, and boxes other than the first by a rotation's author signed on it, are
+            // part of no run; and MLS Commits and Resyncs, which apply to nothing.
+            body @ Body::Unknown { .. }
+                if self.level >= Level::Seven
+                    && self.signed_on_six(entry)
+                    && PqKey::of(body)
+                        .is_some_and(|k| self.pq_keys.get(&entry.author) == Some(&k.key)) =>
+            {
+                Kind::Inert
+            }
+            body @ Body::Unknown { .. }
+                if self.level >= Level::Seven
+                    && self.signed_on_six(entry)
+                    && PqBoxes::of(body).is_some()
+                    && !self.boxes_of_a_rotation(log, entry) =>
+            {
+                Kind::Inert
+            }
+            Body::Commit { .. } | Body::Resync { .. } if self.level >= Level::Seven => Kind::Inert,
             // A member's post-quantum key and the hybrid boxes of an epoch, at six: kept by
             // every copy like the rotation they go with.
             body @ Body::Unknown { .. }
@@ -382,6 +417,23 @@ impl Budget {
     /// or more that is part of a run (see [`Self::after_six`]).
     fn signed_on_six(&self, entry: &Entry) -> bool {
         entry.parents.iter().any(|p| self.after_six.contains(p))
+    }
+
+    /// Whether `entry`, a [`PqBoxes`], is the boxes of a rotation that counts, from level
+    /// seven: its author's `Rotate` or `Remove`, placed and part of a run, which it is signed
+    /// on directly, and the first such boxes for it. Those go as far past the ceiling as a
+    /// removal (see the module).
+    fn boxes_of_a_rotation(&self, log: &GroupLog, entry: &Entry) -> bool {
+        let Some(rotation) = PqBoxes::rotation_of(&entry.body) else {
+            return false;
+        };
+        entry.parents.contains(&rotation)
+            && self.live.contains(&rotation)
+            && !self.boxed.contains(&rotation)
+            && log.entries.get(&rotation).is_some_and(|r| {
+                r.author == entry.author
+                    && matches!(r.body, Body::Rotate { .. } | Body::Remove { .. })
+            })
     }
 
     /// The device a removal or leave takes out.
@@ -437,6 +489,12 @@ impl Budget {
         let at_five = self.level >= Level::Five;
         let gets_out = at_five && self.gets_out(entry, kind);
         let first_move = at_five && self.takes_reserve(log, entry);
+        // From seven, the boxes of a rotation that counts go as far as a removal: they are
+        // what its members with a key read its epoch with (see the module).
+        let boxes = self.level >= Level::Seven
+            && kind == Kind::Counted
+            && PqBoxes::of(&entry.body).is_some()
+            && self.boxes_of_a_rotation(log, entry);
         // One signed on an entry of its own author past its run is past it too; one signed
         // on one past the ceiling is past the ceiling, but for an entry that gets the group
         // out, or the move, which bring that one in (see the module): the first member's
@@ -469,7 +527,7 @@ impl Budget {
             };
             let held = if first_move || (gets_out && kind != Kind::Out) {
                 past(slack_and_reserve) || (!brings.is_empty() && past(SLACK))
-            } else if gets_out {
+            } else if gets_out || boxes {
                 past(SLACK)
             } else {
                 past(NOTHING)
@@ -565,6 +623,13 @@ impl Budget {
         }
         if kind == Kind::Counted && self.takes_reserve(log, entry) {
             self.moved = true;
+        }
+        if self.level >= Level::Seven && kind == Kind::Counted {
+            if let Some(key) = PqKey::of(&entry.body) {
+                self.pq_keys.insert(entry.author, key.key);
+            } else if let Some(rotation) = PqBoxes::rotation_of(&entry.body) {
+                self.boxed.insert(rotation);
+            }
         }
         if kind != Kind::Inert {
             let mut payer = self.payer_of(log, entry);

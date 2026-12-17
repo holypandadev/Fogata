@@ -30,8 +30,8 @@ use crate::{
 };
 
 /// How judging goes, apart from the levels: raised whenever what any level keeps of the same
-/// entries changes, so that verdicts written before count for nothing.
-const JUDGING: u32 = 1;
+/// entries changes, so that verdicts written before count for nothing. 2: level seven.
+const JUDGING: u32 = 2;
 
 /// What [`Verdicts`] start with, and their format.
 const MAGIC: &[u8; 8] = b"fgjudged";

@@ -960,7 +960,12 @@ impl GroupLog {
             // Levels three and four change none of that: the entries left out still change
             // no member, and the invites of level three are part of their runs.
             match state.level {
-                Level::Two | Level::Three | Level::Four | Level::Five | Level::Six => {
+                Level::Two
+                | Level::Three
+                | Level::Four
+                | Level::Five
+                | Level::Six
+                | Level::Seven => {
                     return Some(self.judge_on(entry, &state, &self.full().budget));
                 }
             }
@@ -1006,7 +1011,7 @@ impl GroupLog {
             Level::Two => self.judge_at_two(entry, view, budget),
             Level::Three => self.judge_at_three(entry, view, budget),
             Level::Four | Level::Five => self.judge_at_four(entry, view, budget),
-            Level::Six => self.judge_at_six(entry, view, budget),
+            Level::Six | Level::Seven => self.judge_at_six(entry, view, budget),
         }
     }
 
@@ -2893,6 +2898,7 @@ mod tests {
     mod hostile;
     mod level;
     mod pq;
+    mod seven;
 
     use super::*;
     use crate::{

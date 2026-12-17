@@ -638,6 +638,56 @@ members flood the log to its ceiling on what they saw before it, keys and boxes 
 again, and `Level` entries naming seven. A later version judges that corpus as a copy of
 level six, and must make the same of it.
 
+**Level seven** (capability level 7) closes two ways a log at six fills or loses a key, in a
+log ordered at seven, and nothing else:
+
+- *the boxes of a rotation go where it goes*: at six a removal goes up to `SLACK` past the
+  ceiling but the `PqBoxes` beside it does not, and a rotation fits under the ceiling while
+  its boxes may not. Its author checks that both fit on its own copy, but a member that came
+  in after it (the removed one, say) can fill the log on what it saw before, and the common
+  order puts that member's entries first: the rotation applies, its boxes are past the
+  ceiling, and every member with a key is left without the new epoch, with nothing that
+  could fix it but a move. At seven the boxes of a rotation that counts (its author's
+  `Rotate` or `Remove`, part of a run, which they are signed on directly, the first such for
+  it) go up to `SLACK` past the ceiling, as a removal does. Every other entry (but the
+  raise and the move, which have their reserve) still stops at the ceiling itself, so
+  between a rotation and its boxes only removals and other boxes can take the slack.
+- *only what can count fills a log*: at six one member alone can fill the log (its run,
+  4 MiB, is more than the ceiling) with `PqKey` entries repeating its key, `PqBoxes` that
+  nothing reads, or MLS Commits and Resyncs, which apply to nothing. At seven a `PqKey`
+  that repeats the latest key of its author that counted, boxes that are not those of a
+  rotation that counts (written again, by someone else, or apart from the rotation), and
+  Commits and Resyncs are part of no run: they fill nothing, and are spare like any entry
+  of a kind that never applies here (an entry signed on them brings them in and counts
+  them, as before).
+
+The rooms of a run stay as they were (4,096 entries, 4 MiB): a group where one manager
+writes and the others only read writes a rotation and its boxes a week (about 28 KB with 20
+members holding a key), so a run of 1 MiB would stop it after about nine months with the
+log far from full, and a run under the ceiling does not keep two members that sign on each
+other's entries from filling it anyway. Who may move a full log is unchanged: the first
+member alone (see the open item below).
+
+What level six keeps and applies is unchanged at six: every rule above is held to a log
+ordered at seven, and a log holding a judged `Level` entry naming seven that is ordered
+lower has its whole order worked out again when an entry goes in the middle, as for five.
+Verdicts written before (`JUDGING` 1) count for nothing.
+
+*What an older copy sees.* As for six: a copy of level six (beta 14) refuses the `Level`
+entry naming seven, waits on everything signed after it, and is told to update; on what
+came before the raise both judge alike. A release that brings level seven sets its
+`min_build`. The tests pin it: a removal and a rotation whose boxes race a flood to the
+ceiling (applied at seven, past the ceiling at six), boxes written again, by someone else
+and apart from the rotation, keys written again and back, Commits and Resyncs, random
+histories raised to seven given to fresh copies in any order, and copies of six and seven
+given the same histories.
+
+*Open: a full log whose first member is gone.* Only the first member on the ladder may
+move a log (`could_move`), and nobody is above it to remove it: if its device is gone and it
+never left, a full log stays full. Letting any manager move a full log needs the new log
+to keep the first member on top, which a `Create` cannot say (it makes its author first):
+it needs a new start entry, and comes as a level of its own.
+
 The order of the entries, the shortcut that judges an entry signed on every head on the
 group as the log has it, and the limits judging reads (members, rooms, names, picture,
 entry, parents, runs: `Level::caps`) are behind the level too: the order is worked out at

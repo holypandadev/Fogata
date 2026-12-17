@@ -1551,6 +1551,12 @@ fn rotated_on_copy_0(h: &mut Hostile) {
 /// by someone else; and every member writes a `Level` entry naming the level after six.
 /// Every entry written is noted, kept or not.
 fn level_six_corpus_world(seed: u64) -> World {
+    pq_world(seed, Level::Six)
+}
+
+/// [`level_six_corpus_world`] raised to `top` (six or seven) right after six, the `Level`
+/// entries at the end naming the level after `top`.
+fn pq_world(seed: u64, top: Level) -> World {
     let mut h = Hostile::new(seed);
     raise_written(&mut h, Level::Three);
     for i in 0..120 {
@@ -1569,6 +1575,9 @@ fn level_six_corpus_world(seed: u64) -> World {
             }
             raise_written(&mut h, Level::Five);
             raise_written(&mut h, Level::Six);
+            if top >= Level::Seven {
+                raise_written(&mut h, Level::Seven);
+            }
         }
         if i == 61 || i == 100 {
             keys_published(&mut h);
@@ -1658,7 +1667,7 @@ fn level_six_corpus_world(seed: u64) -> World {
     let heads = h.world.logs[0].heads();
     for &i in &members {
         let level = Body::Level {
-            level: Level::Six.number() + 1,
+            level: top.number() + 1,
         };
         let entry = Entry::sign(&identity(&h, i), group, heads.clone(), h.world.time, level);
         handed(&mut h, entry, &all);
@@ -1700,6 +1709,146 @@ fn the_judgment_of_level_six_never_changes() {
             path.display()
         );
     }
+}
+
+/// A log given the entries of `world` all at once, with its rooms.
+fn judged_world(world: &World, entries: impl IntoIterator<Item = Entry>) -> GroupLog {
+    let mut log = GroupLog::empty(world.entries[0].group_id);
+    world.rooms().set(&mut log);
+    log.insert_all(entries);
+    log
+}
+
+/// Level seven judges the same on every copy whatever order its entries come in, at its
+/// ceiling too: fresh copies given every entry of a world raised to seven (keys, rotations
+/// and their boxes, a removal and its boxes racing a flood, keys and boxes written again,
+/// MLS Commits and Resyncs) as written, the other way round and shuffled, one at a time or
+/// all at once, keep the same entries, order them alike and apply the same.
+/// `FOGATA_LADDER_SEEDS` sets how many histories run (4 by default).
+#[test]
+fn at_level_seven_every_copy_applies_the_same_whatever_came_first() {
+    let seeds = std::env::var("FOGATA_LADDER_SEEDS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(4u64);
+    let mut at_seven = 0;
+    for seed in 1..=seeds {
+        let world = pq_world(2 * seed, Level::Seven);
+        let log = judged_world(&world, world.entries.iter().cloned());
+        let state = log.state();
+        if state.level < Level::Seven {
+            continue;
+        }
+        at_seven += 1;
+        let kept: BTreeSet<EntryHash> = log.hashes().copied().collect();
+        let mut shuffled = world.entries.clone();
+        let mut x = seed | 1;
+        for k in 0..shuffled.len() {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            let at = (x % shuffled.len() as u64) as usize;
+            shuffled.swap(k, at);
+        }
+        let orders = [
+            world.entries.clone(),
+            world.entries.iter().rev().cloned().collect(),
+            shuffled,
+        ];
+        for (o, order) in orders.into_iter().enumerate() {
+            let mut one_by_one = judged_world(&world, []);
+            loop {
+                let mut more = false;
+                for entry in &order {
+                    more |= one_by_one.insert(entry.clone()).unwrap_or(false);
+                }
+                if !more {
+                    break;
+                }
+            }
+            let at_once = judged_world(&world, order);
+            for again in [one_by_one, at_once] {
+                let theirs: BTreeSet<EntryHash> = again.hashes().copied().collect();
+                assert!(theirs == kept, "seed {seed}: order {o} keeps other entries");
+                assert_eq!(again.ordered(), log.ordered(), "seed {seed}: {o}");
+                assert_eq!(again.state().applied, state.applied, "seed {seed}: {o}");
+                assert_eq!(again.fill(), log.fill(), "seed {seed}: {o}");
+            }
+        }
+    }
+    assert!(at_seven > 0, "no world went up to level seven");
+}
+
+/// A copy of level six (beta 14) and a copy of seven never disagree on a group: on what
+/// came before the raise to seven they judge alike, as six; the copy of six refuses the
+/// raise, waits on everything signed after it, and is told to update.
+#[test]
+fn copies_of_six_stop_at_the_raise_to_seven_and_agree_before_it() {
+    let mut raised = 0;
+    for seed in [2, 4, 6, 8] {
+        let world = pq_world(seed, Level::Seven);
+        let seven = judged_world(&world, world.entries.iter().cloned());
+        let state = seven.state();
+        let Some(raise) = (state.applied.iter())
+            .find(|h| matches!(seven.entries[*h].body, Body::Level { level } if level == 7))
+            .copied()
+        else {
+            continue;
+        };
+        raised += 1;
+        // What the raise was signed on, directly or not.
+        let mut before = BTreeSet::new();
+        let mut todo = seven.entries[&raise].parents.clone();
+        while let Some(h) = todo.pop() {
+            if before.insert(h) {
+                todo.extend(seven.entries[&h].parents.iter().copied());
+            }
+        }
+        let earlier: Vec<Entry> = (world.entries.iter())
+            .filter(|e| before.contains(&e.hash()))
+            .cloned()
+            .collect();
+        let at_seven = judged_world(&world, earlier.iter().cloned());
+        let judged = |log: &GroupLog| {
+            let state = log.state();
+            (
+                log.hashes().copied().collect::<BTreeSet<_>>(),
+                log.ordered(),
+                state.applied.clone(),
+                state.level,
+                log.fill(),
+            )
+        };
+        let mine = judged(&at_seven);
+        let (theirs, ahead, waiting, has_raise, level) = as_level_six(|| {
+            let at_six = judged_world(&world, earlier.iter().cloned());
+            let theirs = judged(&at_six);
+            let all = judged_world(&world, world.entries.iter().cloned());
+            let ahead = all
+                .level_ahead()
+                .is_some_and(|l| l >= Level::Seven.number());
+            let waiting: BTreeSet<EntryHash> = all.waiting().into_iter().collect();
+            (
+                theirs,
+                ahead,
+                waiting,
+                all.get(&raise).is_some(),
+                all.level(),
+            )
+        });
+        assert_eq!(mine, theirs, "seed {seed}: before the raise");
+        assert_eq!(mine.3, Level::Six);
+        assert!(ahead, "seed {seed}: told to update");
+        assert_eq!(level, Level::Six);
+        assert!(!has_raise, "seed {seed}: the raise is refused");
+        // Every entry signed on the raise waits there.
+        for entry in &world.entries {
+            if entry.parents.contains(&raise) {
+                assert!(waiting.contains(&entry.hash()), "seed {seed}");
+            }
+        }
+    }
+    assert!(raised > 0, "no world went up to level seven");
 }
 
 /// Ana's group with Bea managing too and Carlos a member (see `two_managers`), raised to
