@@ -455,7 +455,8 @@ impl Store {
     /// Removes the temporary files of writes a crash cut short. Only old ones: a write going
     /// on in another process keeps its own.
     fn remove_stale_temps(&self) {
-        // Direct chats write theirs in `direct/` and in each chat's folder there.
+        // Direct chats write theirs in `direct/`, in each chat's folder there, and in its
+        // `files/` as an attachment is kept: one left there would be taken for an attachment.
         let direct = self.dir.join("direct");
         let chats: Vec<PathBuf> = fs::read_dir(&direct)
             .into_iter()
@@ -463,6 +464,7 @@ impl Store {
             .flatten()
             .map(|entry| entry.path())
             .filter(|path| path.is_dir())
+            .flat_map(|chat| [chat.join("files"), chat])
             .collect();
         for dir in [self.dir.clone(), self.dir.join("logs"), direct]
             .into_iter()
@@ -1593,13 +1595,14 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("fogata-temps-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         let chat = dir.join("direct").join("ab12");
-        fs::create_dir_all(&chat).unwrap();
+        fs::create_dir_all(chat.join("files")).unwrap();
         fs::create_dir_all(dir.join("logs")).unwrap();
         let old = [
             dir.join("groups.json.7.0.tmp"),
             dir.join("logs").join("0a1b.log.7.1.tmp"),
             dir.join("direct").join("settings.json.7.2.tmp"),
             chat.join("journal.7.3.tmp"),
+            chat.join("files").join("00ff.jpg.7.4.tmp"),
         ];
         let fresh = chat.join("journal.8.0.tmp");
         let kept = chat.join("journal");

@@ -1989,9 +1989,13 @@ const OPEN_DIR: &str = "open";
 /// How long the copy of a damaged journal stays, if nothing rewrites the chat meanwhile.
 const DAMAGED_KEPT: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
-/// The id of an attachment kept at `path`: its name up to the ending, in hex.
+/// The id of an attachment kept at `path`: its name up to the ending, in hex. None for a
+/// temporary file of one being kept ([`temp_next_to`]).
 fn file_id_of(path: &Path) -> Option<FileId> {
     let name = path.file_name()?.to_str()?;
+    if crate::store::is_temp_name(name) {
+        return None;
+    }
     let stem = name.split_once('.').map_or(name, |(stem, _)| stem);
     hex::decode(stem).ok()?.try_into().ok()
 }
@@ -4412,6 +4416,14 @@ mod tests {
         assert!(!store.holds_plain_file());
         assert!(!store.holds_plain_file());
         assert_eq!(store.plain_looks.load(Ordering::Relaxed), 3);
+        // The temporary file of one being kept (or left by a crash) is no attachment, plain
+        // as its empty start reads.
+        let temp = files.join(format!("{}.jpg.7.0.tmp", hex::encode([5u8; 32])));
+        fs::write(&temp, b"").unwrap();
+        let fresh = DirectStore::open_sealed(&dir, store.key.clone());
+        assert!(!fresh.holds_plain_file());
+        assert!(fresh.plain_files().is_empty());
+        fs::remove_file(&temp).unwrap();
         // One that cannot be read leaves the answer open: looked at again next time.
         #[cfg(unix)]
         {
