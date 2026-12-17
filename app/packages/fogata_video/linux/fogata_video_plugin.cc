@@ -51,6 +51,16 @@ constexpr guint64 kSecond = 1000000000ULL;
 // picture is copied as width * height * 4 bytes, and a video can claim far more.
 constexpr int64_t kMaxSide = 8192;
 constexpr int64_t kMaxPixels = int64_t{7680} * 4320;
+// GstPadProbeType and GstPadProbeReturn.
+constexpr int kProbeBuffer = 1 << 4;
+constexpr int kProbeEventDownstream = 1 << 6;
+constexpr int kProbeDrop = 0;
+constexpr int kProbeOk = 1;
+
+// Whether a picture of `width` by `height` is larger than a picture played.
+bool too_large_picture(int64_t width, int64_t height) {
+  return width > kMaxSide || height > kMaxSide || width * height > kMaxPixels;
+}
 
 // GstMapInfo, as GStreamer 1.x lays it out.
 struct MapInfo {
@@ -98,6 +108,14 @@ struct Gst {
   gchar* (*object_get_name)(void*);
   void (*plugin_feature_set_rank)(void*, guint);
   void (*plugin_feature_list_free)(GList*);
+  void* (*element_get_factory)(void*);
+  void* (*element_get_static_pad)(void*, const gchar*);
+  gulong (*pad_add_probe)(void*, int, int (*)(void*, void*, gpointer), gpointer,
+                          GDestroyNotify);
+  void* (*pad_probe_info_get_event)(void*);
+  const void* (*event_get_structure)(void*);
+  gboolean (*structure_has_name)(const void*, const gchar*);
+  void (*event_parse_caps)(void*, void**);
 };
 
 // Files to play come from other people. Only the demuxers of the formats the chat offers
@@ -199,6 +217,13 @@ const Gst* gst() {
     find(core, "gst_object_get_name", g->object_get_name);
     find(core, "gst_plugin_feature_set_rank", g->plugin_feature_set_rank);
     find(core, "gst_plugin_feature_list_free", g->plugin_feature_list_free);
+    find(core, "gst_element_get_factory", g->element_get_factory);
+    find(core, "gst_element_get_static_pad", g->element_get_static_pad);
+    find(core, "gst_pad_add_probe", g->pad_add_probe);
+    find(core, "gst_pad_probe_info_get_event", g->pad_probe_info_get_event);
+    find(core, "gst_event_get_structure", g->event_get_structure);
+    find(core, "gst_structure_has_name", g->structure_has_name);
+    find(core, "gst_event_parse_caps", g->event_parse_caps);
     if (!ok || !g->init_check(nullptr, nullptr, nullptr)) {
       delete g;
       return nullptr;
@@ -214,10 +239,74 @@ const Gst* gst() {
 // picture is brought down to 8 bits here, after its tone mapping, not before.
 constexpr char kPictureCaps[] = "video/x-raw,format={RGBA64_LE,RGBA}";
 
+// Set once a video's pictures are known to be larger than a picture played, before they
+// are decoded: from then on nothing more reaches its decoders. Owned by the playbin.
+struct SizeGate {
+  std::atomic<bool> too_large{false};
+};
+
+// Refuses, on a video decoder's input or output, a stream whose caps give a picture larger
+// than a picture played. The input's caps come from the parser (the size the stream's own
+// headers give) or, for codecs with none, the demuxer (the size the file gives), before
+// the decoder makes room for any picture; the output's are the size it decodes, after
+// its first picture at most. The caps go no further, and neither does anything after
+// them.
+int refuse_large_caps(void* pad, void* info, gpointer data) {
+  auto* gate = static_cast<SizeGate*>(data);
+  const Gst* g = gst();
+  void* event = g->pad_probe_info_get_event(info);
+  const void* structure =
+      event != nullptr ? g->event_get_structure(event) : nullptr;
+  if (structure == nullptr ||
+      !g->structure_has_name(structure, "GstEventCaps")) {
+    return kProbeOk;
+  }
+  void* caps = nullptr;
+  g->event_parse_caps(event, &caps);
+  void* s = caps != nullptr ? g->caps_get_structure(caps, 0) : nullptr;
+  int width = 0;
+  int height = 0;
+  if (s != nullptr && g->structure_get_int(s, "width", &width) &&
+      g->structure_get_int(s, "height", &height) &&
+      too_large_picture(width, height)) {
+    gate->too_large = true;
+  }
+  return gate->too_large ? kProbeDrop : kProbeOk;
+}
+
+// Once the gate is shut, what would go to or come from a video decoder goes nowhere.
+int drop_when_too_large(void* pad, void* info, gpointer data) {
+  return static_cast<SizeGate*>(data)->too_large ? kProbeDrop : kProbeOk;
+}
+
+// playbin's element-setup: puts every video decoder, as it is made, behind the gate.
+void guard_decoder(void* playbin, void* element, gpointer data) {
+  const Gst* g = gst();
+  void* factory = g->element_get_factory(element);
+  const gchar* klass =
+      factory != nullptr ? g->element_factory_get_metadata(factory, "klass")
+                         : nullptr;
+  if (klass == nullptr || strstr(klass, "Decoder") == nullptr ||
+      strstr(klass, "Video") == nullptr) {
+    return;
+  }
+  for (const char* name : {"sink", "src"}) {
+    void* pad = g->element_get_static_pad(element, name);
+    if (pad == nullptr) continue;
+    g->pad_add_probe(pad, kProbeEventDownstream, refuse_large_caps, data,
+                     nullptr);
+    g->pad_add_probe(pad, kProbeBuffer, drop_when_too_large, data, nullptr);
+    g->object_unref(pad);
+  }
+}
+
 // A playbin for `uri` whose pictures go to an appsink as kPictureCaps. With `quiet` its
 // sound is not decoded at all. Subtitles never are. Returns the playbin; `sink` is the
-// appsink.
-void* make_pipeline(const Gst* g, const char* uri, bool quiet, void** sink) {
+// appsink, and `gate` says once its pictures are known to be too large, before they are
+// decoded (with GStreamer 1.10 on, which has element-setup; before, only the size of
+// the pictures that reach the appsink is checked, in sample_picture).
+void* make_pipeline(const Gst* g, const char* uri, bool quiet, void** sink,
+                    const SizeGate** gate) {
   void* playbin = g->element_factory_make("playbin", nullptr);
   void* appsink = g->element_factory_make("appsink", nullptr);
   if (playbin == nullptr || appsink == nullptr) {
@@ -242,7 +331,17 @@ void* make_pipeline(const Gst* g, const char* uri, bool quiet, void** sink) {
                  nullptr);
     g_object_set(G_OBJECT(playbin), "video-filter", flip, nullptr);
   }
+  // Freed with the playbin, once its streaming threads have stopped.
+  auto* size_gate = new SizeGate();
+  g_object_set_data_full(
+      G_OBJECT(playbin), "fogata-size-gate", size_gate,
+      [](gpointer data) { delete static_cast<SizeGate*>(data); });
+  if (g_signal_lookup("element-setup", G_OBJECT_TYPE(playbin)) != 0) {
+    g_signal_connect(playbin, "element-setup", G_CALLBACK(guard_decoder),
+                     size_gate);
+  }
   *sink = appsink;
+  *gate = size_gate;
   return playbin;
 }
 
@@ -265,7 +364,7 @@ bool sample_picture(const Gst* g, void* sample, int* width, int* height,
   }
   const int64_t w = *width;
   const int64_t h = *height;
-  if (w > kMaxSide || h > kMaxSide || w * h > kMaxPixels) {
+  if (too_large_picture(w, h)) {
     *too_large = true;
     return false;
   }
@@ -344,7 +443,8 @@ bool probe(const Opened& opened, int max_width, Probe* out) {
     return false;
   }
   void* sink = nullptr;
-  void* playbin = make_pipeline(g, opened.uri.c_str(), true, &sink);
+  const SizeGate* gate = nullptr;
+  void* playbin = make_pipeline(g, opened.uri.c_str(), true, &sink, &gate);
   if (playbin == nullptr) {
     close(opened.fd);
     return false;
@@ -357,7 +457,7 @@ bool probe(const Opened& opened, int max_width, Probe* out) {
   int height = 0;
   bool too_large = false;
   std::vector<uint8_t> rgba;
-  if (sample != nullptr &&
+  if (sample != nullptr && !gate->too_large &&
       sample_picture(g, sample, &width, &height, &rgba, &too_large)) {
     // JPEG takes no alpha: packed RGB, in place.
     const size_t pixels = static_cast<size_t>(width) * height;
@@ -414,6 +514,9 @@ struct Player {
   // The file it plays, open since it was checked (see open_video).
   int fd = -1;
   void* sink = nullptr;
+  // Shut once its pictures are known to be too large, before they are decoded (see
+  // make_pipeline); it lives as long as the playbin.
+  const SizeGate* gate = nullptr;
   FlTextureRegistrar* registrar = nullptr;
   VideoTexture* texture = nullptr;
   std::thread worker;
@@ -566,6 +669,11 @@ static void run_player(Player* p) {
         stop_for_good("its pictures cannot be read");
         break;
       }
+    }
+    // Before the bus: the caps held back make the decoder fail with an error of its own.
+    if (p->gate->too_large) {
+      stop_for_good("its pictures are too large to play");
+      break;
     }
     void* message =
         g->bus_timed_pop_filtered(bus, 0, kMessageEos | kMessageError);
@@ -745,7 +853,7 @@ static gboolean answer_open(gpointer data) {
     auto* p = new Player();
     p->fd = job->opened.fd;
     p->playbin =
-        make_pipeline(g, job->opened.uri.c_str(), false, &p->sink);
+        make_pipeline(g, job->opened.uri.c_str(), false, &p->sink, &p->gate);
     if (p->playbin == nullptr) {
       close(p->fd);
       delete p;
