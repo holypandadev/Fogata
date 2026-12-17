@@ -14,7 +14,7 @@ use super::{
     appended::{LogFile, Stamp, read_log_file},
     aside_path, copy_aside, decode_entries, encode_log, free_name,
     judged::{judged_context, read_judged, write_judged},
-    with_suffix, write_private,
+    put_aside_once, write_private,
 };
 
 /// Group invitations from friends kept at once: from one friend, and in all. Past them, a
@@ -510,17 +510,23 @@ impl Store {
             );
         }
         if damaged {
-            let aside = with_suffix(&path, ".damaged");
-            // Not even a link there: it is never written through.
-            if fs::symlink_metadata(&aside).is_err() {
-                let _ = copy_aside(&path, &aside);
+            // A copy from an earlier damage holds other entries: this one goes beside it,
+            // under a name of its own, never through a link. Read again before the next
+            // change writes the file whole, it is not copied a second time.
+            match put_aside_once(&path, &bytes) {
+                Ok(aside) => tracing::warn!(
+                    "{} is damaged: the {} entries that read are kept, and a copy is in {}",
+                    path.display(),
+                    entries.len(),
+                    aside.display()
+                ),
+                Err(e) => tracing::warn!(
+                    "{} is damaged: the {} entries that read are kept, and no copy could be \
+                     put aside: {e}",
+                    path.display(),
+                    entries.len()
+                ),
             }
-            tracing::warn!(
-                "{} is damaged: the {} entries that read are kept, and a copy is in {}",
-                path.display(),
-                entries.len(),
-                aside.display()
-            );
         }
         // All at once, so that no entry is dropped for waiting on one further down the file;
         // not judged again when what was judged of them is kept.

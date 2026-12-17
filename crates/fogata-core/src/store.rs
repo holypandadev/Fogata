@@ -1117,6 +1117,25 @@ pub(crate) fn aside_path(path: &Path) -> PathBuf {
         .expect("some name is free")
 }
 
+/// Puts a copy of the damaged file at `path`, which holds `bytes`, aside under the next free
+/// name ([`aside_path`]), unless a copy put aside before holds just that: a file read again
+/// before anything writes it whole keeps one copy, and a new damage gets its own. Where
+/// the copy is.
+pub(crate) fn put_aside_once(path: &Path, bytes: &[u8]) -> std::io::Result<PathBuf> {
+    let names = std::iter::once(with_suffix(path, ".damaged"))
+        .chain((2..).map(|n| with_suffix(path, &format!(".damaged.{n}"))));
+    for aside in names {
+        match fs::symlink_metadata(&aside) {
+            Err(_) => return copy_aside(path, &aside).map(|()| aside),
+            Ok(meta) if meta.is_file() && fs::read(&aside).is_ok_and(|held| held == bytes) => {
+                return Ok(aside);
+            }
+            Ok(_) => {}
+        }
+    }
+    unreachable!("some name is free")
+}
+
 /// Copies `from` to `to`, a new file only this user reads: never through a link, nor over
 /// anything, left at `to`.
 pub(crate) fn copy_aside(from: &Path, to: &Path) -> std::io::Result<()> {

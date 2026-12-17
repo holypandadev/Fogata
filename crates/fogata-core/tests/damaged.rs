@@ -59,6 +59,20 @@ fn a_log_cut_short_keeps_the_entries_before_the_cut() {
     fs::write(&file, &longer).unwrap();
     assert_eq!(store.load_log(&group).unwrap().len(), 3);
     assert_eq!(fs::read(&aside).unwrap(), longer);
+
+    // Read again before the next change writes it whole: no second copy of the same.
+    assert_eq!(store.load_log(&group).unwrap().len(), 3);
+    let second = with_suffix(&file, ".damaged.2");
+    assert!(!second.exists());
+
+    // Damaged again in another way while the first copy is kept: a copy of its own, or what
+    // the first one does not hold would be lost at the next change.
+    let mut other = whole.clone();
+    other.extend_from_slice(&[0, 0, 0, 4, 9, 9, 9, 9]);
+    fs::write(&file, &other).unwrap();
+    assert_eq!(store.load_log(&group).unwrap().len(), 3);
+    assert_eq!(fs::read(&aside).unwrap(), longer);
+    assert_eq!(fs::read(&second).unwrap(), other);
     fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -241,7 +255,7 @@ fn a_first_profile_never_writes_over_a_copy_left_alone() {
 }
 
 /// A link left where a damaged file goes aside is never written through: the copy goes
-/// under another name, or (a log's) is not made, and nothing is made where it points.
+/// under another name, and nothing is made where it points.
 #[cfg(unix)]
 #[test]
 fn damaged_files_are_never_put_aside_through_a_link() {
