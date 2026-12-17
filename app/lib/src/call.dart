@@ -793,8 +793,21 @@ class Call extends ChangeNotifier {
     await stream.dispose();
   }
 
-  /// Every step checks whether the call ended meanwhile, and stops there.
+  /// Every step checks whether the call ended meanwhile, and stops there. A step that
+  /// throws (the video library, a renderer, the voice engine) is said as the media bridge's
+  /// failure is, rather than leaving a call with no engine and nothing said: the room goes
+  /// on, its chat too, as it does then.
   Future<void> start() => _whileOpening(() async {
+    try {
+      await _start();
+    } catch (e) {
+      _trace('start: $e');
+      debugPrint('the call could not start: $e');
+      _report(l10n.callSetupFailed);
+    }
+  });
+
+  Future<void> _start() async {
     await (_rendering = _prepareRenderers());
     if (_closed) return;
     localScreen.addListener(_rescale);
@@ -856,7 +869,7 @@ class Call extends ChangeNotifier {
     // The microphone chosen may be gone already when the call starts.
     unawaited(_readDevices());
     notifyListeners();
-  });
+  }
 
   /// Chooses the input the call records from; the system's default too, by its own id (the
   /// first listed): the voice engine keeps the input it was last given from one call to
