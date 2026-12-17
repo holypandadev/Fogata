@@ -34,7 +34,10 @@ pub use bio::{Bio, MAX_BIO_CHARS, MAX_BIO_LINES, clean_bio};
 pub use book::{
     Departing, Friend, FriendBook, Incoming, MAX_PREVIOUS, Outgoing, Previous, RequestOutcome,
 };
-pub use code::{CODE_LIFETIME_MS, CodeSecrets, FriendCode, MAX_FAILED_RUNS, MAX_WRONG_GATES};
+pub use code::{
+    CODE_LIFETIME_MS, CodeSecrets, FriendCode, MAX_FAILED_RUNS, MAX_WRONG_GATES,
+    MAX_WRONG_GATES_IN_ALL,
+};
 pub use error::FriendError;
 pub use handshake::{
     CallMessage, CallSignal, CodeInviter, CodeReply, CodeRequester, CodeStart, Envelope, HelloFrom,

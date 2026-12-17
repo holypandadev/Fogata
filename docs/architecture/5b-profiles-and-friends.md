@@ -86,9 +86,10 @@ valid for 10 minutes and accepts one request.
   byte when its earlier run waits (an answer lost, a connection dropped): that does not
   count, as the message commits to the one guess it already made; another first message
   from B replaces the open run and counts it as failed. A wrong gate tests a guess of the
-  code too, and A stops answering after ten of them: a budget of its own, since a gate costs
-  nothing to make up, so that a stranger who reached A cannot end the code with three junk
-  messages, nor a person who typed it wrong a few times lose it. What really
+  code too, and A stops answering a place (an address, an IPv6 /64, a relay) after ten of them,
+  and the code after 64 from every place together: a budget of its own, since a gate costs
+  nothing to make up, so that a stranger who reached A cannot end the code with junk from one
+  place, nor a person who typed it wrong a few times lose it. What really
   protects a code is the cost of guessing it: DHT nodes that see its rendezvous points can
   test guesses offline at one Argon2id run each, so finding a code within its 10 minutes
   would take on the order of 10^11 CPU cores, and because of the hour in the salt a table of

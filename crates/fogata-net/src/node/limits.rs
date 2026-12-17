@@ -129,6 +129,18 @@ pub(super) enum Source {
     SomeRelay,
 }
 
+impl Source {
+    /// The same place, an IPv6 address as its /64.
+    pub(super) fn by_64(self) -> Self {
+        match self {
+            Source::Address(std::net::IpAddr::V6(ip)) => Source::Address(
+                std::net::Ipv6Addr::from(u128::from(ip) & !u128::from(u64::MAX)).into(),
+            ),
+            other => other,
+        }
+    }
+}
+
 /// Group log entries one member or friend may make this device check and keep at once, and
 /// how many more each second, by count and by bytes. Each costs a signature check (about 50
 /// microseconds) on the node's one task, so a message full of entries could hold every group
@@ -852,12 +864,7 @@ impl Limits {
     /// Whether a request from a peer that is neither a member nor a friend here, coming
     /// from `from`, is answered now.
     pub(super) fn take_stranger_request(&mut self, from: Source, now: Instant) -> bool {
-        let from = match from {
-            Source::Address(std::net::IpAddr::V6(ip)) => Source::Address(
-                std::net::Ipv6Addr::from(u128::from(ip) & !u128::from(u64::MAX)).into(),
-            ),
-            other => other,
-        };
+        let from = from.by_64();
         if self.stranger_sources.len() >= STRANGER_SOURCES_KEPT
             && !self.stranger_sources.contains_key(&from)
         {

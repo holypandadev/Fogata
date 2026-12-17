@@ -33,7 +33,8 @@ use fogata_crypto::{DeviceIdentity, DevicePublicKey, GroupId};
 use fogata_friends::{
     Animated, Animation, CODE_LIFETIME_MS, CodeInviter, CodeReply, CodeRequester, CodeSecrets,
     CodeStart, FriendBook, FriendError, FriendLink, FriendSecret, Introduction, LINK_LIFETIME_MS,
-    MAX_FAILED_RUNS, MAX_LINK_ADDRS, MAX_WRONG_GATES, MutualAsk, RequestOutcome,
+    MAX_FAILED_RUNS, MAX_LINK_ADDRS, MAX_WRONG_GATES, MAX_WRONG_GATES_IN_ALL, MutualAsk,
+    RequestOutcome,
 };
 use fogata_proto::{FriendRequest, FriendResponse};
 use fogata_state::Entry;
@@ -47,7 +48,11 @@ use libp2p::{
 use super::friend_contact::Contact;
 use super::friend_offers::{OfferIn, OfferPart, Offering};
 use super::friend_profile::MutualReply;
-use super::{Node, is_loopback, limits::FriendUpdate, now_ms};
+use super::{
+    Node, is_loopback,
+    limits::{FriendUpdate, Source},
+    now_ms,
+};
 use crate::{
     Command, NodeEvent, Path, addr,
     addr::{OwnNetworks, Reach},
@@ -155,8 +160,19 @@ pub(super) struct ShownCode {
     pub(super) secrets: CodeSecrets,
     pub(super) expires_ms: u64,
     failed: u32,
-    /// Runs opened with a gate the code did not make (see [`MAX_WRONG_GATES`]).
+    /// Runs opened with a gate the code did not make, from every place together (see
+    /// [`MAX_WRONG_GATES_IN_ALL`]) and from each ([`MAX_WRONG_GATES`]).
     wrong_gates: u32,
+    wrong_from: HashMap<GateSource, u32>,
+}
+
+/// Where a wrong gate came from, for its budget: the place the peer talks to this device
+/// from (see `Node::peer_source`), or the peer itself when no connection of it is known
+/// any more.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum GateSource {
+    Place(Source),
+    Peer(PeerId),
 }
 
 pub(super) struct SoughtCode {
@@ -175,6 +191,7 @@ impl ShownCode {
             expires_ms: u64::MAX,
             failed: 0,
             wrong_gates: 0,
+            wrong_from: HashMap::new(),
         }
     }
 }
@@ -836,6 +853,7 @@ impl Node {
                     expires_ms: now + CODE_LIFETIME_MS,
                     failed: 0,
                     wrong_gates: 0,
+                    wrong_from: HashMap::new(),
                 });
                 self.provided.1 = None;
             }
@@ -1348,6 +1366,9 @@ impl Node {
         gate: Vec<u8>,
         spake: Vec<u8>,
     ) -> FriendResponse {
+        let source = self
+            .peer_source(&peer)
+            .map_or(GateSource::Peer(peer), |s| GateSource::Place(s.by_64()));
         // Kept, as checked above.
         let Some(f) = self.friends.as_mut() else {
             return FriendResponse::Refused;
@@ -1357,11 +1378,18 @@ impl Node {
         let Some(code) = f.code.as_mut().filter(|c| now <= c.expires_ms) else {
             return FriendResponse::Refused;
         };
+        // A place that made up too many gates is answered no more.
+        if code.wrong_from.get(&source) >= Some(&MAX_WRONG_GATES) {
+            return FriendResponse::Refused;
+        }
         // A wrong gate is a guess of the code: counted, on a budget of its own, since anyone
-        // who reached this device can make one up (see `MAX_WRONG_GATES`).
+        // who reached this device can make one up, by place first (`MAX_WRONG_GATES`), so
+        // that one stranger does not end the code, and all together, which ends it
+        // (`MAX_WRONG_GATES_IN_ALL`).
         if !fogata_friends::code_gate_ok(&code.secrets, &local, &remote, &gate) {
             code.wrong_gates += 1;
-            if code.wrong_gates >= MAX_WRONG_GATES {
+            *code.wrong_from.entry(source).or_default() += 1;
+            if code.wrong_gates >= MAX_WRONG_GATES_IN_ALL {
                 f.code = None;
                 f.inviting.clear();
                 self.info("the friend code was tried wrong too many times; it no longer works");
@@ -2217,6 +2245,7 @@ mod tests {
             expires_ms: u64::MAX,
             failed: 0,
             wrong_gates: 0,
+            wrong_from: HashMap::new(),
         });
         typer.sought_code = Some(SoughtCode {
             secrets: CodeSecrets::stretch(&typed, at + 5),
@@ -2897,7 +2926,8 @@ mod tests {
 
     /// Every guess of a code counts. A run opened again with another message replaces the open
     /// one as a failed run, so three of them end the code; a gate the code did not make counts
-    /// on a budget of its own, so a few junk messages do not end it, and ten do.
+    /// on a budget of its own, by place: ten from one place stop the answers there, and the
+    /// code ends only after [`MAX_WRONG_GATES_IN_ALL`] from every place together.
     #[tokio::test(flavor = "multi_thread")]
     async fn every_guess_of_a_friend_code_counts() {
         use fogata_friends::FriendBook;
@@ -2960,15 +2990,33 @@ mod tests {
                 .map(|_| replied(n, bea, false))
                 .collect();
             let ended = !shown(n);
-            // A code shown again, and ended by its tenth wrong gate.
+            // A code shown again: ten wrong gates from one place stop the answers there,
+            // even to the right one, and not elsewhere.
             n.friends.as_mut().unwrap().code = Some(ShownCode::lasting(secrets.clone()));
+            let cleo = PeerId::random();
             for _ in 0..MAX_WRONG_GATES {
+                replied(n, cleo, true);
+            }
+            let one_place = (shown(n), replied(n, cleo, false));
+            let elsewhere = replied(n, PeerId::random(), false);
+            // Wrong gates from every place together end it.
+            for _ in MAX_WRONG_GATES..MAX_WRONG_GATES_IN_ALL {
                 replied(n, PeerId::random(), true);
             }
-            (after_junk, runs, ended, shown(n))
+            (after_junk, runs, ended, one_place, elsewhere, shown(n))
         })
         .await;
-        assert_eq!(answers, (true, vec![true, true, true, false], true, false));
+        assert_eq!(
+            answers,
+            (
+                true,
+                vec![true, true, true, false],
+                true,
+                (true, false),
+                true,
+                false
+            )
+        );
         node.shutdown().await.unwrap();
     }
 
