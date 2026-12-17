@@ -229,6 +229,43 @@ void main() {
     expect(unzip(File(again).readAsBytesSync()).keys, ['report.txt']);
   });
 
+  test('a log with no line ends, or a long text, still fits', () {
+    final now = DateTime.utc(2026, 10, 30, 12);
+    const maxBytes = 16 * 1024;
+    final facts = ReportFacts(build: 3, language: 'es', at: now);
+    // A log of one line several times the cap: its newest bytes are kept.
+    final oneLine = _hardToCompress(now, 2000).replaceAll('\n', ' ');
+    final report = assembleReport(
+      facts: facts,
+      what: 'It froze.',
+      parts: ReportParts(system: '', logs: {'fogata-2026-10-30.log': oneLine}),
+      maxBytes: maxBytes,
+    );
+    expect(report.bytes.length, lessThanOrEqualTo(maxBytes));
+    final log = report.files['log/fogata-2026-10-30.log']!;
+    expect(log, isNotEmpty);
+    expect(oneLine, endsWith(log));
+    expect(report.files['report.txt'], contains('It froze.'));
+    // What the person wrote, longer than the cap: the logs go, then its end.
+    final long = _hardToCompress(now, 2000);
+    final cut = assembleReport(
+      facts: facts,
+      what: long,
+      parts: ReportParts(system: '', logs: {'fogata-2026-10-30.log': long}),
+      maxBytes: maxBytes,
+    );
+    expect(cut.bytes.length, lessThanOrEqualTo(maxBytes));
+    expect(cut.files['log/fogata-2026-10-30.log'], isEmpty);
+    final text = cut.files['report.txt']!;
+    expect(text, startsWith('Fogata problem report'));
+    expect(text, contains('step 0 '));
+    expect(text, isNot(contains('step 1999 ')));
+    expect({
+      for (final MapEntry(:key, :value) in unzip(cut.bytes).entries)
+        key: utf8.decode(value),
+    }, cut.files);
+  });
+
   test('the report the app makes stays under reportMaxBytes', () async {
     final now = DateTime.utc(2026, 10, 30, 12);
     // Just past the cap once packed.

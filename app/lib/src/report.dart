@@ -139,7 +139,8 @@ Future<ReportParts> scrubReportParts({
 
 /// The report of what the person wrote, [what], and [parts], as files and as the archive
 /// of exactly those, at most [maxBytes] ([reportMaxBytes], smaller in tests): past that,
-/// the oldest part of each log goes first.
+/// the oldest part of each log goes first, down to none of it; then the end of what the
+/// person wrote.
 PreparedReport assembleReport({
   required ReportFacts facts,
   required String what,
@@ -148,21 +149,32 @@ PreparedReport assembleReport({
 }) {
   final text = facts.text(what, withLog: parts.withLog, system: parts.system);
   final logs = parts.logs ?? const <String, String>{};
-  var keep = 1.0;
+  // The share of each log kept, and then of the text.
+  var keep = 1.0, keepText = 1.0;
   while (true) {
-    final files = {'report.txt': text};
+    final files = {
+      'report.txt': keepText < 1
+          ? text.substring(0, (text.length * keepText).floor())
+          : text,
+    };
+    var logsLeft = false;
     for (final MapEntry(key: name, value: log) in logs.entries) {
       var start = (log.length * (1 - keep)).floor();
-      // From the start of a line.
-      if (start > 0) start = log.indexOf('\n', start) + 1;
+      // From the start of a line; within the line when it is the last (a log that never
+      // ended one).
+      if (start > 0) {
+        final line = log.indexOf('\n', start);
+        if (line >= 0) start = line + 1;
+      }
       files['log/$name'] = log.substring(start);
+      if (start < log.length) logsLeft = true;
     }
     final zip = ZipWriter();
     files.forEach(
       (name, text) => zip.add(name, utf8.encode(text), time: facts.at),
     );
     final bytes = zip.bytes();
-    if (bytes.length <= maxBytes || keep < .01) {
+    if (bytes.length <= maxBytes || (!logsLeft && keepText <= 0)) {
       return PreparedReport(
         facts: facts,
         what: what,
@@ -171,7 +183,13 @@ PreparedReport assembleReport({
         bytes: bytes,
       );
     }
-    keep *= (maxBytes / bytes.length) * .9;
+    final shrink = (maxBytes / bytes.length) * .9;
+    if (logsLeft) {
+      // A share so small that it keeps less than a byte of any log keeps none.
+      keep = keep * shrink < 1e-9 ? 0 : keep * shrink;
+    } else {
+      keepText = keepText * shrink < 1e-9 ? 0 : keepText * shrink;
+    }
   }
 }
 
