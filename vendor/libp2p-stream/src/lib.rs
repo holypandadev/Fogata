@@ -3,6 +3,7 @@
 mod behaviour;
 mod control;
 mod handler;
+mod lanes;
 mod shared;
 mod upgrade;
 

@@ -96,3 +96,71 @@ async fn streams_opened_at_once_all_reach_a_late_taker() {
     answering.abort();
     assert_eq!(answered, STREAMS, "streams answered of {STREAMS}");
 }
+
+/// Streams a stranger opens at once: more than the queue of one protocol keeps.
+const FLOOD: usize = 160;
+
+// A stranger that opens more streams than the queue keeps fills only the strangers' queue:
+// a stream from a peer the device chose to reach still reaches the loop taking them
+// (vendor/libp2p-stream, change 2). With one queue for all, it was dropped.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_strangers_streams_do_not_crowd_out_a_known_peers() {
+    let free_port = || {
+        std::net::UdpSocket::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port()
+    };
+    let (port_a, port_c) = (free_port(), free_port());
+    let cy = node(port_c, Vec::new());
+    let c = cy.local_peer();
+    // Ana dials Cy: a peer she chose to reach.
+    let ana = node(
+        port_a,
+        vec![
+            format!("/ip4/127.0.0.1/udp/{port_c}/quic-v1/p2p/{c}")
+                .parse()
+                .unwrap(),
+        ],
+    );
+    let a = ana.local_peer();
+    let mut incoming = ana.streams().accept(BURST).unwrap();
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while !ana.identified_peers().contains(&c) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("Ana reached Cy");
+
+    // Bea, a stranger, opens many streams at once while Ana's loop takes none.
+    let address = format!("/ip4/127.0.0.1/udp/{port_a}/quic-v1/p2p/{a}")
+        .parse()
+        .unwrap();
+    let bea = node(0, vec![address]);
+    let flood = tokio::spawn(futures::future::join_all(
+        (0..FLOOD).map(|_| ask(bea.clone(), a)).collect::<Vec<_>>(),
+    ));
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    // Then Cy asks once, and only then does Ana's loop start taking.
+    let asked = tokio::spawn(ask(cy.clone(), a));
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let taker = ana.background();
+    let answering = tokio::spawn(async move {
+        while let Some((_, mut stream)) = taker.next_stream(&mut incoming).await {
+            tokio::spawn(async move {
+                let mut asked = [0u8; 1];
+                if stream.read_exact(&mut asked).await.is_ok() {
+                    let _ = stream.write_all(&[2]).await;
+                    let _ = stream.close().await;
+                }
+            });
+        }
+    });
+    assert!(asked.await.unwrap(), "Cy's stream was crowded out");
+    let answered = flood.await.unwrap().into_iter().filter(|a| *a).count();
+    answering.abort();
+    // The stranger's own queue was full: some of its streams were dropped.
+    assert!(answered < FLOOD, "{answered} of {FLOOD} answered");
+}

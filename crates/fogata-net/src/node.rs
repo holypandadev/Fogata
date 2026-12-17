@@ -264,7 +264,20 @@ pub(crate) fn start_with(
     let (stopping, stopped) = tokio::sync::watch::channel(());
     let (events_tx, events_rx) = crate::events::queue();
     let local_peer = *swarm.local_peer_id();
-    let streams = swarm.behaviour().stream.new_control();
+    let mut streams = swarm.behaviour().stream.new_control();
+    // Streams opened by the peers this device lists its protocols to (members, friends,
+    // peers it chose to reach: see behaviour.rs) and by verified members wait for the loops
+    // taking them apart from everyone else's (vendor/libp2p-stream, change 2): a stranger
+    // opening many cannot crowd them out. Strangers' streams still come, to the loops that
+    // serve strangers too (a move's other computer before it is shown, say).
+    {
+        let (verified, shown, wanted) = (verified.clone(), shown.clone(), wanted.clone());
+        streams.set_known_peers(move |peer| {
+            crate::locked(&verified).contains(peer)
+                || crate::locked(&shown).contains(peer)
+                || wanted.is_wanted(peer)
+        });
+    }
     // A start that fails from here on drops the tasks, which aborts them.
     let tasks = crate::Tasks::new();
     let typing = typing::Typing::start(

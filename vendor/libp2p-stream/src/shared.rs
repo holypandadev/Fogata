@@ -9,12 +9,16 @@ use libp2p_identity::PeerId;
 use libp2p_swarm::{ConnectionId, Stream, StreamProtocol};
 use rand::seq::IteratorRandom as _;
 
-use crate::{AlreadyRegistered, IncomingStreams, handler::NewStream};
+use crate::{AlreadyRegistered, IncomingStreams, handler::NewStream, lanes};
 
 /// Inbound streams of one protocol kept for the application until it takes them (Fogata:
-/// see FOGATA.md). Past them, a stream is dropped: with room for one, all but one of a
-/// burst that came before the accepting task ran again were lost.
+/// see FOGATA.md), from peers it knows and, apart, as many from the others. Past them, a
+/// stream is dropped: with room for one, all but one of a burst that came before the
+/// accepting task ran again were lost.
 const INBOUND_QUEUED: usize = 128;
+
+/// Fogata: tells the peers the application knows (see [`crate::Control::set_known_peers`]).
+pub(crate) type Known = Arc<dyn Fn(&PeerId) -> bool + Send + Sync>;
 
 pub(crate) struct Shared {
     /// Tracks the supported inbound protocols created via
@@ -22,7 +26,11 @@ pub(crate) struct Shared {
     ///
     /// For each [`StreamProtocol`], we hold the [`mpsc::Sender`] corresponding to the
     /// [`mpsc::Receiver`] in [`IncomingStreams`].
-    supported_inbound_protocols: HashMap<StreamProtocol, mpsc::Sender<(PeerId, Stream)>>,
+    supported_inbound_protocols: HashMap<StreamProtocol, lanes::Senders<(PeerId, Stream)>>,
+
+    /// Fogata: which peers' inbound streams wait in the queue of known peers; without it,
+    /// every peer's do.
+    known: Option<Known>,
 
     connections: HashMap<ConnectionId, PeerId>,
     senders: HashMap<ConnectionId, mpsc::Sender<NewStream>>,
@@ -51,6 +59,7 @@ impl Shared {
             senders: Default::default(),
             pending_channels: Default::default(),
             supported_inbound_protocols: Default::default(),
+            known: None,
         }
     }
 
@@ -65,11 +74,16 @@ impl Shared {
             return Err(AlreadyRegistered);
         }
 
-        let (sender, receiver) = mpsc::channel(INBOUND_QUEUED);
+        let (sender, receiver) = lanes::lanes(INBOUND_QUEUED);
         self.supported_inbound_protocols
             .insert(protocol.clone(), sender);
 
         Ok(IncomingStreams::new(receiver))
+    }
+
+    /// Fogata: see [`crate::Control::set_known_peers`].
+    pub(crate) fn set_known_peers(&mut self, known: Known) {
+        self.known = Some(known);
     }
 
     /// Lists the protocols for which we have an active [`IncomingStreams`] instance.
@@ -86,11 +100,13 @@ impl Shared {
         stream: Stream,
         protocol: StreamProtocol,
     ) {
+        // Fogata: strangers' streams wait apart, so they cannot crowd out those of members.
+        let known = self.known.as_ref().is_none_or(|known| known(&remote));
         match self.supported_inbound_protocols.entry(protocol.clone()) {
-            Entry::Occupied(mut entry) => match entry.get_mut().try_send((remote, stream)) {
+            Entry::Occupied(mut entry) => match entry.get_mut().try_send(known, (remote, stream)) {
                 Ok(()) => {}
                 Err(e) if e.is_full() => {
-                    tracing::debug!(%protocol, "Channel is full, dropping inbound stream");
+                    tracing::debug!(%protocol, known, "Channel is full, dropping inbound stream");
                 }
                 Err(e) if e.is_disconnected() => {
                     tracing::debug!(%protocol, "Channel is gone, dropping inbound stream");

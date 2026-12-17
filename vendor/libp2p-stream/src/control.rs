@@ -8,12 +8,12 @@ use std::{
 
 use futures::{
     SinkExt as _, StreamExt as _,
-    channel::{mpsc, oneshot},
+    channel::oneshot,
 };
 use libp2p_identity::PeerId;
 use libp2p_swarm::{Stream, StreamProtocol};
 
-use crate::{AlreadyRegistered, handler::NewStream, shared::Shared};
+use crate::{AlreadyRegistered, handler::NewStream, lanes::Receivers, shared::Shared};
 
 /// A (remote) control for opening new streams and registration of inbound protocols.
 ///
@@ -73,6 +73,16 @@ impl Control {
     ) -> Result<IncomingStreams, AlreadyRegistered> {
         Shared::lock(&self.shared).accept(protocol)
     }
+
+    /// Fogata: the inbound streams of peers for which `known` says yes (members, friends)
+    /// wait in a queue of their own, apart from those of every other peer, so a stranger
+    /// opening many streams cannot take their places (see FOGATA.md). Each protocol's
+    /// [`IncomingStreams`] takes from both in turn; no stream is refused for whose it is.
+    /// `known` is asked as each stream comes in, with this crate's lock held: it must be
+    /// quick and must not use a [`Control`]. For every protocol, from now on.
+    pub fn set_known_peers(&mut self, known: impl Fn(&PeerId) -> bool + Send + Sync + 'static) {
+        Shared::lock(&self.shared).set_known_peers(Arc::new(known));
+    }
 }
 
 /// Errors while opening a new stream.
@@ -116,11 +126,11 @@ impl std::error::Error for OpenStreamError {
 /// A handle to inbound streams for a particular protocol.
 #[must_use = "Streams do nothing unless polled."]
 pub struct IncomingStreams {
-    receiver: mpsc::Receiver<(PeerId, Stream)>,
+    receiver: Receivers<(PeerId, Stream)>,
 }
 
 impl IncomingStreams {
-    pub(crate) fn new(receiver: mpsc::Receiver<(PeerId, Stream)>) -> Self {
+    pub(crate) fn new(receiver: Receivers<(PeerId, Stream)>) -> Self {
         Self { receiver }
     }
 }
