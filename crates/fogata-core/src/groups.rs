@@ -195,7 +195,10 @@ impl Core {
                 fill: group.fill.map(|fill| fill.share()),
                 may_move: state.log_level >= fogata_state::Level::Five
                     && state.moved.is_none()
-                    && state.ladder.first() == Some(&me),
+                    && (state.ladder.first() == Some(&me)
+                        || (state.log_level >= fogata_state::Level::Seven
+                            && state.is_manager(&me)
+                            && group.fill.is_some_and(|f| f.full_for_move()))),
             });
         }
         out.sort_by(|a, b| {

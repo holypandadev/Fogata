@@ -5,7 +5,9 @@
 //! device only up to a limit, so a log grown past it stays out of reach for good. Level five
 //! holds a log under a ceiling ([`crate::budget`]); a full one starts small again on a new
 //! log, which the first member writes with entries of the kinds every release knows: the
-//! group as it is where the move is signed, with new keys and no history.
+//! group as it is where the move is signed, with new keys and no history. From level seven
+//! any manager may move a full log; its new log ends its start with a [`StepDown`], a kind
+//! level seven knows, that gives the ladder back.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
@@ -13,7 +15,7 @@ use fogata_crypto::{DeviceIdentity, DevicePublicKey};
 
 use super::{GroupLog, StateError, Work};
 use crate::{
-    entry::{Body, Entry, EntryHash, Moved, VoiceRoomId},
+    entry::{Body, Entry, EntryHash, Moved, StepDown, VoiceRoomId},
     state::{GroupState, Level},
 };
 
@@ -46,6 +48,21 @@ impl LogFill {
     /// still applies there from level five.
     pub fn full(&self) -> bool {
         self.share() >= 1.0
+    }
+
+    /// Whether the log is full for a move: from level seven any manager may move it then,
+    /// not only the first member (see [`crate::Level::Seven`]).
+    pub fn full_for_move(&self) -> bool {
+        crate::budget::full_for_move(
+            crate::budget::RunRoom {
+                entries: self.entries,
+                bytes: self.bytes,
+            },
+            crate::budget::RunRoom {
+                entries: self.max_entries,
+                bytes: self.max_bytes,
+            },
+        )
     }
 }
 
@@ -149,13 +166,33 @@ impl GroupLog {
         log
     }
 
-    /// The new log the first member writes to move this group (see [`Moved`]): a new group
-    /// that starts as this one is where the move is signed (on [`Self::heads`]), with entries of the kinds every release knows. The
-    /// first member creates it, raises it to this version's level, sets who manages, the
-    /// icon, picture and rooms, adds every other member in ladder order with its name (which
-    /// gives each the new key), sets the limits, and writes again the room rules in force:
-    /// who may enter each room, and the time outs not run out at `now_ms`. Open invites do
-    /// not move: managers make new ones.
+    /// Whether this device may move this group now (see [`Moved`]): from level five, the
+    /// first member; from level seven, any manager once the log is full for a move
+    /// ([`LogFill::full_for_move`]). Not once it moved.
+    pub fn may_move(&self, me: &DevicePublicKey) -> bool {
+        let state = self.state();
+        let manager_may = || {
+            state.log_level >= Level::Seven
+                && state.is_manager(me)
+                && self.full().budget.full_for_move()
+        };
+        state.log_level >= Level::Five
+            && state.moved.is_none()
+            && (state.ladder.first() == Some(me) || manager_may())
+    }
+
+    /// The new log the first member, or from level seven a manager of a full log, writes to
+    /// move this group (see [`Moved`]): a new group that starts as this one is where the move
+    /// is signed (on [`Self::heads`]), with entries of the kinds every release knows (and,
+    /// by a manager that is not first, a [`StepDown`], which level seven knows). Its author
+    /// creates it, raises it to this version's level, sets who manages, the icon, picture
+    /// and rooms, adds every other member in ladder order with its name (which gives each
+    /// the new key), sets the limits, and writes again the room rules in force: who may
+    /// enter each room, and the time outs not run out at `now_ms`; a manager that is not
+    /// first then steps down below the member above it. Open invites do not move: managers
+    /// make new ones. A manager left out of a room by its rules, or which a time out of a
+    /// member above it would leave as it is no longer allowed to, cannot give that group
+    /// back ([`NOT_THE_SAME_GROUP`]): another manager or the first member moves it then.
     pub fn new_log_for_move(
         &self,
         identity: &DeviceIdentity,
@@ -166,11 +203,12 @@ impl GroupLog {
         if was.log_level < Level::Five {
             return Err(StateError::NotAllowed("a group moves from level five"));
         }
-        if was.ladder.first() != Some(&me) {
-            return Err(StateError::NotAllowed(crate::state::MOVED_NOT_FIRST));
-        }
         if was.moved.is_some() {
             return Err(StateError::NotAllowed(crate::state::MOVED_AWAY));
+        }
+        let first = was.ladder.first() == Some(&me);
+        if !first && !self.may_move(&me) {
+            return Err(StateError::NotAllowed(crate::state::MOVED_NOT_FIRST));
         }
         let mut log = GroupLog::create(identity, &was.name, now_ms)?;
         log.raise_level(identity, Level::CURRENT, now_ms)?;
@@ -195,7 +233,7 @@ impl GroupLog {
                 log.append(identity, body, now_ms)?;
             }
         }
-        for device in was.ladder.iter().skip(1) {
+        for device in was.ladder.iter().filter(|d| **d != me) {
             log.add(identity, *device, &was.members[device].name, now_ms)?;
         }
         if (was.max_members, was.max_in_room) != (log.state().max_members, log.state().max_in_room)
@@ -207,7 +245,7 @@ impl GroupLog {
             log.append(identity, limits, now_ms)?;
         }
         // A rule written by a member lower down lets in itself and those above it too: the
-        // first member, above everyone, names them.
+        // author, first here until it steps down, names them.
         for (room, only) in &was.rules.only {
             let mut members = only.clone();
             members.extend(was.rules.always_in.get(room).into_iter().flatten().copied());
@@ -219,14 +257,20 @@ impl GroupLog {
                 log.keep_out(identity, *room, *member, out.until_ms, now_ms)?;
             }
         }
-        same_group(&was, &log.state(), now_ms)
+        if !first {
+            let rank = was.rank(&me).expect("a manager is a member");
+            let below = was.ladder[rank - 1];
+            log.append(identity, StepDown { below }.body(), now_ms)?;
+        }
+        same_group(&was, &log.state(), now_ms, &me)
             .map_err(|_| StateError::NotAllowed(NOT_THE_SAME_GROUP))?;
         Ok(log)
     }
 
     /// Moves the group to `new`, the log [`Self::new_log_for_move`] wrote: writes the
     /// [`Moved`] naming it, signed on every entry here, so on the group `new` starts as.
-    /// The first member only, at level five; nothing applies here after it.
+    /// The first member only, at level five, or a manager of a full log from level seven;
+    /// nothing applies here after it.
     pub fn move_to(
         &mut self,
         identity: &DeviceIdentity,
@@ -239,8 +283,13 @@ impl GroupLog {
         let start = new.made_of(&new.before_and(&setup));
         let at = start.entries[&setup].time_ms;
         let heads = self.heads();
-        same_group(&self.group_on(&heads), &start.state(), at)
-            .map_err(|_| StateError::NotAllowed(NOT_THE_SAME_GROUP))?;
+        same_group(
+            &self.group_on(&heads),
+            &start.state(),
+            at,
+            &identity.public_key(),
+        )
+        .map_err(|_| StateError::NotAllowed(NOT_THE_SAME_GROUP))?;
         let body = Moved {
             to: new.group_id(),
             setup,
@@ -273,6 +322,7 @@ impl GroupLog {
             &self.group_on(&self.entries[&hash].parents),
             &start.state(),
             at,
+            &mover,
         )
     }
 
@@ -293,7 +343,8 @@ impl GroupLog {
             .filter_map(|h| self.entries.get(h))
             .collect();
         start.sort_by_key(|e| (e.time_ms, e.hash()));
-        // The start is written by the first member alone, which adds every other member.
+        // The start is written by the author of the move alone, which adds every other
+        // member.
         let let_in = start.iter().any(|e| {
             e.author == *follower
                 || matches!(&e.body, Body::Add { member, .. } if member == follower)
@@ -310,7 +361,7 @@ impl GroupLog {
 
     /// What entries written apart from the move, kept and part of a run (so judged on what
     /// their authors saw), change of who is in the group the move saw: the new group starts
-    /// as that group, and the first member writes these again there (nothing where the
+    /// as that group, and the author of the move writes these again there (nothing where the
     /// group did not move). Room rules and other changes written apart from a move are lost
     /// with the old log, as after any leave.
     pub fn apart_from_move(&self) -> ApartFromMove {
@@ -371,10 +422,12 @@ impl GroupLog {
     /// Writes again in this log, the one a group moved to from `old`, what entries written
     /// apart from the move changed of who is in it ([`Self::apart_from_move`]): removes the
     /// members they took out, and adds those they brought in whose adder they did not take
-    /// out and is still a manager here. Only the first member writes them, once each: a member already removed or gone
+    /// out and is still a manager here. Only the author of the move writes them (the first
+    /// member, or from level seven a manager), once each: a member already removed or gone
     /// from this log is not removed again, nor one added, removed or gone here added again,
-    /// so what members decide here later stands. Returns the entries written; none where
-    /// this device is not first here, or the group did not move to this log.
+    /// so what members decide here later stands; a removal of a member the author is not
+    /// above is left to those that are. Returns the entries written; none where this device
+    /// did not move the group, or the group did not move to this log.
     pub fn again_after_move(
         &mut self,
         identity: &DeviceIdentity,
@@ -396,8 +449,10 @@ impl GroupLog {
         written: &mut Vec<Entry>,
     ) -> Result<(), StateError> {
         let me = identity.public_key();
-        let moved_here = old.moved().is_some_and(|(_, m)| m.to == self.group_id);
-        if !moved_here || self.state().first() != Some(me) {
+        let moved_by_me = old
+            .moved()
+            .is_some_and(|(h, m)| m.to == self.group_id && old.entries[&h].author == me);
+        if !moved_by_me {
             return Ok(());
         }
         let apart = old.apart_from_move();
@@ -421,7 +476,9 @@ impl GroupLog {
             }
         }
         for member in apart.removed.iter().copied() {
-            if member != me && !out.contains(&member) && self.state().is_member(&member) {
+            let state = self.state();
+            let above = state.rank(&me) < state.rank(&member);
+            if member != me && !out.contains(&member) && state.is_member(&member) && above {
                 written.push(self.remove(identity, member, now_ms)?);
             }
         }
@@ -457,13 +514,19 @@ impl GroupLog {
 }
 
 /// Whether `new` is the group `old` is, for a member: the same ladder, members and names
-/// (the first member's may be blank: a new log starts with a `Create`, which names
-/// nobody), who manages, name, icon, picture, limits, rooms and level, and who may enter each room at
+/// (`mover`'s may be blank: a new log starts with its `Create`, which names nobody), who
+/// manages, name, icon, picture, limits, rooms and level, and who may enter each room at
 /// `now_ms`, time outs and their ends included. Keys and history differ.
-pub fn same_group(old: &GroupState, new: &GroupState, now_ms: u64) -> Result<(), &'static str> {
-    // A new log starts with a `Create`, which names its author nobody: the first member,
-    // who writes it, keeps its name only where it had none (the one that made the group).
-    let first = old.ladder.first();
+pub fn same_group(
+    old: &GroupState,
+    new: &GroupState,
+    now_ms: u64,
+    mover: &DevicePublicKey,
+) -> Result<(), &'static str> {
+    // A new log starts with a `Create`, which names its author nobody: the author of the
+    // move, who writes it, keeps its name only where it had none (the one that made the
+    // group).
+    let first = Some(mover);
     let same_names = old.members.len() == new.members.len()
         && old.members.iter().all(|(key, member)| {
             new.members.get(key).is_some_and(|now| {

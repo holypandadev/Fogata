@@ -1,10 +1,11 @@
-//! Level seven: the boxes of a rotation go as far past the ceiling as a removal, and only
-//! what can count fills a log (see [`Level::Seven`]).
+//! Level seven: the boxes of a rotation go as far past the ceiling as a removal, only what
+//! can count fills a log, and any manager moves a full one (see [`Level::Seven`]).
 
 use super::*;
 use crate::{
     budget::{CEILING, PAST_CEILING},
-    entry::{Changes, EpochLink, PqBoxes, PqKey, payload_digest},
+    entry::{Changes, EpochLink, Moved, PqBoxes, PqKey, StepDown, payload_digest},
+    state::{MOVED_NOT_FIRST, NOT_A_STEP_DOWN},
 };
 
 /// Ana's group (Bea managing too, Carlos a member) raised to `level` (six or seven), each
@@ -220,4 +221,217 @@ fn a_key_written_back_counts_again() {
     let rotation = log.rotate(&bea.id, 22).unwrap();
     let boxes = log.pq_boxes_of(&rotation.hash());
     assert!(PqBoxes::of(&log.get(&boxes[0]).unwrap().body).is_some());
+}
+
+/// [`with_keys`], and the log's ceiling set where it is full for a move: less than the
+/// reserve left under it.
+fn full(level: Level) -> (GroupLog, Device, Device, Device) {
+    let (mut log, ana, bea, carlos) = with_keys(level);
+    let fill = log.fill().entries;
+    log.set_ceiling(fill + 10, CEILING.bytes);
+    assert!(log.fill().full_for_move());
+    (log, ana, bea, carlos)
+}
+
+/// At seven, a manager other than the first member moves a full log: its new log gives back
+/// the group as it was, the first member on top (the step down at its start), and the
+/// members follow it. Not before the log is full, not by a member that does not manage, and
+/// not at six, where the first member alone still moves a log.
+#[test]
+fn a_manager_moves_a_full_log_at_seven() {
+    // Not full yet: the first member alone.
+    let (log, ana, bea, carlos) = with_keys(Level::Seven);
+    assert!(log.may_move(&ana.key()) && !log.may_move(&bea.key()));
+    assert_eq!(
+        log.new_log_for_move(&bea.id, 30).err(),
+        Some(StateError::NotAllowed(MOVED_NOT_FIRST))
+    );
+    // At six, full or not.
+    let (mut six, _, bea6, _) = full(Level::Six);
+    assert!(!six.may_move(&bea6.key()));
+    let forged = Moved {
+        to: GroupId::random().unwrap(),
+        setup: [7; 32],
+    };
+    assert_eq!(
+        six.append(&bea6.id, forged.body(), 30).err(),
+        Some(StateError::NotAllowed(MOVED_NOT_FIRST))
+    );
+    drop((log, carlos));
+
+    let (mut log, ana, bea, carlos) = full(Level::Seven);
+    assert!(log.may_move(&ana.key()) && log.may_move(&bea.key()));
+    // A member that does not manage cannot, even by hand.
+    assert!(!log.may_move(&carlos.key()));
+    assert_eq!(
+        log.new_log_for_move(&carlos.id, 30).err(),
+        Some(StateError::NotAllowed(MOVED_NOT_FIRST))
+    );
+    assert_eq!(
+        log.append(&carlos.id, forged.body(), 30).err(),
+        Some(StateError::NotAllowed(MOVED_NOT_FIRST))
+    );
+    let was = log.state();
+    let new = log.new_log_for_move(&bea.id, 31).unwrap();
+    let start = new.state();
+    assert_eq!(start.ladder, was.ladder);
+    assert_eq!(start.first(), Some(ana.key()));
+    assert_eq!(start.managers, was.managers);
+    assert_eq!(start.level, Level::CURRENT);
+    assert!(start.is_member(&carlos.key()));
+    let step = new.entries_in_order().into_iter().last().unwrap().clone();
+    assert_eq!(StepDown::of(&step.body).map(|s| s.below), Some(ana.key()));
+    assert_eq!(step.author, bea.key());
+    let moved = log.move_to(&bea.id, &new, 32).unwrap();
+    assert_eq!(log.moved().map(|(h, _)| h), Some(moved.hash()));
+    log.follows(&new).unwrap();
+    // Every copy takes it as a move, and each member gets the start it follows to.
+    let mut copy = GroupLog::empty(log.group_id());
+    copy.set_ceiling(log.fill().max_entries, CEILING.bytes);
+    let mut all: Vec<Entry> = log.entries().cloned().collect();
+    all.sort_by_key(Entry::hash);
+    copy.insert_all(all);
+    assert_eq!(copy.moved().map(|(h, _)| h), Some(moved.hash()));
+    copy.follows(&new).unwrap();
+    for member in [&ana, &carlos] {
+        let mut theirs = GroupLog::empty(new.group_id());
+        let setup = Moved::of(&moved.body).unwrap().setup;
+        theirs.insert_all(
+            new.start_for_move(&setup, &member.key())
+                .into_iter()
+                .cloned(),
+        );
+        copy.follows(&theirs).unwrap();
+        assert!(theirs.state().is_member(&member.key()));
+    }
+}
+
+/// Two managers move a full log at once, each on what it saw: every copy, given both in any
+/// order, applies the same one, the first in the order, follows to its new log, and never
+/// applies the other.
+#[test]
+fn two_managers_moving_at_once_end_with_the_same_move() {
+    let (log, ana, bea, _) = full(Level::Seven);
+    let (mut anas, mut beas) = (log.clone(), log.clone());
+    let new_ana = anas.new_log_for_move(&ana.id, 40).unwrap();
+    let by_ana = anas.move_to(&ana.id, &new_ana, 41).unwrap();
+    let new_bea = beas.new_log_for_move(&bea.id, 40).unwrap();
+    let by_bea = beas.move_to(&bea.id, &new_bea, 41).unwrap();
+    anas.insert(by_bea.clone()).unwrap();
+    beas.insert(by_ana.clone()).unwrap();
+    let mut fresh = GroupLog::empty(log.group_id());
+    fresh.set_ceiling(log.fill().max_entries, CEILING.bytes);
+    let mut all: Vec<Entry> = anas.entries().cloned().collect();
+    all.sort_by_key(Entry::hash);
+    all.reverse();
+    fresh.insert_all(all);
+    let won = anas.moved().map(|(h, _)| h).unwrap();
+    assert!(won == by_ana.hash() || won == by_bea.hash());
+    let (winner, loser) = if won == by_ana.hash() {
+        (&new_ana, &new_bea)
+    } else {
+        (&new_bea, &new_ana)
+    };
+    for copy in [&anas, &beas, &fresh] {
+        assert_eq!(copy.moved().map(|(h, _)| h), Some(won));
+        assert_eq!(copy.state().applied, anas.state().applied);
+        copy.follows(winner).unwrap();
+        assert!(copy.follows(loser).is_err());
+    }
+}
+
+/// A step down applies only at the start of a log, by its first member: in a log where
+/// others wrote it is refused, and at six it is a kind that level does not know.
+#[test]
+fn a_step_down_only_starts_a_log() {
+    let (mut log, ana, bea, _) = with_keys(Level::Seven);
+    let step = StepDown { below: bea.key() }.body();
+    assert_eq!(
+        log.append(&ana.id, step.clone(), 50).err(),
+        Some(StateError::NotAllowed(NOT_A_STEP_DOWN))
+    );
+    // A log of Ana's alone at seven: Bea added, then Ana steps down below her.
+    let mut own = GroupLog::create(&ana.id, "g", 1).unwrap();
+    own.raise_level(&ana.id, Level::Seven, 2).unwrap();
+    own.add(&ana.id, bea.key(), "bea", 3).unwrap();
+    own.append(&ana.id, step.clone(), 4).unwrap();
+    assert_eq!(own.state().ladder, vec![bea.key(), ana.key()]);
+    // Bea above now: Ana cannot step down again.
+    assert_eq!(
+        own.append(&ana.id, StepDown { below: bea.key() }.body(), 5)
+            .err(),
+        Some(StateError::NotAllowed(NOT_A_STEP_DOWN))
+    );
+    // At six it changes nothing.
+    let mut six = GroupLog::create(&ana.id, "g", 1).unwrap();
+    six.raise_level(&ana.id, Level::Six, 2).unwrap();
+    six.add(&ana.id, bea.key(), "bea", 3).unwrap();
+    let _ = six.append(&ana.id, step, 4);
+    assert_eq!(six.state().ladder, vec![ana.key(), bea.key()]);
+}
+
+/// What was written apart from a manager's move, kept and part of a run, is written again
+/// in its new log by the manager that moved it: here a removal by the first member of a
+/// member below the mover.
+#[test]
+fn the_manager_that_moved_writes_again_what_was_written_apart() {
+    let (log, ana, bea, carlos) = full(Level::Seven);
+    let mut anas = log.clone();
+    let mut beas = log.clone();
+    let mut new = beas.new_log_for_move(&bea.id, 60).unwrap();
+    let moved = beas.move_to(&bea.id, &new, 61).unwrap();
+    let removal = anas.remove(&ana.id, carlos.key(), 60).unwrap();
+    beas.insert_all(anas.entries_in_order().into_iter().cloned());
+    assert_eq!(beas.moved().map(|(h, _)| h), Some(moved.hash()));
+    assert!(beas.apart_from_move().removed.contains(&carlos.key()));
+    assert!(beas.get(&removal.hash()).is_some());
+    // Ana, first in the new log, did not move it: she writes nothing.
+    assert!(
+        new.clone()
+            .again_after_move(&ana.id, &beas, 62)
+            .unwrap()
+            .is_empty()
+    );
+    let written = new.again_after_move(&bea.id, &beas, 62).unwrap();
+    assert_eq!(written.len(), 1);
+    assert!(!new.state().is_member(&carlos.key()));
+}
+
+/// A member that fills the log to its ceiling does not make its own removal fall back to a
+/// rotation sealed with X25519 alone at seven: the removal and its hybrid boxes fit in the
+/// slack past the ceiling, as both go there. At six the removal is written classic.
+#[test]
+fn a_removal_in_a_full_log_keeps_its_hybrid_boxes_at_seven() {
+    for level in [Level::Six, Level::Seven] {
+        let (mut log, ana, bea, carlos) = with_keys(level);
+        let fill = log.fill().entries;
+        log.set_ceiling(fill, CEILING.bytes);
+        assert_eq!(
+            rename_by(&mut log, &carlos, 70).err(),
+            Some(StateError::NotAllowed(PAST_CEILING))
+        );
+        let removal = log.remove(&ana.id, carlos.key(), 71).unwrap();
+        let state = log.state();
+        assert!(state.applied.contains(&removal.hash()), "{level:?}");
+        assert!(!state.is_member(&carlos.key()));
+        let boxes = log.pq_boxes_of(&removal.hash());
+        if level >= Level::Seven {
+            assert_eq!(boxes.len(), 1, "hybrid");
+            assert!(state.applied.contains(&boxes[0]));
+            assert_eq!(current_of(&log, &bea), current_of(&log, &ana));
+            assert!(current_of(&log, &bea).is_some());
+        } else {
+            assert!(boxes.is_empty(), "classic at six");
+        }
+    }
+}
+
+fn rename_by(log: &mut GroupLog, who: &Device, t: u64) -> Result<Entry, StateError> {
+    log.append(
+        &who.id,
+        Body::Rename {
+            name: format!("r{t}"),
+        },
+        t,
+    )
 }

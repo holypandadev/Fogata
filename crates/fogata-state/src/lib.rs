@@ -29,8 +29,8 @@ pub use chain::{Chain, Link, MIN_UPDATE_GAP_MS, Verdict};
 pub use entry::{
     Body, Changes, Entry, EntryHash, EpochId, EpochLink, FIRST_MLS_KIND, FIRST_ROOM, InviteToken,
     MAX_KEY_PACKAGE_BYTES, MOVED_KIND, Moved, NAMED_INVITE_KIND, NamedInvite, PQ_BOXES_KIND,
-    PQ_KEY_KIND, PayloadDigest, PqBoxes, PqKey, Rotation, Ticket, VoiceRoomId, commitment,
-    epoch_number, invite_rendezvous, payload_digest,
+    PQ_KEY_KIND, PayloadDigest, PqBoxes, PqKey, Rotation, STEP_DOWN_KIND, StepDown, Ticket,
+    VoiceRoomId, commitment, epoch_number, invite_rendezvous, payload_digest,
 };
 pub use fogata_crypto::codec::DecodeError;
 pub use log::{

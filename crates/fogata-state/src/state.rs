@@ -8,7 +8,7 @@ use fogata_crypto::{DevicePublicKey, GroupId, PqPublicKey, names::tidy};
 
 use crate::entry::{
     Body, Entry, EntryHash, EpochId, FIRST_ROOM, InviteToken, Moved, NamedInvite, PqBoxes, PqKey,
-    Rotation, Ticket, VoiceRoomId, epoch_number,
+    Rotation, StepDown, Ticket, VoiceRoomId, epoch_number,
 };
 
 /// The most members a group takes, and the most it starts with.
@@ -60,8 +60,13 @@ pub const LEVEL_NOT_HIGHER: &str = "not above the group's level";
 /// [`Moved`]), nor is kept where its author saw it move.
 pub const MOVED_AWAY: &str = "the group moved to a new log";
 
-/// Why, from level five, a [`Moved`] by anyone but the first member is ignored.
+/// Why, from level five, a [`Moved`] by anyone but the first member is ignored; from level
+/// seven, but for a manager's where its author saw the log full ([`GroupState::could_move`]).
 pub const MOVED_NOT_FIRST: &str = "only the first member moves the group";
+
+/// Why, from level seven, a [`StepDown`] is ignored where its author is not the first
+/// member, or where another device wrote before it.
+pub const NOT_A_STEP_DOWN: &str = "only the first member steps down, at the start of a log";
 
 /// Why, from level five, a [`Moved`] is ignored where its author could not move the group as
 /// it saw it (not its first member, or not at five), or left the group anywhere in the log.
@@ -198,7 +203,14 @@ pub enum Level {
     ///   never left without the boxes its members with a key need to read its epoch;
     /// - only what can count does: a [`crate::PqKey`] that repeats its author's latest key,
     ///   boxes that are not those of a rotation that counts, and MLS Commits and Resyncs,
-    ///   which apply to nothing, are part of no run, so none of them fills a log.
+    ///   which apply to nothing, are part of no run, so none of them fills a log;
+    /// - a full log may be moved by any manager, not only by the first member: where the
+    ///   author of a [`Moved`] saw the log at its ceiling (less than
+    ///   [`crate::budget::RESERVE`] left under it), a manager may write one too. Two moves
+    ///   made at once end as two made by first members do: the first in the order applies,
+    ///   the other never does. A manager's new log starts with its `Create`, which makes it
+    ///   first, and a [`StepDown`] after the members it adds puts it back below the member
+    ///   above it, so the new log has the ladder of the group it moved.
     Seven,
 }
 
@@ -988,12 +1000,14 @@ impl GroupState {
     /// A `Join` that would wait for a manager's `Welcome` is one its author could make;
     /// `before` as for [`Self::apply`].
     /// Whether `author` may write `moved` on this group: it is at level five (as its log is
-    /// ordered), has not moved yet, and `author` is its first member; the new log is
-    /// another group.
+    /// ordered), has not moved yet, and `author` is its first member, or from level seven a
+    /// manager where the log is `full` (its runs as `author` saw them: see
+    /// [`crate::budget`]); the new log is another group.
     pub(crate) fn could_move(
         &self,
         author: DevicePublicKey,
         moved: &Moved,
+        full: impl FnOnce() -> bool,
     ) -> Result<(), &'static str> {
         if self.log_level < Level::Five {
             return Err("a group moves from level five");
@@ -1001,7 +1015,9 @@ impl GroupState {
         if self.moved.is_some() {
             return Err(MOVED_AWAY);
         }
-        if self.ladder.first() != Some(&author) {
+        if self.ladder.first() != Some(&author)
+            && !(self.log_level >= Level::Seven && self.is_manager(&author) && full())
+        {
             return Err(MOVED_NOT_FIRST);
         }
         if Some(moved.to) == self.group_id {
@@ -1226,6 +1242,22 @@ impl GroupState {
                 self.require_member(&entry.author)?;
                 return Ok(Applied::Yes);
             }
+        }
+        // Level seven: the first member of a new log a manager wrote for a move steps down
+        // below the member above it in the group moved (only at the start of a log: see the
+        // log's judgment).
+        if self.level >= Level::Seven
+            && let Some(step) = StepDown::of(&entry.body)
+        {
+            if self.ladder.first() != Some(&entry.author) {
+                return Err(NOT_A_STEP_DOWN);
+            }
+            let Some(at) = self.rank(&step.below).filter(|r| *r > 0) else {
+                return Err("not a member below the author");
+            };
+            self.ladder.remove(0);
+            self.ladder.insert(at, entry.author);
+            return Ok(Applied::Yes);
         }
         match self.level {
             Level::Two => self.check_and_apply_at_two(hash, entry, seen, before),

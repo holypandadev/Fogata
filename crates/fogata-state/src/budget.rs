@@ -78,7 +78,7 @@ use std::{
 use fogata_crypto::{DevicePublicKey, PqPublicKey};
 
 use crate::{
-    entry::{Body, Entry, EntryHash, Moved, NamedInvite, PqBoxes, PqKey},
+    entry::{Body, Entry, EntryHash, Moved, NamedInvite, PqBoxes, PqKey, StepDown},
     log::GroupLog,
     state::Level,
 };
@@ -126,6 +126,13 @@ pub(crate) const RESERVE: RunRoom = RunRoom {
     entries: 64,
     bytes: 64 << 10,
 };
+
+/// Whether a log whose entries that count hold `total` is full for a move, under `ceiling`
+/// (see [`Budget::full_for_move`]).
+pub(crate) fn full_for_move(total: RunRoom, ceiling: RunRoom) -> bool {
+    total.entries.saturating_add(RESERVE.entries) > ceiling.entries
+        || total.bytes.saturating_add(RESERVE.bytes) > ceiling.bytes
+}
 
 /// How many entries that count, and bytes of them: what a device writes in a run at most,
 /// or what one entry adds to its run.
@@ -372,6 +379,13 @@ impl Budget {
                 Kind::Inert
             }
             Body::Commit { .. } | Body::Resync { .. } if self.level >= Level::Seven => Kind::Inert,
+            // From level seven, a step down at the start of a new log, which a manager's
+            // move needs: part of its author's run, so that every copy keeps it.
+            body @ Body::Unknown { .. }
+                if self.level >= Level::Seven && StepDown::of(body).is_some() =>
+            {
+                Kind::Counted
+            }
             // A member's post-quantum key and the hybrid boxes of an epoch, at six: kept by
             // every copy like the rotation they go with.
             body @ Body::Unknown { .. }
@@ -389,6 +403,46 @@ impl Budget {
             Body::Leave if self.inside.contains(&entry.author) => Kind::Out,
             _ => Kind::Counted,
         }
+    }
+
+    /// Whether the log is full for a move, from level seven (see
+    /// [`crate::state::GroupState::could_move`]): less than [`RESERVE`] is left under its
+    /// ceiling, entries or bytes, so that nothing but removals, leaves, the boxes of their
+    /// rotations, a raise and a move goes in any more. A manager may move it then.
+    pub(crate) fn full_for_move(&self) -> bool {
+        let total = RunRoom {
+            entries: self.total_entries,
+            bytes: self.total_bytes,
+        };
+        full_for_move(total, self.ceiling)
+    }
+
+    /// [`Self::has_room`] for a removal of a device that is in, of `removal` bytes, and the
+    /// hybrid boxes beside it, of `boxes` bytes, in a log ordered at seven, where both go up
+    /// to [`SLACK`] past the ceiling (see the module): the removal is held back by no run,
+    /// and the boxes count in `author`'s. Below seven, or for a device that is not in,
+    /// [`Self::has_room`] for both.
+    pub(crate) fn has_room_for_removal(
+        &self,
+        author: &DevicePublicKey,
+        removed: &DevicePublicKey,
+        removal: usize,
+        boxes: usize,
+    ) -> bool {
+        if self.level < Level::Seven || !self.inside.contains(removed) {
+            return self.has_room(author, 2, removal + boxes);
+        }
+        let (counted, held) = self
+            .runs
+            .get(author)
+            .map_or((0, 0), |run| (run.counted, run.bytes));
+        let in_run = counted.saturating_add(1) <= self.room.entries
+            && held.saturating_add(boxes) <= self.room.bytes;
+        let in_slack = self.total_entries.saturating_add(2)
+            <= self.ceiling.entries.saturating_add(SLACK.entries)
+            && self.total_bytes.saturating_add(removal + boxes)
+                <= self.ceiling.bytes.saturating_add(SLACK.bytes);
+        in_run && in_slack
     }
 
     /// Whether entry `hash`, placed, was written where its author saw the raise to six (see

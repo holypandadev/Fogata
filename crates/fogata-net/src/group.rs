@@ -289,7 +289,8 @@ impl GroupContext {
         self.log.moved()
     }
 
-    /// Moves the group to a new log, as its first member (see
+    /// Moves the group to a new log, as its first member or, from level seven, a manager of
+    /// a full log (see
     /// [`GroupLog::new_log_for_move`]): returns the new log and the `Moved` entry written
     /// here, signed on every entry this device has.
     pub(crate) fn move_group(
@@ -337,7 +338,7 @@ impl GroupContext {
 
     /// Writes again in this log, the one the group moved to from `old`, who entries
     /// written apart from the move took out or brought in there (see
-    /// [`GroupLog::again_after_move`]): the first member only. Returns the new hashes:
+    /// [`GroupLog::again_after_move`]): the member that moved it only. Returns the new hashes:
     /// those written before an entry that could not be, too.
     pub(crate) fn again_after_move(&mut self, old: &GroupLog, now_ms: u64) -> Vec<EntryHash> {
         let mut written = Vec::new();

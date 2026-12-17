@@ -648,8 +648,8 @@ members flood the log to its ceiling on what they saw before it, keys and boxes 
 again, and `Level` entries naming seven. A later version judges that corpus as a copy of
 level six, and must make the same of it.
 
-**Level seven** (capability level 7) closes two ways a log at six fills or loses a key, in a
-log ordered at seven, and nothing else:
+**Level seven** (capability level 7) closes two ways a log at six fills or loses a key, and
+lets any manager move a full log, in a log ordered at seven, and nothing else:
 
 - *the boxes of a rotation go where it goes*: at six a removal goes up to `SLACK` past the
   ceiling but the `PqBoxes` beside it does not, and a rotation fits under the ceiling while
@@ -675,8 +675,38 @@ The rooms of a run stay as they were (4,096 entries, 4 MiB): a group where one m
 writes and the others only read writes a rotation and its boxes a week (about 28 KB with 20
 members holding a key), so a run of 1 MiB would stop it after about nine months with the
 log far from full, and a run under the ceiling does not keep two members that sign on each
-other's entries from filling it anyway. Who may move a full log is unchanged: the first
-member alone (see the open item below).
+other's entries from filling it anyway. What gets such a log out is the move, which no longer
+rests on one device:
+
+- *any manager moves a full log*: where the author of a `Moved` saw the log full for a move
+  (less than `RESERVE`, 64 entries or 64 KiB, left under the ceiling: `Budget::full_for_move`,
+  `LogFill::full_for_move`), a manager may write one too, not only the first member
+  (`GroupState::could_move`, `GroupLog::may_move`). The application offers it to every
+  manager then. Whether it is a move is judged on its author's view, as at five, so every
+  copy agrees. Two managers that move at once end as two first members did: the first move
+  in the order applies, the other never does, and a member that followed the other follows
+  again once it has both (`two_managers_moving_at_once_end_with_the_same_move`). A member
+  that does not manage still cannot.
+- *the step down*: a `Create` makes its author first, so a manager's new log could not give
+  back a ladder with the first member above it. Its start ends with a `StepDown` (kind 30,
+  which earlier levels keep as a kind they do not know) naming the member just above the
+  author in the group moved: the author, first in its new log, steps down to just below it,
+  and the ladder is the old one again. Only the first member writes one, and only where
+  every entry before it is its own (`NOT_A_STEP_DOWN`): it starts a log and does nothing
+  else. A member follows only to a start written by the author of the move alone that gives
+  back the group the move saw (`same_group`, the author's name blank as the first member's
+  was at five). The author of the move, not the first member, writes again in the new log
+  what was written apart from it (`again_after_move`), but for removals of members above
+  it, which are left to those above them. A manager left out of a room by its rules, or one
+  that a time out of a member above it would need to write, cannot give that group back and
+  is told so (`NOT_THE_SAME_GROUP`): another manager, or the first member, moves it then.
+- *a removal in a full log stays hybrid* (K2 of the audit of 17 December): a member that
+  fills the log to its ceiling made the removal of itself, which the author checks against
+  the ceiling, fall back to a rotation sealed with X25519 alone. At seven the author checks
+  the removal and its boxes against the slack, where both go (`Budget::has_room_for_removal`),
+  so the removal is written hybrid. This changes what an author writes, not what a log
+  keeps. Whoever fills the slack too (the boxes of rotations it wrote before) makes the removal
+  not apply at all rather than apply classic, and the group then moves: any manager may.
 
 What level six keeps and applies is unchanged at six: every rule above is held to a log
 ordered at seven, and a log holding a judged `Level` entry naming seven that is ordered
@@ -690,13 +720,11 @@ came before the raise both judge alike. A release that brings level seven sets i
 ceiling (applied at seven, past the ceiling at six), boxes written again, by someone else
 and apart from the rotation, keys written again and back, Commits and Resyncs, random
 histories raised to seven given to fresh copies in any order, and copies of six and seven
-given the same histories.
-
-*Open: a full log whose first member is gone.* Only the first member on the ladder may
-move a log (`could_move`), and nobody is above it to remove it: if its device is gone and it
-never left, a full log stays full. Letting any manager move a full log needs the new log
-to keep the first member on top, which a `Create` cannot say (it makes its author first):
-it needs a new start entry, and comes as a level of its own.
+given the same histories; and a manager moving a full log (not before it is full, not by a
+member that does not manage, not at six), two managers moving at once, the step down only at
+the start of a log, what was written apart written again by the manager that moved, and a
+removal in a full log written hybrid at seven and classic at six. Verdicts written before
+any manager could move (`JUDGING` 2) count for nothing.
 
 The order of the entries, the shortcut that judges an entry signed on every head on the
 group as the log has it, and the limits judging reads (members, rooms, names, picture,

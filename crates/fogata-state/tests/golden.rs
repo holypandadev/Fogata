@@ -17,7 +17,7 @@ use fogata_crypto::{
 };
 use fogata_state::{
     Body, Changes, Entry, EpochLink, GroupBanner, GroupPicture, Moved, NamedInvite, PqBoxes, PqKey,
-    Rotation, Ticket,
+    Rotation, StepDown, Ticket,
 };
 use frozen::{case, frozen};
 
@@ -368,6 +368,8 @@ fn bodies() -> Vec<(&'static str, u8, Body)> {
             }
             .body(),
         ),
+        // The step down that starts a log a manager moved a group to (level seven): kind 30.
+        ("-step-down", 2, StepDown { below: key(3) }.body()),
         // A kind from a newer version, and an MLS kind in an encoding this version does
         // not write: both kept whole, as they came.
         (
@@ -398,6 +400,7 @@ fn every_entry_and_record_is_written_and_read_as_frozen() {
             "-moved" => assert!(Moved::of(&body).is_some()),
             "-pq-key" => assert!(PqKey::of(&body).is_some()),
             "-pq-boxes" => assert!(PqBoxes::of(&body).is_some()),
+            "-step-down" => assert!(StepDown::of(&body).is_some()),
             _ => {}
         }
         let name = format!("{}{form}", kind(&body));

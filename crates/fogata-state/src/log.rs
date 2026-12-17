@@ -18,7 +18,7 @@ use crate::{
     cache::{Cache, View},
     entry::{
         Body, Entry, EntryHash, EpochId, InviteToken, MAX_ENTRY_BYTES, Moved, NamedInvite, PqBoxes,
-        PqKey, Rotation, Ticket, VoiceRoomId, commitment, epoch_number, secret_context,
+        PqKey, Rotation, StepDown, Ticket, VoiceRoomId, commitment, epoch_number, secret_context,
     },
     picture::{GroupPicture, is_group_picture},
     record::{MAX_RECORD_AHEAD_MS, RecordStamp},
@@ -992,7 +992,7 @@ impl GroupLog {
         if let Some(moved) = Moved::of(&entry.body) {
             // Whether its author could move the group where it wrote it, noted for where it
             // goes: any other is a kind its author's level did not know, kept as one.
-            let moves = view.could_move(entry.author, &moved);
+            let moves = view.could_move(entry.author, &moved, || budget.full_for_move());
             self.note_move(entry, moves.is_ok());
             if view.log_level >= Level::Five {
                 moves?;
@@ -1059,6 +1059,19 @@ impl GroupLog {
         budget: &crate::budget::Budget,
     ) -> Result<(), &'static str> {
         if PqKey::of(&entry.body).is_some() || PqBoxes::of(&entry.body).is_some() {
+            budget.allows(self, entry)?;
+            let place = &self.full().order.place;
+            let before = |h: &EntryHash| self.is_before(place, &entry.parents, h);
+            return view.allows(entry, None, &before);
+        }
+        // Level seven: a step down only at the start of a log, where every entry before it
+        // is its author's.
+        if view.level >= Level::Seven && StepDown::of(&entry.body).is_some() {
+            let others = (self.ancestors_of(&entry.parents).iter())
+                .any(|h| self.entries.get(h).is_none_or(|e| e.author != entry.author));
+            if others {
+                return Err(crate::state::NOT_A_STEP_DOWN);
+            }
             budget.allows(self, entry)?;
             let place = &self.full().order.place;
             let before = |h: &EntryHash| self.is_before(place, &entry.parents, h);
@@ -1693,9 +1706,9 @@ impl GroupLog {
         let Some(moved) = Moved::of(&entry.body) else {
             return false;
         };
-        let moves = self
-            .state_before(hash)
-            .could_move(entry.author, &moved)
+        let (state, budget) = self.view_of(self.ancestors(hash).into_iter().collect());
+        let moves = state
+            .could_move(entry.author, &moved, || budget.full_for_move())
             .is_ok();
         // Kept only once the entry and every entry before it are judged: before, what is
         // before it is not yet what its author saw, and the answer may change. Judging it
@@ -2003,15 +2016,23 @@ impl GroupLog {
         Self::rotation_fits(
             &self.full().budget,
             author,
+            None,
             self.heads().len(),
             members,
             with_keys,
         )
     }
 
+    /// Whether `author` has room for a rotation on `parents` heads to `members` and the
+    /// boxes beside it for `with_keys` of them; `removed`, the member a removal takes out
+    /// (see [`crate::budget::Budget::has_room_for_removal`]: from level seven a removal of a
+    /// member that is in, and its boxes, fit in the slack past the ceiling, so a member that
+    /// filled the log does not make its own removal fall back to a rotation sealed with
+    /// X25519 alone).
     fn rotation_fits(
         budget: &crate::budget::Budget,
         author: &DevicePublicKey,
+        removed: Option<&DevicePublicKey>,
         parents: usize,
         members: usize,
         with_keys: usize,
@@ -2020,7 +2041,10 @@ impl GroupLog {
         // a member in the rotation; the boxes beside it, on the rotation.
         let rotation = 256 + 32 * parents + 140 * members;
         let boxes = 256 + 32 + PqBoxes::BOX_LEN * with_keys;
-        budget.has_room(author, 2, rotation + boxes)
+        match removed {
+            Some(removed) => budget.has_room_for_removal(author, removed, rotation, boxes),
+            None => budget.has_room(author, 2, rotation + boxes),
+        }
     }
 
     /// Whether this device lacks the current epoch's secret only because the hybrid boxes
@@ -2114,6 +2138,7 @@ impl GroupLog {
         identity: &DeviceIdentity,
         parents: Vec<EntryHash>,
         members: Vec<DevicePublicKey>,
+        removed: Option<DevicePublicKey>,
         make: impl Fn(Rotation) -> Body,
         now_ms: u64,
     ) -> Result<Entry, StateError> {
@@ -2125,6 +2150,7 @@ impl GroupLog {
         let fits = Self::rotation_fits(
             &self.full().budget,
             &identity.public_key(),
+            removed.as_ref(),
             parents.len(),
             members.len(),
             with_keys,
@@ -2438,6 +2464,7 @@ impl GroupLog {
             identity,
             parents,
             remaining,
+            Some(member),
             |rotation| Body::Remove { member, rotation },
             now_ms,
         )
@@ -2490,6 +2517,7 @@ impl GroupLog {
             identity,
             parents,
             members,
+            None,
             |rotation| Body::Rotate { rotation },
             now_ms,
         )

@@ -1,8 +1,8 @@
 //! Groups that moved to a new log (a `Moved` entry, from level five; see
-//! [`fogata_state::Moved`]): the first member moving a full group, members following it,
-//! and what the old log keeps doing meanwhile.
+//! [`fogata_state::Moved`]): the first member moving a full group (or, from level seven,
+//! any manager), members following it, and what the old log keeps doing meanwhile.
 //!
-//! - The first member writes the new log and the `Moved` entry on its live copy
+//! - The member moving it writes the new log and the `Moved` entry on its live copy
 //!   ([`Node::move_group`]), runs the new group at once and sends the entry to the members,
 //!   as any other.
 //! - A member whose copy applies a move asks a member of the old group for the new log's
@@ -18,7 +18,7 @@
 //! - The old group keeps running, writing nothing, so its log reaches members that were
 //!   away and this device answers their asks for the new log; the application stops it
 //!   after a while.
-//! - The first member writes again in the new log who entries written apart from the move
+//! - The member that moved it writes again in the new log who entries written apart from the move
 //!   took out or brought in ([`fogata_state::GroupLog::again_after_move`]), each time the
 //!   old log changes.
 

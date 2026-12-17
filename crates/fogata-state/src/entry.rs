@@ -66,6 +66,12 @@ pub const PQ_KEY_KIND: u8 = 28;
 /// rotation that starts the epoch. Levels before six do not know it, as [`PQ_KEY_KIND`].
 pub const PQ_BOXES_KIND: u8 = 29;
 
+/// The kind of a [`StepDown`]: the first member of a new log a manager wrote to move a group
+/// steps down below the first member of the group it moved. Levels before seven do not know
+/// it, so it stays a [`Body::Unknown`] as it reads; only a group judged at level seven reads
+/// it.
+pub const STEP_DOWN_KIND: u8 = 30;
+
 /// Digest of an MLS message kept beside the log (a Commit, a Welcome): the entry that
 /// carries it signs this, not the bytes, which can go once nobody needs them.
 pub type PayloadDigest = [u8; 32];
@@ -1097,6 +1103,48 @@ impl Moved {
             to: GroupId::from_bytes(&to).ok()?,
             setup,
         })
+    }
+}
+
+/// The start of a new log that a manager other than the first member wrote to move a full
+/// group (see [`Moved`], from level seven): `Create` makes its author first on the ladder,
+/// so after adding every other member in ladder order, the author steps down to just below
+/// `below`, the member above it on the ladder of the group it moved, which gives back that
+/// ladder. Only the first member may write one, and only where every entry before it is its
+/// own: as part of the start of a log, before anyone else wrote in it.
+///
+/// It travels as a [`Body::Unknown`] of kind [`STEP_DOWN_KIND`]: copies before level seven
+/// keep it as a kind they do not know, and never see it applied, since a group moved by a
+/// manager is at seven from its start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StepDown {
+    pub below: DevicePublicKey,
+}
+
+impl StepDown {
+    /// The body that carries this step down.
+    pub fn body(&self) -> Body {
+        let mut w = Writer::default();
+        w.key(&self.below);
+        Body::Unknown {
+            kind: STEP_DOWN_KIND,
+            bytes: w.into_bytes(),
+        }
+    }
+
+    /// The step down `body` carries, if it is one in the one encoding [`Self::body`] writes.
+    pub fn of(body: &Body) -> Option<Self> {
+        let Body::Unknown {
+            kind: STEP_DOWN_KIND,
+            bytes,
+        } = body
+        else {
+            return None;
+        };
+        let mut r = Reader::new(bytes);
+        let below = r.key().ok()?;
+        r.finish().ok()?;
+        Some(Self { below })
     }
 }
 

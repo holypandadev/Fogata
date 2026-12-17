@@ -216,7 +216,9 @@ pub struct GroupView {
     /// move still apply.
     pub fill: Option<f64>,
     /// This device may move the group to a new log ([`Core::move_group`]): it is first on the
-    /// group's ladder, the group judges at level five or higher, and it has not moved.
+    /// group's ladder, the group judges at level five or higher, and it has not moved; or,
+    /// from level seven, it manages the group and the log is full for a move
+    /// ([`fogata_state::LogFill::full_for_move`]).
     pub may_move: bool,
 }
 
