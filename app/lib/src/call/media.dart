@@ -790,7 +790,7 @@ extension _LocalMedia on Call {
         await _resendTo(peer, _screen);
         await _resendTo(peer, _screenSound);
       } catch (e) {
-        _trace('screen to ${peer.id}: $e');
+        _trace('screen to ${_short(peer.id)}: $e');
       }
     }
     await _soundChannel();

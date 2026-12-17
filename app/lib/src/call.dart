@@ -1313,7 +1313,7 @@ class Call extends ChangeNotifier {
       try {
         await step(peer);
       } catch (e) {
-        _trace('$what for ${peer.id}: $e');
+        _trace('$what for ${_short(peer.id)}: $e');
       }
     }
   }
@@ -1564,7 +1564,7 @@ class Call extends ChangeNotifier {
         _resendTo(
           peer,
           _audio,
-        ).catchError((Object e) => _trace('voice to ${peer.id}: $e')),
+        ).catchError((Object e) => _trace('voice to ${_short(peer.id)}: $e')),
       );
     }
   }
@@ -1717,7 +1717,7 @@ class Call extends ChangeNotifier {
             peer._voiceDue = false;
             await _voiceTo(peer);
           })
-          .catchError((Object e) => _trace('voice to ${peer.id}: $e')),
+          .catchError((Object e) => _trace('voice to ${_short(peer.id)}: $e')),
     );
   }
 
@@ -1747,7 +1747,7 @@ class Call extends ChangeNotifier {
     try {
       return await _voiceToNow(peer);
     } catch (e) {
-      _trace('voice to ${peer.id}: $e');
+      _trace('voice to ${_short(peer.id)}: $e');
       return false;
     }
   }
@@ -1948,7 +1948,7 @@ class Call extends ChangeNotifier {
           );
         }
       } catch (e) {
-        _trace('$what to ${peer.id}: $e');
+        _trace('$what to ${_short(peer.id)}: $e');
       } finally {
         if (peer._starting[channel] == connection) {
           peer._starting.remove(channel);
@@ -3282,7 +3282,7 @@ class Call extends ChangeNotifier {
       // made in a call (camera and screen), each holding its track.
       stream = await createLocalMediaStream('${peer.id}-$mid');
       if (peer.connection != connection) {
-        await _letGo('a stream of ${peer.id}', stream.dispose);
+        await _letGo('a stream of ${_short(peer.id)}', stream.dispose);
         return;
       }
       peer._shown.add(stream);
@@ -3290,7 +3290,7 @@ class Call extends ChangeNotifier {
         await stream.addTrack(track);
       } catch (e) {
         // Let go of meanwhile, with its connection.
-        _trace('a stream of ${peer.id}: $e');
+        _trace('a stream of ${_short(peer.id)}: $e');
         return;
       }
     }
@@ -3439,7 +3439,7 @@ class Call extends ChangeNotifier {
     }
     // Let go of meanwhile: nothing would free the new one.
     if (fresh.textureId == null || !current()) {
-      await _letGo('a new picture of ${peer.id}', fresh.dispose);
+      await _letGo('a new picture of ${_short(peer.id)}', fresh.dispose);
       return;
     }
     if (mid == _camera) {
@@ -3457,7 +3457,7 @@ class Call extends ChangeNotifier {
       _trace('showing a picture of ${peer.id.substring(0, 8)} again: $e');
     }
     notifyListeners();
-    await _letGo('a failed picture of ${peer.id}', failed.dispose);
+    await _letGo('a failed picture of ${_short(peer.id)}', failed.dispose);
   }
 
   /// A picture of `width` by `height` arrived from participant [id] on [channel]: one

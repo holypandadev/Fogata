@@ -420,7 +420,7 @@ class CallPeer {
     // After the connection: its tracks end with it. A renderer still showing one is
     // given another stream when pictures come again, and shows nothing meanwhile.
     for (final stream in shown) {
-      await _letGo('a stream of $id', stream.dispose);
+      await _letGo('a stream of ${_short(id)}', stream.dispose);
     }
   }
 
@@ -441,25 +441,28 @@ class CallPeer {
     _connectWait?.cancel();
     _asked?.wait?.cancel();
     _asked = null;
-    await _letGo('the connection with $id', _close);
+    await _letGo('the connection with ${_short(id)}', _close);
     // A description still waiting for its candidates goes on now, on the closed
     // connection, as it would once its wait ran out.
     if (!_gathered.isCompleted) _gathered.complete();
-    await _letGo('the screen sound from $id', _closeSoundIn);
+    await _letGo('the screen sound from ${_short(id)}', _closeSoundIn);
     final out = _soundOut;
     _soundOut = null;
     if (out != null) {
-      await _letGo('the screen sound to $id', () => closeConnection(out));
+      await _letGo(
+        'the screen sound to ${_short(id)}',
+        () => closeConnection(out),
+      );
     }
-    await _letGo('the pictures of $id', _freeRenderers);
+    await _letGo('the pictures of ${_short(id)}', _freeRenderers);
   }
 
   Future<void> _freeRenderers() async {
     if (!rendering) return;
     rendering = false;
-    await _letGo('a camera of $id', () => camera.srcObject = null);
-    await _letGo('a screen of $id', () => screen.srcObject = null);
-    await _letGo('a camera of $id', camera.dispose);
-    await _letGo('a screen of $id', screen.dispose);
+    await _letGo('a camera of ${_short(id)}', () => camera.srcObject = null);
+    await _letGo('a screen of ${_short(id)}', () => screen.srcObject = null);
+    await _letGo('a camera of ${_short(id)}', camera.dispose);
+    await _letGo('a screen of ${_short(id)}', screen.dispose);
   }
 }

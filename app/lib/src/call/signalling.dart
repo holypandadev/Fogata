@@ -914,7 +914,7 @@ extension _Signalling on Call {
     await connection.setLocalDescription(RTCSessionDescription(sdp, type));
     await peer._gathered.future.timeout(
       const Duration(seconds: 3),
-      onTimeout: () => _trace('candidates still coming for ${peer.id}'),
+      onTimeout: () => _trace('candidates still coming for ${_short(peer.id)}'),
     );
     return (await connection.getLocalDescription())?.sdp ?? sdp;
   }

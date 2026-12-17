@@ -82,7 +82,9 @@ extension _ScreenSound on Call {
   /// open while they watch. This side always offers it, so offers never cross.
   Future<void> _soundTo(CallPeer peer) => peer._soundTurn = peer._soundTurn
       .then((_) => _soundToNow(peer))
-      .catchError((Object e) => _trace('screen sound to ${peer.id}: $e'));
+      .catchError(
+        (Object e) => _trace('screen sound to ${_short(peer.id)}: $e'),
+      );
 
   Future<void> _soundToNow(CallPeer peer) async {
     final want =
@@ -124,8 +126,9 @@ extension _ScreenSound on Call {
       // Made again a moment later, if it is still wanted.
       peer._soundOut = null;
       unawaited(
-        closeConnection(connection)
-            .catchError((Object e) => _trace('screen sound to ${peer.id}: $e')),
+        closeConnection(connection).catchError(
+          (Object e) => _trace('screen sound to ${_short(peer.id)}: $e'),
+        ),
       );
       Future<void>.delayed(const Duration(seconds: 3), () => _soundTo(peer));
     };

@@ -43,6 +43,13 @@ CLI does; `FOGATA_DATA_DIR` chooses another folder (and, in a debug build, `FOGA
 where downloads go). After changing `crates/fogata-ffi/src/api/`, run `flutter_rust_bridge_codegen
 generate` in `app/`.
 
+Two more variables act in release builds too, for labs and for finding a problem by hand;
+neither is set by anything Fogata installs. `FOGATA_CALL_LOG` (any value) writes the steps of
+each call to standard error, devices named by the first 8 characters of their ids only.
+`FOGATA_UPDATE_WEB=off` keeps the updater from reading the releases page: new versions then
+come from friends and members alone (5f-updates.md). The window's other test variables are
+read by debug and profile builds only (`app/lib/src/test_switches.dart`).
+
 Walk through every screen with a fresh folder:
 
 ```

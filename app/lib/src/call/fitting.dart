@@ -1291,7 +1291,7 @@ extension _Fitting on Call {
           }
           await _refreshScreen();
         })
-        .catchError((Object e) => _trace('screen to ${peer.id}: $e'));
+        .catchError((Object e) => _trace('screen to ${_short(peer.id)}: $e'));
   }
 
   /// Follows what [peer]'s connection can send for this device's camera, from its

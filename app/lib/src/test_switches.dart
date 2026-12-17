@@ -10,8 +10,10 @@ import 'package:flutter/foundation.dart';
 /// them as before.
 ///
 /// The variables a release build does read are read where they are used: the data folder
-/// (`FOGATA_DATA_DIR`), the call's steps on standard error (`FOGATA_CALL_LOG`) and the
-/// system's own.
+/// (`FOGATA_DATA_DIR`), the call's steps on standard error (`FOGATA_CALL_LOG`, devices
+/// named by a short part of their ids only), the updater kept off the releases page
+/// (`FOGATA_UPDATE_WEB=off`, read by the core) and the system's own. docs/building.md lists
+/// them.
 String? testSwitch(
   String name, {
   @visibleForTesting bool release = kReleaseMode,
