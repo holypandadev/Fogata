@@ -19,8 +19,8 @@ use zeroize::Zeroizing;
 
 use crate::{
     direct::store::{
-        CHAT_CHAINS, CHAT_OPEN, CHAT_PROFILE, CHAT_SUMMARY, CHAT_TAILS, plain_records,
-        sealed_records,
+        CHAT_CHAINS, CHAT_OPEN, CHAT_PROFILE, CHAT_SUMMARY, CHAT_TAILS, PlainRecords,
+        SealingRecords, plain_records,
     },
     store::{DAMAGED, SEALING_FILE, SET_ASIDE_FILE, is_temp_name, write_private},
     vault::SEALED_FILE,
@@ -35,8 +35,9 @@ pub(crate) const STAGE_FILE: &str = "incoming.json";
 pub(crate) const INCOMING_DIR: &str = "incoming";
 pub(crate) const REPLACED_DIR: &str = "replaced";
 
-/// Most bytes of a file read whole into memory (the identity, the friends file, a chat's
-/// journal): far above what one holds.
+/// Most bytes of a file read whole into memory (the identity, the friends file, a copy of a
+/// damaged one): far above what one holds. A chat's journal and pins, which grow with the
+/// chat, go a record at a time instead.
 pub(crate) const MAX_WHOLE: u64 = 64 * 1024 * 1024;
 /// Longest path the new computer takes, and the most folders deep.
 const MAX_PATH: usize = 300;
@@ -71,7 +72,7 @@ pub(crate) enum Damaged {
 impl Kind {
     /// Whether the file is read whole into memory to be opened or sealed.
     pub(crate) fn whole(&self) -> bool {
-        matches!(self, Kind::Whole(_) | Kind::Chain { .. } | Kind::Damaged(_))
+        matches!(self, Kind::Whole(_) | Kind::Damaged(_))
     }
 }
 
@@ -347,15 +348,17 @@ pub(crate) fn open(dir: &Path, item: &Item, key: Option<&DataKey>) -> Result<Sou
         let plain = match &item.kind {
             Kind::Whole(context) => crate::store::from_disk(key, context, &bytes)
                 .with_context(|| format!("{} does not open", item.rel))?,
-            Kind::Chain { file, chat } => Zeroizing::new(
-                plain_records(key, file, chat, &bytes)
-                    .with_context(|| format!("{} does not open", item.rel))?,
-            ),
             Kind::Damaged(of) => open_damaged(key, of, &bytes)
                 .with_context(|| format!("{} does not open", item.rel))?,
             _ => unreachable!("whole kinds only"),
         };
         return Ok(Source::Whole(plain));
+    }
+    if let Kind::Chain { file, chat } = &item.kind {
+        let from = std::io::BufReader::new(fs::File::open(&path).with_context(cannot)?);
+        let records = PlainRecords::new(Box::new(from), key, file, chat)
+            .with_context(|| format!("{} does not open", item.rel))?;
+        return Ok(Source::Reader(Box::new(records)));
     }
     // An attachment is read as the store reads it: through its seal when it opens as one,
     // else as it is (one kept before the folder was sealed may start like a sealed file).
@@ -444,6 +447,12 @@ pub(crate) enum Sink {
         path: PathBuf,
         writer: SealWriter<fs::File>,
     },
+    /// A chat's journal or pins, sealed a record at a time as they come.
+    Chain {
+        tmp: PathBuf,
+        path: PathBuf,
+        writer: SealingRecords<std::io::BufWriter<fs::File>>,
+    },
 }
 
 /// Starts writing the file `rel` of kind `kind` into `stage`.
@@ -467,6 +476,11 @@ pub(crate) fn create(stage: &Path, rel: &str, kind: Kind, key: Option<&DataKey>)
     Ok(match (kind, key) {
         (Kind::Stream(context), Some(key)) => Sink::Sealed {
             writer: SealWriter::new(key, &context, file)?,
+            tmp,
+            path,
+        },
+        (Kind::Chain { file: name, chat }, key) => Sink::Chain {
+            writer: SealingRecords::new(std::io::BufWriter::new(file), key, name, &chat),
             tmp,
             path,
         },
@@ -494,6 +508,7 @@ impl Sink {
             }
             Sink::Plain { file, .. } => file.write_all(data)?,
             Sink::Sealed { writer, .. } => writer.write_all(data)?,
+            Sink::Chain { writer, .. } => writer.write(data)?,
         }
         Ok(())
     }
@@ -516,9 +531,6 @@ impl Sink {
                     Kind::Whole(context) => {
                         Zeroizing::new(crate::store::to_disk(key, context, &bytes)?)
                     }
-                    Kind::Chain { file, chat } => {
-                        Zeroizing::new(sealed_records(key, file, chat, &bytes)?)
-                    }
                     // As sealing seals a plain copy of a damaged file: whatever it was
                     // sealed for on the old computer, nothing reads it but a person.
                     Kind::Damaged(_) => {
@@ -536,6 +548,13 @@ impl Sink {
             }
             Sink::Sealed { tmp, path, writer } => {
                 let file = writer.finish()?;
+                file.sync_all()?;
+                drop(file);
+                fs::rename(&tmp, &path)?;
+                Ok(())
+            }
+            Sink::Chain { tmp, path, writer } => {
+                let file = writer.finish()?.into_inner().map_err(|e| e.into_error())?;
                 file.sync_all()?;
                 drop(file);
                 fs::rename(&tmp, &path)?;
@@ -705,6 +724,107 @@ mod tests {
             );
         }
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A chat's journal goes a record at a time, in a plain folder and in a sealed one,
+    /// whatever its size: read as [`plain_records`] gives it whole (up to damage), and
+    /// sealed on arrival as the new folder keeps it, whatever pieces it comes in. A last
+    /// record cut short on the way is refused.
+    #[test]
+    fn a_journal_moves_a_record_at_a_time() {
+        use crate::direct::{
+            model::{Body, Chat, Item as ChatItem},
+            store::{DirectStore, Record},
+        };
+        for key in [None, Some(DataKey::generate().unwrap())] {
+            let dir = std::env::temp_dir().join(format!(
+                "fogata-chain-stream-{}-{}",
+                key.is_some(),
+                std::process::id()
+            ));
+            let _ = fs::remove_dir_all(&dir);
+            let friend = fogata_crypto::DeviceIdentity::generate()
+                .unwrap()
+                .public_key();
+            let chat = hex::encode(friend.as_bytes());
+            let records: Vec<Record> = (1..=300u16)
+                .map(|n| Record::Item {
+                    item: ChatItem {
+                        id: [n as u8; 16].map(|b| b ^ (n >> 8) as u8),
+                        mine: n % 2 == 0,
+                        sent_ms: u64::from(n),
+                        got_ms: u64::from(n),
+                        seq: u64::from(n),
+                        at_ms: u64::from(n),
+                        body: Body::Message {
+                            text: format!("message {n} ").repeat(usize::from(n % 40) + 1),
+                            files: Vec::new(),
+                        },
+                        ttl_ms: 0,
+                        delivered: true,
+                    },
+                })
+                .collect();
+            let mut whole = Chat::default();
+            for r in &records {
+                r.apply(&mut whole, &mut None);
+            }
+            let store = DirectStore::open_sealed(&dir, key.clone());
+            store.append(&friend, &records, &whole).unwrap();
+            let path = dir.join("direct").join(&chat).join("journal");
+            let journal = fs::read(&path).unwrap();
+            // Damage after the records: what follows it does not go.
+            let mut damaged = journal.clone();
+            damaged.extend_from_slice(&[0, 0, 0, 9, 0xff, 1]);
+            fs::write(&path, &damaged).unwrap();
+            let want = plain_records(key.as_ref(), "journal", &chat, &damaged).unwrap();
+            let items = list(&dir).unwrap();
+            let item = items.iter().find(|i| i.rel.ends_with("/journal")).unwrap();
+            assert!(!item.kind.whole());
+            let Source::Reader(mut reader) = open(&dir, item, key.as_ref()).unwrap() else {
+                panic!("a journal is read as it goes");
+            };
+            let mut got = Vec::new();
+            let mut buf = [0u8; 97];
+            loop {
+                let n = reader.read(&mut buf).unwrap();
+                if n == 0 {
+                    break;
+                }
+                got.extend_from_slice(&buf[..n]);
+            }
+            assert_eq!(got, want);
+
+            for (piece, new_key) in [(1, None), (13, Some(DataKey::generate().unwrap()))] {
+                let stage = dir.join(format!("stage-{piece}"));
+                fs::create_dir_all(&stage).unwrap();
+                let mut sink =
+                    create(&stage, &item.rel, item.kind.clone(), new_key.as_ref()).unwrap();
+                for part in got.chunks(piece) {
+                    sink.write(part).unwrap();
+                }
+                sink.finish(new_key.as_ref(), |_, _| None).unwrap();
+                let arrived = DirectStore::open_sealed(&stage, new_key.clone())
+                    .load(&friend)
+                    .unwrap();
+                assert_eq!(arrived.chat, whole, "pieces of {piece}");
+                assert!(!arrived.altered);
+            }
+
+            let stage = dir.join("stage-cut");
+            fs::create_dir_all(&stage).unwrap();
+            let mut sink = create(&stage, &item.rel, item.kind.clone(), None).unwrap();
+            sink.write(&got[..got.len() - 3]).unwrap();
+            assert!(sink.finish(None, |_, _| None).is_err());
+            let stage = dir.join("stage-garbage");
+            fs::create_dir_all(&stage).unwrap();
+            let mut sink = create(&stage, &item.rel, item.kind.clone(), None).unwrap();
+            assert!(
+                sink.write(b"\0\0\0\x02{x").is_err(),
+                "a record that does not read"
+            );
+            fs::remove_dir_all(&dir).unwrap();
+        }
     }
 
     /// Any other file goes as it is, whatever it starts with: a group's picture a member

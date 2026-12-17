@@ -2121,23 +2121,195 @@ pub(crate) fn plain_records(
     Ok(plain.bytes)
 }
 
-/// Records in the form [`plain_records`] gives, as the file holds them in a folder sealed
-/// with `key` (or plain without one). Records that do not read are refused.
-pub(crate) fn sealed_records(
-    key: Option<&DataKey>,
-    file: &str,
-    chat: &str,
-    plain: &[u8],
-) -> Result<Vec<u8>> {
-    let (records, damaged) = decode_records(None, file, chat, plain)?;
-    if damaged {
-        bail!("the records of {file} do not read");
+/// A chat's journal or pins (`file`) read from `from` (sealed with `key` or plain), given
+/// one record at a time in the form [`plain_records`] gives them whole: a file of any length
+/// moves or is copied without being held in memory. Records past damage are left out.
+pub(crate) struct PlainRecords {
+    from: Box<dyn Read + Send>,
+    key: Option<(DataKey, Form)>,
+    file: String,
+    context: String,
+    before: [u8; TAG_LEN],
+    max: usize,
+    /// The record being given, after its length, and how much of it was given.
+    out: zeroize::Zeroizing<Vec<u8>>,
+    at: usize,
+    ended: bool,
+}
+
+impl PlainRecords {
+    pub(crate) fn new(
+        mut from: Box<dyn Read + Send>,
+        key: Option<&DataKey>,
+        file: &str,
+        chat: &str,
+    ) -> Result<Self> {
+        let mut head = Vec::with_capacity(HEADER_LEN);
+        (&mut from).take(HEADER_LEN as u64).read_to_end(&mut head)?;
+        if unknown_form(&head) {
+            bail!("sealed in a form this version does not know");
+        }
+        let (key, from): (_, Box<dyn Read + Send>) = match sealed_form(&head) {
+            // What was read is the start of the first record.
+            None => (None, Box::new(io::Cursor::new(head).chain(from))),
+            Some(form @ (Form::Records | Form::Chain)) => match key {
+                Some(key) => (Some((key.clone(), form)), from),
+                None => bail!("sealed, and this folder has no key"),
+            },
+            Some(_) => bail!("sealed as no {file} is"),
+        };
+        Ok(Self {
+            from,
+            max: MAX_RECORD_BYTES + if key.is_some() { BOX_OVERHEAD } else { 0 },
+            key,
+            file: file.to_string(),
+            context: chain_context(file, chat),
+            before: CHAIN_START,
+            out: zeroize::Zeroizing::new(Vec::new()),
+            at: 0,
+            ended: false,
+        })
     }
-    let mut sealed = Records::whole(key, chain_context(file, chat));
-    for record in &records {
-        sealed.push(record)?;
+
+    /// Reads into `buf` up to its end or the end of the file; how much was read.
+    fn fill(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let mut got = 0;
+        while got < buf.len() {
+            match self.from.read(&mut buf[got..]) {
+                Ok(0) => break,
+                Ok(n) => got += n,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(got)
     }
-    Ok(sealed.bytes)
+
+    /// The next record, plain, after its length; `None` at the end of the file or at damage,
+    /// as [`read_records`] stops.
+    fn next_record(&mut self) -> io::Result<Option<Vec<u8>>> {
+        let mut len = [0u8; 4];
+        if self.fill(&mut len)? < 4 {
+            return Ok(None);
+        }
+        let len = u32::from_be_bytes(len) as usize;
+        if len > self.max {
+            return Ok(None);
+        }
+        let mut record = zeroize::Zeroizing::new(vec![0u8; len]);
+        if self.fill(&mut record)? < len {
+            return Ok(None);
+        }
+        let opened = match &self.key {
+            Some((key, Form::Chain)) => match key.open_link(&self.context, &self.before, &record) {
+                Ok(plain) => {
+                    self.before = chain_link(&record).expect("a box ends with its tag");
+                    plain
+                }
+                Err(_) => return Ok(None),
+            },
+            Some((key, _)) => match key.open(Form::Records, &self.file, &record) {
+                Ok(plain) => plain,
+                Err(_) => return Ok(None),
+            },
+            None => record,
+        };
+        let Ok(record) = serde_json::from_slice::<Record>(&opened) else {
+            return Ok(None);
+        };
+        let json = zeroize::Zeroizing::new(serde_json::to_vec(&record).map_err(io::Error::other)?);
+        let mut out = Vec::with_capacity(4 + json.len());
+        out.extend_from_slice(&(json.len() as u32).to_be_bytes());
+        out.extend_from_slice(&json);
+        Ok(Some(out))
+    }
+}
+
+impl Read for PlainRecords {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        while self.at == self.out.len() {
+            if self.ended {
+                return Ok(0);
+            }
+            match self.next_record()? {
+                Some(next) => {
+                    self.out = zeroize::Zeroizing::new(next);
+                    self.at = 0;
+                }
+                None => self.ended = true,
+            }
+        }
+        let n = buf.len().min(self.out.len() - self.at);
+        buf[..n].copy_from_slice(&self.out[self.at..self.at + n]);
+        self.at += n;
+        Ok(n)
+    }
+}
+
+/// Records in the form [`plain_records`] gives, written to `to` as they come in pieces of any
+/// size, as the file holds them in a folder sealed with `key` (or plain without one). Records that do not read are refused, and so is a last one
+/// cut short ([`Self::finish`]).
+pub(crate) struct SealingRecords<W: Write> {
+    to: W,
+    key: Option<DataKey>,
+    context: String,
+    before: [u8; TAG_LEN],
+    started: bool,
+    /// What came of a record not whole yet.
+    pending: zeroize::Zeroizing<Vec<u8>>,
+}
+
+impl<W: Write> SealingRecords<W> {
+    pub(crate) fn new(to: W, key: Option<&DataKey>, file: &str, chat: &str) -> Self {
+        Self {
+            to,
+            key: key.cloned(),
+            context: chain_context(file, chat),
+            before: CHAIN_START,
+            started: false,
+            pending: zeroize::Zeroizing::new(Vec::new()),
+        }
+    }
+
+    pub(crate) fn write(&mut self, data: &[u8]) -> Result<()> {
+        if !self.started {
+            self.started = true;
+            if self.key.is_some() {
+                self.to.write_all(&chain_header())?;
+            }
+        }
+        self.pending.extend_from_slice(data);
+        let mut used = 0;
+        let mut records = Records::after(self.key.as_ref(), self.context.clone(), self.before);
+        while let Some((len, rest)) = self.pending[used..].split_at_checked(4) {
+            let len = u32::from_be_bytes(len.try_into().expect("4 bytes")) as usize;
+            if len > MAX_RECORD_BYTES {
+                bail!("a record does not read");
+            }
+            let Some((record, _)) = rest.split_at_checked(len) else {
+                break;
+            };
+            let record: Record = serde_json::from_slice(record)
+                .map_err(|_| anyhow::anyhow!("a record does not read"))?;
+            records.push(&record)?;
+            used += 4 + len;
+        }
+        self.before = records.before;
+        self.to.write_all(&records.bytes)?;
+        self.pending.drain(..used);
+        Ok(())
+    }
+
+    /// What was written to, once every record came whole.
+    pub(crate) fn finish(mut self) -> Result<W> {
+        if !self.pending.is_empty() {
+            bail!("the last record is cut short");
+        }
+        if !self.started && self.key.is_some() {
+            self.to.write_all(&chain_header())?;
+        }
+        Ok(self.to)
+    }
 }
 
 /// The names of the files of a chat's folder that are sealed in a folder with a key: the
