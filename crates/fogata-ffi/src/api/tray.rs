@@ -103,10 +103,10 @@ pub async fn show_tray(
                 tracing::info!("no tray icon: the desktop shows none");
                 Made::NoHost
             }
-            Ok(fogata_tray::Shown::Refused) => Made::NotMade,
+            Ok(fogata_tray::Shown::Refused) => Made::Failed,
             Err(e) => {
                 tracing::info!("no tray icon: {e}");
-                Made::NotMade
+                Made::Failed
             }
         };
         Ok(keep_shown(
@@ -128,7 +128,7 @@ enum Made<T> {
     /// The desktop shows no tray icons now.
     NoHost,
     /// It could not be made.
-    NotMade,
+    Failed,
 }
 
 /// Puts `new` in `shown`'s place when there is one, and says whether an icon is shown. An
@@ -141,7 +141,7 @@ fn keep_shown<T>(shown: &mut Option<T>, new: Made<T>) -> bool {
     match new {
         Made::Icon(icon) => *shown = Some(icon),
         Made::NoHost => *shown = None,
-        Made::NotMade => {}
+        Made::Failed => {}
     }
     shown.is_some()
 }
@@ -163,9 +163,9 @@ mod tests {
     #[test]
     fn an_icon_that_cannot_be_made_again_leaves_the_one_shown() {
         let mut shown = None;
-        assert!(!keep_shown(&mut shown, Made::<&str>::NotMade));
+        assert!(!keep_shown(&mut shown, Made::<&str>::Failed));
         assert!(keep_shown(&mut shown, Made::Icon("English")));
-        assert!(keep_shown(&mut shown, Made::NotMade));
+        assert!(keep_shown(&mut shown, Made::Failed));
         assert_eq!(shown, Some("English"));
         assert!(keep_shown(&mut shown, Made::Icon("Español")));
         assert_eq!(shown, Some("Español"));
