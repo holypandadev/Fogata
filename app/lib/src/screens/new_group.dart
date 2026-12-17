@@ -277,57 +277,64 @@ class _NewGroupState extends State<_NewGroup> {
                                 shrinkWrap: true,
                                 children: [
                                   for (final f in friends)
-                                    Pressable(
-                                      onTap: () => setState(() {
-                                        if (!_chosen.remove(f.person.id)) {
-                                          _chosen.add(f.person.id);
-                                        }
-                                      }),
-                                      builder: (context, hovered) {
-                                        final on = _chosen.contains(
-                                          f.person.id,
-                                        );
-                                        return Container(
-                                          height: 44,
-                                          color: hovered ? c.hover : null,
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: 12,
-                                          ),
-                                          child: Row(
-                                            children: [
-                                              FgCheck(on),
-                                              const SizedBox(width: 10),
-                                              Avatar(
-                                                avatar: f.person.avatar,
-                                                size: 24,
-                                              ),
-                                              const SizedBox(width: 10),
-                                              Expanded(
-                                                child: Text(
-                                                  f.person.name,
-                                                  overflow:
-                                                      TextOverflow.ellipsis,
-                                                  style: tx(
-                                                    c.fg,
-                                                    weight: on
-                                                        ? w500
-                                                        : FontWeight.w400,
+                                    // A screen reader hears whose row it is and whether
+                                    // that friend is picked, as the members' checks of a
+                                    // group's settings say it.
+                                    Semantics(
+                                      checked: _chosen.contains(f.person.id),
+                                      child: Pressable(
+                                        onTap: () => setState(() {
+                                          if (!_chosen.remove(f.person.id)) {
+                                            _chosen.add(f.person.id);
+                                          }
+                                        }),
+                                        label: f.person.name,
+                                        builder: (context, hovered) {
+                                          final on = _chosen.contains(
+                                            f.person.id,
+                                          );
+                                          return Container(
+                                            height: 44,
+                                            color: hovered ? c.hover : null,
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 12,
+                                            ),
+                                            child: Row(
+                                              children: [
+                                                FgCheck(on),
+                                                const SizedBox(width: 10),
+                                                Avatar(
+                                                  avatar: f.person.avatar,
+                                                  size: 24,
+                                                ),
+                                                const SizedBox(width: 10),
+                                                Expanded(
+                                                  child: Text(
+                                                    f.person.name,
+                                                    overflow:
+                                                        TextOverflow.ellipsis,
+                                                    style: tx(
+                                                      c.fg,
+                                                      weight: on
+                                                          ? w500
+                                                          : FontWeight.w400,
+                                                    ),
                                                   ),
                                                 ),
-                                              ),
-                                              const SizedBox(width: 12),
-                                              Text(
-                                                f.person.short,
-                                                style: tx(
-                                                  c.fg3,
-                                                  size: 12,
-                                                  monospace: true,
+                                                const SizedBox(width: 12),
+                                                Text(
+                                                  f.person.short,
+                                                  style: tx(
+                                                    c.fg3,
+                                                    size: 12,
+                                                    monospace: true,
+                                                  ),
                                                 ),
-                                              ),
-                                            ],
-                                          ),
-                                        );
-                                      },
+                                              ],
+                                            ),
+                                          );
+                                        },
+                                      ),
                                     ),
                                 ],
                               ),

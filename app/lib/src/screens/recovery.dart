@@ -878,37 +878,41 @@ class _MakeCopyDialogState extends State<MakeCopyDialog> {
       body: [
         Text(l10n.recoveryCopyText, style: tx(c.fg2, height: 1.45)),
         const SizedBox(height: 16),
-        Pressable(
-          key: const ValueKey('recovery-attachments'),
-          onTap: () => setState(() => _attachments = !_attachments),
-          label: l10n.recoveryCopyAttachments,
-          focusRadius: 8,
-          builder: (context, hovered) => Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Padding(
-                padding: const EdgeInsets.only(top: 2),
-                child: FgCheck(_attachments),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      l10n.recoveryCopyAttachments,
-                      style: tx(c.fg, weight: w500),
-                    ),
-                    if (size != null)
-                      Text(
-                        l10n.recoveryCopyAttachmentsNote(bytes(size)),
-                        key: const ValueKey('recovery-attachments-size'),
-                        style: tx(c.fg3, size: 12),
-                      ),
-                  ],
+        // A screen reader hears whether the attachments go too, not only the words.
+        Semantics(
+          checked: _attachments,
+          child: Pressable(
+            key: const ValueKey('recovery-attachments'),
+            onTap: () => setState(() => _attachments = !_attachments),
+            label: l10n.recoveryCopyAttachments,
+            focusRadius: 8,
+            builder: (context, hovered) => Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.only(top: 2),
+                  child: FgCheck(_attachments),
                 ),
-              ),
-            ],
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        l10n.recoveryCopyAttachments,
+                        style: tx(c.fg, weight: w500),
+                      ),
+                      if (size != null)
+                        Text(
+                          l10n.recoveryCopyAttachmentsNote(bytes(size)),
+                          key: const ValueKey('recovery-attachments-size'),
+                          style: tx(c.fg3, size: 12),
+                        ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
         if (_error != null) ...[

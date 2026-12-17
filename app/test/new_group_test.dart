@@ -1,8 +1,10 @@
 import 'dart:typed_data';
+import 'dart:ui' show CheckedState;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fogata/src/app_state.dart';
+import 'package:fogata/src/rust/api/types.dart';
 import 'package:fogata/src/screens/new_group.dart';
 import 'package:fogata/src/theme.dart';
 import 'package:fogata/src/widgets.dart';
@@ -34,11 +36,14 @@ class _Groups extends AppState {
   }
 }
 
-Future<_Groups> _open(WidgetTester tester) async {
+Future<_Groups> _open(
+  WidgetTester tester, {
+  List<UiFriend> friends = const [],
+}) async {
   tester.view.physicalSize = const Size(1280, 800);
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
-  final state = _Groups();
+  final state = _Groups()..contacts.friends = friends;
   await tester.pumpWidget(
     AppScope(
       state: state,
@@ -113,6 +118,41 @@ void main() {
     await tester.tap(find.text('Create group'));
     await tester.pump(const Duration(milliseconds: 500));
     expect(state.asked, ['create Sunday ride 0']);
+    await tester.pump(const Duration(seconds: 10));
+  });
+
+  testWidgets('a screen reader hears which friends are picked', (tester) async {
+    final handle = tester.ensureSemantics();
+    await _open(
+      tester,
+      friends: [
+        for (final i in [0, 1])
+          UiFriend(
+            person: other(i),
+            fingerprint: 'AB0C D0EF 9PLD 3VH$i',
+            presence: UiPresence.online,
+            delivered: true,
+          ),
+      ],
+    );
+    await tester.pump(const Duration(seconds: 1));
+    final name = other(0).name;
+    CheckedState picked() {
+      final rows = find.semantics
+          .byLabel(RegExp('^${RegExp.escape(name)}\\b'))
+          .evaluate()
+          .map((node) => node.getSemanticsData())
+          .where((data) => data.flagsCollection.isButton)
+          .toList();
+      expect(rows, hasLength(1));
+      return rows.single.flagsCollection.isChecked;
+    }
+
+    expect(picked(), CheckedState.isFalse);
+    await tester.tap(find.text(name));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(picked(), CheckedState.isTrue);
+    handle.dispose();
     await tester.pump(const Duration(seconds: 10));
   });
 }
