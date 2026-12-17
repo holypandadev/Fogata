@@ -9492,6 +9492,12 @@ abstract class L10n {
   /// In en, this message translates to:
   /// **'Fogata is already open, but it did not answer. If you cannot see its window, quit it from its icon near the clock or end it in your system’s list of running apps, then open Fogata again.'**
   String get windowOtherCopyStuck;
+
+  /// Tooltip of the screen-sound button in a room's controls while one window (not a whole screen) is shared: also send its sound, and what that sound is. {system} picks the system: macos (the window's app with its helpers; for Safari, the web content of every app that shows web pages) or other (Windows: the window's program and the programs it started).
+  ///
+  /// In en, this message translates to:
+  /// **'{system, select, macos{Share the sound too: all that the window’s app plays, not only this window (for Safari, also web pages in other apps)} other{Share the sound too: all that the window’s program plays, not only this window}}'**
+  String roomShareWindowSoundToo(String system);
 }
 
 class _L10nDelegate extends LocalizationsDelegate<L10n> {

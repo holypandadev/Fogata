@@ -66,7 +66,10 @@ const _speaking = 0.02;
 
 /// For messages that say where to let Fogata use the microphone, the camera or the
 /// screen: macOS asks once, and a "no" stays until changed there.
-String get _system => onMacOS
+String get _system => systemWord;
+
+/// The system, as messages that differ by it choose: `macos`, `windows` or `other`.
+String get systemWord => onMacOS
     ? 'macos'
     : onWindows
     ? 'windows'
@@ -1232,6 +1235,12 @@ class Call extends ChangeNotifier {
       !_silent &&
       !_silenceComing &&
       _screenStream?.getAudioTracks().isNotEmpty == true;
+
+  /// Whether one window is shared rather than a whole screen: its sound, where it can go,
+  /// is all its application plays (macOS: the application and its helpers, for Safari the
+  /// web pages of every application; Windows: its process and those it started), which
+  /// the sound button says.
+  bool get sharingWindow => sharing && _source?.type == SourceType.Window;
 
   /// Whether this device's shared screen can take the other applications' sound. Where
   /// the capture brings it (Linux, Windows), only while it did: Linux gives none for a

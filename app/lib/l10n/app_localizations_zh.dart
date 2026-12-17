@@ -6328,4 +6328,13 @@ class L10nZh extends L10n {
   @override
   String get windowOtherCopyStuck =>
       'Fogata 已经打开，但没有响应。如果看不到它的窗口，请通过时钟旁的图标退出它，或在系统的运行中应用列表里结束它，然后重新打开 Fogata。';
+
+  @override
+  String roomShareWindowSoundToo(String system) {
+    String _temp0 = intl.Intl.selectLogic(system, {
+      'macos': '同时共享声音：不只是此窗口，而是该窗口所属应用播放的全部声音（若是 Safari，还包括其他应用中的网页声音）',
+      'other': '同时共享声音：不只是此窗口，而是该窗口所属程序播放的全部声音',
+    });
+    return '$_temp0';
+  }
 }

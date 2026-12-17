@@ -6809,4 +6809,13 @@ class L10nDe extends L10n {
   @override
   String get windowOtherCopyStuck =>
       'Fogata ist schon geöffnet, hat aber nicht geantwortet. Wenn du sein Fenster nicht siehst, beende es über sein Symbol neben der Uhr oder in der Liste laufender Apps deines Systems und öffne Fogata dann erneut.';
+
+  @override
+  String roomShareWindowSoundToo(String system) {
+    String _temp0 = intl.Intl.selectLogic(system, {
+      'macos': 'Auch den Ton teilen: alles, was die App des Fensters abspielt, nicht nur dieses Fenster (bei Safari auch Webseiten in anderen Apps)',
+      'other': 'Auch den Ton teilen: alles, was das Programm des Fensters abspielt, nicht nur dieses Fenster',
+    });
+    return '$_temp0';
+  }
 }

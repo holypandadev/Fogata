@@ -6858,4 +6858,13 @@ class L10nPt extends L10n {
   @override
   String get windowOtherCopyStuck =>
       'O Fogata já está aberto, mas não respondeu. Se você não vê a janela dele, feche-o pelo ícone perto do relógio ou encerre-o na lista de apps em execução do seu sistema e abra o Fogata de novo.';
+
+  @override
+  String roomShareWindowSoundToo(String system) {
+    String _temp0 = intl.Intl.selectLogic(system, {
+      'macos': 'Compartilhar o som também: tudo o que o app da janela toca, não só esta janela (no Safari, também páginas web em outros apps)',
+      'other': 'Compartilhar o som também: tudo o que o programa da janela toca, não só esta janela',
+    });
+    return '$_temp0';
+  }
 }

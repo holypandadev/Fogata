@@ -6974,4 +6974,13 @@ class L10nRu extends L10n {
   @override
   String get windowOtherCopyStuck =>
       'Fogata уже открыта, но не ответила. Если её окна не видно, закройте её через значок рядом с часами или завершите в списке запущенных приложений системы, а затем откройте Fogata снова.';
+
+  @override
+  String roomShareWindowSoundToo(String system) {
+    String _temp0 = intl.Intl.selectLogic(system, {
+      'macos': 'Передавать и звук: всё, что воспроизводит приложение этого окна, а не только само окно (для Safari — ещё и веб-страницы в других приложениях)',
+      'other': 'Передавать и звук: всё, что воспроизводит программа этого окна, а не только само окно',
+    });
+    return '$_temp0';
+  }
 }

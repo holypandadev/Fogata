@@ -155,6 +155,8 @@ void main() {
     final (c, problems) = await call();
     await c.shareScreen(Window());
     expect(c.sharing, isTrue);
+    // One window: its sound button says that sound is its whole application's.
+    expect(c.sharingWindow, isTrue);
     calls.clear();
     // The window has closed: the plugin cannot start a capturer of it any more.
     display = () async => throw PlatformException(
@@ -165,6 +167,7 @@ void main() {
       ScreenQuality(fps: c.screenQuality.fps == 30 ? 15 : 30),
     );
     expect(c.sharing, isFalse);
+    expect(c.sharingWindow, isFalse);
     expect(problems, [l10n.callShareLost]);
     expect(calls, containsAllInOrder(['trackDispose', 'streamDispose']));
   });

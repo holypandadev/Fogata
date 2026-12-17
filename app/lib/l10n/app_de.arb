@@ -1554,5 +1554,6 @@
   "groupSettingsMoveConfirm": "Umziehen",
   "updateRequiredComingTip": "Diese Version funktioniert nicht mehr mit der neueren deiner Freunde. Fogata lädt sie gerade herunter.",
   "updateRequiredFailedTip": "{kind, select, noPackage{Für dieses System gibt es noch keine neue Version. Fogata sucht weiter.} disk{Die neue Version konnte auf diesem Computer nicht gespeichert werden. Prüfe den freien Speicher und versuche es erneut.} cannotInstall{Diese Kopie von Fogata kann sich nicht selbst aktualisieren. Installiere die neue Version von Hand.} other{Die neue Version konnte noch nicht installiert werden. Fogata versucht es von selbst erneut.}}",
-  "windowOtherCopyStuck": "Fogata ist schon geöffnet, hat aber nicht geantwortet. Wenn du sein Fenster nicht siehst, beende es über sein Symbol neben der Uhr oder in der Liste laufender Apps deines Systems und öffne Fogata dann erneut."
+  "windowOtherCopyStuck": "Fogata ist schon geöffnet, hat aber nicht geantwortet. Wenn du sein Fenster nicht siehst, beende es über sein Symbol neben der Uhr oder in der Liste laufender Apps deines Systems und öffne Fogata dann erneut.",
+  "roomShareWindowSoundToo": "{system, select, macos{Auch den Ton teilen: alles, was die App des Fensters abspielt, nicht nur dieses Fenster (bei Safari auch Webseiten in anderen Apps)} other{Auch den Ton teilen: alles, was das Programm des Fensters abspielt, nicht nur dieses Fenster}}"
 }

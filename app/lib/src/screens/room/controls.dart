@@ -296,6 +296,9 @@ class _ControlsState extends State<_Controls> {
                                     ? l10n.roomSoundWaitsForMic
                                     : call.shareSound
                                     ? l10n.roomStopSharingSound
+                                    // One window's sound is its whole application's.
+                                    : call.sharingWindow
+                                    ? l10n.roomShareWindowSoundToo(systemWord)
                                     : l10n.roomShareSoundToo,
                                 () => call.setShareSound(!call.shareSound),
                                 color: call.sharingSound

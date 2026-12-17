@@ -6427,4 +6427,13 @@ class L10nJa extends L10n {
   @override
   String get windowOtherCopyStuck =>
       'Fogataはすでに開いていますが、応答がありません。ウィンドウが見えない場合は、時計の近くにあるアイコンから終了するか、システムの実行中のアプリの一覧で終了してから、もう一度Fogataを開いてください。';
+
+  @override
+  String roomShareWindowSoundToo(String system) {
+    String _temp0 = intl.Intl.selectLogic(system, {
+      'macos': '音声も共有：このウィンドウだけでなく、ウィンドウのアプリが再生するすべての音声（Safariの場合は、ほかのアプリのWebページの音声も）',
+      'other': '音声も共有：このウィンドウだけでなく、ウィンドウのプログラムが再生するすべての音声',
+    });
+    return '$_temp0';
+  }
 }

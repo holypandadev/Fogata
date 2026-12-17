@@ -1554,5 +1554,6 @@
   "groupSettingsMoveConfirm": "Spostalo",
   "updateRequiredComingTip": "Questa versione non funziona più con quella più recente dei tuoi amici. Fogata la sta scaricando.",
   "updateRequiredFailedTip": "{kind, select, noPackage{Non c’è ancora una nuova versione per questo sistema. Fogata continua a cercare.} disk{Impossibile salvare la nuova versione su questo computer. Controlla lo spazio libero e riprova.} cannotInstall{Questa copia di Fogata non può aggiornarsi da sola. Installa la nuova versione a mano.} other{Non è ancora stato possibile installare la nuova versione. Fogata riprova da solo.}}",
-  "windowOtherCopyStuck": "Fogata è già aperto, ma non ha risposto. Se non vedi la sua finestra, chiudilo dalla sua icona vicino all’orologio o terminalo nell’elenco delle app in esecuzione del tuo sistema, poi riapri Fogata."
+  "windowOtherCopyStuck": "Fogata è già aperto, ma non ha risposto. Se non vedi la sua finestra, chiudilo dalla sua icona vicino all’orologio o terminalo nell’elenco delle app in esecuzione del tuo sistema, poi riapri Fogata.",
+  "roomShareWindowSoundToo": "{system, select, macos{Condividi anche l’audio: tutto ciò che riproduce l’app della finestra, non solo questa finestra (con Safari, anche le pagine web di altre app)} other{Condividi anche l’audio: tutto ciò che riproduce il programma della finestra, non solo questa finestra}}"
 }
