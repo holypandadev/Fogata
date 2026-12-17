@@ -1562,5 +1562,5 @@
   "appMembersSeeAddress": "Los miembros de un grupo se conectan directamente a este dispositivo, así que pueden ver su dirección de internet (dirección IP).",
   "settingsAddressTitle": "Quién ve tu dirección",
   "settingsAddressNote": "Tus amigos y los miembros de tus grupos se conectan directamente a este dispositivo, así que pueden ver su dirección de internet (dirección IP). También la ven los ordenadores de la red pública a los que Fogata pregunta para encontrarlos.",
-  "windowTrayNew": "{n, plural, =1{Fogata · 1 novedad} other{Fogata · {n} novedades}}"
+  "windowTrayNew": "{n, plural, one{Fogata · {n} novedad} other{Fogata · {n} novedades}}"
 }

@@ -6897,7 +6897,7 @@ class L10nFr extends L10n {
       n,
       locale: localeName,
       other: 'Fogata · $n nouveautés',
-      one: 'Fogata · 1 nouveauté',
+      one: 'Fogata · $n nouveauté',
     );
     return '$_temp0';
   }
