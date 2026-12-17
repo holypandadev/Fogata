@@ -1,5 +1,5 @@
-// The Linux tray icon's clicks: should their stream end or fail, the window no longer
-// counts on the icon to come back.
+// The Linux tray icon's clicks: should their stream end or fail, or the icon not be shown
+// again, the window no longer counts on the icon to come back.
 
 import 'dart:async';
 import 'dart:ui';
@@ -42,4 +42,13 @@ void main() {
       await events.close();
     },
   );
+  test('an icon that cannot be shown again lets the window quit', () async {
+    final events = StreamController<UiTrayEvent>();
+    followLinuxTray(events.stream, quit);
+    await relabelLinuxTray(() async => true);
+    expect(hasTray, isTrue);
+    await relabelLinuxTray(() async => false);
+    expect(hasTray, isFalse);
+    await events.close();
+  });
 }

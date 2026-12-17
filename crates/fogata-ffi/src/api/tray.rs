@@ -41,8 +41,9 @@ pub fn tray_events(sink: StreamSink<UiTrayEvent>) -> Result<()> {
 }
 
 /// Shows the icon, a `width` × `height` picture in rows of red, green, blue and alpha
-/// bytes, named `title`, with the menu `items`. False when the desktop shows no tray
-/// icons (no StatusNotifier host, or no session bus): none is made then.
+/// bytes, named `title`, with the menu `items`, in place of one shown before. False when
+/// the desktop shows no tray icons (no StatusNotifier host, or no session bus): none is
+/// made then, and one shown before stays as it was.
 pub async fn show_tray(
     title: String,
     width: u32,
@@ -102,15 +103,27 @@ pub async fn show_tray(
                 None
             }
         };
-        let shown = tray.is_some();
-        *TRAY.lock().unwrap_or_else(|e| e.into_inner()) = tray;
-        Ok(shown)
+        Ok(keep_shown(
+            &mut TRAY.lock().unwrap_or_else(|e| e.into_inner()),
+            tray,
+        ))
     }
     #[cfg(not(target_os = "linux"))]
     {
         let _ = (title, width, height, rgba, items);
         Ok(false)
     }
+}
+
+/// Puts `new` in `shown`'s place when there is one, and says whether an icon is shown. An
+/// icon made again (its menu in another language) that cannot be made leaves the one shown
+/// before: without it, the window would hide with nothing to bring it back.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn keep_shown<T>(shown: &mut Option<T>, new: Option<T>) -> bool {
+    if new.is_some() {
+        *shown = new;
+    }
+    shown.is_some()
 }
 
 /// Takes the icon away, as the application quits.
@@ -121,4 +134,20 @@ pub fn hide_tray() -> Result<()> {
         drop(TRAY.lock().unwrap_or_else(|e| e.into_inner()).take());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::keep_shown;
+
+    #[test]
+    fn an_icon_that_cannot_be_made_again_leaves_the_one_shown() {
+        let mut shown = None;
+        assert!(!keep_shown(&mut shown, None::<&str>));
+        assert!(keep_shown(&mut shown, Some("English")));
+        assert!(keep_shown(&mut shown, None));
+        assert_eq!(shown, Some("English"));
+        assert!(keep_shown(&mut shown, Some("Español")));
+        assert_eq!(shown, Some("Español"));
+    }
 }

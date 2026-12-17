@@ -7,6 +7,7 @@ import '../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
+// These functions are ignored because they are not marked as `pub`: `keep_shown`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `clone`, `clone`, `clone`, `eq`, `fmt`, `fmt`, `fmt`
 
 /// Clicks on the icon and its menu from now on; a new call replaces the previous stream.
@@ -14,8 +15,9 @@ Stream<UiTrayEvent> trayEvents() =>
     RustLib.instance.api.crateApiTrayTrayEvents();
 
 /// Shows the icon, a `width` × `height` picture in rows of red, green, blue and alpha
-/// bytes, named `title`, with the menu `items`. False when the desktop shows no tray
-/// icons (no StatusNotifier host, or no session bus): none is made then.
+/// bytes, named `title`, with the menu `items`, in place of one shown before. False when
+/// the desktop shows no tray icons (no StatusNotifier host, or no session bus): none is
+/// made then, and one shown before stays as it was.
 Future<bool> showTray({
   required String title,
   required int width,

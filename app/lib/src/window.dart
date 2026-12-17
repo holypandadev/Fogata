@@ -517,10 +517,22 @@ Future<void> relabelTray() async {
   if (!_inTray) return;
   try {
     if (Platform.isLinux) {
-      await _showLinuxTray();
+      await relabelLinuxTray(_showLinuxTray);
     } else {
       await _trayMenu();
     }
+  } catch (_) {}
+}
+
+/// Shows Linux's icon again with `show`. Should no icon be left (the library keeps the one
+/// shown before when it cannot make the new one, so this is a desktop that took it away),
+/// closing the window quits from then on, and a window hidden in the tray comes back.
+@visibleForTesting
+Future<void> relabelLinuxTray(Future<bool> Function() show) async {
+  if (await show() || !_inTray) return;
+  _inTray = false;
+  try {
+    if (!await windowManager.isVisible()) await showWindow();
   } catch (_) {}
 }
 
