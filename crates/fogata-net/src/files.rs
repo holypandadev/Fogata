@@ -1295,8 +1295,51 @@ async fn answered(stream: &mut Stream, status: u8) -> Result<(), FileError> {
 }
 
 /// Fetches file `id` of `size` bytes, shared in `group`, from `peer` into memory, for a
-/// preview: nothing is written to disk.
+/// preview: nothing is written to disk. The whole of it must come within
+/// [`preview_time`]: a holder that sends a byte now and then, each within the idle time,
+/// would otherwise hold the previews' memory, and the turn of every preview after it, for
+/// as long as it liked.
 pub async fn fetch_to_memory(
+    node: &NodeHandle,
+    group: GroupId,
+    peer: PeerId,
+    id: [u8; 32],
+    size: u64,
+) -> Result<Vec<u8>, FileError> {
+    fetch_to_memory_within(node, group, peer, id, size, preview_time(size)).await
+}
+
+/// The least rate a preview comes at, past [`PREVIEW_START`]: 128 kbit/s, a slow phone
+/// connection.
+const PREVIEW_LEAST_RATE: u64 = 16 * 1024;
+/// What a preview may take besides its bytes at [`PREVIEW_LEAST_RATE`]: the request, its
+/// answer and a turn among the holder's.
+const PREVIEW_START: Duration = Duration::from_secs(60);
+
+/// How long a preview of `size` bytes may take in all.
+fn preview_time(size: u64) -> Duration {
+    PREVIEW_START.saturating_add(Duration::from_secs(size / PREVIEW_LEAST_RATE))
+}
+
+async fn fetch_to_memory_within(
+    node: &NodeHandle,
+    group: GroupId,
+    peer: PeerId,
+    id: [u8; 32],
+    size: u64,
+    limit: Duration,
+) -> Result<Vec<u8>, FileError> {
+    tokio::time::timeout(limit, fetch_to_memory_now(node, group, peer, id, size))
+        .await
+        .unwrap_or_else(|_| {
+            Err(FileError::Io(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "the preview came too slowly",
+            )))
+        })
+}
+
+async fn fetch_to_memory_now(
     node: &NodeHandle,
     group: GroupId,
     peer: PeerId,
@@ -2898,6 +2941,46 @@ mod tests {
         assert!(got.capacity() < 1024, "{}", got.capacity());
         let other = fetch_to_memory(&node_b, group, peer_a, id, 10).await;
         assert!(matches!(other, Err(FileError::Damaged)), "{other:?}");
+    }
+
+    /// A preview that comes a byte at a time, each well within the idle time, is given up
+    /// once its whole time is over.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_preview_that_trickles_in_is_given_up() {
+        let (node_a, node_b, peer_a, log, _ana, _bea) = two_members().await;
+        let group = log.group_id();
+        let mut incoming = node_a.streams().accept(FILE_PROTOCOL).unwrap();
+        let taker = node_a.background();
+        node_a.spawn(async move {
+            while let Some((_, mut stream)) = taker.next_stream(&mut incoming).await {
+                tokio::spawn(async move {
+                    let mut request = [0u8; 56];
+                    stream.read_exact(&mut request).await.unwrap();
+                    stream.write_all(&[FOUND]).await.unwrap();
+                    stream.write_all(&1000u64.to_be_bytes()).await.unwrap();
+                    while stream.write_all(&[7]).await.is_ok() {
+                        tokio::time::sleep(Duration::from_millis(200)).await;
+                    }
+                });
+            }
+        });
+        let began = std::time::Instant::now();
+        let got = fetch_to_memory_within(
+            &node_b,
+            group,
+            peer_a,
+            [7; 32],
+            1000,
+            Duration::from_secs(3),
+        )
+        .await;
+        assert!(
+            matches!(&got, Err(FileError::Io(e)) if e.kind() == io::ErrorKind::TimedOut),
+            "{got:?}"
+        );
+        assert!(began.elapsed() < Duration::from_secs(10));
+        // A 10 MiB picture at the least rate, and what comes before.
+        assert_eq!(preview_time(10 << 20), Duration::from_secs(60 + 640));
     }
 
     /// A path made a pipe between the check and the open is refused at once, rather than
