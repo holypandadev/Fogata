@@ -254,3 +254,6 @@ of the shell's history and the list of processes.
 - The old computer keeps chats and attachments, sealed with its own key, until the person
   deletes them; the identity, the friend secrets, the recovery key, the plain
   copies made while sealing and the files sealing refused are written over and gone from it.
+  One that cannot go as the move ends (an antivirus holding it, say) keeps none of the others
+  from going and does not make the move fail; it is tried again at each start while the
+  folder says "moved".

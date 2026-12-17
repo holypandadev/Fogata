@@ -561,6 +561,12 @@ impl TransferControl {
     pub fn stopped(&self) -> bool {
         self.stage.stopped()
     }
+
+    /// Whether the move's end began ([`Phase`]): from then on the account may be on the other
+    /// computer already, whatever happens here.
+    pub fn ending(&self) -> bool {
+        *self.stage.phase.lock().unwrap_or_else(|e| e.into_inner()) == Phase::Ending
+    }
 }
 
 /// How far a move got on this computer.
@@ -717,6 +723,7 @@ pub(crate) fn refuse_if_moved(dir: &Path) -> Result<()> {
 pub fn state(dir: &Path) -> TransferState {
     recover(dir);
     if let Some(moved) = moved(dir) {
+        finish_deactivating(dir, &moved);
         return TransferState::Moved(moved);
     }
     match stage_of(dir) {
@@ -2651,7 +2658,11 @@ async fn sent(
     if !options.lose_moved {
         let _ = channel.send(&Msg::Moved).await;
     }
-    deactivate(dir)?;
+    // The account is on the new computer whatever happens here: what cannot go now goes
+    // at a later start ([`state`]).
+    if let Err(e) = deactivate(dir) {
+        tracing::warn!("the account moved, and some of what it left here is still there: {e:#}");
+    }
     // The new computer forgets the move's secret only once that word came: the connection
     // stays until it closes its end, or the word could go with it on a busy computer.
     channel.linger().await;
@@ -2709,7 +2720,12 @@ async fn finish_resumed(
             moved.state = MovedState::Moved;
             mark_moved(dir, &moved)?;
             let _ = channel.send(&Msg::Moved).await;
-            deactivate(dir)?;
+            // As above: the account moved, what cannot go now goes at a later start.
+            if let Err(e) = deactivate(dir) {
+                tracing::warn!(
+                    "the account moved, and some of what it left here is still there: {e:#}"
+                );
+            }
             // As above: the word that the move is over reaches the new computer first.
             channel.linger().await;
             Ok(TransferEvent::Done {
@@ -2739,7 +2755,9 @@ fn mark_moved(dir: &Path, moved: &Moved) -> Result<()> {
 
 /// The new computer uses the account now: this one keeps nothing that makes it that person
 /// (the identity, the friend secrets), only what the person may delete later.
-/// Each of those files is written over before it goes ([`wipe`]).
+/// Each of those files is written over before it goes ([`wipe`]). One that cannot go now
+/// (held by an antivirus, say) does not keep the others: the first error comes back once
+/// all were tried, and [`state`] tries again at each start while any is left.
 fn deactivate(dir: &Path) -> Result<()> {
     if vault::key_name(dir).is_none() {
         tracing::warn!(
@@ -2748,6 +2766,19 @@ fn deactivate(dir: &Path) -> Result<()> {
             dir.display()
         );
     }
+    let mut first = None;
+    for path in left_of_the_person(dir)? {
+        if let Err(e) = wipe(&path) {
+            tracing::warn!("{e:#}");
+            first.get_or_insert(e);
+        }
+    }
+    first.map_or(Ok(()), Err)
+}
+
+/// What [`deactivate`] takes away that is still in `dir`.
+fn left_of_the_person(dir: &Path) -> Result<Vec<PathBuf>> {
+    let mut left = Vec::new();
     for entry in fs::read_dir(dir)?.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
         // The identity, the friend secrets, the recovery key that proves copies, and the
@@ -2760,7 +2791,7 @@ fn deactivate(dir: &Path) -> Result<()> {
             || name.starts_with(crate::recovery::KEY_FILE)
             || name == "joins.json"
         {
-            wipe(&entry.path())?;
+            left.push(entry.path());
         }
     }
     // The plain files refused by sealing are secrets of the account too, or were taken
@@ -2768,10 +2799,30 @@ fn deactivate(dir: &Path) -> Result<()> {
     for sub in [crate::store::BACKUP_DIR, crate::store::REFUSED_DIR] {
         let path = dir.join(sub);
         if fs::symlink_metadata(&path).is_ok() {
-            wipe(&path)?;
+            left.push(path);
         }
     }
-    Ok(())
+    Ok(left)
+}
+
+/// A move that ended while some of what [`deactivate`] takes away could not go: tried again
+/// now, if no copy of Fogata runs on `dir`.
+fn finish_deactivating(dir: &Path, moved: &Moved) {
+    if moved.state != MovedState::Moved
+        || left_of_the_person(dir).map_or(true, |left| left.is_empty())
+    {
+        return;
+    }
+    let Ok(store) = Store::open(dir.to_path_buf()) else {
+        return;
+    };
+    let Ok(_running) = store.hold_running() else {
+        return;
+    };
+    match deactivate(dir) {
+        Ok(()) => tracing::info!("what the move left of the account here is gone now"),
+        Err(e) => tracing::warn!("what the move left of the account here is still there: {e:#}"),
+    }
 }
 
 /// Removes the file or folder at `path`, writing every file in it over with zeros first, so
@@ -2782,8 +2833,15 @@ fn deactivate(dir: &Path) -> Result<()> {
 pub(crate) fn wipe(path: &Path) -> Result<()> {
     let meta = fs::symlink_metadata(path)?;
     if meta.is_dir() {
+        // Every file is tried, one that cannot go does not keep the others.
+        let mut first = None;
         for entry in fs::read_dir(path)?.flatten() {
-            wipe(&entry.path())?;
+            if let Err(e) = wipe(&entry.path()) {
+                first.get_or_insert(e);
+            }
+        }
+        if let Some(e) = first {
+            return Err(e);
         }
         return fs::remove_dir(path).with_context(|| format!("cannot remove {}", path.display()));
     }
@@ -3999,6 +4057,51 @@ mod tests {
             .collect();
         left.sort();
         assert_eq!(left, ["logs", "moved.json"]);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A file that cannot go as the move ends (held, or in a folder that cannot change)
+    /// keeps none of the others, and goes at a later start, while the account is "moved".
+    #[cfg(unix)]
+    #[test]
+    fn what_cannot_go_as_a_move_ends_goes_at_a_later_start() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = folder("deactivate-later");
+        for file in ["identity.key", "friends.bin", "joins.json"] {
+            fs::write(dir.join(file), b"x").unwrap();
+        }
+        let refused = dir.join(crate::store::REFUSED_DIR);
+        fs::create_dir_all(&refused).unwrap();
+        fs::write(refused.join("identity.key"), b"x").unwrap();
+        let backup = dir.join(crate::store::BACKUP_DIR);
+        fs::create_dir_all(&backup).unwrap();
+        fs::write(backup.join("friends.bin"), b"x").unwrap();
+        fs::set_permissions(&backup, fs::Permissions::from_mode(0o500)).unwrap();
+        let held = fs::remove_file(backup.join("friends.bin")).is_err();
+        let moved = Moved {
+            state: MovedState::Moved,
+            transfer: "ab".repeat(16),
+            to: "new".into(),
+            name: "Ana".into(),
+            at_ms: 1,
+            key: MoveKey::default(),
+        };
+        mark_moved(&dir, &moved).unwrap();
+        if held {
+            assert!(deactivate(&dir).is_err());
+            for gone in ["identity.key", "friends.bin", "joins.json"] {
+                assert!(!dir.join(gone).exists(), "{gone} kept");
+            }
+            assert!(!refused.exists());
+            assert!(backup.join("friends.bin").exists());
+            // Still held at the next start: told, and the account stays moved.
+            assert!(matches!(state(&dir), TransferState::Moved(_)));
+            assert!(backup.join("friends.bin").exists());
+        }
+        fs::set_permissions(&backup, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(matches!(state(&dir), TransferState::Moved(_)));
+        assert!(!backup.exists());
+        assert!(left_of_the_person(&dir).unwrap().is_empty());
         fs::remove_dir_all(&dir).unwrap();
     }
 

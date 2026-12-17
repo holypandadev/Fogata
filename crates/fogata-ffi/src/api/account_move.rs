@@ -334,19 +334,31 @@ fn follow(moving: transfer::Transfer, sink: StreamSink<UiMoveEvent>) {
     *CONTROL.lock().unwrap_or_else(|e| e.into_inner()) = Some(control.clone());
     RUNTIME.spawn(forward(
         moving.events,
-        move || control.stopped(),
+        move || made_up_end(control.stopped(), control.ending()),
         move |event| sink.add(event).is_ok(),
     ));
+}
+
+/// How a move that ended with no last event ended, as far as this computer can tell:
+/// stopped when it was asked to stop; not confirmed once its end began, as the account may
+/// be on the other computer already; else something that went wrong on this computer.
+fn made_up_end(stopped: bool, ending: bool) -> Failure {
+    if stopped {
+        Failure::Cancelled
+    } else if ending {
+        Failure::Unconfirmed
+    } else {
+        Failure::Other(String::new())
+    }
 }
 
 /// Gives a move's events to `add` up to its last one, or until `add` takes no more. Events
 /// that end with no last one (the move's task panicked, or was stopped while it looked for
 /// the other computer) get one made up, as the core's own `Transfer::finish` does, or the
-/// screens would wait for it for ever: stopped when `stopped` says so, else something that
-/// went wrong on this computer.
+/// screens would wait for it for ever: the failure `ended` gives ([`made_up_end`]).
 async fn forward(
     mut events: tokio::sync::mpsc::UnboundedReceiver<TransferEvent>,
-    stopped: impl Fn() -> bool,
+    ended: impl Fn() -> Failure,
     mut add: impl FnMut(UiMoveEvent) -> bool,
 ) {
     while let Some(event) = events.recv().await {
@@ -355,12 +367,7 @@ async fn forward(
             return;
         }
     }
-    let failure = if stopped() {
-        Failure::Cancelled
-    } else {
-        Failure::Other(String::new())
-    };
-    add(ui_event(TransferEvent::Failed(failure)));
+    add(ui_event(TransferEvent::Failed(ended())));
 }
 
 /// New computer: shows a code and brings the account of the computer where it is typed,
@@ -434,14 +441,14 @@ mod tests {
 
     /// The events a move's task sends before it ends without a last one, as `forward` gives
     /// them on.
-    fn forwarded(stopped: bool) -> Vec<(UiMoveEventKind, Option<String>)> {
+    fn forwarded(stopped: bool, ending: bool) -> Vec<(UiMoveEventKind, Option<String>)> {
         let (send, events) = tokio::sync::mpsc::unbounded_channel();
         send.send(TransferEvent::Looking).unwrap();
         drop(send);
         let mut got = Vec::new();
         RUNTIME.block_on(forward(
             events,
-            || stopped,
+            || made_up_end(stopped, ending),
             |event| {
                 got.push((event.kind, event.failure));
                 true
@@ -451,19 +458,24 @@ mod tests {
     }
 
     /// A move's task that ends with no last event (it panicked, or was stopped while it
-    /// looked for the other computer) still ends the screens' stream.
+    /// looked for the other computer) still ends the screens' stream. Once its end began,
+    /// the account may have gone: that is said, not a failure here.
     #[test]
     fn a_move_that_ends_with_no_last_event_still_ends() {
         assert_eq!(
-            forwarded(false),
+            forwarded(false, false),
             [
                 (UiMoveEventKind::Looking, None),
                 (UiMoveEventKind::Failed, Some("other".into())),
             ]
         );
         assert_eq!(
-            forwarded(true)[1],
+            forwarded(true, false)[1],
             (UiMoveEventKind::Failed, Some("cancelled".into()))
+        );
+        assert_eq!(
+            forwarded(false, true)[1],
+            (UiMoveEventKind::Failed, Some("unconfirmed".into()))
         );
     }
 }
