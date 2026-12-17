@@ -3,7 +3,9 @@
 //! A code is too short to carry a key. Both sides first stretch it with Argon2id, so that
 //! DHT nodes that see the rendezvous points cannot simply try every code, and then run SPAKE2
 //! with it: whoever does not know the code gets one guess per run, and the inviting device
-//! stops answering after [`MAX_FAILED_RUNS`] failed runs.
+//! stops answering after [`MAX_FAILED_RUNS`] failed runs. A run opens with a gate keyed by
+//! the stretched code; a wrong gate is a guess too, and the device stops answering after
+//! [`MAX_WRONG_GATES`] of them.
 //!
 //! The stretch is salted with the UTC hour the code was made in, so that a table of stretched
 //! codes computed in advance serves one hour only. The last bit of a code is the parity of
@@ -26,6 +28,13 @@ use crate::{FriendError, secret::derive};
 pub const CODE_LIFETIME_MS: u64 = 10 * 60 * 1000;
 /// Failed runs after which the inviting device stops answering a code.
 pub const MAX_FAILED_RUNS: u32 = 3;
+/// Wrong gates after which the inviting device stops answering a code. A wrong gate tests
+/// one guess of the code, as a failed run does, so the guesses stay bounded; it is a budget
+/// of its own because a gate costs nothing to make up: with the runs' three, a stranger who
+/// reached the device could end the code with three junk messages, and a person who typed
+/// the code wrong a few times would lose it. Ten wrong gates add ten guesses of 2^49 to a
+/// code's chances, which is nothing.
+pub const MAX_WRONG_GATES: u32 = 10;
 /// Length of the window a code is stretched with: the UTC hour it was made in.
 pub const CODE_WINDOW_SECS: u64 = 3600;
 const SALT: &[u8] = b"fogata/v2/friend-code";

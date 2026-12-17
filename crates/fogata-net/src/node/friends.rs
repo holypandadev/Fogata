@@ -33,7 +33,7 @@ use fogata_crypto::{DeviceIdentity, DevicePublicKey, GroupId};
 use fogata_friends::{
     Animated, Animation, CODE_LIFETIME_MS, CodeInviter, CodeReply, CodeRequester, CodeSecrets,
     CodeStart, FriendBook, FriendError, FriendLink, FriendSecret, Introduction, LINK_LIFETIME_MS,
-    MAX_FAILED_RUNS, MAX_LINK_ADDRS, MutualAsk, RequestOutcome,
+    MAX_FAILED_RUNS, MAX_LINK_ADDRS, MAX_WRONG_GATES, MutualAsk, RequestOutcome,
 };
 use fogata_proto::{FriendRequest, FriendResponse};
 use fogata_state::Entry;
@@ -155,6 +155,8 @@ pub(super) struct ShownCode {
     pub(super) secrets: CodeSecrets,
     pub(super) expires_ms: u64,
     failed: u32,
+    /// Runs opened with a gate the code did not make (see [`MAX_WRONG_GATES`]).
+    wrong_gates: u32,
 }
 
 pub(super) struct SoughtCode {
@@ -172,6 +174,7 @@ impl ShownCode {
             secrets,
             expires_ms: u64::MAX,
             failed: 0,
+            wrong_gates: 0,
         }
     }
 }
@@ -202,9 +205,13 @@ pub(super) struct FriendContext {
     pub(super) sought_code: Option<SoughtCode>,
     /// Device reached with the code typed here, until it has our request.
     code_target: Option<(DevicePublicKey, String)>,
-    pub(super) requesting: HashMap<PeerId, CodeRequester>,
-    /// Runs of the code shown here waiting for their last message, and when each began.
-    pub(super) inviting: HashMap<PeerId, (CodeInviter, Instant)>,
+    /// Runs of the code typed here waiting for their answer, and the message that opened
+    /// each: sent again byte for byte when the answer is lost or the connection drops, so the
+    /// device showing the code does not count the run as failed.
+    pub(super) requesting: HashMap<PeerId, (CodeRequester, CodeStart)>,
+    /// Runs of the code shown here waiting for their last message, when each began, and the
+    /// message that opened it.
+    pub(super) inviting: HashMap<PeerId, (CodeInviter, Instant, CodeStart)>,
     /// Friends recognised on a connection, by transport identity.
     pub(super) online: HashMap<PeerId, DevicePublicKey>,
     pub(super) targets: HashMap<PeerId, Target>,
@@ -828,6 +835,7 @@ impl Node {
                     secrets,
                     expires_ms: now + CODE_LIFETIME_MS,
                     failed: 0,
+                    wrong_gates: 0,
                 });
                 self.provided.1 = None;
             }
@@ -852,6 +860,7 @@ impl Node {
                     expires_ms: now + CODE_LIFETIME_MS,
                     request_secret,
                 });
+                f.requesting.clear();
                 f.contacted.retain(|(_, c)| *c != Contact::Code);
                 f.last_lookup = None;
                 let lan: Vec<PeerId> = f.lan.iter().copied().collect();
@@ -1067,10 +1076,8 @@ impl Node {
                     }
                     Some(FriendPending::Hello(_)) => Contact::Friend,
                     Some(FriendPending::LinkRequest) => Contact::Link,
-                    Some(FriendPending::CodeStart) => {
-                        f.requesting.remove(&peer);
-                        Contact::Code
-                    }
+                    // The run stays, to be sent again as it was.
+                    Some(FriendPending::CodeStart) => Contact::Code,
                     Some(FriendPending::Call(id)) => {
                         self.call_step_failed(id, peer, false);
                         return;
@@ -1350,16 +1357,38 @@ impl Node {
         let Some(code) = f.code.as_mut().filter(|c| now <= c.expires_ms) else {
             return FriendResponse::Refused;
         };
+        // A wrong gate is a guess of the code: counted, on a budget of its own, since anyone
+        // who reached this device can make one up (see `MAX_WRONG_GATES`).
         if !fogata_friends::code_gate_ok(&code.secrets, &local, &remote, &gate) {
+            code.wrong_gates += 1;
+            if code.wrong_gates >= MAX_WRONG_GATES {
+                f.code = None;
+                f.inviting.clear();
+                self.info("the friend code was tried wrong too many times; it no longer works");
+            }
             return FriendResponse::Refused;
         }
-        // Only runs that end badly count: a last message that does not open, or none
-        // in time. A device that asks again with its run still open (the answer was
-        // lost, the connection dropped) starts it again for free.
+        let Ok(gate) = <[u8; 32]>::try_from(gate.as_slice()) else {
+            return FriendResponse::Refused;
+        };
+        let start = CodeStart { gate, spake };
+        // Only runs that end badly count: a last message that does not open, or none in
+        // time. A device that sends its first message again, byte for byte, while its run is
+        // still open (the answer was lost, the connection dropped) starts it again for free:
+        // the message commits to one guess, which it tests again. Another message replaces
+        // the open run and counts it as failed, or each would be a guess for nothing.
+        let began = match f.inviting.remove(&peer) {
+            Some((_, began, open)) if open == start => Some(began),
+            Some(_) => {
+                code.failed += 1;
+                None
+            }
+            None => None,
+        };
         let expired = f
             .inviting
             .iter()
-            .filter(|(p, (_, at))| **p != peer && at.elapsed() >= CODE_RUN)
+            .filter(|(_, (_, at, _))| at.elapsed() >= CODE_RUN)
             .map(|(p, _)| *p)
             .collect::<Vec<_>>();
         for gone in expired {
@@ -1372,10 +1401,6 @@ impl Node {
             self.info("the friend code failed too many times; it no longer works");
             return FriendResponse::Refused;
         }
-        let Ok(gate) = <[u8; 32]>::try_from(gate.as_slice()) else {
-            return FriendResponse::Refused;
-        };
-        let start = CodeStart { gate, spake };
         match fogata_friends::code_reply(
             &identity,
             &profile,
@@ -1385,7 +1410,9 @@ impl Node {
             &start,
         ) {
             Ok((inviter, reply)) => {
-                f.inviting.insert(peer, (inviter, Instant::now()));
+                // A run started again keeps the time it began: it is still one run.
+                let began = began.unwrap_or_else(Instant::now);
+                f.inviting.insert(peer, (inviter, began, start));
                 FriendResponse::CodeReply {
                     spake: reply.spake,
                     sealed: reply.sealed,
@@ -1401,7 +1428,7 @@ impl Node {
         let Some(f) = self.friends.as_mut() else {
             return FriendResponse::Refused;
         };
-        let Some((inviter, _)) = f.inviting.remove(&peer) else {
+        let Some((inviter, ..)) = f.inviting.remove(&peer) else {
             return FriendResponse::Refused;
         };
         match inviter.finish(&sealed) {
@@ -1959,7 +1986,7 @@ impl Node {
                 }
             }
             (FriendPending::CodeStart, FriendResponse::CodeReply { spake, sealed }) => {
-                let Some(requester) = f.requesting.remove(&peer) else {
+                let Some((requester, _)) = f.requesting.remove(&peer) else {
                     return;
                 };
                 let Some(request_secret) = f.sought_code.as_ref().map(|c| c.request_secret.clone())
@@ -2001,12 +2028,14 @@ impl Node {
             }
             (FriendPending::CodeFinish, FriendResponse::Pending) => {
                 f.sought_code = None;
+                f.requesting.clear();
                 if let Some((device, name)) = f.code_target.take() {
                     self.emit(NodeEvent::FriendRequestSent { device, name });
                 }
             }
             (FriendPending::CodeFinish, FriendResponse::Refused) => {
                 f.sought_code = None;
+                f.requesting.clear();
                 if let Some((device, _)) = f.code_target.take() {
                     f.book.outgoing.remove(&device);
                     self.changed();
@@ -2187,6 +2216,7 @@ mod tests {
             secrets: CodeSecrets::stretch(&code, at),
             expires_ms: u64::MAX,
             failed: 0,
+            wrong_gates: 0,
         });
         typer.sought_code = Some(SoughtCode {
             secrets: CodeSecrets::stretch(&typed, at + 5),
@@ -2828,29 +2858,25 @@ mod tests {
                 .secrets
                 .clone();
             let (bea_peer, ana_peer) = (PeerId::random(), n.local_peer());
-            let start_run = |n: &mut Node| {
-                let (requester, start) = fogata_friends::code_start(
-                    &secrets,
-                    &bea_peer.to_bytes(),
-                    &ana_peer.to_bytes(),
-                );
-                let answer = n.on_friend_request(
+            let (requester, start) =
+                fogata_friends::code_start(&secrets, &bea_peer.to_bytes(), &ana_peer.to_bytes());
+            let send = |n: &mut Node| {
+                n.on_friend_request(
                     bea_peer,
                     FriendRequest::CodeStart {
                         gate: start.gate.to_vec(),
-                        spake: start.spake,
+                        spake: start.spake.clone(),
                     },
-                );
-                (requester, answer)
+                )
             };
-            // Bea's network drops Ana's answer three times; Bea asks again each time.
+            // Bea's network drops Ana's answer three times; Bea sends its message again each
+            // time, as it was.
             for _ in 0..3 {
-                let (_, answer) = start_run(n);
-                if !matches!(answer, FriendResponse::CodeReply { .. }) {
+                if !matches!(send(n), FriendResponse::CodeReply { .. }) {
                     return "a lost answer cost the code";
                 }
             }
-            let (requester, FriendResponse::CodeReply { spake, sealed }) = start_run(n) else {
+            let FriendResponse::CodeReply { spake, sealed } = send(n) else {
                 return "the fourth run was refused";
             };
             let reply = CodeReply { spake, sealed };
@@ -2866,6 +2892,83 @@ mod tests {
         })
         .await;
         assert_eq!(outcome, "asked");
+        node.shutdown().await.unwrap();
+    }
+
+    /// Every guess of a code counts. A run opened again with another message replaces the open
+    /// one as a failed run, so three of them end the code; a gate the code did not make counts
+    /// on a budget of its own, so a few junk messages do not end it, and ten do.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn every_guess_of_a_friend_code_counts() {
+        use fogata_friends::FriendBook;
+        use fogata_proto::{FriendRequest, FriendResponse};
+        let ana = Arc::new(DeviceIdentity::generate().unwrap());
+        let (node, _events) = start(NodeConfig {
+            identity: ana.clone(),
+            groups: Vec::new(),
+            friends: Some(FriendBook::new(&ana, "Ana", 1).unwrap()),
+            listen_port: 0,
+            bootstrap: Vec::new(),
+            use_dht: false,
+            use_mdns: false,
+            bridge: false,
+            peers: Vec::new(),
+            remembered: Vec::new(),
+            hidden: false,
+            spill_dir: None,
+        })
+        .unwrap();
+        node.create_friend_code().await.unwrap();
+        let answers = inspect(&node, move |n| {
+            let secrets = n
+                .friends
+                .as_ref()
+                .unwrap()
+                .code
+                .as_ref()
+                .unwrap()
+                .secrets
+                .clone();
+            let ana_peer = n.local_peer();
+            let replied = |n: &mut Node, peer: PeerId, wrong: bool| {
+                let (_, start) =
+                    fogata_friends::code_start(&secrets, &peer.to_bytes(), &ana_peer.to_bytes());
+                let gate = if wrong {
+                    vec![7; 32]
+                } else {
+                    start.gate.to_vec()
+                };
+                let request = FriendRequest::CodeStart {
+                    gate,
+                    spake: start.spake,
+                };
+                matches!(
+                    n.on_friend_request(peer, request),
+                    FriendResponse::CodeReply { .. }
+                )
+            };
+            let shown = |n: &Node| n.friends.as_ref().unwrap().code.is_some();
+            // Nine junk gates from strangers: the code still answers.
+            for _ in 0..MAX_WRONG_GATES - 1 {
+                assert!(!replied(n, PeerId::random(), true));
+            }
+            let after_junk = shown(n) && replied(n, PeerId::random(), false);
+            // The same device opening its run again with new messages: the third
+            // replacement ends the code.
+            let bea = PeerId::random();
+            let runs: Vec<bool> = (0..=MAX_FAILED_RUNS)
+                .map(|_| replied(n, bea, false))
+                .collect();
+            let ended = !shown(n);
+            // A code shown again, and ended by its tenth wrong gate.
+            n.friends.as_mut().unwrap().code = Some(ShownCode::lasting(secrets.clone()));
+            for _ in 0..MAX_WRONG_GATES {
+                replied(n, PeerId::random(), true);
+            }
+            (after_junk, runs, ended, shown(n))
+        })
+        .await;
+        assert_eq!(answers, (true, vec![true, true, true, false], true, false));
         node.shutdown().await.unwrap();
     }
 

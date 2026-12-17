@@ -127,7 +127,8 @@ impl Node {
         let Some(f) = self.friends.as_mut() else {
             return;
         };
-        f.requesting.remove(&peer);
+        // A run of the code typed here stays, to be sent again as it was on the next
+        // connection.
         f.contacted.retain(|(p, _)| *p != peer);
         f.group_shared.retain(|(p, _)| *p != peer);
         f.offering.retain(|(p, _), _| *p != peer);
@@ -404,9 +405,17 @@ impl Node {
         let Some(sought) = &f.sought_code else {
             return;
         };
-        let (requester, start) =
-            fogata_friends::code_start(&sought.secrets, &local, &peer.to_bytes());
-        f.requesting.insert(peer, requester);
+        // A run already open with this device is sent again byte for byte: the device
+        // showing the code counts any other message from it as a failed run.
+        let start = match f.requesting.get(&peer) {
+            Some((_, start)) => start.clone(),
+            None => {
+                let (requester, start) =
+                    fogata_friends::code_start(&sought.secrets, &local, &peer.to_bytes());
+                f.requesting.insert(peer, (requester, start.clone()));
+                start
+            }
+        };
         self.mark_contacted(peer, Contact::Code);
         self.friend_request(
             peer,
@@ -584,6 +593,55 @@ mod tests {
         .await;
         assert_eq!(online, 4);
         assert!(newest_kept);
+        node.shutdown().await.unwrap();
+    }
+
+    /// A run of the code typed here is sent again byte for byte after the connection drops:
+    /// the device showing the code counts any other message from this one as a failed run.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_code_run_is_sent_again_as_it_was() {
+        let ana = Arc::new(DeviceIdentity::generate().unwrap());
+        let book = fogata_friends::FriendBook::new(&ana, "Ana", 1).unwrap();
+        let (node, _events) = start(NodeConfig {
+            identity: ana,
+            groups: Vec::new(),
+            friends: Some(book),
+            listen_port: 0,
+            bootstrap: Vec::new(),
+            use_dht: false,
+            use_mdns: false,
+            bridge: false,
+            peers: Vec::new(),
+            remembered: Vec::new(),
+            hidden: false,
+            spill_dir: None,
+        })
+        .unwrap();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        node.use_friend_code(fogata_friends::FriendCode::generate(now).unwrap())
+            .await
+            .unwrap();
+        let same = inspect(&node, |n| {
+            let bea = PeerId::random();
+            let sent = |n: &crate::node::Node| {
+                n.friends
+                    .as_ref()
+                    .unwrap()
+                    .requesting
+                    .get(&bea)
+                    .map(|(_, s)| s.clone())
+            };
+            n.send_code_start(bea);
+            let first = sent(n);
+            n.friend_disconnected(bea);
+            n.send_code_start(bea);
+            first.is_some() && first == sent(n)
+        })
+        .await;
+        assert!(same);
         node.shutdown().await.unwrap();
     }
 }

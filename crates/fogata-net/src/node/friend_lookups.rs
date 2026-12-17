@@ -108,6 +108,7 @@ impl Node {
             }
             if f.sought_code.as_ref().is_some_and(|c| now > c.expires_ms) {
                 f.sought_code = None;
+                f.requesting.clear();
                 failures.push(
                     "no device answered the code; check it and that the other device still shows it",
                 );
