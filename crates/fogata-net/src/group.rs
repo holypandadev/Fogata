@@ -108,6 +108,10 @@ pub(crate) struct GroupContext {
     /// The current epoch and when this device first saw it, by its own clock (see
     /// `GroupContext::epoch_began`).
     current_seen: Option<(fogata_state::EpochId, u64)>,
+    /// The current epoch and when this device first saw every member with a post-quantum key
+    /// while that epoch still waited to be sealed with them: what managers after the first on
+    /// the ladder count their turn from (see [`Self::rotate_if_not_hybrid`]).
+    all_keys_seen: Option<(fogata_state::EpochId, u64)>,
     /// The digests of the banner and the picture record last asked for, by the record they
     /// are of (see [`DigestCache`]).
     digests: std::sync::Mutex<DigestCache>,
@@ -202,6 +206,7 @@ impl GroupContext {
             keyless_since: None,
             reported: None,
             current_seen: None,
+            all_keys_seen: None,
             digests: Default::default(),
         };
         ctx.refresh();
@@ -1267,7 +1272,10 @@ impl GroupContext {
     /// Manager of a group at level six: starts a new epoch once the current one was given
     /// with X25519 alone to a member that has published a post-quantum key since (see
     /// `GroupLog::pq_rotation_due`), later for each manager above it on the ladder that
-    /// holds it, as [`Self::rotate_if_old`]. Returns the new entries.
+    /// holds it, as [`Self::rotate_if_old`]. Once every member has a key (a newcomer
+    /// published its own), the first does at once and each one after it an hour after the
+    /// one before, counted from when this device saw the last key come, not a day after
+    /// the epoch began: the managers above may be offline. Returns the new entries.
     pub(crate) fn rotate_if_not_hybrid(&mut self, now_ms: u64) -> Vec<EntryHash> {
         // Aged as the weekly rotation ages it: an epoch dated far ahead does not put off its
         // sealing again for as long as its author's clock ran ahead.
@@ -1288,8 +1296,23 @@ impl GroupContext {
         let due = if before_me == 0 {
             self.log.pq_rotation_due_since(now_ms, Some(began), true)
         } else {
+            // Due now, though not a day old: every member has a key.
+            let all_keys = self.log.pq_rotation_due_since(began, Some(began), true);
+            let current = self.state.current_epoch().map(|e| e.id);
+            let all_keys_since = match (all_keys, self.all_keys_seen, current) {
+                (true, Some((id, at)), Some(current)) if id == current => at,
+                (true, _, Some(current)) => {
+                    self.all_keys_seen = Some((current, now_ms));
+                    now_ms
+                }
+                _ => {
+                    self.all_keys_seen = None;
+                    u64::MAX
+                }
+            };
             let late = now_ms.saturating_sub(before_me.saturating_mul(KEY_LIFETIME_STAGGER_MS));
-            self.log.pq_rotation_due_since(late, Some(began), false)
+            self.log
+                .pq_rotation_due_since(late, Some(began), late >= all_keys_since)
         };
         // Only when the rotation and its boxes fit this device's run and the log's ceiling:
         // otherwise the epoch would be sealed with X25519 alone again, for nothing.
@@ -2856,6 +2879,12 @@ mod tests {
         }
         let (mut at_ana, mut at_bea) = (ctx(&ana, &log), ctx(&bea, &log));
         assert!(at_bea.rotate_if_not_hybrid(13).is_empty(), "Ana goes first");
+        // Were Ana away, Bea would an hour after she saw every key, not a day after.
+        let hour = KEY_LIFETIME_STAGGER_MS;
+        let mut away = ctx(&bea, &log);
+        assert!(away.rotate_if_not_hybrid(13).is_empty());
+        assert!(away.rotate_if_not_hybrid(13 + hour - 1).is_empty());
+        assert_eq!(away.rotate_if_not_hybrid(13 + hour).len(), 2);
         let sent = at_ana.rotate_if_not_hybrid(13);
         assert_eq!(sent.len(), 2, "the rotation and its hybrid boxes");
         assert!(at_ana.rotate_if_not_hybrid(14).is_empty());

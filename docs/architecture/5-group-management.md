@@ -610,10 +610,13 @@ decrypt later"). At six:
   device order (1,260 bytes each: 25 KB for 20 members, under the longest entry), and applies
   when its author is a member; the rules of the rotation are those of level five.
 - *sealing again*: `Add` and `Welcome` still give the current secret with X25519 alone (the
-  newcomer has no key yet). Once the current secret was given that way to a member that has
-  published a key since, the first manager among those holding it rotates as soon as every
-  member has a key, the others a day after the epoch began, an hour apart
-  (`GroupLog::pq_rotation_due`, `PQ_ROTATION_WAIT_MS`); the epoch is aged as for the weekly
+  newcomer has no key yet), so every join leaves the epoch it joins in sealed with X25519
+  alone until a manager rotates, and that box stays in the log. Once the current secret was
+  given that way to a member that has published a key since, the first manager among those
+  holding it rotates as soon as every member has a key (a newcomer publishes its own from
+  its first heartbeat), the next ones an hour apart after they saw the last key come
+  (`GroupContext::rotate_if_not_hybrid`), and, while some member has none, a day after the
+  epoch began, an hour apart (`GroupLog::pq_rotation_due`, `PQ_ROTATION_WAIT_MS`); the epoch is aged as for the weekly
   rotation (5.4), from when the manager first saw it if that was earlier than the time its
   author put on it, so a clock ahead does not keep it sealed with X25519 alone longer. A manager given a rotation before the
   boxes beside it waits for them as for a manager above it (`GroupLog::awaiting_pq_boxes`),
