@@ -1281,6 +1281,23 @@ class AppState extends ChangeNotifier {
   /// answer that comes after a later one's is dropped, or it would show what was before.
   int _callsAsked = 0, _callsShown = 0;
   int _groupsAsked = 0, _groupsShown = 0;
+  int _friendsAsked = 0, _friendsShown = 0;
+
+  /// The lists that could not be read the last time they were asked for: each is noted in
+  /// the log once until it is read again, not at every refresh while the core is away.
+  final _unread = <String>{};
+
+  void _notRead(String what, Object error) {
+    if (_unread.add(what)) debugPrint('the $what could not be read: $error');
+  }
+
+  void _readAgain(String what) {
+    if (_unread.remove(what)) debugPrint('the $what are read again');
+  }
+
+  /// The lists that could not be read when last asked for; for tests.
+  @visibleForTesting
+  Set<String> get unreadLists => {..._unread};
   int _roomAsked = 0, _roomShown = 0;
 
   Future<void> refreshCalls() async {
@@ -1519,7 +1536,10 @@ class AppState extends ChangeNotifier {
       if (shown != null) await leaveIfDeleted(shown);
       _followCall();
       _timeOutsTick();
-    } catch (_) {}
+      _readAgain('groups');
+    } catch (e) {
+      _notRead('groups', e);
+    }
     notices.soundForNew();
     notifyListeners();
   }
@@ -1649,9 +1669,15 @@ class AppState extends ChangeNotifier {
   Future<void> startCallForTests(String group) => _startCall(group);
 
   Future<void> refreshFriends() async {
+    final asked = ++_friendsAsked;
     try {
-      contacts.friends = await api.friends();
-      contacts.requests = await api.requests();
+      final friends = await api.friends();
+      final requests = await api.requests();
+      // An older answer that came last would put back a list that changed since.
+      if (asked < _friendsShown) return;
+      _friendsShown = asked;
+      contacts.friends = friends;
+      contacts.requests = requests;
       final card = nav.friendCard;
       if (card != null) {
         if (contacts.friends.any((f) => f.person.id == card)) {
@@ -1667,7 +1693,10 @@ class AppState extends ChangeNotifier {
         (id, _) => !contacts.friends.any((f) => f.person.id == id),
       );
       contacts.forgetGonePeople();
-    } catch (_) {}
+      _readAgain('friends');
+    } catch (e) {
+      _notRead('friends', e);
+    }
     notices.soundForNew();
     notifyListeners();
   }
@@ -2229,7 +2258,10 @@ class AppState extends ChangeNotifier {
   Future<void> refreshJoinAsks() async {
     try {
       contacts.joinAsks = await api.joinAsks();
-    } catch (_) {}
+      _readAgain('requests to join');
+    } catch (e) {
+      _notRead('requests to join', e);
+    }
     notices.soundForNew();
     notifyListeners();
   }
