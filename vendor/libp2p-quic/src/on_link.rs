@@ -12,8 +12,9 @@
 //! each holds a share of the room (and of [`PER_ADDRESS`] for its address) while it runs
 //! and for [`LINGER`] after, unless a reply came from its address, and the others wait for
 //! room. An address that answered lately (see [`ANSWERED_FOR`]) needs no turn, nor does the
-//! loopback or any address off those networks: a router answers for those. Only the
-//! transport's dials take turns: its replies to incoming handshakes do not. The transport
+//! loopback or any address off those networks: a router answers for those. The replies to
+//! an incoming handshake from such an address take room as a dial does, at once or never
+//! ([`DialRoom::take_now`]): without room, the handshake is left unanswered. The transport
 //! uses the turns on Linux and Android only, whose figures these are (see `TURNS` in
 //! `transport.rs`); elsewhere every dial goes at once.
 //!
@@ -47,10 +48,11 @@
 //!   The dials that take turns leave [`IN_ALL`] + [`VOUCHED_IN_ALL`] = 114688 + 65536 =
 //!   180224 bytes waiting at most, 42% of that (85% of the default buffer itself, where the
 //!   larger one is not given). Packets to addresses that answered lately are not counted:
-//!   they go to hosts that are there. Nor are replies to incoming handshakes, though the
-//!   first packet of one can come from a forged source on the device's own network, which
-//!   leaves the reply waiting for a neighbour that is not there; an incoming handshake that
-//!   does not complete never counts as an answer.
+//!   they go to hosts that are there. Replies to incoming handshakes from addresses that
+//!   need a turn count in [`IN_ALL`] as dials do ([`REPLY_HOLDS`]): the first packet of one
+//!   can come from a forged source on the device's own network, which leaves the replies
+//!   waiting for a neighbour that is not there; an incoming handshake that does not complete
+//!   never counts as an answer.
 //! - A neighbour that answered stays known (reachable, then stale) and packets to it leave at
 //!   once. Once the host has gone, the next packet starts the kernel's checks: 5 s before it
 //!   asks, then three asks a second apart, and only then does it forget the neighbour and
@@ -83,6 +85,11 @@ use libp2p_identity::PeerId;
 pub(crate) const DIAL_HOLDS: usize = 14 * 1024;
 /// The packets a hole punch can leave waiting for a neighbour at one time.
 pub(crate) const PUNCH_HOLDS: usize = 32 * 1024;
+/// The packets the replies to one incoming handshake can leave waiting for a neighbour: until
+/// the sender's address is proven, QUIC sends it at most three times what came from it, two
+/// first packets of 1200 bytes (a post-quantum key takes two), so six packets of 1200 bytes,
+/// as a dial's.
+pub(crate) const REPLY_HOLDS: usize = DIAL_HOLDS;
 /// What the dials to one address may hold at once in each part of the room: two dials, or
 /// one punch.
 pub(crate) const PER_ADDRESS: usize = 32 * 1024;
@@ -365,6 +372,27 @@ impl DialRoom {
     /// theirs; and none goes past it, so a punch is not kept waiting by dials.
     pub(crate) fn take(&self, ip: IpAddr, peer: Option<PeerId>, cost: usize) -> Turn {
         self.take_in(Part::of(ip, peer), ip, cost)
+    }
+
+    /// Room for the replies to an incoming handshake from `ip`, an address on one of the
+    /// device's links that has not answered lately, now or not at all: in the part no one
+    /// vouched for, only when it fits there and no dial waits for room. Its first packet
+    /// may come from a forged source, and the replies would wait for a neighbour that is
+    /// not there, as a dial's packets do; without room, the handshake is left unanswered,
+    /// and a real peer tries again.
+    pub(crate) fn take_now(&self, ip: IpAddr, cost: usize) -> Option<Held> {
+        let mut room = self.lock();
+        room.expire(Instant::now());
+        let part = Part::Other;
+        let share = room.share(part);
+        let at = share.by_address.get(&ip).copied().unwrap_or(0);
+        if !share.waiting.is_empty() || share.held + cost > part.room() || at + cost > PER_ADDRESS {
+            return None;
+        }
+        share.held += cost;
+        *share.by_address.entry(ip).or_default() += cost;
+        drop(room);
+        Some(self.held(part, ip, cost))
     }
 
     fn take_in(&self, part: Part, ip: IpAddr, cost: usize) -> Turn {
@@ -693,6 +721,35 @@ mod tests {
         dial.unsent();
         assert_eq!(room.held_now(), (0, 0));
         assert!(room.lock().lingering.is_empty());
+    }
+
+    /// The replies to incoming handshakes from addresses that have not answered take room as
+    /// dials do, at once or not at all, and never before a dial that waits; they linger as
+    /// a dial's packets do.
+    #[test]
+    fn replies_to_handshakes_take_room_at_once_or_none() {
+        let room = DialRoom::default();
+        let first = room.take_now(ip(40), REPLY_HOLDS).expect("room for one");
+        let second = room
+            .take_now(ip(40), REPLY_HOLDS)
+            .expect("an address holds two");
+        assert!(
+            room.take_now(ip(40), REPLY_HOLDS).is_none(),
+            "an address held three"
+        );
+        // A dial waiting for its address's room keeps replies out, though there is room.
+        let mut waiting = take(&room, ip(40), DIAL_HOLDS);
+        assert!(handed(&mut waiting).is_none());
+        assert!(room.take_now(ip(41), REPLY_HOLDS).is_none());
+        drop(waiting);
+        let mut held = vec![first, second];
+        held.extend((41..60).filter_map(|last| room.take_now(ip(last), REPLY_HOLDS)));
+        assert_eq!(held.len(), IN_ALL / REPLY_HOLDS);
+        assert_eq!(room.held_now(), (IN_ALL, 0));
+        // Their packets may still wait for a while, as a dial's.
+        drop(held);
+        assert_eq!(room.held_now(), (IN_ALL, 0));
+        assert!(!room.lock().lingering.is_empty());
     }
 
     /// A dial waiting for room goes as soon as its address answers.

@@ -787,6 +787,27 @@ impl<P: Provider> Stream for Listener<P> {
                     let endpoint = self.endpoint.clone();
                     self.accept = async move { endpoint.accept().await }.boxed();
 
+                    // Fogata: the replies to a handshake from an address on one of the
+                    // device's links that has not answered lately take room as a dial's
+                    // packets do (see `on_link`): its source may be forged, and they would
+                    // wait in the kernel for a neighbour that is not there. Without room,
+                    // nothing is sent back.
+                    let remote = incoming.remote_address().ip();
+                    let reply = if TURNS
+                        && on_link_in(self.networks.iter(), &remote)
+                        && !self.room.answers(&remote)
+                    {
+                        match self.room.take_now(remote, on_link::REPLY_HOLDS) {
+                            Some(held) => Some(held),
+                            None => {
+                                incoming.ignore();
+                                continue;
+                            }
+                        }
+                    } else {
+                        None
+                    };
+
                     // Fogata: past the limit, a sender that has not proven its address
                     // is sent a retry packet and comes back with the proof, or never does.
                     let incoming = if self.pending_inbound.load(Ordering::SeqCst)
@@ -826,6 +847,7 @@ impl<P: Provider> Stream for Listener<P> {
                             self.handshake_timeout,
                             self.pending_inbound.clone(),
                             room,
+                            reply,
                         ),
                         local_addr,
                         send_back_addr,

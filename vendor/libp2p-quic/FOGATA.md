@@ -85,7 +85,15 @@ QUIC in 4.2 and the bounds of incoming connections in 3.2, says why):
    packet of a dial or a punch (after the check for a punch already going);
    `src/connection/connecting.rs` and `src/connection.rs` note the remote address of every
    connection set up (incoming or outgoing) on one of its links as one that answers until
-   it closes, and any other reply to a dial of this device's as an answer. Tests: `dials_to_addresses_that_have_not_answered_wait_for_room`,
+   it closes, and any other reply to a dial of this device's as an answer. The replies to
+   an incoming handshake from such an address that needs a turn take one too (`REPLY_HOLDS`,
+   as much as a dial's: before the sender's address is proven QUIC sends three times what
+   came, so six packets), in the part no one vouched for, at once or not at all
+   (`DialRoom::take_now`), and never before a dial waiting there: the first packet may come
+   from a forged source on the device's own network, whose replies would wait for a
+   neighbour that is not there. Without room the listener ignores the handshake (sends
+   nothing), and a real peer tries again; the room is held while the handshake runs
+   (`Connecting::counted`) and lingers as a dial's. Tests: `dials_to_addresses_that_have_not_answered_wait_for_room`,
    `a_dial_whose_address_answered_gives_its_room_back_at_once`,
    `a_dial_that_got_a_reply_does_not_linger`, `a_dial_that_sent_nothing_does_not_linger`,
    `a_waiting_dial_goes_when_its_address_answers`, `a_punch_is_not_passed_by_later_dials`,
@@ -97,7 +105,8 @@ QUIC in 4.2 and the bounds of incoming connections in 3.2, says why):
    `vouches_expire_and_are_bounded`, `vouching_is_for_one_peer_at_one_address`,
    `a_change_of_networks_forgets_vouches_and_closed_answers`,
    `a_dial_waiting_before_room_lingers_goes_when_it_comes_back`,
-   `dials_to_the_devices_own_networks_take_turns`; the network lab's `media-silent` and
+   `dials_to_the_devices_own_networks_take_turns`,
+   `replies_to_handshakes_take_room_at_once_or_none`; the network lab's `media-silent` and
    `lan-first-contact`.
 6. A connection the swarm lets go of is closed. libp2p-swarm calls the muxer's `poll_close`
    only when a behaviour closes a connection; one it closes for being idle, after an error,
