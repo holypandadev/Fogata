@@ -79,12 +79,16 @@ class AccountMove extends ChangeNotifier {
 
   /// Follows the move's [events]. Should they end, or fail, before the move did, nothing
   /// more would come: it is over and failed, rather than waited for for good. A move
-  /// cancelled or let go of here stopped following them first.
+  /// cancelled or let go of here stopped following them first. Once it is over, an event
+  /// that comes late (one already on its way when the move was said no to here) is let
+  /// go of: it would bring back a move that ended.
   void follow(Stream<api.UiMoveEvent> events) {
     late final StreamSubscription<api.UiMoveEvent> followed;
     bool following() => !_disposed && identical(_events, followed) && !over;
     followed = events.listen(
-      _on,
+      (e) {
+        if (following()) _on(e);
+      },
       onError: (Object e) {
         if (following()) fail('other', explain(e));
       },
@@ -219,6 +223,7 @@ class AccountMove extends ChangeNotifier {
   void confirm(bool yes) {
     api.moveConfirm(yes: yes);
     if (!yes) {
+      _events?.cancel();
       fail('cancelled');
       return;
     }

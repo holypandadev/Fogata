@@ -496,6 +496,39 @@ void main() {
     },
   );
 
+  test(
+    'an event that comes after the move ended does not bring it back',
+    () async {
+      final events = StreamController<UiMoveEvent>();
+      final move = AccountMove(sending: false)..follow(events.stream);
+      UiMoveEvent event(UiMoveEventKind kind) => UiMoveEvent(
+        kind: kind,
+        expiresMs: 0,
+        lan: false,
+        summary: _summary,
+        done: 10,
+        total: 100,
+        need: 0,
+        free: 0,
+        offered: 0,
+      );
+      events.add(event(UiMoveEventKind.matched));
+      await Future<void>.delayed(Duration.zero);
+      expect(move.step, MoveStep.matched);
+      // Said no to here; what the move had already sent arrives after.
+      move.fail('cancelled');
+      events
+        ..add(event(UiMoveEventKind.progress))
+        ..add(event(UiMoveEventKind.done));
+      await Future<void>.delayed(Duration.zero);
+      expect(move.step, MoveStep.failed);
+      expect(move.failure, 'cancelled');
+      expect(move.done, 0);
+      await events.close();
+      move.dispose();
+    },
+  );
+
   test('the time left reads in plain words', () {
     final move = _move(MoveStep.moving);
     expect(move.share, closeTo(.628, .001));
