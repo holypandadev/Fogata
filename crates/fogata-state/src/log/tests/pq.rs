@@ -51,7 +51,7 @@ fn classic_box(log: &GroupLog, entry: &Entry, device: &Device) -> Option<[u8; 32
             &secret_context(&log.group_id(), &rotation.epoch),
         )
         .ok()?;
-    bytes.try_into().ok()
+    bytes.as_slice().try_into().ok()
 }
 
 fn commitment_of(entry: &Entry) -> [u8; 32] {

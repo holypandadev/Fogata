@@ -20,7 +20,7 @@ use chacha20poly1305::{
 use hkdf::Hkdf;
 use sha2::Sha256;
 use x_wing::{Decapsulator, KeyExport, TryDecapsulate};
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::{CryptoError, DeviceIdentity, DevicePublicKey, NONCE_LEN, random_bytes};
 
@@ -105,11 +105,12 @@ pub(crate) fn encapsulate(
 ) -> Result<(PqCiphertext, Zeroizing<[u8; 32]>), CryptoError> {
     let mut randomness = Zeroizing::new([0u8; x_wing::ENCAPSULATION_RANDOMNESS_SIZE]);
     random_bytes(randomness.as_mut())?;
-    let (ct, ss) = key.key().encapsulate_deterministic(&(*randomness).into());
+    let (ct, mut ss) = key.key().encapsulate_deterministic(&(*randomness).into());
     let mut ciphertext = Box::new([0u8; PQ_CIPHERTEXT_LEN]);
     ciphertext.copy_from_slice(&ct);
     let mut shared = Zeroizing::new([0u8; 32]);
     shared.copy_from_slice(&ss);
+    ss[..].zeroize();
     Ok((ciphertext, shared))
 }
 
@@ -119,11 +120,12 @@ pub(crate) fn decapsulate(
     seed: &[u8; 32],
     ciphertext: &[u8; PQ_CIPHERTEXT_LEN],
 ) -> Option<Zeroizing<[u8; 32]>> {
-    let ss = x_wing::DecapsulationKeyRejectNonContrib::from(*seed)
+    let mut ss = x_wing::DecapsulationKeyRejectNonContrib::from(*seed)
         .try_decapsulate(&x_wing::Ciphertext::from(*ciphertext))
         .ok()?;
     let mut shared = Zeroizing::new([0u8; 32]);
     shared.copy_from_slice(&ss);
+    ss[..].zeroize();
     Some(shared)
 }
 
@@ -207,7 +209,7 @@ impl HybridSealed {
         if !classic.was_contributory() {
             return Err(CryptoError::InvalidKey);
         }
-        let (pq_ct, pq_shared) = pq_key
+        let (pq_ct, mut pq_shared) = pq_key
             .key()
             .encapsulate_deterministic(&(*randomness).into());
         let mut pq_ciphertext = Box::new([0u8; PQ_CIPHERTEXT_LEN]);
@@ -223,6 +225,7 @@ impl HybridSealed {
             },
             context,
         );
+        pq_shared[..].zeroize();
         let ciphertext = XChaCha20Poly1305::new(&(*key).into())
             .encrypt(
                 &XNonce::from(nonce),
@@ -240,8 +243,13 @@ impl HybridSealed {
         })
     }
 
-    /// Opens a box sealed to `identity` with the same `context`.
-    pub fn open(&self, identity: &DeviceIdentity, context: &[u8]) -> Result<Vec<u8>, CryptoError> {
+    /// Opens a box sealed to `identity` with the same `context`. What it holds is a secret
+    /// (an epoch's), wiped when dropped.
+    pub fn open(
+        &self,
+        identity: &DeviceIdentity,
+        context: &[u8],
+    ) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
         let classic = identity
             .x25519_secret()
             .diffie_hellman(&x25519_dalek::PublicKey::from(self.ephemeral));
@@ -250,7 +258,7 @@ impl HybridSealed {
         }
         let decapsulation = identity.pq_decapsulation_key();
         let pq_ct = x_wing::Ciphertext::from(*self.pq_ciphertext);
-        let pq_shared = decapsulation
+        let mut pq_shared = decapsulation
             .try_decapsulate(&pq_ct)
             .map_err(|_| CryptoError::Decrypt)?;
         let pq_key = identity.pq_public();
@@ -265,6 +273,7 @@ impl HybridSealed {
             },
             context,
         );
+        pq_shared[..].zeroize();
         XChaCha20Poly1305::new(&(*key).into())
             .decrypt(
                 &XNonce::from(self.nonce),
@@ -273,6 +282,7 @@ impl HybridSealed {
                     aad: context,
                 },
             )
+            .map(Zeroizing::new)
             .map_err(|_| CryptoError::Decrypt)
     }
 
@@ -351,7 +361,7 @@ mod tests {
             let d = Sha256::digest(b);
             d.iter().map(|x| format!("{x:02x}")).collect::<String>()
         };
-        assert_eq!(sealed.open(&device, b"context").unwrap(), b"secret");
+        assert_eq!(*sealed.open(&device, b"context").unwrap(), b"secret");
         assert_eq!(
             digest(pq.as_bytes()),
             "a7a6cbb21cf808412906aab0daa2b320de233d48eda655f4d78691023f460a66",
@@ -370,7 +380,7 @@ mod tests {
         let bob = DeviceIdentity::generate().unwrap();
         let sealed =
             HybridSealed::seal(&alice.public_key(), &alice.pq_public(), b"ctx", b"secret").unwrap();
-        assert_eq!(sealed.open(&alice, b"ctx").unwrap(), b"secret");
+        assert_eq!(*sealed.open(&alice, b"ctx").unwrap(), b"secret");
         assert_eq!(sealed.open(&bob, b"ctx"), Err(CryptoError::Decrypt));
         assert_eq!(sealed.open(&alice, b"other"), Err(CryptoError::Decrypt));
     }

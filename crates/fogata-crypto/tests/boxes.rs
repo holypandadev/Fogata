@@ -50,7 +50,7 @@ fn a_box_sealed_to_a_device_opens_for_it_alone() {
     let bea = DeviceIdentity::generate().unwrap();
     let cai = DeviceIdentity::generate().unwrap();
     let sealed = Sealed::seal(&bea.public_key(), b"friend-card", PLAIN).unwrap();
-    assert_eq!(sealed.open(&bea, b"friend-card").unwrap(), PLAIN);
+    assert_eq!(*sealed.open(&bea, b"friend-card").unwrap(), PLAIN);
     assert!(sealed.open(&cai, b"friend-card").is_err());
     assert!(sealed.open(&bea, b"friend-cards").is_err());
     // As it travels: the sender's half of the agreement, the nonce, the box.
@@ -68,7 +68,7 @@ fn a_box_sealed_to_a_device_opens_for_it_alone() {
         };
         match copy.open(&bea, b"friend-card") {
             Ok(plain) => {
-                assert_eq!(plain, PLAIN, "opened to something else");
+                assert_eq!(*plain, PLAIN, "opened to something else");
                 true
             }
             Err(_) => false,

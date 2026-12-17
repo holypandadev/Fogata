@@ -11,6 +11,7 @@ publish.workspace = true
 fogata-crypto.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
+zeroize.workspace = true
 
 [features]
 # The counts of work in `work`, for tests of other crates (never in a build handed out).

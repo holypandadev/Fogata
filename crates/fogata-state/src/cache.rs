@@ -1136,7 +1136,7 @@ impl GroupLog {
         &self,
         hash: &EntryHash,
         identity: &DeviceIdentity,
-        open: impl FnOnce() -> Option<Vec<u8>>,
+        open: impl FnOnce() -> Option<zeroize::Zeroizing<Vec<u8>>>,
     ) -> Option<Arc<GroupSecret>> {
         let key = (*hash, identity.public_key());
         let lock = || {

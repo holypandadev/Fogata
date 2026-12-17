@@ -123,7 +123,7 @@ fn open_sealed(
     let mut r = Reader::new(bytes);
     let sealed = r.sealed()?;
     r.finish()?;
-    Ok(Zeroizing::new(sealed.open(identity, context)?))
+    Ok(sealed.open(identity, context)?)
 }
 
 /// A flag that versions before it do not send: their messages end without it.

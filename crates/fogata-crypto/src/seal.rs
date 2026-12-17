@@ -76,8 +76,13 @@ impl Sealed {
         })
     }
 
-    /// Opens a box sealed to `identity` with the same `context`.
-    pub fn open(&self, identity: &DeviceIdentity, context: &[u8]) -> Result<Vec<u8>, CryptoError> {
+    /// Opens a box sealed to `identity` with the same `context`. What it holds is a secret
+    /// (an epoch's, a friend's), wiped when dropped.
+    pub fn open(
+        &self,
+        identity: &DeviceIdentity,
+        context: &[u8],
+    ) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
         let shared = identity
             .x25519_secret()
             .diffie_hellman(&x25519_dalek::PublicKey::from(self.ephemeral));
@@ -93,6 +98,7 @@ impl Sealed {
                     aad: context,
                 },
             )
+            .map(Zeroizing::new)
             .map_err(|_| CryptoError::Decrypt)
     }
 }
@@ -106,7 +112,7 @@ mod tests {
         let alice = DeviceIdentity::generate().unwrap();
         let bob = DeviceIdentity::generate().unwrap();
         let sealed = Sealed::seal(&alice.public_key(), b"ctx", b"secret").unwrap();
-        assert_eq!(sealed.open(&alice, b"ctx").unwrap(), b"secret");
+        assert_eq!(*sealed.open(&alice, b"ctx").unwrap(), b"secret");
         assert_eq!(sealed.open(&bob, b"ctx"), Err(CryptoError::Decrypt));
     }
 
