@@ -84,14 +84,17 @@ the two end (`tails`), the friend's profile and the attachments (3.13); each wit
 is as associated data (`fogata_crypto::at_rest`): one box for a whole file, a box per record
 for a journal, bound to the record before it, 64 KiB chunks for a stream, whose last chunk
 says it is the last. A chunk's nonce is the stream's random prefix (96 bits), the
-generation of the writer that sealed it and its number: a download cut short is taken up
-by the next generation, which writes its number in the stream's header and makes it reach
-the disk before it seals anything, and leaves the chunks already there as they are, so a
-nonce never seals twice and a retry does not write again what came. One prefix serves 32
-generations; the next writer seals what is kept again under a new prefix (as it does with a
-stream written before generations) into a new file beside it, which takes the old one's
-place in one step once it is on the disk, so a computer stopping in the middle loses nothing
-that came; a reader tries at most those 32 generations for a chunk. Group logs
+generation of the writer that sealed it and its number. A download cut short is taken up
+by a writer that seals the chunks already there again under a new random prefix, into a new
+file beside it, which takes the old one's place in one step once it is on the disk, so a
+computer stopping in the middle loses nothing that came, and a nonce never seals twice even
+when an older copy of the `.part` file is put back (a backup, a synced folder) and the
+sender then serves other bytes: nothing the writer seals depends on what the file says.
+Taking a download up costs sealing and writing again what came, and room for a second copy
+until the move ends. Copies up to beta 14 took a download up in place, as the next
+generation of the same prefix (up to 32), which an older copy put back would repeat; their
+streams are still read, a reader trying at most those 32 generations for a chunk, and moved
+like any other when taken up. Group logs
 are not sealed, as what is secret in them is sealed to the identity; nor are the list of
 groups, the member profiles, `meta.json`, `joins.json`, `app.json` and `videos/` (room
 videos fetched to play, gone when the room is left), which hold names, addresses and

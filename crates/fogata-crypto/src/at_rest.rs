@@ -22,9 +22,10 @@
 //! [`Form::Records`] is the earlier form of such files, each record on its own: it is still
 //! read, and written again as a chain. A stream's chunk nonces are a random prefix of the
 //! file, the generation of the writer that sealed the chunk and the chunk's number: a stream
-//! cut short is taken up by a writer of the next generation, which keeps the chunks there as
-//! they are (see [`SealWriter::resume`] for why no nonce ever seals twice, and how a stream
-//! moves to a new file when its chunks have to be sealed again). The last chunk
+//! cut short is taken up by a writer that seals the chunks there again under a new prefix
+//! in a new file that takes the old one's place (see [`SealWriter::resume`] for why no
+//! nonce ever seals twice); streams written by earlier copies hold chunks of several
+//! generations of one prefix, still read. The last chunk
 //! says it is the last, so a stream cut short at a chunk's end does not read as whole. A
 //! [`Form::Stream`] has no generation: its nonces are its prefix and the chunk's number.
 //!
@@ -61,8 +62,8 @@ const PREFIX_LEN: usize = 16;
 const GENERATION_LEN: usize = 4;
 /// The header of a stream: [`HEADER_LEN`] and the nonce prefix.
 pub const STREAM_HEADER_LEN: usize = HEADER_LEN + PREFIX_LEN;
-/// Generations of writers one random prefix of a [`Form::Resumable`] serves; the writer
-/// that would be the next one seals the kept chunks again under a new prefix instead. It
+/// Generations of writers one random prefix of a [`Form::Resumable`] served when streams
+/// were taken up in place (beta 14 and earlier); writers now always write generation 0. It
 /// bounds what a reader tries to open a chunk with.
 const GENERATIONS: u32 = 32;
 const SEALED_CHUNK: usize = CHUNK + TAG_LEN;
@@ -78,8 +79,8 @@ pub enum Form {
     Chain = 4,
     /// [`Form::Whole`] after the name of its key: a byte for its length, then the name.
     Named = 5,
-    /// A stream whose nonce prefix ends with the generation of the writer that took it up
-    /// last; written since streams are taken up without sealing their chunks again.
+    /// A stream whose nonce prefix ends with a generation: 0 as written now, up to
+    /// [`GENERATIONS`] - 1 in streams that earlier copies took up in place.
     Resumable = 6,
 }
 
@@ -659,27 +660,29 @@ impl<W: Write> SealWriter<W> {
 
 impl<W: Durable> SealWriter<W> {
     /// Takes up a stream that a writer left unfinished in `file`: its chunks that read as
-    /// complete are kept, handed to `kept` in order, anything after them is cut off, and
-    /// writing goes on after them as the next generation. A file that holds no stream's
-    /// start begins a new one.
+    /// complete are kept, handed to `kept` in order, and sealed again under a new random
+    /// prefix of generation 0 in a new file ([`Durable::beside`]), which takes the old
+    /// one's place in one step ([`Durable::replace`]) once it reached the disk; writing goes
+    /// on after them. A file that holds no stream's start begins a new one.
     ///
     /// No nonce seals twice under the key, because the nonce of a chunk is the stream's
     /// random prefix (96 bits), the generation of its writer and the chunk's number:
     /// - each writer seals each number once (a chunk sealed and not written stops it);
-    /// - a writer of generation 0 starts a new prefix, drawn at random: two streams share
-    ///   one with a chance of about 2^-33 after 2^32 streams under one key;
-    /// - a writer of a later generation `g + 1` is made only here, from a header that says
-    ///   `g`; it writes `g + 1` there and makes it reach the disk before it seals anything.
-    ///   So the header's generation never goes back (not even when a crash loses writes
-    ///   that came after) and no later writer is of `g + 1` again. The chunk after the kept
-    ///   ones may have been sealed by an earlier writer (a crash in the middle of it, or
-    ///   the last chunk of a finished stream), but under an earlier generation;
-    /// - the writer that would be generation [`GENERATIONS`], and any that takes up a
-    ///   [`Form::Stream`], moves the kept chunks to a new file instead
-    ///   ([`Durable::beside`]), sealed under a new prefix of generation 0, and puts it in
-    ///   the place of the old one in one step ([`Durable::replace`]) once it reached the
-    ///   disk. Until then the old file stays as it was, so a crash in the middle loses
-    ///   nothing that was kept, and the next writer moves it again under another new prefix.
+    /// - every writer, the first one and each that takes a stream up, draws a new prefix at
+    ///   random: two writers share one with a chance of about 2^-33 after 2^32 of them under
+    ///   one key. Nothing a writer seals depends on what the file says about the writers
+    ///   before it, so an older copy of the file put back (a backup, a synced folder) and
+    ///   taken up does not seal again what a later writer sealed under a prefix the old copy
+    ///   names. Writers of streams written before this (beta 14 and earlier) took a stream up
+    ///   in place as the next generation of the same prefix, which such an older copy would
+    ///   have repeated; their chunks are still read, every generation tried
+    ///   ([`GENERATIONS`]), and sealed again here like any other;
+    /// - until the new file takes the old one's place the old file stays as it was, so a
+    ///   crash in the middle loses nothing that was kept, and the next writer moves it again
+    ///   under another new prefix.
+    ///
+    /// Taking a stream up costs sealing and writing again what is kept, on top of reading
+    /// it, and room on the disk for a second copy until the move ends.
     pub fn resume(
         key: &DataKey,
         context: &str,
@@ -695,16 +698,10 @@ impl<W: Durable> SealWriter<W> {
             file.seek(SeekFrom::Start(0))?;
             return Self::new(key, context, file);
         };
-        let moving = form == Form::Stream || generation(&prefix) + 1 >= GENERATIONS;
-        let (next, mut moved) = if moving {
-            let fresh = fresh_prefix()?;
-            let mut new = file.beside()?;
-            new.write_all(&Form::Resumable.header())?;
-            new.write_all(&fresh)?;
-            (fresh, Some(new))
-        } else {
-            (with_generation(&prefix, generation(&prefix) + 1), None)
-        };
+        let next = fresh_prefix()?;
+        let mut new = file.beside()?;
+        new.write_all(&Form::Resumable.header())?;
+        new.write_all(&next)?;
         let mut index = 0u64;
         let mut near = 0u32;
         let mut chunk = Zeroizing::new(vec![0u8; SEALED_CHUNK]);
@@ -724,26 +721,14 @@ impl<W: Durable> SealWriter<W> {
                 near = generation(&opened);
             }
             kept(&chunk);
-            if let Some(new) = moved.as_mut() {
-                key.seal_chunk(context, &next, index, false, &mut chunk)
-                    .map_err(io::Error::other)?;
-                new.write_all(&chunk)?;
-            }
+            key.seal_chunk(context, &next, index, false, &mut chunk)
+                .map_err(io::Error::other)?;
+            new.write_all(&chunk)?;
             index += 1;
         }
         let end = STREAM_HEADER_LEN as u64 + index * SEALED_CHUNK as u64;
-        let mut file = match moved {
-            // Written whole and on the disk before it takes the old one's place.
-            Some(new) => file.replace(new)?,
-            None => {
-                file.seek(SeekFrom::Start(HEADER_LEN as u64))?;
-                file.write_all(&next)?;
-                file.cut(end)?;
-                // The generation reaches the disk before any chunk is sealed under it.
-                file.settle()?;
-                file
-            }
-        };
+        // Written whole and on the disk before it takes the old one's place.
+        let mut file = file.replace(new)?;
         file.seek(SeekFrom::Start(end))?;
         Ok(Self::at(key, context, file, next, index))
     }
@@ -1125,21 +1110,21 @@ mod tests {
             kept.extend_from_slice(c)
         })
         .unwrap();
-        // The two complete chunks stay as they are on the disk, not sealed again; the half
-        // one was still being filled. What comes now is sealed by the next generation: the
-        // crash may have left part of the third chunk sealed by the one before, with other
-        // bytes than come now.
+        // The two complete chunks are kept, sealed again under a new prefix; the half one
+        // was still being filled. The crash may have left part of the third chunk sealed
+        // under the old prefix, with other bytes than come now.
         assert_eq!(kept, plain[..2 * CHUNK]);
         assert_eq!(w.written(), 2 * CHUNK as u64);
         let taken = w.inner.get_ref();
-        assert_eq!(taken[STREAM_HEADER_LEN..], chunks[..]);
-        assert_eq!(random_of(taken), random_of(&file));
-        assert_eq!(generation_of(taken), 1);
+        assert_eq!(taken.len(), STREAM_HEADER_LEN + chunks.len());
+        assert_ne!(taken[STREAM_HEADER_LEN..], chunks[..]);
+        assert_ne!(random_of(taken), random_of(&file));
+        assert_eq!(generation_of(taken), 0);
         w.write_all(&plain[2 * CHUNK..]).unwrap();
         let sealed = w.finish().unwrap().into_inner();
         assert_eq!(read_all(&key, &sealed).unwrap(), plain);
         // A finished stream taken up again keeps all but its last chunk, whose number seals
-        // other bytes now: by a later generation too.
+        // other bytes now: under another new prefix too.
         let mut kept = Vec::new();
         let mut w = SealWriter::resume(&key, "file", Cursor::new(sealed.clone()), |c| {
             kept.extend_from_slice(c)
@@ -1148,11 +1133,9 @@ mod tests {
         assert_eq!(kept.len(), 3 * CHUNK);
         assert_eq!(w.written(), 3 * CHUNK as u64);
         let taken = w.inner.get_ref();
-        assert_eq!(
-            taken[STREAM_HEADER_LEN..],
-            sealed[STREAM_HEADER_LEN..STREAM_HEADER_LEN + 3 * SEALED_CHUNK]
-        );
-        assert_eq!(generation_of(taken), 2);
+        assert_eq!(taken.len(), STREAM_HEADER_LEN + 3 * SEALED_CHUNK);
+        assert_ne!(random_of(taken), random_of(&sealed));
+        assert_eq!(generation_of(taken), 0);
         w.write_all(b"more").unwrap();
         let sealed = w.finish().unwrap().into_inner();
         assert_eq!(
@@ -1385,7 +1368,7 @@ mod tests {
         SEALED.with(|n| n.borrow_mut().clear());
         let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
         let mut w = SealWriter::new(&key, "file", Disk::default()).unwrap();
-        let (mut takes, mut sealed_again) = (0, 0);
+        let mut takes = 0;
         for _ in 0..100 {
             // Some more bytes, then a crash, or a crash once the stream is finished.
             let from = w.written() as usize;
@@ -1408,34 +1391,18 @@ mod tests {
             assert_eq!(kept, plain[..kept.len()]);
             assert_eq!(w.written(), kept.len() as u64);
             let after = &w.inner.now();
-            let end = STREAM_HEADER_LEN + kept.len() / CHUNK * SEALED_CHUNK;
-            if before.len() >= STREAM_HEADER_LEN
-                && sealed_form(&before) == Some(Form::Resumable)
-                && random_of(after) == random_of(&before)
-            {
-                // Taken up by the next generation, the kept chunks as they were, and the
-                // generation on the disk before anything is sealed by it.
+            if before.len() >= STREAM_HEADER_LEN && sealed_form(&before).is_some() {
+                // Every writer under a prefix of its own, of generation 0.
                 takes += 1;
-                assert_eq!(generation_of(after), generation_of(&before) + 1);
-                assert_eq!(
-                    after[STREAM_HEADER_LEN..end],
-                    before[STREAM_HEADER_LEN..end]
-                );
+                assert_ne!(random_of(after), random_of(&before));
+                assert_eq!(generation_of(after), 0);
                 assert_eq!(
                     w.inner.durable()[..STREAM_HEADER_LEN],
                     after[..STREAM_HEADER_LEN]
                 );
-            } else if !kept.is_empty() {
-                sealed_again += 1;
-                assert_eq!(generation_of(after), 0);
             }
         }
-        // Nearly every time without sealing again; once every 31 times or so, a new prefix.
-        assert!(takes > 80, "{takes} taken up as they were");
-        assert!(
-            (1..=5).contains(&sealed_again),
-            "{sealed_again} sealed again"
-        );
+        assert!(takes > 80, "{takes} taken up");
         let disk = w.finish().unwrap();
         let len = plain.len().min(disk.now().len());
         let read = read_all(&key, &disk.now()).unwrap();
@@ -1611,27 +1578,34 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// A stream of `plain` as copies up to beta 14 left it when taken up in place again and
+    /// again: chunk `i` sealed under generation `generations[i]` of one prefix, and the
+    /// header naming the last of them.
+    fn of_generations(key: &DataKey, plain: &[u8], generations: &[u32]) -> Vec<u8> {
+        let last = *generations.iter().max().unwrap();
+        let prefix = with_generation(&fresh_prefix().unwrap(), last);
+        let mut file = Form::Resumable.header().to_vec();
+        file.extend_from_slice(&prefix);
+        let pieces: Vec<_> = plain.chunks(CHUNK).collect();
+        assert_eq!(pieces.len(), generations.len());
+        for (i, (piece, &g)) in pieces.iter().zip(generations).enumerate() {
+            let mut chunk = piece.to_vec();
+            let p = with_generation(&prefix, g);
+            key.seal_chunk("file", &p, i as u64, i + 1 == pieces.len(), &mut chunk)
+                .unwrap();
+            file.extend_from_slice(&chunk);
+        }
+        file
+    }
+
     #[test]
     fn chunks_of_many_generations_read_from_any_place_at_a_small_cost() {
         // Four chunks sealed by generations 0, 11, 22 and the last one a prefix serves, 31:
-        // a stream taken up again and again while nothing came.
+        // a stream taken up again and again while nothing came, by a copy up to beta 14.
         let key = DataKey::generate().unwrap();
         let plain: Vec<u8> = (0..4 * CHUNK).map(|i| (i % 249) as u8).collect();
-        let mut w = SealWriter::new(&key, "file", Cursor::new(Vec::new())).unwrap();
-        for (chunk, takes) in [(0, 10), (1, 10), (2, GENERATIONS as usize - 24)] {
-            w.write_all(&plain[chunk * CHUNK..(chunk + 1) * CHUNK + 1])
-                .unwrap();
-            let mut file = w.inner.into_inner();
-            file.truncate(STREAM_HEADER_LEN + (chunk + 1) * SEALED_CHUNK);
-            for _ in 0..takes {
-                w = SealWriter::resume(&key, "file", Cursor::new(file), |_| {}).unwrap();
-                file = w.inner.into_inner();
-            }
-            w = SealWriter::resume(&key, "file", Cursor::new(file), |_| {}).unwrap();
-        }
-        assert_eq!(generation_of(w.inner.get_ref()), GENERATIONS - 1);
-        w.write_all(&plain[3 * CHUNK..]).unwrap();
-        let sealed = w.finish().unwrap().into_inner();
+        let sealed = of_generations(&key, &plain, &[0, 11, 22, GENERATIONS - 1]);
+        assert_eq!(generation_of(&sealed), GENERATIONS - 1);
         assert_eq!(read_all(&key, &sealed).unwrap(), plain);
         // From any chunk to any other: the most a chunk is tried with is every generation.
         let mut r =
@@ -1649,5 +1623,54 @@ mod tests {
         beyond[STREAM_HEADER_LEN - GENERATION_LEN..STREAM_HEADER_LEN]
             .copy_from_slice(&GENERATIONS.to_be_bytes());
         assert!(read_all(&key, &beyond).is_err());
+    }
+    #[test]
+    fn a_part_of_beta_14_taken_up_now_moves_whole_under_a_new_prefix() {
+        // Three complete chunks of generations 0, 3 and 5, and part of a fourth.
+        let key = DataKey::generate().unwrap();
+        let plain: Vec<u8> = (0..4 * CHUNK).map(|i| (i % 239) as u8).collect();
+        let mut file = of_generations(&key, &plain, &[0, 3, 5, 5]);
+        file.truncate(STREAM_HEADER_LEN + 3 * SEALED_CHUNK + 100);
+        let mut kept = Vec::new();
+        let mut w = SealWriter::resume(&key, "file", Cursor::new(file.clone()), |c| {
+            kept.extend_from_slice(c)
+        })
+        .unwrap();
+        assert_eq!(kept, plain[..3 * CHUNK]);
+        let taken = w.inner.get_ref();
+        assert_ne!(random_of(taken), random_of(&file));
+        assert_eq!(generation_of(taken), 0);
+        w.write_all(&plain[3 * CHUNK..]).unwrap();
+        let sealed = w.finish().unwrap().into_inner();
+        assert_eq!(read_all(&key, &sealed).unwrap(), plain);
+    }
+
+    #[test]
+    fn an_older_copy_put_back_and_taken_up_seals_no_nonce_again() {
+        // A download stops after one chunk; its `.part` is copied (a backup, a synced
+        // folder). Taken up, it gets a second chunk of some bytes and stops again. The older
+        // copy is put back and taken up, and the sender now serves other bytes for that
+        // second chunk: they must not be sealed under the nonce the first bytes were.
+        SEALED.with(|n| n.borrow_mut().clear());
+        let key = DataKey::generate().unwrap();
+        let first: Vec<u8> = (0..CHUNK).map(|i| (i % 233) as u8).collect();
+        let mut w = SealWriter::new(&key, "file", Cursor::new(Vec::new())).unwrap();
+        w.write_all(&first).unwrap();
+        w.write_all(b"x").unwrap();
+        let mut copy = w.inner.into_inner();
+        copy.truncate(STREAM_HEADER_LEN + SEALED_CHUNK);
+        let resumed = |file: Vec<u8>, then: &[u8]| {
+            let mut w = SealWriter::resume(&key, "file", Cursor::new(file), |_| {}).unwrap();
+            w.write_all(then).unwrap();
+            w.write_all(b"y").unwrap();
+            w.inner.into_inner()
+        };
+        let once = resumed(copy.clone(), &[1u8; CHUNK]);
+        let again = resumed(copy, &[2u8; CHUNK]);
+        assert_ne!(random_of(&once), random_of(&again));
+        let nonces = SEALED.with(|n| n.borrow().clone());
+        let unique: std::collections::HashSet<_> = nonces.iter().collect();
+        assert_eq!(nonces.len(), 5);
+        assert_eq!(unique.len(), nonces.len(), "a nonce sealed twice");
     }
 }
