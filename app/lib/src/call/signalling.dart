@@ -716,16 +716,17 @@ extension _Signalling on Call {
     }
   }
 
-  /// Every connection reaches only this device's media bridge, as one for [member]: the
-  /// bridge sends what it relays to that member alone, and hands it only what that member
-  /// sends (see `crates/fogata-media/src/bridge.rs`).
+  /// Every connection reaches only this device's media bridge, as one for [member] of
+  /// this call ([_number]): the bridge sends what it relays to that member alone, and hands
+  /// it only what that member sends, and can cut what this call's connections send once
+  /// it ended ([cutCallMedia]; see `crates/fogata-media/src/bridge.rs`).
   Map<String, dynamic> _network(String member) {
     final bridge = _bridge!;
     return {
       'iceServers': [
         {
           'urls': 'turn:${bridge.host}:${bridge.port}?transport=udp',
-          'username': '${bridge.username}.$member',
+          'username': '${bridge.username}.$_number.$member',
           'credential': bridge.password,
         },
       ],

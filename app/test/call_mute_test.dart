@@ -2638,8 +2638,75 @@ void main() {
     });
 
     // A muted call whose connection close hangs at the end holds the silence from the
-    // start of its end until that close is done; past the bound the person is told. The
-    // count is read against what it was before: another test's call may still hold it.
+    // start of its end; past the bound the call gives the close up: its media is cut at
+    // the bridge and the silence goes, so the next call is heard. The close ends later
+    // and changes nothing more.
+    for (final host in [
+      HostSystem.macos,
+      HostSystem.linux,
+      HostSystem.windows,
+    ]) {
+      test(
+        'a hung connection close is given up past the bound (${host.name})',
+        () async {
+          pinnedHost = host;
+          letGoLimit = const Duration(milliseconds: 50);
+          final beforeStuck = stuckCloseAfter;
+          stuckCloseAfter = const Duration(milliseconds: 200);
+          final before = micSilence;
+          final beforeHold = micSilenceHold;
+          final beforeCut = cutCallMedia;
+          final silences = <bool>[];
+          final holds = <bool>[];
+          final cut = <int>[];
+          micSilence = (silent, _) => silences.add(silent);
+          micSilenceHold = (held, _) => holds.add(held);
+          cutCallMedia = (call) async => cut.add(call);
+          final base = micHeldByStuckCalls.value;
+          final said = _Said();
+          try {
+            await IOOverrides.runZoned(() async {
+              final connection = _Connection();
+              final closing = connection.closeHold = Completer<void>();
+              final (call, _) = inCall(connection, mic: true);
+              await call.setMic(false);
+              await pumpEventQueue();
+              await call.stop().timeout(soon);
+              await pumpEventQueue();
+              expect(silences, [
+                true,
+              ], reason: 'not let through while the close hangs');
+              expect(holds, [true]);
+              expect(cut, isEmpty);
+              await until(() => holds.length == 2);
+              expect(cut, hasLength(1));
+              expect(silences, [true, false]);
+              expect(holds, [true, false]);
+              expect(micHeldByStuckCalls.value, base);
+              closing.complete();
+              await pumpEventQueue();
+              expect(silences, [true, false]);
+              expect(holds, [true, false]);
+              expect(micHeldByStuckCalls.value, base);
+            }, stderr: () => said);
+            expect(
+              said.lines.where((l) => l.contains('given up, its media cut')),
+              hasLength(1),
+            );
+          } finally {
+            letGoLimit = const Duration(seconds: 5);
+            stuckCloseAfter = beforeStuck;
+            micSilence = before;
+            micSilenceHold = beforeHold;
+            cutCallMedia = beforeCut;
+          }
+        },
+      );
+    }
+
+    // Where the media cannot be cut, the hung close keeps the silence until it is done;
+    // past the bound the person is told. The count is read against what it was before:
+    // another test's call may still hold it.
     for (final host in [
       HostSystem.macos,
       HostSystem.linux,
@@ -2654,6 +2721,8 @@ void main() {
           stuckCloseAfter = const Duration(milliseconds: 200);
           final before = micSilence;
           final beforeHold = micSilenceHold;
+          final beforeCut = cutCallMedia;
+          cutCallMedia = (_) async => throw StateError('no bridge');
           final silences = <bool>[];
           final holds = <bool>[];
           micSilence = (silent, _) => silences.add(silent);
@@ -2684,6 +2753,7 @@ void main() {
             stuckCloseAfter = beforeStuck;
             micSilence = before;
             micSilenceHold = beforeHold;
+            cutCallMedia = beforeCut;
           }
         },
       );
@@ -2695,6 +2765,8 @@ void main() {
       letGoLimit = const Duration(milliseconds: 600);
       final beforeStuck = stuckCloseAfter;
       stuckCloseAfter = const Duration(milliseconds: 300);
+      final beforeCut = cutCallMedia;
+      cutCallMedia = (_) async => throw StateError('no bridge');
       final base = micHeldByStuckCalls.value;
       try {
         final connection = _Connection();
@@ -2712,6 +2784,7 @@ void main() {
       } finally {
         letGoLimit = const Duration(seconds: 5);
         stuckCloseAfter = beforeStuck;
+        cutCallMedia = beforeCut;
       }
     });
 

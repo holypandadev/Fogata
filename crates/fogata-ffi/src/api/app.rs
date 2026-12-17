@@ -1351,6 +1351,19 @@ pub async fn media_bridge() -> Result<UiMediaBridge> {
     .await
 }
 
+/// Cuts what the connections of call `call` (the interface's call number, which their TURN
+/// users carry) send through the media bridge: for a call that ended whose connection's
+/// close hangs in the engine, so that it can no longer send the microphone and the next
+/// call need not wait for it.
+pub async fn media_bridge_cut_call(call: i64) -> Result<()> {
+    let call = u64::try_from(call).map_err(|_| anyhow!("not a call number"))?;
+    run(|core| async move {
+        core.cut_call_media(call).await;
+        Ok(())
+    })
+    .await
+}
+
 /// Sends a call signal (offer, answer, candidate or state) to a member in a group's room.
 pub async fn send_signal(group_id: String, device_id: String, payload: String) -> Result<()> {
     let (id, to) = (self::group_id(&group_id)?, device(&device_id)?);

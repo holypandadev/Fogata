@@ -1107,9 +1107,14 @@ call waited behind it, as on Linux and Windows before.
   `Call._connectionsClosing`), its start told or not; a close that fails is taken for
   closed (the connection's dispose follows it) and said on standard error. A close that
   has not ended 10 s after it began (`stuckCloseAfter`, timed from the close's own start)
-  keeps the hold, and the person is told in the bell
-  (`micHeldByStuckCalls`, AppState's `micHeldChanged`: "Your microphone is held silent")
-  and it is logged, until it ends. `FogataMicSilenceIsSilent` reads it
+  is given up: every connection of the call names the call's number in its TURN user,
+  and the media bridge is told to cut what that call's connections send
+  (`cutCallMedia`, `media_bridge_cut_call`, `Bridge::cut_call` in
+  `crates/fogata-media/src/bridge.rs`), so nothing of it leaves the device any more; then
+  the silence and its hold go, so the next call is heard, and it is logged. The close goes
+  on by itself. Only if the cut cannot be made (within 5 s) does the hold stay until the
+  close ends, the person told in the bell (`micHeldByStuckCalls`, AppState's
+  `micHeldChanged`: "Your microphone is held silent"). `FogataMicSilenceIsSilent` reads it
   (`integration_test/call_test.dart`, `FOGATA_TEST_SILENCE=1`, checks in the built
   application that a mute goes through the C functions, Set and Hold, looked up together,
   and is silent at once, that a hold keeps it silent, that an unmute lets it through with a
@@ -1150,8 +1155,9 @@ permission refused lists nothing; a stale input choice is not carried out; a rea
 connection whose close hangs is told it is gone as the close starts, and one asked during
 the close is answered at once. `app/test/call_mute_test.dart` checks the mute sets the
 silence first on every system, named after the call, lifted at the unmute and at the
-call's end, and kept while a close hangs at the end; the person told 10 s after the close
-began; a close that fails taken for closed and said.
+call's end, and kept while a close hangs at the end; the close given up and the silence
+let go 10 s after it began, its media cut; where the cut cannot be made, the person told
+then instead; a close that fails taken for closed and said.
 
 ## A camera's or a shared screen's capture stopped off the platform thread (Linux, Windows, macOS)
 

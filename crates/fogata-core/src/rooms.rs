@@ -313,4 +313,13 @@ impl Core {
         *bridge = Some((running, info.clone()));
         Ok(info)
     }
+
+    /// Cuts what the connections of the application's call `call` send through the media
+    /// bridge (see [`fogata_media::bridge::Bridge::cut_call`]): for a call that ended whose
+    /// connection's close hangs in the engine. Nothing to cut without a bridge.
+    pub async fn cut_call_media(&self, call: u64) {
+        if let Some((running, _)) = self.inner.bridge.lock().await.as_ref() {
+            running.cut_call(call);
+        }
+    }
 }

@@ -191,14 +191,27 @@ Iterable<DynamicLibrary> _silenceLibraries() sync* {
 }
 
 /// How many calls that ended still hold the microphone silent because one of their
-/// connections has not closed [stuckCloseAfter] after its close began: the application
-/// tells the person (AppState), as the next call's voice goes nowhere until they close.
+/// connections has not closed [stuckCloseAfter] after its close began and its media could
+/// not be cut ([cutCallMedia]): the application tells the person (AppState), as the next
+/// call's voice goes nowhere until they close.
 final micHeldByStuckCalls = ValueNotifier<int>(0);
 
-/// How long a connection's close may take, from its start, before [micHeldByStuckCalls]
-/// counts the call that ended holding the silence for it. Changed by tests.
+/// How long a connection's close may take, from its start, before the call that ended
+/// gives it up: its media is cut ([cutCallMedia]) and the silence it held goes, or, if
+/// that cannot be done, [micHeldByStuckCalls] counts it. Changed by tests.
 @visibleForTesting
 Duration stuckCloseAfter = const Duration(seconds: 10);
+
+/// Cuts what the connections of call [call] send, at this device's media bridge (their
+/// TURN users carry the call's number, see `_network`): nothing of them leaves the device
+/// any more, so a connection whose close hangs in WebRTC can no longer send the
+/// microphone. Changed by tests.
+@visibleForTesting
+Future<void> Function(int call) cutCallMedia = (call) =>
+    api.mediaBridgeCutCall(call: call);
+
+/// How long [cutCallMedia] may take before the silence is kept as before.
+const _cutWithin = Duration(seconds: 5);
 
 /// FogataMicSilenceSet and FogataMicSilenceHold, looked for together, once: both, or none
 /// (then both go through the channel, so they keep their order).
@@ -701,11 +714,17 @@ class Call extends ChangeNotifier {
   /// This call counts in [micHeldByStuckCalls].
   bool _countedStuck = false;
 
+  /// The closes that hung were given up on ([_stuck]), or are being.
+  bool _givingUp = false;
+
+  /// The silence and its hold were let go of ([_letGoOfMic]).
+  bool _micLetGo = false;
+
   void _trackClosing(Future<void> closing) {
     final since = Stopwatch()..start();
     // Past the bound from the close's own start, whatever else the call's end waits for.
     final stuck = Timer(stuckCloseAfter, () {
-      if (_holdWaitsForCloses) _countStuck(since.elapsed);
+      if (_holdWaitsForCloses) _stuck(since.elapsed);
     });
     late final Future<void> tracked;
     tracked = closing
@@ -723,6 +742,43 @@ class Call extends ChangeNotifier {
           _connectionsClosing.remove(tracked);
         });
     _connectionsClosing[tracked] = since;
+  }
+
+  /// Lets the microphone's silence for this call, and its hold, go, once.
+  void _letGoOfMic() {
+    if (_micLetGo) return;
+    _micLetGo = true;
+    _sendMicSilence(false);
+    _sendMicHold(false);
+  }
+
+  /// A close of this call has gone on for [elapsed] while its end holds the silence: the
+  /// call gives it up. What its connections send is cut at the media bridge
+  /// ([cutCallMedia]), so nothing of this call can send the microphone any more, and the
+  /// silence goes now for the next call; the close goes on by itself, and is logged. If
+  /// the cut cannot be made, the silence stays until the close ends and the person is told
+  /// ([_countStuck]), as before.
+  void _stuck(Duration elapsed) {
+    if (_givingUp || _countedStuck) return;
+    _givingUp = true;
+    unawaited(() async {
+      try {
+        await cutCallMedia(_number).timeout(_cutWithin);
+      } catch (e) {
+        stderr.writeln('call: the media of call $_number cannot be cut ($e)');
+        if (_holdWaitsForCloses) _countStuck(elapsed);
+        return;
+      }
+      stderr.writeln(
+        'call: a connection of call $_number is not closed after '
+        '${elapsed.inSeconds} s: given up, its media cut; the microphone goes on '
+        'for the next call',
+      );
+      if (_holdWaitsForCloses) {
+        _holdWaitsForCloses = false;
+        _letGoOfMic();
+      }
+    }());
   }
 
   /// Counts this call in [micHeldByStuckCalls], once, and says so: a close of it has gone
@@ -1038,29 +1094,25 @@ class Call extends ChangeNotifier {
     // it was told), and its hold ([_stop]'s start) too, once this call can no longer send
     // the microphone: every connection it made closed, whatever its tracks and
     // microphones still being let go of do. A close that hung (stalled in WebRTC) keeps
-    // the hold until it ends, and meanwhile no later call lifts the silence; once such a
-    // close has gone on for [stuckCloseAfter] from its own start ([_trackClosing]; at
-    // once here for one past it already), the person is told ([micHeldByStuckCalls]) and
-    // it is logged, as the next call's voice goes nowhere until then.
+    // the hold, and meanwhile no later call lifts the silence; once such a close has gone
+    // on for [stuckCloseAfter] from its own start ([_trackClosing]; at once here for one
+    // past it already), the call gives it up ([_stuck]): its media is cut at the bridge
+    // and the silence goes. Only if that cannot be done does the hold stay until the
+    // close ends, the person told ([micHeldByStuckCalls]).
     {
       final closes = _connectionsClosing.keys.toList();
-      void letGo() {
-        _sendMicSilence(false);
-        _sendMicHold(false);
-      }
-
       if (closes.isEmpty) {
-        letGo();
+        _letGoOfMic();
       } else {
         _holdWaitsForCloses = true;
         final longest = _connectionsClosing.values
             .map((since) => since.elapsed)
             .reduce((a, b) => a > b ? a : b);
-        if (longest >= stuckCloseAfter) _countStuck(longest);
+        if (longest >= stuckCloseAfter) _stuck(longest);
         unawaited(
           Future.wait(closes).whenComplete(() {
             _holdWaitsForCloses = false;
-            letGo();
+            _letGoOfMic();
             if (_countedStuck) {
               _countedStuck = false;
               micHeldByStuckCalls.value--;

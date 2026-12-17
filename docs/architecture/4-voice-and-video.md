@@ -4,11 +4,10 @@ Part of [Fogata architecture](../architecture.md).
 
 ### 4.1 Topology
 
-- **Mesh** up to 8 participants, cameras included: a camera goes out smaller the more
-  people there are, and smaller still to someone whose connection falls short (4.3).
-- **Host** above that: everybody sends one stream to the host, which forwards packets
-  without decoding. The host is chosen deterministically from shared metrics (upload,
-  round-trip times, direct paths, power source); a backup host keeps warm connections.
+- **Mesh**, cameras included: a camera goes out smaller the more people there are, and
+  smaller still to someone whose connection falls short (4.3). A room takes at most 8
+  people at once (`MAX_IN_ROOM`, `crates/fogata-state/src/state.rs`); there is no other
+  layout. A host that forwards everybody's stream, for larger rooms, is not built (4.4).
 
 ### 4.2 Transport and encryption
 
@@ -135,8 +134,8 @@ allocations, and reaches only those meant for it. With
 `FOGATA_MEDIA_STREAMS` set, the bridge of a debug build uses streams even where datagrams
 work, for tests.
 
-Not done yet: frame encryption (SFrame style) so a forwarding host cannot decode media. A
-bridge that is not in the call never receives media keys.
+A bridge that is not in the call never receives media keys. Were a forwarding host ever
+built (4.4), it would need frame encryption (SFrame style) so that it could not decode media.
 
 ### 4.3 Calls in rooms
 
@@ -298,13 +297,13 @@ Everyone in a room is in its call; there is no separate "join the call" step. Th
   what this device's description lets the channel carry (1500 kbit/s for the camera, 20000
   for the screen). A stall does not trip it: WebRTC skips the frames that came late rather
   than decode them all, and a burst of bytes (a key frame, a network catching up) lasts one
-  reading. On Linux and Windows, Fogata's
-  own libwebrtc (`tools/webrtc`) does not decode such a picture at all: a VP8 keyframe
-  whose header names more than 8K (no side over 8192) is refused before its decoder makes
-  room for it, and a small stand-in that tells its size reaches the renderer instead, so
-  the sender is kept out at its first such picture for no more memory than an ordinary
-  call; on macOS the picture is decoded, and its sender kept out, until the macOS
-  framework is built the same way. That libwebrtc has only VP8 and Opus built in. No copy
+  reading. On every system Fogata's own
+  libwebrtc (`tools/webrtc`) does not decode such a picture at all: a VP8 keyframe whose
+  header names more than 8K (no side over 8192) is refused before its decoder makes room for
+  it, and a small stand-in that tells its size reaches the renderer instead, so the sender is
+  kept out at its first such picture for no more memory than an ordinary call (on macOS
+  through the SDK's patch `patches/apple/0002-vp8-size-gate.patch`, which every VP8 decoder
+  of the framework goes through). That libwebrtc has only VP8 and Opus built in. No copy
   sends more: a camera larger than that, or a screen shared as
   captured, goes out scaled down to fit (a screen a few thousand pixels under the limit,
   as WebRTC rounds each side of a scaled picture to the nearest pixel; one within the
@@ -1068,9 +1067,12 @@ its own computer, remains to be done.
 
 ### 4.4 Realistic limits
 
+Only the mesh is built, and a room takes at most 8 people (`MAX_IN_ROOM`). The rows for a
+host are what such a layout would cost, should rooms ever grow past that.
+
 | Mode | Each participant uploads | Host uploads | Realistic size |
 |------|--------------------------|--------------|----------------|
 | Voice, mesh | (N-1) x ~32 kbit/s | - | up to ~8 |
-| Voice, host | ~32 kbit/s | (N-1)^2 x ~32 kbit/s | ~20 |
+| Voice, host (not built) | ~32 kbit/s | (N-1)^2 x ~32 kbit/s | ~20 |
 | Camera, mesh | 1.5 Mbit/s with 2; then (N-1) x 0.9, 0.5 or 0.35 Mbit/s (4.3), 2.7 at most | - | 8 |
-| Video, host with simulcast | one stream in 2-3 qualities | depends on the host's line | 8-10 on symmetric fibre |
+| Video, host with simulcast (not built) | one stream in 2-3 qualities | depends on the host's line | 8-10 on symmetric fibre |

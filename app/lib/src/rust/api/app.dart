@@ -606,6 +606,13 @@ Future<List<String>> callReturns() =>
 Future<UiMediaBridge> mediaBridge() =>
     RustLib.instance.api.crateApiAppMediaBridge();
 
+/// Cuts what the connections of call `call` (the interface's call number, which their TURN
+/// users carry) send through the media bridge: for a call that ended whose connection's
+/// close hangs in the engine, so that it can no longer send the microphone and the next
+/// call need not wait for it.
+Future<void> mediaBridgeCutCall({required PlatformInt64 call}) =>
+    RustLib.instance.api.crateApiAppMediaBridgeCutCall(call: call);
+
 /// Sends a call signal (offer, answer, candidate or state) to a member in a group's room.
 Future<void> sendSignal({
   required String groupId,

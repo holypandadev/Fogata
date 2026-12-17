@@ -106,9 +106,39 @@ pub fn member_user(user: &str, member: &Member) -> String {
     name
 }
 
-/// The member a TURN user names, when it is `user` as [`member_user`] makes it.
+/// The TURN user of a connection for `member` made by the application's call `call`: as
+/// [`member_user`], with the call's number between the bridge's user and the member. What
+/// such a connection sends can be cut ([`Bridge::cut_call`]).
+pub fn call_member_user(user: &str, call: u64, member: &Member) -> String {
+    member_user(&format!("{user}.{call}"), member)
+}
+
+/// The member a TURN user names, when it is `user` as [`member_user`] or
+/// [`call_member_user`] makes it.
 fn member_named(user: &str, username: &str) -> Option<Member> {
-    let hex = username.strip_prefix(user)?.strip_prefix('.')?.as_bytes();
+    user_named(user, username).map(|(_, member)| member)
+}
+
+/// The call (if the user names one) and the member a TURN user names, when it is `user` as
+/// [`member_user`] or [`call_member_user`] makes it.
+fn user_named(user: &str, username: &str) -> Option<(Option<u64>, Member)> {
+    let rest = username.strip_prefix(user)?.strip_prefix('.')?;
+    let (call, hex) = match rest.split_once('.') {
+        Some((call, hex)) => {
+            // Digits alone, as the call's number is written: no sign, no other form.
+            if call.is_empty() || call.len() > 19 || !call.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            (Some(call.parse().ok()?), hex)
+        }
+        None => (None, rest),
+    };
+    Some((call, member_hex(hex)?))
+}
+
+/// The member key written as `hex`: 64 lowercase hex digits.
+fn member_hex(hex: &str) -> Option<Member> {
+    let hex = hex.as_bytes();
     if hex.len() != 64 {
         return None;
     }
@@ -288,6 +318,21 @@ impl Bridge {
         self.addr
     }
 
+    /// Cuts what the connections of the application's call `call` send (those whose TURN
+    /// user is [`call_member_user`] of it): from now on nothing they send leaves this device,
+    /// as if the network had gone. For a call that ended whose connection's close hangs in
+    /// the engine: it may still be sending the microphone, and once it cannot, the next
+    /// call need not wait for it. Never undone; the bridge's other connections go on.
+    pub fn cut_call(&self, call: u64) {
+        let mut cut = self.shared.cut.lock().unwrap_or_else(|e| e.into_inner());
+        if cut.insert(call) {
+            tracing::info!(
+                call,
+                "media of an ended call cut: its connection did not close"
+            );
+        }
+    }
+
     /// Stops the TURN endpoint and every task of the bridge, and waits for them to end (at
     /// most [`CLOSE_WAIT`] for the tasks).
     pub async fn close(&self) {
@@ -383,6 +428,9 @@ struct Shared {
     allocations: Mutex<HashMap<u16, Allocation>>,
     /// The members in a call with this device, as the application tells ([`InCall`]).
     calls: Option<InCall>,
+    /// The application's calls whose connections send nothing any more
+    /// ([`Bridge::cut_call`]).
+    cut: Mutex<std::collections::HashSet<u64>>,
     /// Packets waiting at each allocation from each member.
     waiting: Shares,
     /// The transport identities connected of each member device, with their blocks.
@@ -437,6 +485,16 @@ enum Outgoing {
 }
 
 impl Shared {
+    /// Whether what a connection of `call` sends is cut ([`Bridge::cut_call`]).
+    fn is_cut(&self, call: Option<u64>) -> bool {
+        call.is_some_and(|call| {
+            self.cut
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains(&call)
+        })
+    }
+
     /// Runs `task` as one of the bridge's, unless the bridge stopped. Those that ended are
     /// let go of first, so the set holds only what runs.
     fn spawn(&self, task: impl std::future::Future<Output = ()> + Send + 'static) {
@@ -887,6 +945,7 @@ pub async fn start(node: NodeHandle, config: BridgeConfig) -> Result<Bridge, Bri
         node,
         allocations: Mutex::new(HashMap::new()),
         calls: config.calls,
+        cut: Mutex::new(std::collections::HashSet::new()),
         waiting: Shares::default(),
         peers: Mutex::new(HashMap::new()),
         refresh: tokio::sync::Notify::new(),
@@ -1475,7 +1534,7 @@ impl RelayAddressGenerator for VirtualRelays {
         _requested_port: u16,
         username: &str,
     ) -> Result<(Arc<dyn Conn + Send + Sync>, SocketAddr), turn::Error> {
-        let member = member_named(&self.user, username)
+        let (call, member) = user_named(&self.user, username)
             .ok_or_else(|| turn::Error::Other("an allocation is for a member".into()))?;
         let (tx, rx) = mpsc::channel(ALLOCATION_QUEUE);
         let port = {
@@ -1494,6 +1553,7 @@ impl RelayAddressGenerator for VirtualRelays {
             Arc::new(VirtualRelayConn {
                 shared: self.shared.clone(),
                 member,
+                call,
                 addr,
                 incoming: tokio::sync::Mutex::new(rx),
                 keys_told: AtomicBool::new(false),
@@ -1526,6 +1586,8 @@ fn free_port<T>(allocations: &HashMap<u16, T>, next: &AtomicU16) -> Option<u16> 
 struct VirtualRelayConn {
     shared: Arc<Shared>,
     member: Member,
+    /// The application's call the connection is for, when its TURN user names one.
+    call: Option<u64>,
     addr: SocketAddr,
     incoming: tokio::sync::Mutex<mpsc::Receiver<(Bytes, SocketAddr)>>,
     /// Whether the key exchange of this connection's DTLS handshake is in the log already.
@@ -1601,6 +1663,10 @@ impl Conn for VirtualRelayConn {
     }
 
     async fn send_to(&self, buf: &[u8], target: SocketAddr) -> webrtc_util::Result<usize> {
+        // A call cut ([`Bridge::cut_call`]): dropped, as a network gone would.
+        if self.shared.is_cut(self.call) {
+            return Ok(buf.len());
+        }
         if let Some(file) = &self.shared.unanswered
             && binding_answer(buf)
             && file.exists()
@@ -2039,6 +2105,74 @@ mod tests {
         ] {
             assert_eq!(member_named("x9", &other), None, "{other}");
         }
+    }
+
+    #[test]
+    fn turn_users_may_name_the_call_of_the_connection() {
+        let ana: Member = [5; 32];
+        let user = call_member_user("x9", 42, &ana);
+        assert!(user.starts_with("x9.42.0505"), "{user}");
+        assert_eq!(user_named("x9", &user), Some((Some(42), ana)));
+        assert_eq!(member_named("x9", &user), Some(ana));
+        assert_eq!(
+            user_named("x9", &member_user("x9", &ana)),
+            Some((None, ana))
+        );
+        // A call written otherwise, or a part too many, names nobody.
+        let hex = &member_user("", &ana)[1..];
+        for other in [
+            format!("x9..{hex}"),
+            format!("x9.+4.{hex}"),
+            format!("x9.-4.{hex}"),
+            format!("x9.4a.{hex}"),
+            format!("x9.99999999999999999999.{hex}"),
+            format!("x9.4.4.{hex}"),
+            format!("x9.4.{hex}."),
+        ] {
+            assert_eq!(user_named("x9", &other), None, "{other}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_call_cut_is_cut_alone_and_for_good() {
+        let (node, _events) = fogata_net::start(fogata_net::NodeConfig {
+            identity: Arc::new(fogata_crypto::DeviceIdentity::generate().unwrap()),
+            groups: Vec::new(),
+            friends: None,
+            listen_port: 0,
+            bootstrap: Vec::new(),
+            use_dht: false,
+            use_mdns: false,
+            bridge: false,
+            peers: Vec::new(),
+            remembered: Vec::new(),
+            hidden: false,
+            spill_dir: None,
+        })
+        .unwrap();
+        let bridge = start(
+            node.clone(),
+            BridgeConfig {
+                listen: "127.0.0.1:0".parse().unwrap(),
+                username: "lab".into(),
+                password: "pass".into(),
+                impairment: None,
+                streams_only: false,
+                unanswered: None,
+                calls: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert!(!bridge.shared.is_cut(Some(3)));
+        bridge.cut_call(3);
+        bridge.cut_call(3);
+        assert!(bridge.shared.is_cut(Some(3)));
+        // The next call, and a connection that names none, go on.
+        assert!(!bridge.shared.is_cut(Some(4)));
+        assert!(!bridge.shared.is_cut(None));
+        bridge.close().await;
+        let _ = node.shutdown().await;
     }
 
     #[test]
