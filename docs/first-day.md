@@ -62,6 +62,10 @@ add the Mac targets once (`rustup target add aarch64-apple-darwin x86_64-apple-d
   `crates/fogata-proto/tests/frozen`), which never change; a change to what a device
   accepts from others goes through a capability level (architecture.md 3.15 and 5.1). The
   test against the last release (`tools/previous-release.sh`) must pass before a release.
+- **The data folder's files.** A file kept in another form, or moved, raises `store::LAYOUT`
+  (`crates/fogata-core/src/store.rs`), so an older build refuses the folder rather than
+  misreading it; new files an older build leaves alone do not. A sealed file in a form a
+  build does not know is left as it is, never taken for damage and written again.
 - **Layers.** A crate uses only crates of the layers below it (`tools/crate_layers.py`).
 - **Unsafe code**: of the workspace's crates, only `fogata-ffi` may have it, and
   `tools/check.sh` counts it per file.

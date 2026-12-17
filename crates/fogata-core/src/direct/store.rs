@@ -41,8 +41,8 @@ use anyhow::{Context, Result, bail};
 use fogata_crypto::{
     DevicePublicKey,
     at_rest::{
-        BOX_OVERHEAD, CHAIN_START, DataKey, Form, HEADER_LEN, SealReader, SealWriter, TAG_LEN,
-        chain_header, chain_link, sealed_form, stream_len,
+        BOX_OVERHEAD, CHAIN_START, DataKey, Form, HEADER_LEN, MAGIC, SealReader, SealWriter,
+        TAG_LEN, chain_header, chain_link, sealed_form, stream_len,
     },
 };
 use fogata_net::files::{Kept, kept_context, open_kept};
@@ -2219,20 +2219,32 @@ pub(crate) fn decode_records(
     read_records(key, file, chat, bytes).map(|(records, _, broken)| (records, broken))
 }
 
-/// [`decode_records`], with the tag of each record read when they are a sealed chain.
+/// Whether `bytes` start as a sealed file of a form this build does not know: written by a
+/// newer one. No plain file of records starts so (its first length would be far too long).
+fn unknown_form(bytes: &[u8]) -> bool {
+    bytes.starts_with(&MAGIC) && sealed_form(bytes).is_none()
+}
+
+/// [`decode_records`], with the tag of each record read when they are a sealed chain. A
+/// file sealed in a form no journal or pins has here (written by a newer build, whose
+/// records would all read as damaged) is an error: it is never put aside and written again
+/// empty.
 fn read_records(
     key: Option<&DataKey>,
     file: &str,
     chat: &str,
     bytes: &[u8],
 ) -> Result<(Vec<Record>, Vec<[u8; TAG_LEN]>, bool)> {
+    if unknown_form(bytes) {
+        bail!("sealed in a form this version does not know");
+    }
     let (key, mut rest) = match sealed_form(bytes) {
         None => (None, bytes),
         Some(form @ (Form::Records | Form::Chain)) => match key {
             Some(key) => (Some((key, form)), &bytes[HEADER_LEN..]),
             None => bail!("sealed, and this folder has no key"),
         },
-        Some(_) => return Ok((Vec::new(), Vec::new(), true)),
+        Some(_) => bail!("sealed as no {file} is"),
     };
     let context = chain_context(file, chat);
     let mut before = CHAIN_START;
@@ -2390,12 +2402,15 @@ pub(crate) fn check_sealed(data_dir: &Path, key: &DataKey) -> Result<()> {
     Ok(())
 }
 
-/// What the file at `path` holds, if it is there, holds something and is not sealed.
+/// What the file at `path` holds, if it is there, holds something and is not sealed (in no
+/// form, known here or not).
 fn read_plain(path: &Path) -> Result<Option<zeroize::Zeroizing<Vec<u8>>>> {
     match fs::read(path) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e).with_context(|| format!("cannot read {}", path.display())),
-        Ok(bytes) if bytes.is_empty() || sealed_form(&bytes).is_some() => Ok(None),
+        Ok(bytes) if bytes.is_empty() || sealed_form(&bytes).is_some() || unknown_form(&bytes) => {
+            Ok(None)
+        }
         Ok(bytes) => Ok(Some(zeroize::Zeroizing::new(bytes))),
     }
 }
@@ -3508,6 +3523,31 @@ mod tests {
         // Both go together when the chat is written again for what disappeared.
         store.drop_damaged(&friend, None);
         assert!(!path.with_file_name("journal.damaged.2").exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A journal or pins sealed in a form this build does not know (a newer one wrote it) do
+    /// not read as damaged: their records would all be lost, put aside and dropped a week
+    /// later. The chat does not read and is left as it is, nor is it sealed again.
+    #[test]
+    fn a_journal_of_a_form_not_known_here_is_left_as_it_is() {
+        let dir = folder("unknown-form");
+        let key = DataKey::generate().unwrap();
+        let friend = DeviceIdentity::generate().unwrap().public_key();
+        let store = DirectStore::open_sealed(&dir, Some(key.clone()));
+        let path = store.journal_path(&friend);
+        let chat_dir = path.parent().unwrap().to_path_buf();
+        fs::create_dir_all(&chat_dir).unwrap();
+        for form in [99u8, Form::Whole as u8] {
+            let mut bytes = MAGIC.to_vec();
+            bytes.push(form);
+            bytes.extend_from_slice(&[0, 0, 0, 3, 1, 2, 3]);
+            fs::write(&path, &bytes).unwrap();
+            assert!(store.load(&friend).is_err(), "form {form}");
+            assert_eq!(fs::read(&path).unwrap(), bytes);
+            assert!(!path.with_file_name("journal.damaged").exists());
+            assert!(read_plain(&path).unwrap().is_none(), "taken for plain");
+        }
         fs::remove_dir_all(&dir).unwrap();
     }
 
