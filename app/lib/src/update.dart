@@ -51,6 +51,39 @@ class Updates extends Piece {
   /// A newer version is here, checked, and can be installed.
   bool get ready => status?.state == api.UiUpdateState.ready;
 
+  /// This version must update to keep working with the newest, and that one is not ready
+  /// yet: on its way, or getting it failed ([failed]).
+  bool get requiredNotReady => (status?.required_ ?? false) && !ready;
+
+  /// Getting or installing the newer version failed; the core tries again by itself.
+  bool get failed => status?.state == api.UiUpdateState.failed;
+
+  /// [retry] was asked for and has not been answered.
+  bool retrying = false;
+
+  /// Asks friends, members and the releases page for the newer version again now, after
+  /// a failure, rather than when the core would by itself.
+  Future<void> retry() async {
+    if (retrying) return;
+    retrying = true;
+    changed();
+    try {
+      await api.checkForUpdate();
+    } catch (_) {}
+    await refresh();
+    retrying = false;
+    changed();
+  }
+
+  /// How long an install that went through waits for the application to quit before it is
+  /// no longer taken to be under way, as the core waits (`QUIT_WAIT` in
+  /// crates/fogata-core/src/updates/mod.rs): a quit that was stopped leaves the button
+  /// usable again.
+  @visibleForTesting
+  static Duration quitWait = const Duration(minutes: 5);
+
+  Timer? _quitting;
+
   /// Installs the version that is ready and, with [quit], quits for the new one to start
   /// (the caller does otherwise: it must, at once). Null when it is under way; otherwise
   /// why it failed.
@@ -64,14 +97,22 @@ class Updates extends Piece {
       changed();
       return explain(e);
     }
-    if (quit) unawaited(quitApplication());
+    if (!quit) return null;
+    _quitting?.cancel();
+    _quitting = Timer(quitWait, () {
+      installing = false;
+      changed();
+    });
+    unawaited(quitApplication());
     return null;
   }
 }
 
 /// The title bar's word that a newer version is ready: green, or amber when this one no
-/// longer works with it, with a button that restarts into it. Nothing while there is
-/// none.
+/// longer works with it, with a button that restarts into it. Amber too while a version
+/// this one must update to is on its way or could not be had, with a button that asks for
+/// it again after a failure: someone who must update is never left with nothing said.
+/// Nothing while there is none.
 class UpdatePill extends StatelessWidget {
   const UpdatePill({super.key, required this.updates, required this.say});
   final Updates updates;
@@ -82,7 +123,11 @@ class UpdatePill extends StatelessWidget {
     listenable: updates,
     builder: (context, _) {
       final status = updates.status;
-      if (!updates.ready || status == null) return const SizedBox.shrink();
+      if (status == null) return const SizedBox.shrink();
+      if (updates.requiredNotReady) {
+        return _RequiredPill(updates: updates, status: status);
+      }
+      if (!updates.ready) return const SizedBox.shrink();
       final c = context.fg;
       final version = status.releaseVersion ?? '';
       final required = status.required_;
@@ -149,6 +194,77 @@ class UpdatePill extends StatelessWidget {
       );
     },
   );
+}
+
+/// The amber pill of a version this one must update to that is not ready yet: on its
+/// way, or failed, and then why, with a button that asks for it again (none when this copy
+/// cannot install itself: asking again would change nothing).
+class _RequiredPill extends StatelessWidget {
+  const _RequiredPill({required this.updates, required this.status});
+  final Updates updates;
+  final api.UiUpdate status;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.fg;
+    final failed = updates.failed;
+    final kind = status.failureKind;
+    final tip = failed
+        ? l10n.updateRequiredFailedTip(switch (kind) {
+            api.UiUpdateFailure.noPackage => 'noPackage',
+            api.UiUpdateFailure.disk => 'disk',
+            api.UiUpdateFailure.cannotInstall => 'cannotInstall',
+            _ => 'other',
+          })
+        : l10n.updateRequiredComingTip;
+    final again = failed && kind != api.UiUpdateFailure.cannotInstall;
+    return Padding(
+      padding: const EdgeInsets.only(right: 10),
+      child: Tooltip(
+        message: tip,
+        child: Container(
+          key: const ValueKey('update-pill-required'),
+          height: heightForText(context, 28, 12.5),
+          constraints: largeText(context)
+              ? BoxConstraints(maxWidth: MediaQuery.sizeOf(context).width * .4)
+              : null,
+          padding: EdgeInsets.only(left: 12, right: again ? 5 : 12),
+          decoration: BoxDecoration(
+            color: c.amberSoft,
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(color: c.amberLine),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              FgIcon(Ic.download, size: 14, color: c.amber),
+              const SizedBox(width: 8),
+              Flexible(
+                child: Text(
+                  l10n.updateRequired(status.releaseVersion ?? ''),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: tx(c.fg, size: 12.5, height: 1.2),
+                ),
+              ),
+              if (again) ...[
+                const SizedBox(width: 8),
+                FgButton(
+                  key: const ValueKey('update-try-again'),
+                  text: l10n.commonTryAgain,
+                  height: 22,
+                  fontSize: 12,
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  busy: updates.retrying,
+                  onTap: updates.retry,
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 /// What a group says, in its room page and its settings, when someone who manages it

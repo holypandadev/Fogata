@@ -1551,5 +1551,7 @@
   "groupSettingsMoveGroup": "Passar para um histórico novo",
   "groupSettingsMoveTitle": "Passar este grupo para um histórico novo?",
   "groupSettingsMoveText": "Todos mantêm o grupo, o nome e o histórico. Os outros acompanham-no ao se ligarem; membros ausentes há mais de 30 dias podem ter de ser adicionados de novo.",
-  "groupSettingsMoveConfirm": "Passar"
+  "groupSettingsMoveConfirm": "Passar",
+  "updateRequiredComingTip": "Esta versão não funciona mais com a versão mais nova dos seus amigos. O Fogata está baixando agora.",
+  "updateRequiredFailedTip": "{kind, select, noPackage{Ainda não há uma versão nova para este sistema. O Fogata continua procurando.} disk{Não foi possível salvar a versão nova neste computador. Confira o espaço livre e tente de novo.} cannotInstall{Esta cópia do Fogata não consegue se atualizar sozinha. Instale a versão nova manualmente.} other{Ainda não foi possível instalar a versão nova. O Fogata tenta de novo sozinho.}}"
 }

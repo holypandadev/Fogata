@@ -6312,4 +6312,18 @@ class L10nZh extends L10n {
 
   @override
   String get groupSettingsMoveConfirm => '移动';
+
+  @override
+  String get updateRequiredComingTip => '此版本已无法与好友的新版本通信。Fogata 正在下载新版本。';
+
+  @override
+  String updateRequiredFailedTip(String kind) {
+    String _temp0 = intl.Intl.selectLogic(kind, {
+      'noPackage': '目前还没有适用于此系统的新版本。Fogata 会继续查找。',
+      'disk': '无法在这台电脑上保存新版本。请检查可用空间，然后重试。',
+      'cannotInstall': '这份 Fogata 无法自行更新。请手动安装新版本。',
+      'other': '新版本暂时未能安装。Fogata 会自动重试。',
+    });
+    return '$_temp0';
+  }
 }

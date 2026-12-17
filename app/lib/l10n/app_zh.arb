@@ -1551,5 +1551,7 @@
   "groupSettingsMoveGroup": "移到新的历史",
   "groupSettingsMoveTitle": "把这个群组移到新的历史吗？",
   "groupSettingsMoveText": "所有人都会保留群组、它的名称和它的历史。其他人在连接时跟着移过去；离开超过30天的成员可能需要重新添加。",
-  "groupSettingsMoveConfirm": "移动"
+  "groupSettingsMoveConfirm": "移动",
+  "updateRequiredComingTip": "此版本已无法与好友的新版本通信。Fogata 正在下载新版本。",
+  "updateRequiredFailedTip": "{kind, select, noPackage{目前还没有适用于此系统的新版本。Fogata 会继续查找。} disk{无法在这台电脑上保存新版本。请检查可用空间，然后重试。} cannotInstall{这份 Fogata 无法自行更新。请手动安装新版本。} other{新版本暂时未能安装。Fogata 会自动重试。}}"
 }

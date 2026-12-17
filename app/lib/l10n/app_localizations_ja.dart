@@ -6409,4 +6409,19 @@ class L10nJa extends L10n {
 
   @override
   String get groupSettingsMoveConfirm => '移す';
+
+  @override
+  String get updateRequiredComingTip =>
+      'このバージョンは、フレンドの新しいバージョンと通信できなくなりました。Fogataが新しいバージョンをダウンロードしています。';
+
+  @override
+  String updateRequiredFailedTip(String kind) {
+    String _temp0 = intl.Intl.selectLogic(kind, {
+      'noPackage': 'このシステム向けの新しいバージョンはまだありません。Fogataは引き続き探しています。',
+      'disk': '新しいバージョンをこのコンピューターに保存できませんでした。空き容量を確認してから、もう一度お試しください。',
+      'cannotInstall': 'このFogataは自動でアップデートできません。新しいバージョンを手動でインストールしてください。',
+      'other': '新しいバージョンをまだインストールできていません。Fogataが自動でもう一度試します。',
+    });
+    return '$_temp0';
+  }
 }

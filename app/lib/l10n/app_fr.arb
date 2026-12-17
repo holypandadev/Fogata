@@ -1551,5 +1551,7 @@
   "groupSettingsMoveGroup": "Déplacer vers un nouvel historique",
   "groupSettingsMoveTitle": "Déplacer ce groupe vers un nouvel historique ?",
   "groupSettingsMoveText": "Tout le monde garde le groupe, son nom et son historique. Les autres le suivent en se connectant ; les membres absents depuis plus de 30 jours devront peut-être être ajoutés à nouveau.",
-  "groupSettingsMoveConfirm": "Le déplacer"
+  "groupSettingsMoveConfirm": "Le déplacer",
+  "updateRequiredComingTip": "Cette version ne fonctionne plus avec la plus récente de tes amis. Fogata est en train de la télécharger.",
+  "updateRequiredFailedTip": "{kind, select, noPackage{Il n’y a pas encore de nouvelle version pour ce système. Fogata continue de chercher.} disk{Impossible d’enregistrer la nouvelle version sur cet ordinateur. Vérifie l’espace libre, puis réessaie.} cannotInstall{Cette copie de Fogata ne peut pas se mettre à jour toute seule. Installe la nouvelle version à la main.} other{La nouvelle version n’a pas encore pu être installée. Fogata réessaie tout seul.}}"
 }

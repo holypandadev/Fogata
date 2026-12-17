@@ -6955,4 +6955,20 @@ class L10nRu extends L10n {
 
   @override
   String get groupSettingsMoveConfirm => 'Перевести';
+
+  @override
+  String get updateRequiredComingTip =>
+      'Эта версия больше не работает с более новой версией у ваших друзей. Fogata сейчас её загружает.';
+
+  @override
+  String updateRequiredFailedTip(String kind) {
+    String _temp0 = intl.Intl.selectLogic(kind, {
+      'noPackage':
+          'Для этой системы новой версии пока нет. Fogata продолжает искать.',
+      'disk': 'Не удалось сохранить новую версию на этом компьютере. Проверьте свободное место и повторите попытку.',
+      'cannotInstall': 'Эта копия Fogata не может обновиться сама. Установите новую версию вручную.',
+      'other': 'Новую версию пока не удалось установить. Fogata попробует снова сама.',
+    });
+    return '$_temp0';
+  }
 }

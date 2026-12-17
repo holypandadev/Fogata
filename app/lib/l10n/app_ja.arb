@@ -1551,5 +1551,7 @@
   "groupSettingsMoveGroup": "新しい履歴に移す",
   "groupSettingsMoveTitle": "このグループを新しい履歴に移しますか？",
   "groupSettingsMoveText": "全員がグループ、その名前、その履歴をそのまま保持します。ほかのメンバーは接続したときに移ります。30日以上いないメンバーは、もう一度追加が必要になる場合があります。",
-  "groupSettingsMoveConfirm": "移す"
+  "groupSettingsMoveConfirm": "移す",
+  "updateRequiredComingTip": "このバージョンは、フレンドの新しいバージョンと通信できなくなりました。Fogataが新しいバージョンをダウンロードしています。",
+  "updateRequiredFailedTip": "{kind, select, noPackage{このシステム向けの新しいバージョンはまだありません。Fogataは引き続き探しています。} disk{新しいバージョンをこのコンピューターに保存できませんでした。空き容量を確認してから、もう一度お試しください。} cannotInstall{このFogataは自動でアップデートできません。新しいバージョンを手動でインストールしてください。} other{新しいバージョンをまだインストールできていません。Fogataが自動でもう一度試します。}}"
 }

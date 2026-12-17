@@ -1551,5 +1551,7 @@
   "groupSettingsMoveGroup": "Sposta in una nuova cronologia",
   "groupSettingsMoveTitle": "Spostare questo gruppo in una nuova cronologia?",
   "groupSettingsMoveText": "Tutti mantengono il gruppo, il suo nome e la sua cronologia. Gli altri lo seguono quando si collegano; i membri assenti da più di 30 giorni potrebbero dover essere aggiunti di nuovo.",
-  "groupSettingsMoveConfirm": "Spostalo"
+  "groupSettingsMoveConfirm": "Spostalo",
+  "updateRequiredComingTip": "Questa versione non funziona più con quella più recente dei tuoi amici. Fogata la sta scaricando.",
+  "updateRequiredFailedTip": "{kind, select, noPackage{Non c’è ancora una nuova versione per questo sistema. Fogata continua a cercare.} disk{Impossibile salvare la nuova versione su questo computer. Controlla lo spazio libero e riprova.} cannotInstall{Questa copia di Fogata non può aggiornarsi da sola. Installa la nuova versione a mano.} other{Non è ancora stato possibile installare la nuova versione. Fogata riprova da solo.}}"
 }

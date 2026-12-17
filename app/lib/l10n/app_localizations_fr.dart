@@ -6842,4 +6842,19 @@ class L10nFr extends L10n {
 
   @override
   String get groupSettingsMoveConfirm => 'Le déplacer';
+
+  @override
+  String get updateRequiredComingTip =>
+      'Cette version ne fonctionne plus avec la plus récente de tes amis. Fogata est en train de la télécharger.';
+
+  @override
+  String updateRequiredFailedTip(String kind) {
+    String _temp0 = intl.Intl.selectLogic(kind, {
+      'noPackage': 'Il n’y a pas encore de nouvelle version pour ce système. Fogata continue de chercher.',
+      'disk': 'Impossible d’enregistrer la nouvelle version sur cet ordinateur. Vérifie l’espace libre, puis réessaie.',
+      'cannotInstall': 'Cette copie de Fogata ne peut pas se mettre à jour toute seule. Installe la nouvelle version à la main.',
+      'other': 'La nouvelle version n’a pas encore pu être installée. Fogata réessaie tout seul.',
+    });
+    return '$_temp0';
+  }
 }

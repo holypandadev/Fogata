@@ -9474,6 +9474,18 @@ abstract class L10n {
   /// In en, this message translates to:
   /// **'Move it'**
   String get groupSettingsMoveConfirm;
+
+  /// Tooltip of the amber update pill in the title bar while the newer version this one must update to is still being downloaded (no Restart button yet).
+  ///
+  /// In en, this message translates to:
+  /// **'This version no longer works with your friends’ newer one. Fogata is getting it now.'**
+  String get updateRequiredComingTip;
+
+  /// Tooltip of the amber update pill in the title bar when getting or installing the newer version this one must update to failed. {kind} picks why: noPackage (the new version has no package for this system yet), disk (it cannot be written on this computer), cannotInstall (this copy cannot install itself), other (anything else).
+  ///
+  /// In en, this message translates to:
+  /// **'{kind, select, noPackage{There is no new version for this system yet. Fogata keeps looking.} disk{The new version could not be saved on this computer. Check the free space, then try again.} cannotInstall{This copy of Fogata cannot update itself. Install the new version by hand.} other{The new version could not be installed yet. Fogata tries again by itself.}}'**
+  String updateRequiredFailedTip(String kind);
 }
 
 class _L10nDelegate extends LocalizationsDelegate<L10n> {
