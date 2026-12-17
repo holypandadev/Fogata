@@ -128,7 +128,7 @@ fn make_private_dir(dir: &Path) -> Result<(), String> {
 /// asked for: written there, read back the same, and only then given. The key in `old` is
 /// left as it was, so a move cut short at any point leaves it where it was found, and the next
 /// start moves it again; a key `new` already holds is never asked of `old`. New keys go to
-/// `new` only.
+/// `new` only; a key removed goes from both.
 #[derive(Debug)]
 pub struct MovingKeyStore {
     pub new: Arc<dyn KeyStore>,
@@ -176,7 +176,14 @@ impl KeyStore for MovingKeyStore {
     }
 
     fn delete(&self, name: &str) -> Result<(), String> {
-        self.new.delete(name)
+        self.new.delete(name)?;
+        // A copy an earlier version kept in `old` goes too, or the next `get` would move it
+        // back. `old` is mostly out of reach (a Flatpak not let reach the Secret Service):
+        // then nothing more can be done, and a key left there stays as that version kept it.
+        if let Err(e) = self.old.delete(name) {
+            tracing::info!("the data key {name} not removed from the old keychain: {e}");
+        }
+        Ok(())
     }
 }
 
@@ -376,6 +383,30 @@ mod tests {
         assert_eq!(new.get(&name).unwrap(), None);
         old.unreachable.store(false, Ordering::Relaxed);
         assert!(old.get(&name).unwrap().is_some());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A key removed goes from the old store too, so it never moves back; an old store out of
+    /// reach does not stop the removal.
+    #[test]
+    fn a_removed_key_does_not_come_back_from_the_old_store() {
+        let dir = folder("removed");
+        let data = dir.join("data");
+        fs::create_dir_all(&data).unwrap();
+        let (old, new, store) = moving(&dir);
+        try_create(&data, old.as_ref()).unwrap().unwrap();
+        let name = old.names().pop().unwrap();
+        assert!(store.get(&name).unwrap().is_some());
+        store.delete(&name).unwrap();
+        assert_eq!(store.get(&name).unwrap(), None);
+        assert_eq!(old.get(&name).unwrap(), None);
+        assert_eq!(new.get(&name).unwrap(), None);
+
+        store.set("data-02", "a2").unwrap();
+        old.set("data-02", "a2").unwrap();
+        old.unreachable.store(true, Ordering::Relaxed);
+        store.delete("data-02").unwrap();
+        assert_eq!(new.get("data-02").unwrap(), None);
         fs::remove_dir_all(&dir).unwrap();
     }
 
