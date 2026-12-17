@@ -1330,18 +1330,28 @@ class AppState extends ChangeNotifier {
     await _enterCall(group, answered: answered);
   }
 
+  /// The calls being answered here, until they are entered or the answer failed.
+  final _answering = <String>{};
+
   /// Answers the call ringing here, leaving the room this device is in; `micOff`, when
-  /// given, enters with the microphone off or on, and otherwise as it was left.
+  /// given, enters with the microphone off or on, and otherwise as it was left. A call
+  /// already being answered (a double click on Accept) is answered once: a second time
+  /// would play the sound of coming in again and enter the call's room afresh.
   Future<void> acceptCall(UiCall c, {bool? micOff}) async {
-    if (micOff != null) prefs.joinWithMic = !micOff;
-    callState.callEnding = null;
-    callState.hush(c.groupId);
-    final ok = await succeeds(() => api.acceptCall(groupId: c.groupId));
-    if (!ok) callState.unhush(c.groupId);
-    await refreshCalls();
-    if (!ok) return;
-    _play(UiSound.join);
-    await _enterCall(c.groupId, answered: true);
+    if (!_answering.add(c.groupId)) return;
+    try {
+      if (micOff != null) prefs.joinWithMic = !micOff;
+      callState.callEnding = null;
+      callState.hush(c.groupId);
+      final ok = await succeeds(() => api.acceptCall(groupId: c.groupId));
+      if (!ok) callState.unhush(c.groupId);
+      await refreshCalls();
+      if (!ok) return;
+      _play(UiSound.join);
+      await _enterCall(c.groupId, answered: true);
+    } finally {
+      _answering.remove(c.groupId);
+    }
   }
 
   /// Moves the call ringing in the middle of the window to its corner; it rings on.
