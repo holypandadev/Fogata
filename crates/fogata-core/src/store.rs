@@ -1110,7 +1110,7 @@ fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
 
 /// Where to put a damaged file aside: `path` with `.damaged` added to its name, or
 /// `.damaged.2` and so on when an earlier one is there, even a link to nothing.
-fn aside_path(path: &Path) -> PathBuf {
+pub(crate) fn aside_path(path: &Path) -> PathBuf {
     std::iter::once(with_suffix(path, ".damaged"))
         .chain((2..).map(|n| with_suffix(path, &format!(".damaged.{n}"))))
         .find(|p| fs::symlink_metadata(p).is_err())
@@ -1119,7 +1119,7 @@ fn aside_path(path: &Path) -> PathBuf {
 
 /// Copies `from` to `to`, a new file only this user reads: never through a link, nor over
 /// anything, left at `to`.
-fn copy_aside(from: &Path, to: &Path) -> std::io::Result<()> {
+pub(crate) fn copy_aside(from: &Path, to: &Path) -> std::io::Result<()> {
     let mut source = fs::File::open(from)?;
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);

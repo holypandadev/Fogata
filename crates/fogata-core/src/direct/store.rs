@@ -55,8 +55,8 @@ use super::model::{
 };
 use crate::active_files::active_ending;
 use crate::store::{
-    DAMAGED, JUDGED_SUFFIX, decode_entries, encode_log, from_disk, read_judged, sealed_bytes,
-    to_disk, write_judged, write_private,
+    DAMAGED, JUDGED_SUFFIX, aside_path, copy_aside, decode_entries, encode_log, from_disk,
+    read_judged, sealed_bytes, to_disk, write_judged, write_private,
 };
 
 /// The rooms for pictures, videos and files the settings offer, in bytes; `None` is no
@@ -711,17 +711,13 @@ impl DirectStore {
             count += records.len();
             if broken {
                 damaged = true;
-                let mut name = path.file_name().unwrap_or_default().to_owned();
-                name.push(".damaged");
-                let aside = path.with_file_name(name);
-                // Without the copy, what follows the damage is lost at the next write.
-                let copied = aside.exists() || {
-                    fs::copy(&path, &aside)
-                        .inspect_err(|e| {
-                            tracing::warn!("cannot copy {} aside: {e}", path.display())
-                        })
-                        .is_ok()
-                };
+                // Without the copy, what follows the damage is lost at the next write. A copy
+                // from an earlier damage, kept for a week, holds other records: this one goes
+                // beside it, under a name of its own.
+                let aside = aside_path(&path);
+                let copied = copy_aside(&path, &aside)
+                    .inspect_err(|e| tracing::warn!("cannot copy {} aside: {e}", path.display()))
+                    .is_ok();
                 tracing::warn!(
                     "{} is damaged: the {} records before the damage are kept{}",
                     path.display(),
@@ -2297,10 +2293,8 @@ pub(crate) fn seal_plain(
             back_up(&path, &plain)?;
             let (records, damaged) = decode_records(None, name, &chat, &plain)?;
             if damaged {
-                let aside = dir.join(format!("{name}.damaged"));
-                if !aside.exists() {
-                    write_private(&aside, &key.seal_whole(DAMAGED, &plain)?)?;
-                }
+                // Beside any copy of an earlier damage, which holds other records.
+                write_private(&aside_path(&path), &key.seal_whole(DAMAGED, &plain)?)?;
             }
             let mut sealed = Records::whole(Some(key), chain_context(name, &chat));
             for record in &records {
@@ -3464,6 +3458,42 @@ mod tests {
         assert!(!copy.exists());
         assert!(!path.with_file_name("pins.damaged").exists());
         assert_eq!(store.load(&friend).unwrap().chat, chat);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A second damage within the week the first copy stays gets a copy of its own: the first
+    /// holds none of the records written since, which would otherwise be lost.
+    #[test]
+    fn a_second_damage_gets_a_copy_of_its_own() {
+        let dir = folder("damaged-twice");
+        let store = DirectStore::open(&dir);
+        let friend = DeviceIdentity::generate().unwrap().public_key();
+        let mut chat = Chat::default();
+        let path = store.journal_path(&friend);
+        let mut damaged = Vec::new();
+        for id in [1, 2] {
+            let added = [Record::Item {
+                item: item(id, false, vec![]),
+            }];
+            added[0].apply(&mut chat, &mut None);
+            store.append(&friend, &added, &chat).unwrap();
+            let mut bytes = fs::read(&path).unwrap();
+            bytes.extend_from_slice(&[0, 0, 0, 40, b'{']);
+            fs::write(&path, &bytes).unwrap();
+            assert_eq!(store.load(&friend).unwrap().chat, chat);
+            damaged.push(bytes);
+        }
+        assert_eq!(
+            fs::read(path.with_file_name("journal.damaged")).unwrap(),
+            damaged[0]
+        );
+        assert_eq!(
+            fs::read(path.with_file_name("journal.damaged.2")).unwrap(),
+            damaged[1]
+        );
+        // Both go together when the chat is written again for what disappeared.
+        store.drop_damaged(&friend, None);
+        assert!(!path.with_file_name("journal.damaged.2").exists());
         fs::remove_dir_all(&dir).unwrap();
     }
 
