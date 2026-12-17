@@ -52,7 +52,11 @@ String? unfairPicture(List<StatsReport> reports) {
 /// screen's highest quality, [ScreenQuality.rates]), and at most [cameraMaxKbps] or
 /// [screenMaxKbps] (what this device's own description lets each send, which every copy's
 /// encoder keeps to). Older copies judge newer ones by these: a later version that sends
-/// faster must stay well within them. Frames are counted as
+/// faster must stay well within them. Each channel's pixels a second (each stream's
+/// frames decoded times its picture's size, `frameWidth` by `frameHeight`) are held closer
+/// to what honest copies send, [pixelRoom] times [mostPixels]: within the frames and the
+/// size allowed, a picture of 8K at 180 frames a second would keep every receiver decoding
+/// three times what any copy sends. Frames are counted as
 /// decoded: after a stall, WebRTC skips the frames that came late rather than decode them
 /// all, so catching up does not show as a burst. Bytes are counted as received, which a
 /// key frame or a network catching up after a stall can push past the limit for one
@@ -65,7 +69,14 @@ class VideoFlood {
   /// How far above what any copy sends a reading may go.
   static const room = 3;
 
-  /// Readings in a row above it before the sender is kept out.
+  /// How far above [mostPixels] a reading's pixels a second may go: closer than [room],
+  /// as an honest copy never sends more pixels than its largest picture at [mostFps]
+  /// (its frames may come faster for a moment, its pictures never larger), and older
+  /// copies judge newer ones by it: a later version that sends more pixels a second than
+  /// this must not be made.
+  static const pixelRoom = 1.5;
+
+  /// Readings in a row above a limit before the sender is kept out.
   static const readings = 2;
 
   /// A reading closer than this to the one before is not judged (one taken 1.1 s after
@@ -80,6 +91,11 @@ class VideoFlood {
   static int mostKbps(int channel) =>
       channel == _camera ? cameraMaxKbps : screenMaxKbps;
 
+  /// The most pixels a second any copy sends on [channel]: its largest picture (see
+  /// [fairPicture]) at [mostFps].
+  static int mostPixels(int channel) =>
+      (channel == _camera ? maxCameraPixels : maxScreenPixels) * mostFps;
+
   /// Takes the connection's statistics read at [now]: what has arrived above the limits for
   /// [readings] readings in a row, as words for the log; null otherwise.
   String? take(List<StatsReport> reports, DateTime now) {
@@ -90,6 +106,8 @@ class VideoFlood {
         : now.difference(at).inMicroseconds / Duration.microsecondsPerSecond;
     final frames = <int, num>{};
     final bytes = <int, num>{};
+    final pixels = <int, num>{};
+    final sizes = <int, ({int width, int height})>{};
     final counts = <String, ({num frames, num bytes})>{};
     for (final report in reports) {
       final v = report.values;
@@ -113,6 +131,19 @@ class VideoFlood {
       }
       frames[channel] = (frames[channel] ?? 0) + count.frames - before.frames;
       bytes[channel] = (bytes[channel] ?? 0) + count.bytes - before.bytes;
+      // The frames since the last reading at the size the stream has now.
+      final width = (v['frameWidth'] as num?)?.toInt() ?? 0;
+      final height = (v['frameHeight'] as num?)?.toInt() ?? 0;
+      if (width > 0 && height > 0) {
+        pixels[channel] =
+            (pixels[channel] ?? 0) +
+            (count.frames - before.frames) * width * height;
+        final largest = sizes[channel];
+        if (largest == null ||
+            width * height > largest.width * largest.height) {
+          sizes[channel] = (width: width, height: height);
+        }
+      }
     }
     _last
       ..clear()
@@ -122,10 +153,16 @@ class VideoFlood {
     for (final channel in {..._over.keys, ...frames.keys}) {
       final fps = (frames[channel] ?? 0) / seconds;
       final kbps = (bytes[channel] ?? 0) * 8 / 1000 / seconds;
-      final over = fps > mostFps * room || kbps > mostKbps(channel) * room;
+      final pixelRate = (pixels[channel] ?? 0) / seconds;
+      final over =
+          fps > mostFps * room ||
+          kbps > mostKbps(channel) * room ||
+          pixelRate > mostPixels(channel) * pixelRoom;
       final inRow = _over[channel] = over ? (_over[channel] ?? 0) + 1 : 0;
       if (inRow >= readings) {
-        return 'video on channel $channel at ${fps.round()} frames a second, '
+        final size = sizes[channel];
+        return 'video on channel $channel at ${fps.round()} frames a second'
+            '${size == null ? '' : ' of ${size.width}x${size.height}'}, '
             '${kbps.round()} kbit/s';
       }
     }

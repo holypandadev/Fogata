@@ -3,21 +3,29 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:fogata/src/call.dart';
 
 /// What a connection's statistics list of the pictures on channel [mid]: [frames] decoded
-/// and [bytes] received so far.
-StatsReport video(Object? mid, num frames, num bytes, {String? id}) =>
-    StatsReport(id ?? 'in-$mid', 'inbound-rtp', 0, {
-      'kind': 'video',
-      'mid': ?mid?.toString(),
-      'framesDecoded': frames,
-      'bytesReceived': bytes,
-    });
+/// and [bytes] received so far, and the picture's [size] when told.
+StatsReport video(
+  Object? mid,
+  num frames,
+  num bytes, {
+  String? id,
+  (int, int)? size,
+}) => StatsReport(id ?? 'in-$mid', 'inbound-rtp', 0, {
+  'kind': 'video',
+  'mid': ?mid?.toString(),
+  'framesDecoded': frames,
+  'bytesReceived': bytes,
+  'frameWidth': ?size?.$1,
+  'frameHeight': ?size?.$2,
+});
 
 /// Feeds [flood] a reading every [every] of the pictures on each channel, at [fps] frames
 /// and [kbps] kbit/s for each reading in turn (the last repeated), from [start]; what it
-/// said at each reading.
+/// said at each reading. Each channel's pictures are of its size in [sizes], when given.
 List<String?> readings(
   VideoFlood flood, {
   required Map<int, List<(num fps, num kbps)>> rates,
+  Map<int, (int, int)> sizes = const {},
   int count = 20,
   Duration every = const Duration(seconds: 2),
   List<Duration>? spans,
@@ -40,7 +48,7 @@ List<String?> readings(
     said.add(
       flood.take([
         for (final mid in rates.keys)
-          video(mid, frames[mid] ?? 0, bytes[mid] ?? 0),
+          video(mid, frames[mid] ?? 0, bytes[mid] ?? 0, size: sizes[mid]),
       ], at),
     );
   }
@@ -156,6 +164,96 @@ void main() {
       );
     },
   );
+
+  group('pixels a second', () {
+    const k8 = (7680, 4320);
+    const fullHd = (1920, 1080);
+
+    test('an 8K screen and a Full HD camera at 60 frames a second pass', () {
+      expect(
+        readings(
+          VideoFlood(),
+          rates: {
+            1: [(60, cameraMaxKbps)],
+            2: [(60, screenMaxKbps)],
+          },
+          sizes: {1: fullHd, 2: k8},
+        ).nonNulls,
+        isEmpty,
+      );
+      // Upright, and a camera's picture a few pixels larger once scaled.
+      expect(
+        readings(
+          VideoFlood(),
+          rates: {
+            1: [(60, cameraMaxKbps)],
+            2: [(60, screenMaxKbps)],
+          },
+          sizes: {1: (1088, 1936), 2: (4320, 7680)},
+        ).nonNulls,
+        isEmpty,
+      );
+    });
+
+    test('8K at 180 frames a second, twice in a row, is a flood', () {
+      // Within the frames (3 x 60) and the bytes allowed, but three times the pixels
+      // any copy sends.
+      final said = readings(
+        VideoFlood(),
+        rates: {
+          2: [(180, 20000)],
+        },
+        sizes: {2: k8},
+        count: 3,
+      );
+      expect(said.take(2), everyElement(isNull));
+      expect(
+        said.last,
+        'video on channel 2 at 180 frames a second of 7680x4320, 20000 kbit/s',
+      );
+    });
+
+    test('a Full HD camera at 120 frames a second is a flood', () {
+      expect(
+        readings(
+          VideoFlood(),
+          rates: {
+            1: [(120, 1500)],
+          },
+          sizes: {1: fullHd},
+          count: 3,
+        ).last,
+        'video on channel 1 at 120 frames a second of 1920x1080, 1500 kbit/s',
+      );
+      // The same frames a screen may send.
+      expect(
+        readings(
+          VideoFlood(),
+          rates: {
+            2: [(120, 1500)],
+          },
+          sizes: {2: fullHd},
+        ).nonNulls,
+        isEmpty,
+      );
+    });
+
+    test('one reading of 8K at 180 frames a second alone passes', () {
+      expect(
+        readings(
+          VideoFlood(),
+          rates: {
+            2: [
+              for (var i = 0; i < 10; i++) ...[(60, 20000), (180, 20000)],
+              (60, 20000),
+            ],
+          },
+          sizes: {2: k8},
+        ).nonNulls,
+        isEmpty,
+      );
+    });
+  });
 
   test('a flood that pauses for a reading starts over', () {
     expect(
