@@ -657,11 +657,15 @@ class _TrayWatcher with TrayListener {
       _chosen(menuItem.key ?? '', quit);
 }
 
+/// What this copy wrote to ask the copy already running to show its window ([onlyCopy]),
+/// to know its answer ([otherCopyAnswered]); null when it asked nothing.
+String? _showAsked;
+
 /// Makes this the only copy of the application on [dataDir], where two copies of one
 /// device would each write its state. Returns false when another copy runs there: that
-/// one is asked to show its window, and this one should quit before showing its own.
-/// With [wait], another copy is given that long to quit first (it is starting this one
-/// again).
+/// one is asked to show its window, and this one should quit before showing its own, once
+/// that one answered ([otherCopyAnswered]). With [wait], another copy is given that long to
+/// quit first (it is starting this one again).
 Future<bool> onlyCopy(String dataDir, {Duration wait = Duration.zero}) async {
   final folder = Directory('$dataDir/window');
   await folder.create(recursive: true);
@@ -680,18 +684,59 @@ Future<bool> onlyCopy(String dataDir, {Duration wait = Duration.zero}) async {
       }
     }
     await running.close();
-    await File('${folder.path}/show')
-        .writeAsString('${DateTime.now().millisecondsSinceEpoch}');
+    final asked = '${DateTime.now().microsecondsSinceEpoch}';
+    await File('${folder.path}/show').writeAsString(asked);
+    _showAsked = asked;
     return false;
   }
   _running = running;
   watchForShow(
     folder,
-    showWindow,
+    () {
+      showWindow();
+      answerShow(folder);
+    },
     (error) =>
         noteAppError(dataDir, 'watching for another copy failed: $error', null),
   );
   return true;
+}
+
+/// Tells the copy that asked this one to show its window that it did: what it wrote in
+/// `show`, written back in `shown`. A copy that cannot answer (its window's thread stuck)
+/// leaves the other to say so. A failure to answer is let go: the other copy then says
+/// that this one did not answer, which is all it can say.
+@visibleForTesting
+Future<void> answerShow(Directory folder) async {
+  try {
+    final asked = await File('${folder.path}/show').readAsString();
+    await File('${folder.path}/shown').writeAsString(asked);
+  } on Exception {
+    // Nothing to answer, or no writing there.
+  }
+}
+
+/// After [onlyCopy] found another copy running on [dataDir]: whether it answered, within
+/// [within], that it showed its window. One stuck answers nothing, and this copy then says
+/// so rather than quitting with nothing seen.
+Future<bool> otherCopyAnswered(
+  String dataDir, {
+  Duration within = const Duration(seconds: 5),
+  @visibleForTesting String? asked,
+}) async {
+  final token = asked ?? _showAsked;
+  if (token == null) return true;
+  final shown = File('$dataDir/window/shown');
+  final until = DateTime.now().add(within);
+  while (true) {
+    try {
+      if (await shown.readAsString() == token) return true;
+    } on Exception {
+      // Not answered yet.
+    }
+    if (!DateTime.now().isBefore(until)) return false;
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+  }
 }
 
 /// Calls [show] whenever another copy writes the `show` file in [folder]. When the watch

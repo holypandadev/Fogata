@@ -6796,4 +6796,8 @@ class L10nIt extends L10n {
     });
     return '$_temp0';
   }
+
+  @override
+  String get windowOtherCopyStuck =>
+      'Fogata è già aperto, ma non ha risposto. Se non vedi la sua finestra, chiudilo dalla sua icona vicino all’orologio o terminalo nell’elenco delle app in esecuzione del tuo sistema, poi riapri Fogata.';
 }

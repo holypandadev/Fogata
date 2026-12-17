@@ -6423,4 +6423,8 @@ class L10nJa extends L10n {
     });
     return '$_temp0';
   }
+
+  @override
+  String get windowOtherCopyStuck =>
+      'Fogataはすでに開いていますが、応答がありません。ウィンドウが見えない場合は、時計の近くにあるアイコンから終了するか、システムの実行中のアプリの一覧で終了してから、もう一度Fogataを開いてください。';
 }

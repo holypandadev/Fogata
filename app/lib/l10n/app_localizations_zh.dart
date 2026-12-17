@@ -6324,4 +6324,8 @@ class L10nZh extends L10n {
     });
     return '$_temp0';
   }
+
+  @override
+  String get windowOtherCopyStuck =>
+      'Fogata 已经打开，但没有响应。如果看不到它的窗口，请通过时钟旁的图标退出它，或在系统的运行中应用列表里结束它，然后重新打开 Fogata。';
 }

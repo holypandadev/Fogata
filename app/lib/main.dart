@@ -75,7 +75,13 @@ Future<void> main([List<String> args = const []]) async {
     );
     return;
   }
-  if (!only) exit(0);
+  if (!only) {
+    // The copy already running shows its window. One that does not answer is stuck, and
+    // quitting now would leave nothing seen at all: this one says so instead.
+    if (await otherCopyAnswered(dataDir)) exit(0);
+    await _cannotStart(l10n.windowOtherCopyStuck);
+    return;
+  }
   final state = AppState(dataDir);
   // What is said while the splash shows waits for the main window.
   state.toasts.hold();

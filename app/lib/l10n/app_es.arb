@@ -1553,5 +1553,6 @@
   "groupSettingsMoveText": "Todos conservan el grupo, su nombre y su historial. Los demás lo siguen al conectarse; puede que haya que volver a añadir a los miembros ausentes más de 30 días.",
   "groupSettingsMoveConfirm": "Pasarlo",
   "updateRequiredComingTip": "Esta versión ya no funciona con la más nueva de tus amigos. Fogata la está descargando.",
-  "updateRequiredFailedTip": "{kind, select, noPackage{Todavía no hay una versión nueva para este sistema. Fogata sigue buscando.} disk{No se pudo guardar la versión nueva en este ordenador. Revisa el espacio libre y vuelve a intentarlo.} cannotInstall{Esta copia de Fogata no puede actualizarse sola. Instala la versión nueva a mano.} other{Todavía no se pudo instalar la versión nueva. Fogata lo vuelve a intentar solo.}}"
+  "updateRequiredFailedTip": "{kind, select, noPackage{Todavía no hay una versión nueva para este sistema. Fogata sigue buscando.} disk{No se pudo guardar la versión nueva en este ordenador. Revisa el espacio libre y vuelve a intentarlo.} cannotInstall{Esta copia de Fogata no puede actualizarse sola. Instala la versión nueva a mano.} other{Todavía no se pudo instalar la versión nueva. Fogata lo vuelve a intentar solo.}}",
+  "windowOtherCopyStuck": "Fogata ya está abierto, pero no respondió. Si no ves su ventana, ciérralo desde su icono junto al reloj o termínalo en la lista de aplicaciones en ejecución de tu sistema, y vuelve a abrir Fogata."
 }

@@ -9486,6 +9486,12 @@ abstract class L10n {
   /// In en, this message translates to:
   /// **'{kind, select, noPackage{There is no new version for this system yet. Fogata keeps looking.} disk{The new version could not be saved on this computer. Check the free space, then try again.} cannotInstall{This copy of Fogata cannot update itself. Install the new version by hand.} other{The new version could not be installed yet. Fogata tries again by itself.}}'**
   String updateRequiredFailedTip(String kind);
+
+  /// Shown in the window, in place of everything else, when Fogata is opened while another copy of it is already running and that copy did not answer the request to show its window (it may be stuck). Tells the person how to get out of it.
+  ///
+  /// In en, this message translates to:
+  /// **'Fogata is already open, but it did not answer. If you cannot see its window, quit it from its icon near the clock or end it in your system’s list of running apps, then open Fogata again.'**
+  String get windowOtherCopyStuck;
 }
 
 class _L10nDelegate extends LocalizationsDelegate<L10n> {

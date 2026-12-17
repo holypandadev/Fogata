@@ -6855,4 +6855,8 @@ class L10nEs extends L10n {
     });
     return '$_temp0';
   }
+
+  @override
+  String get windowOtherCopyStuck =>
+      'Fogata ya está abierto, pero no respondió. Si no ves su ventana, ciérralo desde su icono junto al reloj o termínalo en la lista de aplicaciones en ejecución de tu sistema, y vuelve a abrir Fogata.';
 }

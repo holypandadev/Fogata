@@ -9170,5 +9170,9 @@
         "type": "String"
       }
     }
+  },
+  "windowOtherCopyStuck": "Fogata is already open, but it did not answer. If you cannot see its window, quit it from its icon near the clock or end it in your system’s list of running apps, then open Fogata again.",
+  "@windowOtherCopyStuck": {
+    "description": "Shown in the window, in place of everything else, when Fogata is opened while another copy of it is already running and that copy did not answer the request to show its window (it may be stuck). Tells the person how to get out of it."
   }
 }

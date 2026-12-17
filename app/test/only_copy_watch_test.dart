@@ -178,4 +178,36 @@ void main() {
     expect(errors.length, count);
     expect(made, tries, reason: 'made again after it ended');
   });
+
+  test('a second copy knows whether the running one answered', () async {
+    File('${folder.path}/show').writeAsStringSync('42');
+    // Not answered: said after the wait.
+    expect(
+      await otherCopyAnswered(
+        root.path,
+        asked: '42',
+        within: const Duration(milliseconds: 300),
+      ),
+      isFalse,
+    );
+    // Answered as the running copy does once it showed its window.
+    await answerShow(folder);
+    expect(
+      await otherCopyAnswered(
+        root.path,
+        asked: '42',
+        within: const Duration(milliseconds: 300),
+      ),
+      isTrue,
+    );
+    // An answer to an older request is not this one's.
+    expect(
+      await otherCopyAnswered(
+        root.path,
+        asked: '43',
+        within: const Duration(milliseconds: 300),
+      ),
+      isFalse,
+    );
+  });
 }
