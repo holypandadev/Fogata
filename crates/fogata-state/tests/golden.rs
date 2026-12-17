@@ -11,9 +11,13 @@
 #[path = "../../fogata-proto/tests/frozen/mod.rs"]
 mod frozen;
 
-use fogata_crypto::{DeviceIdentity, DevicePublicKey, GroupId, Sealed, codec::Writer};
+use fogata_crypto::{
+    DeviceIdentity, DevicePublicKey, GroupId, HybridSealed, PQ_CIPHERTEXT_LEN, Sealed,
+    codec::Writer,
+};
 use fogata_state::{
-    Body, Changes, Entry, EpochLink, GroupBanner, GroupPicture, NamedInvite, Rotation, Ticket,
+    Body, Changes, Entry, EpochLink, GroupBanner, GroupPicture, Moved, NamedInvite, PqBoxes, PqKey,
+    Rotation, Ticket,
 };
 use frozen::{case, frozen};
 
@@ -35,6 +39,17 @@ fn group() -> GroupId {
 fn sealed(byte: u8) -> Sealed {
     Sealed {
         ephemeral: *key(byte).as_bytes(),
+        nonce: [byte; 24],
+        // An epoch secret and its authentication tag.
+        ciphertext: vec![byte; 32 + 16],
+    }
+}
+
+/// A hybrid box of an epoch secret: fixed bytes of the right lengths, as [`sealed`].
+fn hybrid_sealed(byte: u8) -> HybridSealed {
+    HybridSealed {
+        ephemeral: *key(byte).as_bytes(),
+        pq_ciphertext: Box::new([byte; PQ_CIPHERTEXT_LEN]),
         nonce: [byte; 24],
         // An epoch secret and its authentication tag.
         ciphertext: vec![byte; 32 + 16],
@@ -319,6 +334,40 @@ fn bodies() -> Vec<(&'static str, u8, Body)> {
             }
             .body(),
         ),
+        // A move to a new group (level five), a member's post-quantum key and the hybrid
+        // boxes beside a rotation (level six): kinds 27, 28 and 29, which earlier levels
+        // read as kinds they do not know.
+        (
+            "-moved",
+            2,
+            Moved {
+                to: GroupId::from_bytes(&[52; 16]).unwrap(),
+                setup: [53; 32],
+            }
+            .body(),
+        ),
+        (
+            "-pq-key",
+            3,
+            PqKey {
+                key: identity(3).pq_public(),
+            }
+            .body(),
+        ),
+        (
+            "-pq-boxes",
+            2,
+            PqBoxes {
+                rotation: [54; 32],
+                // In device order, as boxes go.
+                boxes: {
+                    let mut boxes = vec![(key(3), hybrid_sealed(3)), (key(4), hybrid_sealed(4))];
+                    boxes.sort_by_key(|(device, _)| *device);
+                    boxes
+                },
+            }
+            .body(),
+        ),
         // A kind from a newer version, and an MLS kind in an encoding this version does
         // not write: both kept whole, as they came.
         (
@@ -344,6 +393,13 @@ fn bodies() -> Vec<(&'static str, u8, Body)> {
 fn every_entry_and_record_is_written_and_read_as_frozen() {
     let mut cases = Vec::new();
     for (form, author, body) in bodies() {
+        // The kinds that travel as one this version does not know read back as themselves.
+        match form {
+            "-moved" => assert!(Moved::of(&body).is_some()),
+            "-pq-key" => assert!(PqKey::of(&body).is_some()),
+            "-pq-boxes" => assert!(PqBoxes::of(&body).is_some()),
+            _ => {}
+        }
         let name = format!("{}{form}", kind(&body));
         let parents = if matches!(body, Body::Create { .. }) {
             Vec::new()
