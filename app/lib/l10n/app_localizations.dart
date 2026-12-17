@@ -9534,6 +9534,12 @@ abstract class L10n {
   /// In en, this message translates to:
   /// **'Your friends and the members of your groups connect straight to this device, so they can see its internet address (IP address). So can the computers of the public network Fogata asks to find them.'**
   String get settingsAddressNote;
+
+  /// Name and tooltip of the tray icon while new things (messages, missed calls, requests) came with the window hidden; the icon also shows a red dot or a count. {n} is how many, at least 1. Short.
+  ///
+  /// In en, this message translates to:
+  /// **'{n, plural, other{Fogata · {n} new}}'**
+  String windowTrayNew(int n);
 }
 
 class _L10nDelegate extends LocalizationsDelegate<L10n> {

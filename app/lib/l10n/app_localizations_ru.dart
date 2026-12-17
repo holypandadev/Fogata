@@ -7004,4 +7004,17 @@ class L10nRu extends L10n {
   @override
   String get settingsAddressNote =>
       'Ваши друзья и участники ваших групп подключаются к этому устройству напрямую, поэтому они видят его интернет-адрес (IP-адрес). Его видят и компьютеры публичной сети, которые Fogata опрашивает, чтобы их найти.';
+
+  @override
+  String windowTrayNew(int n) {
+    String _temp0 = intl.Intl.pluralLogic(
+      n,
+      locale: localeName,
+      other: 'Fogata · $n новых',
+      many: 'Fogata · $n новых',
+      few: 'Fogata · $n новых',
+      one: 'Fogata · $n новое',
+    );
+    return '$_temp0';
+  }
 }

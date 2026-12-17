@@ -1561,5 +1561,6 @@
   "bellRecoverySetUp": "Einrichten",
   "appMembersSeeAddress": "Mitglieder einer Gruppe verbinden sich direkt mit diesem Gerät und können daher seine Internetadresse (IP-Adresse) sehen.",
   "settingsAddressTitle": "Wer deine Adresse sieht",
-  "settingsAddressNote": "Deine Freunde und die Mitglieder deiner Gruppen verbinden sich direkt mit diesem Gerät und können daher seine Internetadresse (IP-Adresse) sehen. Das können auch die Computer des öffentlichen Netzes, die Fogata fragt, um sie zu finden."
+  "settingsAddressNote": "Deine Freunde und die Mitglieder deiner Gruppen verbinden sich direkt mit diesem Gerät und können daher seine Internetadresse (IP-Adresse) sehen. Das können auch die Computer des öffentlichen Netzes, die Fogata fragt, um sie zu finden.",
+  "windowTrayNew": "{n, plural, =1{Fogata · 1 Neuigkeit} other{Fogata · {n} Neuigkeiten}}"
 }

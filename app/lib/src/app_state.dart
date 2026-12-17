@@ -33,7 +33,7 @@ import 'test_switches.dart';
 import 'theme.dart';
 import 'typing.dart';
 import 'update.dart';
-import 'window.dart' show relabelTray;
+import 'window.dart' show markTray, newWhileHidden, relabelTray;
 import 'state/piece.dart';
 import 'state/account_move.dart';
 import 'state/call_state.dart';
@@ -907,6 +907,7 @@ class AppState extends ChangeNotifier {
         direct.refresh(),
       ]);
       notices.listen();
+      _followNewWhileHidden();
       await _shareBanner();
       await _shareMoving();
       try {
@@ -2309,6 +2310,30 @@ class AppState extends ChangeNotifier {
   /// The keys of every notice there is, the dismissed ones too, once every kind was read
   /// from the core; null until then.
   Iterable<String>? _noticeKeysNow() => notices.keysNow;
+
+  /// When the window was last hidden or minimized; null while it shows.
+  int? _hiddenSinceMs;
+
+  /// Counts the bell's news that came while the window was hidden or minimized
+  /// ([newWhileHidden]), which the tray icon shows; nothing once the window shows again.
+  void _followNewWhileHidden() {
+    void count() {
+      if (windowShown.value) {
+        _hiddenSinceMs = null;
+        newWhileHidden.value = 0;
+        return;
+      }
+      final since = _hiddenSinceMs ??= DateTime.now().millisecondsSinceEpoch;
+      newWhileHidden.value = notices.cameAfter(since);
+    }
+
+    windowShown.addListener(count);
+    notices.addListener(count);
+    direct.addListener(count);
+    addListener(count);
+    newWhileHidden.addListener(() => markTray(newWhileHidden.value));
+    count();
+  }
 
   /// Whether recovery copies are on, as the core said at start or the recovery settings
   /// say after a change: while they are off, the bell invites the person to make one.

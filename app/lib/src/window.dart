@@ -502,6 +502,66 @@ Future<void> _setUpTray(Future<void> Function() quit) async {
   } catch (_) {}
 }
 
+/// How many new things (messages, missed calls, requests: the bell's news) came while the
+/// window was hidden or minimized; 0 while it shows. The application keeps it (AppState),
+/// and the tray icon shows it ([markTray]).
+final newWhileHidden = ValueNotifier<int>(0);
+
+/// What [markTray] last showed, to show again when the icon is made again (Linux, a new
+/// language).
+var _marked = 0;
+
+/// Shows on the tray icon that [count] new things came while the window was hidden, or
+/// nothing more with 0: on Linux a red dot drawn on the icon and its name, on Windows the
+/// icon with its dot (assets/tray/tray-new.ico) and its tooltip, on macOS the count beside
+/// the menu bar's icon and on the Dock's. No system notification: Fogata has none yet.
+Future<void> markTray(int count) async {
+  if (count == _marked || !_inTray) return;
+  _marked = count;
+  final name = count > 0 ? l10n.windowTrayNew(count) : 'Fogata';
+  try {
+    if (Platform.isLinux) {
+      await _showLinuxTray();
+    } else if (Platform.isWindows) {
+      await trayManager.setIcon(
+        count > 0 ? 'assets/tray/tray-new.ico' : 'assets/tray/tray.ico',
+      );
+      await trayManager.setToolTip(name);
+    } else if (Platform.isMacOS) {
+      await trayManager.setTitle(count > 0 ? '$count' : '');
+      await trayManager.setToolTip(name);
+      await windowManager.setBadgeLabel(count > 0 ? '$count' : '');
+    }
+  } catch (e) {
+    debugPrint('the tray icon could not be marked: $e');
+  }
+}
+
+/// [rgba], a `width` × `height` picture in rows of red, green, blue and alpha bytes, with
+/// the red dot of something new in its lower right corner, set apart from the picture by a
+/// clear ring (as assets/tray/tray-new.ico, which tool/tray_new_icon.py draws).
+@visibleForTesting
+Uint8List withNewDot(int width, int height, Uint8List rgba) {
+  final out = Uint8List.fromList(rgba);
+  final radius = width * .46 / 2;
+  final cx = width - radius, cy = height - radius;
+  final edge = math.max(1.0, width / 32);
+  for (var y = 0; y < height; y++) {
+    for (var x = 0; x < width; x++) {
+      final dx = x + .5 - cx, dy = y + .5 - cy;
+      final d = math.sqrt(dx * dx + dy * dy);
+      if (d > radius + edge) continue;
+      final at = (y * width + x) * 4;
+      if (d <= radius) {
+        out.setAll(at, const [0xDA, 0x2F, 0x35, 0xFF]);
+      } else {
+        out.setAll(at, const [0, 0, 0, 0]);
+      }
+    }
+  }
+  return out;
+}
+
 Future<void> _trayMenu() => trayManager.setContextMenu(
   Menu(
     items: [
@@ -560,11 +620,12 @@ Future<bool> _showLinuxTray() async {
     );
   }();
   if (icon == null) return false;
+  final marked = _marked > 0;
   return linux_tray.showTray(
-    title: 'Fogata',
+    title: marked ? l10n.windowTrayNew(_marked) : 'Fogata',
     width: icon.$1,
     height: icon.$2,
-    rgba: icon.$3,
+    rgba: marked ? withNewDot(icon.$1, icon.$2, icon.$3) : icon.$3,
     items: [
       linux_tray.UiTrayItem(key: 'open', label: l10n.windowTrayOpen),
       const linux_tray.UiTrayItem(key: '', label: ''),

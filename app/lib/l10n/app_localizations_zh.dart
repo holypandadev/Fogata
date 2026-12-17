@@ -6356,4 +6356,14 @@ class L10nZh extends L10n {
   @override
   String get settingsAddressNote =>
       '你的好友和群组成员会直接连接到这台设备，因此能看到它的网络地址（IP 地址）。Fogata 为找到他们而询问的公共网络上的计算机也能看到。';
+
+  @override
+  String windowTrayNew(int n) {
+    String _temp0 = intl.Intl.pluralLogic(
+      n,
+      locale: localeName,
+      other: 'Fogata · $n 条新内容',
+    );
+    return '$_temp0';
+  }
 }

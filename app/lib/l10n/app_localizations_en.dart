@@ -6704,4 +6704,14 @@ class L10nEn extends L10n {
   @override
   String get settingsAddressNote =>
       'Your friends and the members of your groups connect straight to this device, so they can see its internet address (IP address). So can the computers of the public network Fogata asks to find them.';
+
+  @override
+  String windowTrayNew(int n) {
+    String _temp0 = intl.Intl.pluralLogic(
+      n,
+      locale: localeName,
+      other: 'Fogata · $n new',
+    );
+    return '$_temp0';
+  }
 }

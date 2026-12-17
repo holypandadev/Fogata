@@ -6889,4 +6889,15 @@ class L10nEs extends L10n {
   @override
   String get settingsAddressNote =>
       'Tus amigos y los miembros de tus grupos se conectan directamente a este dispositivo, así que pueden ver su dirección de internet (dirección IP). También la ven los ordenadores de la red pública a los que Fogata pregunta para encontrarlos.';
+
+  @override
+  String windowTrayNew(int n) {
+    String _temp0 = intl.Intl.pluralLogic(
+      n,
+      locale: localeName,
+      other: 'Fogata · $n novedades',
+      one: 'Fogata · 1 novedad',
+    );
+    return '$_temp0';
+  }
 }

@@ -264,6 +264,18 @@ class Notices extends Piece {
   /// Notices the bell has not shown yet.
   int get unseen => list.where((n) => n.atMs > _prefs.noticesSeenMs).length;
 
+  /// The bell's news that came after [sinceMs]: what the tray icon counts while the window
+  /// is hidden. The firewall's command and the invitation to make a recovery copy are not
+  /// news ([_keys]).
+  int cameAfter(int sinceMs) => list
+      .where(
+        (n) =>
+            n.atMs > sinceMs &&
+            n.kind != NoticeKind.firewall &&
+            n.kind != NoticeKind.recoveryInvite,
+      )
+      .length;
+
   /// What a missed call from `person` says: who called, and when this device was in
   /// another call or appeared offline.
   String missedCallTitle(UiPerson person) => missedInCall.contains(person.id)

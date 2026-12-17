@@ -9207,5 +9207,14 @@
   "settingsAddressNote": "Your friends and the members of your groups connect straight to this device, so they can see its internet address (IP address). So can the computers of the public network Fogata asks to find them.",
   "@settingsAddressNote": {
     "description": "Text of the block settingsAddressTitle in Settings > Network: friends and group members connect directly and see this device's IP address, as do the nodes of the public network (the IPFS distributed hash table) Fogata asks to find them."
+  },
+  "windowTrayNew": "{n, plural, other{Fogata · {n} new}}",
+  "@windowTrayNew": {
+    "description": "Name and tooltip of the tray icon while new things (messages, missed calls, requests) came with the window hidden; the icon also shows a red dot or a count. {n} is how many, at least 1. Short.",
+    "placeholders": {
+      "n": {
+        "type": "int"
+      }
+    }
   }
 }

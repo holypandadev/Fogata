@@ -6457,4 +6457,14 @@ class L10nJa extends L10n {
   @override
   String get settingsAddressNote =>
       'フレンドやグループのメンバーはこのデバイスに直接接続するため、このデバイスのインターネット上のアドレス（IPアドレス）を見ることができます。Fogataが相手を見つけるために問い合わせる公開ネットワーク上のコンピューターからも見えます。';
+
+  @override
+  String windowTrayNew(int n) {
+    String _temp0 = intl.Intl.pluralLogic(
+      n,
+      locale: localeName,
+      other: 'Fogata · 新着$n件',
+    );
+    return '$_temp0';
+  }
 }

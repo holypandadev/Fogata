@@ -6890,4 +6890,15 @@ class L10nFr extends L10n {
   @override
   String get settingsAddressNote =>
       'Tes amis et les membres de tes groupes se connectent directement à cet appareil : ils peuvent donc voir son adresse internet (adresse IP). Les ordinateurs du réseau public que Fogata interroge pour les trouver la voient aussi.';
+
+  @override
+  String windowTrayNew(int n) {
+    String _temp0 = intl.Intl.pluralLogic(
+      n,
+      locale: localeName,
+      other: 'Fogata · $n nouveautés',
+      one: 'Fogata · 1 nouveauté',
+    );
+    return '$_temp0';
+  }
 }
