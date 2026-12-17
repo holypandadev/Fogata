@@ -2656,3 +2656,37 @@ class NavItem extends StatelessWidget {
     );
   }
 }
+
+/// What a part of the window shows in a release build when building it failed, in place of
+/// Flutter's grey box: a quiet line that something went wrong there, in the person's
+/// language. The error itself goes to the log as every error of the window does
+/// (console.dart). It may be built where no theme is, so it takes none.
+class BuildProblem extends StatelessWidget {
+  const BuildProblem({super.key});
+
+  @override
+  Widget build(BuildContext context) => Directionality(
+    textDirection: TextDirection.ltr,
+    child: Center(
+      child: Padding(
+        padding: const EdgeInsets.all(8),
+        child: Text(
+          l10n.errSomething,
+          key: const ValueKey('build-problem'),
+          textAlign: TextAlign.center,
+          style: const TextStyle(
+            color: Color(0xFF8A8F98),
+            fontSize: 12,
+            decoration: TextDecoration.none,
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
+/// From now on a part of the window that fails to build shows [BuildProblem]; release
+/// builds only, as debug builds show the error itself.
+void useBuildProblem() {
+  ErrorWidget.builder = (_) => const BuildProblem();
+}

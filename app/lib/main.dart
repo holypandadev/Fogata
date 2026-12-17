@@ -29,6 +29,8 @@ Future<void> main([List<String> args = const []]) async {
   // Before anything that may print: in a release build nothing of the start reaches the
   // console as it is (console.dart).
   guardConsole();
+  // A part of the window that fails to build says so quietly, not as a grey box.
+  if (kReleaseMode) useBuildProblem();
   launchArguments = args;
   WidgetsFlutterBinding.ensureInitialized();
   // macOS's own voice processing plays the others only while a microphone records: with
