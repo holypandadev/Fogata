@@ -290,6 +290,36 @@ fn on_link_in<'a>(mut networks: impl Iterator<Item = &'a IpNet>, ip: &IpAddr) ->
     !ip.is_loopback() && (is_link_local(ip) || networks.any(|net| net.contains(ip)))
 }
 
+/// Fogata: what the replies to an incoming handshake take (see `on_link`).
+#[derive(Debug)]
+enum ReplyRoom {
+    /// None: the turns are not kept here, the address is off the device's links or answered
+    /// lately, or the sender proved its address (it came back with a retry's token).
+    Needless,
+    /// Room in the replies' share, held while the handshake runs.
+    Taken(Held),
+    /// The replies' share is full: the handshake is left unanswered.
+    Full,
+}
+
+/// Fogata: the room the replies to a handshake from `remote` take, whose address is
+/// `validated` when it came back with a retry's token, on a device whose links' networks
+/// are `networks`.
+fn reply_room<'a>(
+    networks: impl Iterator<Item = &'a IpNet>,
+    room: &DialRoom,
+    remote: IpAddr,
+    validated: bool,
+) -> ReplyRoom {
+    if !TURNS || validated || !on_link_in(networks, &remote) || room.answers(&remote) {
+        return ReplyRoom::Needless;
+    }
+    match room.take_reply(remote) {
+        Some(held) => ReplyRoom::Taken(held),
+        None => ReplyRoom::Full,
+    }
+}
+
 /// Fogata: IPv4 169.254.0.0/16 and IPv6 fe80::/10, on the link whatever the interfaces'
 /// addresses say.
 fn is_link_local(ip: &IpAddr) -> bool {
@@ -787,6 +817,25 @@ impl<P: Provider> Stream for Listener<P> {
                     let endpoint = self.endpoint.clone();
                     self.accept = async move { endpoint.accept().await }.boxed();
 
+                    // Fogata: the replies to a handshake from an address on one of the
+                    // device's links that has not answered lately take room in a share of
+                    // their own (see `on_link`): its source may be forged, and they would
+                    // wait in the kernel for a neighbour that is not there. Without room,
+                    // nothing is sent back; dials never hold that room up.
+                    let reply = match reply_room(
+                        self.networks.iter(),
+                        &self.room,
+                        incoming.remote_address().ip(),
+                        incoming.remote_address_validated(),
+                    ) {
+                        ReplyRoom::Needless => None,
+                        ReplyRoom::Taken(held) => Some(held),
+                        ReplyRoom::Full => {
+                            incoming.ignore();
+                            continue;
+                        }
+                    };
+
                     // Fogata: past the limit, a sender that has not proven its address
                     // is sent a retry packet and comes back with the proof, or never does.
                     let incoming = if self.pending_inbound.load(Ordering::SeqCst)
@@ -826,6 +875,7 @@ impl<P: Provider> Stream for Listener<P> {
                             self.handshake_timeout,
                             self.pending_inbound.clone(),
                             room,
+                            reply,
                         ),
                         local_addr,
                         send_back_addr,
@@ -1236,6 +1286,46 @@ mod tests {
         assert!(!transport.needs_turn(&own));
         drop(answered);
         assert!(!transport.needs_turn(&own), "answered a moment ago");
+    }
+
+    /// Fogata: the replies to a handshake from an address of a network this device is on
+    /// take room (see `on_link`) unless that address answered lately or its sender proved
+    /// it; without room the handshake is left unanswered, whatever the dials hold.
+    #[test]
+    fn replies_to_handshakes_from_the_devices_own_networks_take_room() {
+        let networks: Vec<IpNet> = vec!["198.18.0.0/24".parse().unwrap()];
+        let room = DialRoom::default();
+        let needs = |ip: &str, validated: bool| {
+            reply_room(networks.iter(), &room, ip.parse().unwrap(), validated)
+        };
+        assert!(matches!(needs("198.18.1.7", false), ReplyRoom::Needless));
+        assert!(matches!(needs("127.0.0.1", false), ReplyRoom::Needless));
+        assert!(matches!(needs("198.18.0.7", true), ReplyRoom::Needless));
+        let answered = room.answered("198.18.0.6".parse().unwrap());
+        assert!(matches!(needs("198.18.0.6", false), ReplyRoom::Needless));
+        drop(answered);
+        // Dials that hold every place they have, with more waiting, do not matter.
+        let mut dials: Vec<Turn> = (1..=12)
+            .map(|last| room.take(IpAddr::from([198, 18, 0, last]), None, on_link::DIAL_HOLDS))
+            .collect();
+        let _held: Vec<Held> = dials
+            .iter_mut()
+            .filter_map(|turn| match Pin::new(turn).poll(&mut Context::from_waker(Waker::noop())) {
+                Poll::Ready(held) => Some(held),
+                Poll::Pending => None,
+            })
+            .collect();
+        if !TURNS {
+            assert!(matches!(needs("198.18.0.7", false), ReplyRoom::Needless));
+            return;
+        }
+        let first = needs("198.18.0.7", false);
+        let second = needs("198.18.0.8", false);
+        assert!(matches!(first, ReplyRoom::Taken(_)), "{first:?}");
+        assert!(matches!(second, ReplyRoom::Taken(_)), "{second:?}");
+        assert!(matches!(needs("198.18.0.9", false), ReplyRoom::Full));
+        // Room or not, a sender that proved its address is answered.
+        assert!(matches!(needs("198.18.0.9", true), ReplyRoom::Needless));
     }
 
     #[cfg(feature = "tokio")]

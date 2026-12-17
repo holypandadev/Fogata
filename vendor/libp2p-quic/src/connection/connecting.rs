@@ -39,7 +39,10 @@ use libp2p_identity::PeerId;
 use quinn::rustls::pki_types::CertificateDer;
 use quinn_proto::TransportError;
 
-use crate::{Connection, ConnectionError, Error, on_link::DialRoom};
+use crate::{
+    Connection, ConnectionError, Error,
+    on_link::{DialRoom, Held},
+};
 
 /// A QUIC connection currently being negotiated.
 #[derive(Debug)]
@@ -52,6 +55,9 @@ pub struct Connecting {
     /// that answers once the connection is set up, or, for a dial of this device's, once
     /// anything came back from it (see `on_link`).
     on_link: Option<OnLink>,
+    /// Fogata: the room the replies to an incoming handshake from an address on one of the
+    /// device's links take while it is set up (see `on_link`).
+    reply: Option<Held>,
 }
 
 /// Fogata: see [`Connecting::on_link`].
@@ -78,16 +84,19 @@ impl Connecting {
             }),
             connecting: select(connection, Delay::new(timeout)),
             _counted: None,
+            reply: None,
         }
     }
 
     /// An incoming connection, counted in `pending` while it is being set up; `room` when
-    /// the remote address is on one of the device's links.
+    /// the remote address is on one of the device's links, and `reply`, the room its
+    /// replies take, when that address had not answered lately.
     pub(crate) fn counted(
         connection: quinn::Connecting,
         timeout: Duration,
         pending: Arc<AtomicUsize>,
         room: Option<DialRoom>,
+        reply: Option<Held>,
     ) -> Self {
         pending.fetch_add(1, Ordering::SeqCst);
         Connecting {
@@ -98,6 +107,7 @@ impl Connecting {
             }),
             connecting: select(connection, Delay::new(timeout)),
             _counted: Some(Counted(pending)),
+            reply,
         }
     }
 }
@@ -164,6 +174,8 @@ impl Future for Connecting {
         // Fogata: a host answered, whether or not it proves the peer expected; a completed
         // handshake, incoming too, cannot come from a forged source.
         let answered = self.on_link.as_ref().map(|o| o.room.answered(o.remote));
+        // Its address answers now: the replies' room comes back at once.
+        drop(self.reply.take());
         let peer_id = Self::remote_peer_id(&connection)?;
         crate::datagram::register(peer_id, connection.clone());
         let muxer = Connection::new(connection, answered);
