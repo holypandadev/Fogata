@@ -296,12 +296,18 @@ struct Situation {
 }
 
 /// Of the addresses known for a stranger, those worth dialling. Only its public ones if it
-/// has any (its local network addresses mean nothing from here). Once QUIC works here,
+/// has any (its local network addresses mean nothing from here), and of its local ones only
+/// those of QUIC: a TCP connect and a TLS hello to a host of this device's own network that
+/// someone else named tell, by how they fail, which hosts are there. Once QUIC works here,
 /// only its QUIC ones; if it has none, or its QUIC just failed, its TCP ones while there is
 /// room for another TCP connection, preceded by their QUIC twins unless its QUIC failed.
 fn for_stranger(addresses: Vec<Multiaddr>, now: Situation) -> Vec<Multiaddr> {
     let (public, local): (Vec<_>, Vec<_>) = addresses.into_iter().partition(|a| !addr::is_local(a));
-    let addresses = if public.is_empty() { local } else { public };
+    let addresses = if public.is_empty() {
+        local.into_iter().filter(is_plain_quic).collect()
+    } else {
+        public
+    };
     if !now.quic_works {
         return addresses;
     }
@@ -1757,15 +1763,26 @@ mod tests {
     }
 
     #[test]
-    fn strangers_without_public_addresses_keep_their_local_ones() {
+    fn strangers_without_public_addresses_keep_their_local_quic_ones() {
         let lan_only = vec![
             a("/ip4/10.0.0.2/tcp/4001"),
             a("/ip4/10.0.0.2/udp/4001/quic-v1"),
         ];
         assert_eq!(
-            for_stranger(lan_only, QUIC_WORKS),
+            for_stranger(lan_only.clone(), QUIC_WORKS),
             vec![a("/ip4/10.0.0.2/udp/4001/quic-v1")]
         );
+        // Not over TCP, whether or not QUIC is known to work here, nor its QUIC twin.
+        let unknown = Situation {
+            quic_works: false,
+            ..QUIC_WORKS
+        };
+        assert_eq!(
+            for_stranger(lan_only, unknown),
+            vec![a("/ip4/10.0.0.2/udp/4001/quic-v1")]
+        );
+        assert!(for_stranger(vec![a("/ip4/192.168.1.7/tcp/4001")], unknown).is_empty());
+        assert!(for_stranger(vec![a("/ip4/192.168.1.7/tcp/4001")], QUIC_WORKS).is_empty());
         let dns = vec![a("/dnsaddr/bootstrap.libp2p.io")];
         assert_eq!(for_stranger(dns.clone(), QUIC_WORKS), dns);
     }

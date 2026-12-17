@@ -214,9 +214,10 @@ therefore treats DHT nodes as strangers:
   only on a network this device is on (the same private IPv4 /24, unique-local IPv6 /48, or
   carrier-grade NAT's 100.64/10 while this device has an address there too, a VPN such as
   Tailscale shared by friends), or, where it may be a device at the same place behind another
-  router, a private IPv4 one in any /24. Each dial of a local address sends a QUIC handshake
+  router, a private IPv4 one in any /24. Each dial of a local address sends a handshake
   into this device's own networks (a router's admin page, a VPN peer) at someone else's
-  choice. The paths: what the DHT, mDNS and identify supply for a dial, and the sealed local
+  choice; a stranger's (a DHT node's) only over QUIC, never a TCP connect and TLS hello,
+  whose failures would tell which hosts are there (`strangers::for_stranger`). The paths: what the DHT, mDNS and identify supply for a dial, and the sealed local
   names opened for one (checked in `StrangerDials`, also those of an earlier dial kept for
   the next); friend links and invites (the maker chose them: `NodeHandle::dial_invite`); the
   local addresses a member sends (media and lost members only on a network this device is
