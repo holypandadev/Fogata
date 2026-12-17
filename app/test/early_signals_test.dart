@@ -84,6 +84,44 @@ void main() {
     expect(fairSignal({'t': 'state', 's': maxStateNumber}), isFalse);
   });
 
+  test('only candidates at a media bridge\'s relay address are taken', () {
+    const relay =
+        'candidate:1467250027 1 udp 41885439 10.27.183.4 50417 typ relay '
+        'raddr 127.0.0.1 rport 52012 generation 0 ufrag fUs0';
+    expect(relayCandidate(relay), isTrue);
+    expect(relayCandidate(null), isTrue);
+    expect(relayCandidate(''), isTrue);
+    for (final other in [
+      // A host to look up: the participant would see the lookup.
+      'candidate:1 1 udp 2122260223 tracker.example.org 50000 typ relay',
+      'candidate:1 1 udp 2122260223 8f1c2d.local 50000 typ host',
+      // Not the bridge's address, or not a relay.
+      'candidate:1 1 udp 1677729535 192.0.2.7 50000 typ relay',
+      'candidate:1 1 udp 1677729535 10.27.183.4 50000 typ srflx',
+      'candidate:1 1 tcp 1518280447 10.27.183.4 9 typ relay tcptype active',
+      'candidate:1 1 udp 1 10.27.183.04 50000 typ relay',
+      'candidate:1 1 udp 1 10.27.183 50000 typ relay',
+      'candidate:1 1 udp 1 [fd00::1] 50000 typ relay',
+      'nonsense',
+    ]) {
+      expect(relayCandidate(other), isFalse, reason: other);
+    }
+    // In a description, the same: other candidates go, the rest stays.
+    final sdp = [
+      'v=0',
+      'm=audio 9 UDP/TLS/RTP/SAVPF 111',
+      'a=mid:0',
+      'a=$relay',
+      'a=candidate:1 1 udp 2122260223 8f1c2d.local 50000 typ host',
+      'a=end-of-candidates',
+      '',
+    ].join('\r\n');
+    final taken = peerBitrates(sdp);
+    expect(taken, contains('a=$relay'));
+    expect(taken, isNot(contains('.local')));
+    expect(taken, contains('a=end-of-candidates'));
+  });
+
   test('candidates too long or for no channel of a call are dropped', () {
     const line =
         'candidate:842163049 1 udp 1677729535 192.0.2.7 50000 typ srflx raddr 0.0.0.0 '

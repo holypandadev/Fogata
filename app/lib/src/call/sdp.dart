@@ -264,12 +264,16 @@ const maxStartKbps = 2 * cameraStartKbps;
 /// [maxStartKbps] starts at that (one that is not a number goes, as WebRTC would ignore
 /// it). The highest bitrate stays as asked: it only limits what reaches that side, and
 /// [_tune]'s limits of each picture hold anyway. A line without such parameters, as
-/// every copy sends, stays as it is.
+/// every copy sends, stays as it is. A candidate that is not a relay address of the media
+/// bridge goes ([relayCandidate]).
 @visibleForTesting
 String peerBitrates(String sdp) {
   final lines = sdp.split('\r\n');
   final out = <String>[];
   for (final line in lines) {
+    if (line.startsWith('a=candidate:') && !relayCandidate(line.substring(2))) {
+      continue;
+    }
     final fmtp = RegExp(r'^(a=fmtp:\d+ )(.*)$').firstMatch(line);
     if (fmtp == null) {
       out.add(line);
@@ -429,6 +433,33 @@ const maxCallIdChars = 32;
 /// words about them, some 200 bytes. This device sends its candidates inside its
 /// descriptions; only older copies send them one by one.
 const maxCandidateBytes = 512;
+
+/// Whether [candidate] (`candidate:...`, as a candidate sent alone carries it, or a
+/// description's line without its `a=`) is what a participant's copy gathers: a relay
+/// candidate over UDP at the virtual relay address its media bridge gives every
+/// allocation, `10.a.b.c` (crates/fogata-media/src/bridge.rs). Every connection of a call
+/// goes through the bridges alone (relay only), so nothing else can be used; and a
+/// candidate that names a host, rather than an address, would have this device look the
+/// name up, which the participant could see. An empty one (no more candidates) is taken.
+@visibleForTesting
+bool relayCandidate(String? candidate) {
+  if (candidate == null || candidate.isEmpty) return true;
+  final parts = candidate.trim().split(RegExp(r'\s+'));
+  // candidate:<foundation> <component> <transport> <priority> <address> <port> typ <type>
+  if (parts.length < 8 || !parts[0].startsWith('candidate:')) return false;
+  if (parts[2].toLowerCase() != 'udp' ||
+      parts[6] != 'typ' ||
+      parts[7] != 'relay') {
+    return false;
+  }
+  final address = parts[4].split('.');
+  return address.length == 4 &&
+      address[0] == '10' &&
+      address.every((b) {
+        final n = int.tryParse(b);
+        return n != null && n >= 0 && n <= 255 && '$n' == b;
+      });
+}
 
 /// A candidate sent alone: its line no longer than [maxCandidateBytes], and the channel
 /// it is for named as the call names them (its number, and its place among at most

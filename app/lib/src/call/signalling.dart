@@ -258,6 +258,11 @@ extension _Signalling on Call {
         // The other side changed what it sends and asks for a new offer.
         await _renegotiate(peer);
       case 'ice':
+        // Only an address of the participant's media bridge: no host to look up.
+        if (!relayCandidate(message['candidate'] as String?)) {
+          _trace('candidate from ${_short(from)} not a relay address: dropped');
+          return;
+        }
         final candidate = RTCIceCandidate(
           message['candidate'] as String?,
           message['mid'] as String?,
