@@ -1139,6 +1139,8 @@ pub(crate) fn put_aside_once(path: &Path, bytes: &[u8]) -> std::io::Result<PathB
 /// Copies `from` to `to`, a new file only this user reads: never through a link, nor over
 /// anything, left at `to`.
 pub(crate) fn copy_aside(from: &Path, to: &Path) -> std::io::Result<()> {
+    #[cfg(test)]
+    faults::check()?;
     let mut source = fs::File::open(from)?;
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);

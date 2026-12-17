@@ -674,7 +674,7 @@ impl DirectStore {
 
     /// Reads a chat back: its journal, then its pins. A damaged journal keeps what came
     /// before the damage, a copy of it is put aside, and it is written again from what was
-    /// kept.
+    /// kept; when the copy cannot be made, nothing is written to the chat in this run.
     pub fn load(&self, friend: &DevicePublicKey) -> Result<Loaded> {
         #[cfg(test)]
         self.loads
@@ -682,6 +682,9 @@ impl DirectStore {
         let mut loaded = Loaded::default();
         let mut count = 0;
         let mut damaged = false;
+        // A damaged file whose copy could not be put aside: what follows the damage is in it
+        // alone.
+        let mut uncopied = false;
         let mut plain = false;
         let mut unchained = false;
         let chat = chat_name(friend);
@@ -718,6 +721,7 @@ impl DirectStore {
                 let copied = copy_aside(&path, &aside)
                     .inspect_err(|e| tracing::warn!("cannot copy {} aside: {e}", path.display()))
                     .is_ok();
+                uncopied |= !copied;
                 tracing::warn!(
                     "{} is damaged: the {} records before the damage are kept{}",
                     path.display(),
@@ -776,7 +780,13 @@ impl DirectStore {
                 .unwrap_or_else(|e| e.into_inner())
                 .insert(*friend, now);
         }
-        if damaged {
+        if uncopied {
+            // Written again, the file would lose what follows the damage with no copy of it
+            // left (a full disk, say): nothing is written to the chat in this run, and the
+            // next start tries the copy again.
+            tracing::warn!("chat {chat}: nothing is written to it until its copy can be made");
+            self.refuse_writes(friend);
+        } else if damaged {
             self.rewrite(friend, &loaded.chat, loaded.ended_ms)?;
         } else if unchained {
             // Written again as chains now; until that works, nothing is added to them.
@@ -3494,6 +3504,53 @@ mod tests {
         // Both go together when the chat is written again for what disappeared.
         store.drop_damaged(&friend, None);
         assert!(!path.with_file_name("journal.damaged.2").exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A damaged journal whose copy cannot be put aside (a full disk) is not written again:
+    /// what follows the damage would be lost with no copy of it. Nothing is written to the
+    /// chat in that run; the next one makes the copy and writes the journal again.
+    #[test]
+    fn a_damaged_journal_without_its_copy_is_not_written_again() {
+        let dir = folder("damaged-no-copy");
+        let friend = DeviceIdentity::generate().unwrap().public_key();
+        let mut chat = Chat::default();
+        let added = [Record::Item {
+            item: item(1, false, vec![]),
+        }];
+        added[0].apply(&mut chat, &mut None);
+        let store = DirectStore::open(&dir);
+        store.append(&friend, &added, &chat).unwrap();
+        let path = store.journal_path(&friend);
+        let mut bytes = fs::read(&path).unwrap();
+        bytes.extend_from_slice(&[0, 0, 0, 40, b'{']);
+        fs::write(&path, &bytes).unwrap();
+        drop(store);
+
+        let store = DirectStore::open(&dir);
+        crate::store::faults::fail_after(Some(0));
+        let loaded = store.load(&friend);
+        crate::store::faults::fail_after(None);
+        assert_eq!(loaded.unwrap().chat, chat, "what reads is shown");
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            bytes,
+            "written again with no copy"
+        );
+        assert!(!path.with_file_name("journal.damaged").exists());
+        assert!(store.refuses_writes(&friend));
+        assert!(store.append(&friend, &added, &chat).is_err());
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        drop(store);
+
+        let store = DirectStore::open(&dir);
+        assert_eq!(store.load(&friend).unwrap().chat, chat);
+        assert_eq!(
+            fs::read(path.with_file_name("journal.damaged")).unwrap(),
+            bytes
+        );
+        assert_ne!(fs::read(&path).unwrap(), bytes, "written again once copied");
+        assert!(!store.refuses_writes(&friend));
         fs::remove_dir_all(&dir).unwrap();
     }
 
