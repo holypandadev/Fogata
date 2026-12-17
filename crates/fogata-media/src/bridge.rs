@@ -1545,17 +1545,27 @@ impl VirtualRelayConn {
         if self.keys_told.swap(true, Ordering::Relaxed) {
             return;
         }
+        // Every copy in a call offers the hybrid exchange first, so one agreed without it
+        // is a copy or an engine that lost it: said as a warning, for a problem report.
         match keys {
-            crate::dtls::KeyExchange::Group(group) => tracing::info!(
+            crate::dtls::KeyExchange::Group(group) if group == crate::dtls::X25519_MLKEM768 => {
+                tracing::info!(
+                    group,
+                    post_quantum = true,
+                    dtls13 = true,
+                    "call connection keys agreed"
+                )
+            }
+            crate::dtls::KeyExchange::Group(group) => tracing::warn!(
                 group,
-                post_quantum = group == crate::dtls::X25519_MLKEM768,
+                post_quantum = false,
                 dtls13 = true,
-                "call connection keys agreed"
+                "call connection keys agreed without the post-quantum exchange"
             ),
-            crate::dtls::KeyExchange::Dtls12 => tracing::info!(
+            crate::dtls::KeyExchange::Dtls12 => tracing::warn!(
                 post_quantum = false,
                 dtls13 = false,
-                "call connection keys agreed"
+                "call connection keys agreed without the post-quantum exchange"
             ),
         }
     }
