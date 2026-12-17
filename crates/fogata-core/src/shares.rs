@@ -642,7 +642,12 @@ mod tests {
         std::fs::write(&path, b"PUBLIC-V1").unwrap();
         let info = ana.share_file(group, path.clone(), None).await.unwrap();
         assert!(room.ask(info.id, 0).await.is_some());
+        // Media is taken from the members of the group only while this device is in its
+        // room.
+        let in_media_room = |core: &Core| core.inner.media_rooms.lock().unwrap().contains(&group);
+        assert!(in_media_room(ana));
         ana.leave_room(group).await.unwrap();
+        assert!(!in_media_room(ana));
         assert_eq!(room.ask(info.id, 0).await, None, "served out of the room");
 
         // Asked for while the share is tried, and after.

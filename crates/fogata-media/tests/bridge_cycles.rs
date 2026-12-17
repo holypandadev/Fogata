@@ -23,6 +23,7 @@ fn config(listen: std::net::SocketAddr) -> BridgeConfig {
         impairment: None,
         streams_only: false,
         unanswered: None,
+        calls: None,
     }
 }
 

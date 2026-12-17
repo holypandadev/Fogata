@@ -208,6 +208,28 @@ pub struct BridgeConfig {
     /// WebRTC engine sends are dropped, as a modified copy that stops answering them (and
     /// with them the consent to send) would do, while everything else still goes out.
     pub unanswered: Option<std::path::PathBuf>,
+    /// Which members may send media here now, beyond being members the local engine has an
+    /// allocation for: those in a call with this device, as the application knows its calls.
+    /// `None` takes any such member.
+    pub calls: Option<InCall>,
+}
+
+/// Whether a member, by its transport identity, is in a call with this device now: a member
+/// of the group of a call or room this device is in (see [`BridgeConfig::calls`]). Asked
+/// for each packet, so it must answer at once.
+#[derive(Clone)]
+pub struct InCall(Arc<dyn Fn(&PeerId) -> bool + Send + Sync>);
+
+impl InCall {
+    pub fn new(in_call: impl Fn(&PeerId) -> bool + Send + Sync + 'static) -> Self {
+        Self(Arc::new(in_call))
+    }
+}
+
+impl std::fmt::Debug for InCall {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("InCall")
+    }
 }
 
 /// Loss and delay applied to outgoing media datagrams, for tests.
@@ -359,6 +381,8 @@ struct Shared {
     local_block: Block,
     /// Allocations of the local WebRTC engine, by relay port.
     allocations: Mutex<HashMap<u16, Allocation>>,
+    /// The members in a call with this device, as the application tells ([`InCall`]).
+    calls: Option<InCall>,
     /// Packets waiting at each allocation from each member.
     waiting: Shares,
     /// The transport identities connected of each member device, with their blocks.
@@ -510,10 +534,11 @@ impl Shared {
         }
     }
 
-    /// Whether `peer` is a member whose device the local engine has an allocation for, that
-    /// is one in a call with this device: media from anyone else is dropped before it is put
-    /// together, queued or given a stream, so a member of any group cannot make this device
-    /// hold its packets.
+    /// Whether `peer` is a member whose device the local engine has an allocation for, and
+    /// a member of the group of a call this device is in ([`BridgeConfig::calls`]): media
+    /// from anyone else is dropped before it is put together, queued or given a stream, so
+    /// a member of any group cannot make this device hold its packets, nor one removed from
+    /// the call's group keep sending while its connection here is still open.
     fn in_call(&self, peer: &PeerId) -> bool {
         let Some(member) = self.node.member_device(peer).map(|d| *d.as_bytes()) else {
             return false;
@@ -521,6 +546,7 @@ impl Shared {
         self.allocations
             .lock()
             .is_ok_and(|a| a.values().any(|a| a.member == member))
+            && self.calls.as_ref().is_none_or(|calls| (calls.0)(peer))
     }
 
     /// Hands what `peer` sent to `dst` to the allocation there, when that allocation is for
@@ -860,6 +886,7 @@ pub async fn start(node: NodeHandle, config: BridgeConfig) -> Result<Bridge, Bri
         local_block: block_of(&node.local_peer()),
         node,
         allocations: Mutex::new(HashMap::new()),
+        calls: config.calls,
         waiting: Shares::default(),
         peers: Mutex::new(HashMap::new()),
         refresh: tokio::sync::Notify::new(),

@@ -1561,10 +1561,15 @@ async fn join_call_room(inner: &Inner, group: GroupId) -> Result<()> {
         .friends()
         .await?
         .map_or_else(|| "anon".into(), |b| b.profile.name);
-    Ok(inner
+    inner.in_media_room(group, true);
+    let joined = inner
         .node
         .join_room(group, fogata_state::FIRST_ROOM, nick)
-        .await?)
+        .await;
+    if joined.is_err() {
+        inner.in_media_room(group, false);
+    }
+    Ok(joined?)
 }
 
 /// The call's group from a ring (`new_call`) or an invitation: one that fits
@@ -2279,6 +2284,7 @@ async fn let_go(inner: &Inner, group: GroupId) {
         {
             let _ = inner.node.leave_room(group).await;
         }
+        inner.in_media_room(group, false);
         let _ = inner.node.drop_group(group).await;
     })
     .await;

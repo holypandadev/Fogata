@@ -123,9 +123,12 @@ drops packets instead of piling up delay, and a packet that waited more than 150
 dropped too, since the other end's jitter buffer has moved on. A device takes at most 2 such streams from each member device and 16 in all, closes one that brings nothing for 40 s (its sender closes one idle for 30), one that stops half way through a packet for 2 s, and one whose sender stops being a member (looked at every 2 s while it is quiet). Received packets pass the same checks as
 datagrams: from members only, with the sender's own address as source, and for an
 allocation that is for the sender's device. A datagram, a part of a packet or a stream from a
-member whose device the local engine has no allocation for (one in no call with this device)
-is dropped before it is put together, queued or given a stream's place, so a member of any
-group cannot make this device hold its packets. Nothing is routed by the virtual address: a
+member whose device the local engine has no allocation for (one in no call with this device),
+or that is a member of no group whose room this device is in (a call's room too), is dropped
+before it is put together, queued or given a stream's place, so a member of any group
+cannot make this device hold its packets, and one taken out of the call's group sends
+nothing more that is taken, even while it shares another group with this device and its
+connection here is not closed yet. Nothing is routed by the virtual address: a
 member that picks a transport identity landing on someone's address (some 16 million
 tries, minutes of one processor) still gets only what is sent through its own
 allocations, and reaches only those meant for it. With

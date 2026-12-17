@@ -98,6 +98,7 @@ pub async fn run(store: Store, args: BridgeArgs) -> Result<()> {
             impairment,
             streams_only: false,
             unanswered: None,
+            calls: None,
         },
     )
     .await

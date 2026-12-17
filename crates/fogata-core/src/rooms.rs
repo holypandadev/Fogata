@@ -157,17 +157,23 @@ impl Core {
             .await?
             .iter()
             .any(|(v, r)| r.joined && *v != voice);
+        // Media from the group's members is taken from now: it may come as soon as it is in.
+        self.inner.in_media_room(group, true);
         let joining = self.inner.node.join_room(group, voice, nick);
         let joined = match other_voice {
             true => shares::leaving(&self.inner, group, joining).await,
             false => joining.await,
         };
+        if joined.is_err() && !other_voice {
+            self.inner.in_media_room(group, false);
+        }
         Ok(joined?)
     }
 
     /// Leaves a room on purpose; the files this device shared there stop being served.
     pub async fn leave_room(&self, group: GroupId) -> Result<()> {
         let left = shares::leaving(&self.inner, group, self.inner.node.leave_room(group)).await;
+        self.inner.in_media_room(group, false);
         self.inner.lock().left_room.notify_waiters();
         Ok(left?)
     }
@@ -281,6 +287,20 @@ impl Core {
                 unanswered: std::env::var_os("FOGATA_TEST_UNANSWERED")
                     .filter(|_| cfg!(debug_assertions))
                     .map(Into::into),
+                // Only the members of the groups whose room this device is in (a call's,
+                // too): not those of any group here, nor one taken out of the call's group
+                // while its connection stays open.
+                calls: Some(fogata_media::bridge::InCall::new({
+                    let rooms = self.inner.media_rooms.clone();
+                    let node = self.inner.node.background();
+                    move |peer| {
+                        rooms
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .iter()
+                            .any(|group| node.is_member_of(peer, group))
+                    }
+                })),
             },
         )
         .await?;

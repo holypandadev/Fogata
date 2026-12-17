@@ -772,6 +772,9 @@ struct Inner {
     /// The friend book whose last write failed, until one is written: written again with
     /// what waits as the core stops (`save_friends` in node_events.rs).
     unsaved_friends: Arc<Mutex<Option<FriendBook>>>,
+    /// The groups whose room this device is in, or is entering (calls' too): the media
+    /// bridge takes media only from their members (`Core::media_bridge`).
+    media_rooms: Arc<Mutex<HashSet<GroupId>>>,
 }
 
 #[derive(Default)]
@@ -1218,6 +1221,7 @@ impl Core {
             direct: chats,
             updates: std::sync::OnceLock::new(),
             unsaved_friends: Arc::default(),
+            media_rooms: Arc::default(),
         });
         // A move into an invitation waits for the person's yes, or is never followed. Set
         // before anything the node does is taken: a start a member sends takes longer.
@@ -1520,6 +1524,17 @@ impl Drop for Inner {
 impl Inner {
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// This device enters the room of `group` (`true`) or leaves it: the media bridge takes
+    /// media from the members of the groups it is in only.
+    fn in_media_room(&self, group: GroupId, entered: bool) {
+        let mut rooms = self.media_rooms.lock().unwrap_or_else(|e| e.into_inner());
+        if entered {
+            rooms.insert(group);
+        } else {
+            rooms.remove(&group);
+        }
     }
 
     fn emit(&self, event: CoreEvent) {

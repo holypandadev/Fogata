@@ -958,6 +958,7 @@ fn handle_taken_out(
     barrier: Option<fogata_net::Barrier>,
 ) {
     inner.shared.clear_group(group);
+    inner.in_media_room(group, false);
     inner.emit(CoreEvent::TakenOut {
         group,
         voice,
