@@ -207,7 +207,8 @@ pub struct GroupView {
     pub raise_anyway: bool,
     /// A level above every one this version judges at that a manager raised the group to
     /// (see [`fogata_state::GroupLog::level_ahead`]): this device follows the group only once Fogata is
-    /// updated. Kept with the log, so it is told again after a restart, until then.
+    /// updated. Not stored with the log: after a restart it is told again once a member hands the
+    /// raise on again.
     pub level_ahead: Option<u32>,
     /// How much of its log's ceiling the group holds, from 0 to 1, from level five (see
     /// [`fogata_state::LogFill::share`]); None below it. From three quarters on, its first

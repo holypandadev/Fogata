@@ -2163,10 +2163,11 @@ fn at_level_three_a_rotation_gives_the_new_key_to_every_member() {
 /// refuses the `Level` entry, as every copy of its version does, and waits on what is signed
 /// after it, so the group stays here as it was (its members, keys and rooms) and nothing
 /// later reaches it. It says so (`level_ahead`), from the log itself: told once by the batch
-/// that brought it, kept with the log when it is stored and found again when it is read
-/// (judged once more, verdicts or not), and gone for a version that judges at that level,
-/// which reads the entry as the raise it is. Only a manager's raise counts: a member that
-/// does not manage cannot have anyone told to update.
+/// that brought it. The raise is not stored with the log, so a later version that judges at
+/// that level never reads back a raise it did not judge when it came; one stored by copies
+/// up to beta 14 is still found and refused again when read (judged once more, verdicts or
+/// not). Only a manager's raise counts: a member that does not manage cannot have anyone
+/// told to update.
 #[test]
 fn a_member_s_copy_behind_its_group_s_level_says_so_until_it_judges_at_it() {
     let (mut log, ana, bea, carlos) = two_managers();
@@ -2208,17 +2209,32 @@ fn a_member_s_copy_behind_its_group_s_level_says_so_until_it_judges_at_it() {
     assert!(!log.insert_some([ahead.clone()]).ahead);
     assert!(log.hashes_to_send().iter().all(|h| *h != ahead.hash()));
     assert!(!log.heads().contains(&ahead.hash()));
-    // Stored and read back, with what was judged of it or without: still told.
+    // Not stored: read back, the log waits on it as before and tells nothing until it comes
+    // again.
     let stored: Vec<Entry> = log.entries_to_store().into_iter().cloned().collect();
-    assert!(stored.contains(&ahead));
-    let (read, verdicts) = GroupLog::read_judged(group, stored.clone(), None, false);
+    assert!(!stored.contains(&ahead));
+    assert!(log.hashes_to_store().all(|h| h != ahead.hash()));
+    let (mut read, _) = GroupLog::read_judged(group, stored.clone(), None, false);
+    assert_eq!(read.level_ahead(), None);
+    assert!(read.waiting().contains(&on_it.hash()));
+    assert!(read.insert_some([ahead.clone()]).ahead);
+    assert_eq!(read.level_ahead(), Some(next));
+    // As copies up to beta 14 stored it, after the entries, with what was judged of it or
+    // without: refused again, and told.
+    let mut beta_14 = stored.clone();
+    beta_14.push(ahead.clone());
+    let (read, verdicts) = GroupLog::read_judged(group, beta_14.clone(), None, false);
     assert_eq!(read.level_ahead(), Some(next));
     let verdicts = verdicts.unwrap();
-    assert_eq!(verdicts, log.verdicts(log.hashes_to_store()));
-    let (read, anew) = GroupLog::read_judged(group, stored.clone(), Some(&verdicts), true);
+    let (read, anew) = GroupLog::read_judged(group, beta_14, Some(&verdicts), true);
     assert!(anew.is_none(), "taken as judged");
     assert_eq!(read.level_ahead(), Some(next));
     assert!(read.waiting().contains(&on_it.hash()));
+    assert!(
+        read.entries_to_store()
+            .iter()
+            .all(|e| e.hash() != ahead.hash())
+    );
     // A copy put in its place keeps it.
     let mut copy = GroupLog::empty(group);
     copy.insert_all(log.entries().cloned());
@@ -2228,11 +2244,12 @@ fn a_member_s_copy_behind_its_group_s_level_says_so_until_it_judges_at_it() {
     assert!(!copy.keep_ahead_of(&log));
 }
 
-/// What a copy of the version before stores of a group raised past it is read by a version
-/// that judges at that level as the group it is: the raise applies, what waited on it
-/// follows, and nobody is told to update.
+/// A copy of the version before does not store a raise past it: updated to a version that
+/// judges at that level, it reads back the group as it was, with what waited on the raise
+/// waiting still, and takes the raise when a member hands it on again: it applies there,
+/// what waited on it follows, and nobody is told to update.
 #[test]
-fn an_updated_copy_reads_the_raise_its_older_version_stored_and_is_told_nothing() {
+fn an_updated_copy_takes_the_raise_its_older_version_refused_from_a_member() {
     let (mut log, ana, bea, _carlos) = two_managers();
     let group = log.group_id();
     let raise = log.raise_level(&ana.id, Level::Three, 5).unwrap();
@@ -2251,9 +2268,13 @@ fn an_updated_copy_reads_the_raise_its_older_version_stored_and_is_told_nothing(
         assert_eq!(old.state().name, "g");
         old.entries_to_store().into_iter().cloned().collect()
     });
-    assert!(stored.contains(&raise));
+    assert!(!stored.contains(&raise));
     let mut new = GroupLog::empty(group);
     new.insert_all(stored);
+    assert_eq!(new.level_ahead(), None);
+    assert_eq!(new.level(), Level::Two);
+    assert_eq!(new.state().name, "g");
+    new.insert_some([raise]);
     assert_eq!(new.level_ahead(), None);
     assert_eq!(new.level(), Level::Three);
     assert_eq!(new.state().name, "later");

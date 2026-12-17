@@ -474,7 +474,8 @@ impl Node {
 
     /// `group` went up to a level of judgment this version does not know (see
     /// [`GroupLog::level_ahead`]): its log here stops there until Fogata is updated. Saved
-    /// like any change, so the person is told, now and after a restart.
+    /// like any change (the raise itself is not stored: see [`GroupLog::level_ahead`]), so the
+    /// person is told now, and after a restart once a member hands the raise on again.
     pub(super) fn group_went_past_this_version(&mut self, group: GroupId) {
         let Some(slot) = self.groups.get(&group) else {
             return;

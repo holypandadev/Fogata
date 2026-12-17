@@ -3,16 +3,15 @@
 //!
 //! The file is what it always was: entries one after another, each after its length, signed
 //! and not sealed (what is secret in them is sealed to the identity), read whatever their
-//! order. Written whole, they go in the common order with the `Level` entry a version too old
-//! for the group refused last ([`GroupLog::entries_to_store`]); added to, the new ones follow
-//! in the same order among themselves. Earlier versions read either the same way.
+//! order. Written whole, they go in the common order ([`GroupLog::entries_to_store`]); added
+//! to, the new ones follow in the same order among themselves. Earlier versions read either the same way.
 //!
 //! - **When it is added to.** Only when this store knows what the file holds ([`OnDisk`]),
 //!   having read it whole or written it itself, and finds it as it left it (its length, when
 //!   it was last changed and, on Unix, which file it is): a file changed by anything else is
 //!   written whole. And only with entries: when the log let go of one the file holds (spare
-//!   ones trimmed, waiting ones past their room, a raise past this version replaced by a
-//!   higher one), the file is written whole, so it never holds what the log does not, and
+//!   ones trimmed, waiting ones past their room, a raise past this version that an earlier
+//!   copy stored after the entries), the file is written whole, so it never holds what the log does not, and
 //!   what was judged of it (judged.rs) says the same of the file as of the log.
 //! - **Written whole now and then.** Once what was added since the file was last written whole
 //!   is larger than it was then, it is written whole again: each byte is written twice on
@@ -204,18 +203,15 @@ impl Store {
     /// Adds to the file at `path`, known to hold what `known` says, the entries of `log` it
     /// does not hold; returns what it holds then, or `None` when it is to be written whole.
     fn add_to_log(&self, path: &Path, log: &GroupLog, known: OnDisk) -> Result<Option<OnDisk>> {
-        let ahead = log.ahead_entry().map(|e| (e.hash(), e));
-        let in_log = |h: &EntryHash| log.get(h).is_some() || ahead.is_some_and(|(a, _)| a == *h);
-        if !known.hashes.iter().all(in_log) {
+        if !known.hashes.iter().all(|h| log.get(h).is_some()) {
             return Ok(None);
         }
-        let mut new: Vec<(EntryHash, &Entry)> = log
+        let new: Vec<(EntryHash, &Entry)> = log
             .hashes_in_order()
             .into_iter()
             .filter(|h| !known.hashes.contains(h))
             .filter_map(|h| Some((h, log.get(&h)?)))
             .collect();
-        new.extend(ahead.filter(|(h, _)| !known.hashes.contains(h)));
         if new.is_empty() {
             return Ok(Some(known));
         }
@@ -492,8 +488,9 @@ mod tests {
     }
 
     /// A file the log no longer holds every entry of is written whole: here the raise past
-    /// this version's levels kept with the log, replaced by a higher one. One changed by
-    /// something else than this store is written whole too.
+    /// this version's levels that copies up to beta 14 stored after the log's entries, which
+    /// is not stored now. One changed by something else than this store is written whole
+    /// too.
     #[test]
     fn a_file_with_what_the_log_let_go_of_or_changed_elsewhere_is_written_whole() {
         let dir = folder("let-go");
@@ -504,19 +501,25 @@ mod tests {
         let id = log.group_id();
         let next = fogata_state::Level::CURRENT.number() + 1;
         let raise = Entry::sign(&me, id, log.heads(), 2, Body::Level { level: next });
-        assert!(log.insert(raise).is_err());
+        assert!(log.insert(raise.clone()).is_err());
+        assert_eq!(log.level_ahead(), Some(next));
         store.save_log("Home", &log).unwrap();
         let path = store.log_path(&id);
-        let higher = Entry::sign(&me, id, log.heads(), 3, Body::Level { level: next + 1 });
-        assert!(log.insert(higher).is_err());
-        assert_eq!(log.level_ahead(), Some(next + 1));
-        store.save_log("Home", &log).unwrap();
         assert_eq!(fs::read(&path).unwrap(), encode_log(&log));
-        let back = reopen(&dir, &keys).load_log_of(&id).unwrap();
-        assert_eq!(back.level_ahead(), Some(next + 1));
+        // As beta 14 wrote it: read back, the raise is refused again and told of.
+        let mut as_beta_14 = log.entries_to_store();
+        as_beta_14.push(&raise);
+        fs::write(&path, super::super::encode_entries(as_beta_14)).unwrap();
+        let store = reopen(&dir, &keys);
+        let mut back = store.load_log_of(&id).unwrap();
+        assert_eq!(back.level_ahead(), Some(next));
         assert_same(&back, &log);
+        change(&mut back, &me, 3);
+        store.save_log("Home", &back).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), encode_log(&back));
+        let mut log = back;
         // Changed elsewhere (a copy put back, say): written whole.
-        let older = encode_log(&back);
+        let older = encode_log(&log);
         change(&mut log, &me, 1);
         store.save_log("Home", &log).unwrap();
         fs::remove_file(&path).unwrap();
@@ -652,7 +655,8 @@ mod tests {
                         store = reopen(&dir, &keys);
                         let back = store.load_log_of(&id).unwrap();
                         assert_same(&back, &saved);
-                        assert_eq!(back.level_ahead(), saved.level_ahead());
+                        // A raise past this version is not stored.
+                        assert_eq!(back.level_ahead(), None);
                         reads_whole(&path);
                     }
                     _ => {
@@ -700,7 +704,7 @@ mod tests {
             store.save_log("Home", &log).unwrap();
             let back = reopen(&dir, &keys).load_log_of(&id).unwrap();
             assert_same(&back, &log);
-            assert_eq!(back.level_ahead(), log.level_ahead());
+            assert_eq!(back.level_ahead(), None);
             fs::remove_dir_all(&dir).unwrap();
         }
     }

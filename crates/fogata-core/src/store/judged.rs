@@ -217,8 +217,9 @@ pub(crate) mod tests {
     }
 
     /// A group a manager raised past the levels this version judges at says so after a
-    /// restart too: the raise this version refused is stored with the log and refused again
-    /// when it is read, whether what was judged of the log is kept or not.
+    /// restart once the raise comes again: it is not stored with the log (a later version
+    /// would read it as a raise it never judged), and one that beta 14 stored after the
+    /// entries is refused again when read, whether what was judged of the log is kept or not.
     #[test]
     fn a_group_gone_past_this_version_says_so_after_a_restart() {
         let dir = folder("ahead");
@@ -228,16 +229,30 @@ pub(crate) mod tests {
         let id = log.group_id();
         let next = fogata_state::Level::CURRENT.number() + 1;
         let raise = Entry::sign(&me, id, log.heads(), 2, Body::Level { level: next });
-        assert!(log.insert(raise).is_err());
+        assert!(log.insert(raise.clone()).is_err());
         assert_eq!(log.level_ahead(), Some(next));
         store.save_log("Home", &log).unwrap();
+        let again = Store::open_with(dir.clone(), Keychain::Off).unwrap();
+        again.identity().unwrap();
+        let mut back = again.load_log_of(&id).unwrap();
+        assert_eq!(back.level_ahead(), None);
+        assert_same(&back, &log);
+        assert!(back.insert_some([raise.clone()]).ahead);
+        assert_eq!(back.level_ahead(), Some(next));
+        // As beta 14 stored it, after the entries.
+        let mut as_beta_14 = log.entries_to_store();
+        as_beta_14.push(&raise);
+        fs::write(
+            store.log_path(&id),
+            super::super::encode_entries(as_beta_14),
+        )
+        .unwrap();
         for _ in 0..2 {
             let again = Store::open_with(dir.clone(), Keychain::Off).unwrap();
             again.identity().unwrap();
             let back = again.load_log_of(&id).unwrap();
             assert_eq!(back.level_ahead(), Some(next));
             assert_same(&back, &log);
-            again.save_log("Home", &back).unwrap();
         }
         // Without what was judged of it, as a folder of an earlier version.
         fs::remove_file(store.judged_path(&id)).unwrap();

@@ -333,9 +333,8 @@ pub struct GroupLog {
     pub(crate) cache: Box<Cache>,
     /// A manager's `Level` entry that raises the group above every level this version judges
     /// at, refused as every copy of this version refuses it (see [`Self::level_ahead`]):
-    /// kept apart from the entries, never sent nor signed on, only to tell the person that
-    /// the group needs a newer Fogata, and stored with the log so that it is still told
-    /// after a restart ([`Self::entries_to_store`]).
+    /// kept apart from the entries, never sent, signed on nor stored, only to tell the person
+    /// that the group needs a newer Fogata.
     ahead: Option<Entry>,
     /// How many entries were checked for insertion, and how many signatures, for tests of
     /// the work a batch costs.
@@ -692,9 +691,12 @@ impl GroupLog {
     /// this version judges at.
     ///
     /// Only a manager's entry counts (a member that does not manage is refused for that
-    /// first), so nobody else can have the person told to update. It is kept with the log
-    /// ([`Self::entries_to_store`]) and found again when the log is read: a version that
-    /// judges at that level reads it as the entry it is, and is not told.
+    /// first), so nobody else can have the person told to update. It is not stored with the
+    /// log ([`Self::entries_to_store`]): a version that judges at that level would read it
+    /// back as a raise it never judged when it was written, with nothing to say every member
+    /// could follow it then, a raise to a level that did not exist yet among them. After a
+    /// restart the person is told again once a member hands the raise on again, as it does
+    /// with any entry this log lacks that the entries after it are signed on.
     pub fn level_ahead(&self) -> Option<u32> {
         self.ahead.as_ref().and_then(level_ahead_of)
     }
@@ -706,25 +708,18 @@ impl GroupLog {
         other.group_id == self.group_id && self.note_ahead(other.ahead.clone())
     }
 
-    /// What a device stores of this log: [`Self::entries_in_order`], then the `Level` entry
-    /// [`Self::level_ahead`] tells of, if any, which reading the log finds again, as it is
-    /// refused again (or, by a version that judges at its level, kept as any entry).
+    /// What a device stores of this log: [`Self::entries_in_order`]. Not the `Level` entry
+    /// [`Self::level_ahead`] tells of (see there); one that copies up to beta 14 stored after
+    /// the entries is refused again when read, tells the person as it did, and is left out
+    /// when the log is next written whole.
     pub fn entries_to_store(&self) -> Vec<&Entry> {
-        let mut out = self.entries_in_order();
-        out.extend(self.ahead.as_ref());
-        out
-    }
-
-    /// The `Level` entry [`Self::level_ahead`] tells of, which [`Self::entries_to_store`]
-    /// stores after the log's entries.
-    pub fn ahead_entry(&self) -> Option<&Entry> {
-        self.ahead.as_ref()
+        self.entries_in_order()
     }
 
     /// The hashes of [`Self::entries_to_store`], in no particular order: what judging a log
     /// read back from them is checked against ([`Self::verdicts`]).
     pub fn hashes_to_store(&self) -> impl Iterator<Item = EntryHash> + '_ {
-        (self.entries.keys().copied()).chain(self.ahead.as_ref().map(Entry::hash))
+        self.entries.keys().copied()
     }
 
     /// Checks one entry and keeps it; returns its hash, made once here, when it was new.

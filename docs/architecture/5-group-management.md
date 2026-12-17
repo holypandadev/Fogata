@@ -353,9 +353,14 @@ signed `Level` entry above every level it knows tells its person to update
 past it anyway, above) refuses it and waits on what is signed after it, as
 above: the group stays there as it was (members, keys, rooms), and what changed since never
 reaches it. It keeps the refused entry aside (`GroupLog::level_ahead`): never sent, never
-signed on, stored after the log's entries and refused again when the log is read, so the
-person is told after a restart too, and an updated version reads it as the raise it is, and
-tells nothing. Only a manager's entry counts, as only a manager's `Level` entry is refused
+signed on, and never stored. An updated version takes the raise from a member that hands it
+on, as any entry it lacks, judged then on rules that know its level; were the refused entry
+read back from this device's own files, a later version would take it as a raise without
+anything showing that its members could follow it when it was written (a raise to a level
+none of them knew yet). So after a restart the person is told again once a member hands the
+raise on (the entries signed after it wait for it, and are asked for at the next sync).
+Copies up to beta 14 stored it after the log's entries: read back, it is refused again and
+told of, and left out when the log is next written whole. Only a manager's entry counts, as only a manager's `Level` entry is refused
 for its level rather than for its author. The group then says, in its room page and its
 settings, that it needs a newer Fogata, with the way to get it (updates come from friends and
 members, 5f; a button restarts into one once it is ready), and the bell holds a notice of it
