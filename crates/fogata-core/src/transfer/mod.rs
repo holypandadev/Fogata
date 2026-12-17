@@ -556,6 +556,11 @@ impl TransferControl {
     pub fn cancel(&self) -> bool {
         self.stage.stop(&self.control, &self.abort)
     }
+
+    /// Whether the move was asked to stop ([`Self::cancel`]).
+    pub fn stopped(&self) -> bool {
+        self.stage.stopped()
+    }
 }
 
 /// How far a move got on this computer.
