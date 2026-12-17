@@ -631,6 +631,13 @@ a key, adds about 28 KB a week (a rotation and its boxes), so about 1.5 MB a yea
 six, waits on everything signed after it, and is told to update; a release that brings level
 six sets its `min_build`. Its person is never left with a key it cannot open.
 
+What level six keeps and applies is pinned as for the levels before (`level-six.bin` and
+`level-six.txt`, made by the version of beta 14 before any later level): worlds raised to
+six with members' keys, rotations and their boxes, a removal and its boxes written while two
+members flood the log to its ceiling on what they saw before it, keys and boxes written
+again, and `Level` entries naming seven. A later version judges that corpus as a copy of
+level six, and must make the same of it.
+
 The order of the entries, the shortcut that judges an entry signed on every head on the
 group as the log has it, and the limits judging reads (members, rooms, names, picture,
 entry, parents, runs: `Level::caps`) are behind the level too: the order is worked out at

@@ -1,4 +1,4 @@
-//! Makers of the level two, three and five corpora, run by hand (`--ignored`).
+//! Makers of the level two, three, five and six corpora, run by hand (`--ignored`).
 
 use super::*;
 
@@ -144,6 +144,61 @@ fn write_the_level_five_corpus() {
     std::fs::write(
         dir.join("level-five.txt"),
         as_level_five(|| judged_with(&worlds, false)),
+    )
+    .unwrap();
+}
+
+/// Makes the corpus of level six and what it judges of it, into the folder
+/// `FOGATA_LEVEL_SIX_CORPUS` names: by the version that brought level six only (beta 14),
+/// before any later level, and never while level six judges the corpus there otherwise
+/// than [`JUDGED_SIX`] says. Its worlds hold what level six was made for: post-quantum keys,
+/// rotations with their hybrid boxes, a removal and its boxes racing a flood to the ceiling,
+/// keys and boxes written again, and `Level` entries naming the level after it.
+#[test]
+#[ignore]
+fn write_the_level_six_corpus() {
+    let dir = std::env::var_os("FOGATA_LEVEL_SIX_CORPUS").expect("FOGATA_LEVEL_SIX_CORPUS");
+    assert_eq!(
+        Level::CURRENT,
+        Level::Six,
+        "made by the version of level six only"
+    );
+    if !CORPUS_SIX.is_empty() {
+        let worlds = corpus_five_of(CORPUS_SIX);
+        assert_eq!(as_level_six(|| judged_with(&worlds, false)), JUDGED_SIX);
+    }
+    let judged = |world: &World| {
+        let corpus = world.with_variants();
+        let mut log = GroupLog::empty(corpus[0].group_id);
+        world.rooms().set(&mut log);
+        log.insert_all(corpus.iter().cloned());
+        log
+    };
+    // The first three even histories (the usual room for a run) that reach six with keys
+    // and boxes, and refuse entries past the ceiling.
+    let worlds: Vec<World> = (1..64)
+        .map(|k| level_six_corpus_world(2 * k))
+        .filter(|world| {
+            let log = judged(world);
+            let state = log.state();
+            state.level == Level::Six
+                && !state.pq_keys.is_empty()
+                && state
+                    .applied
+                    .iter()
+                    .any(|h| PqBoxes::of(&log.entries[h].body).is_some())
+                && (state.rejected.iter()).any(|(_, why)| *why == crate::budget::PAST_CEILING)
+        })
+        .take(3)
+        .collect();
+    assert_eq!(worlds.len(), 3);
+    let bytes = corpus_five_bytes(&worlds);
+    assert_eq!(corpus_five_of(&bytes).len(), worlds.len());
+    let dir = std::path::Path::new(&dir);
+    std::fs::write(dir.join("level-six.bin"), bytes).unwrap();
+    std::fs::write(
+        dir.join("level-six.txt"),
+        as_level_six(|| judged_with(&worlds, false)),
     )
     .unwrap();
 }

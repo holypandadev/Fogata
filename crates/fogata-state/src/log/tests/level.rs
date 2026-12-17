@@ -10,7 +10,7 @@ use fogata_state_before as before;
 use super::{hostile::Hostile, *};
 use crate::{
     budget::{CEILING, RUN_ROOM},
-    entry::Moved,
+    entry::{Moved, PqBoxes, PqKey},
     state::{LEVEL_NOT_HIGHER, LEVEL_UNKNOWN},
 };
 
@@ -927,6 +927,21 @@ fn judged_in(corpus: &[Entry], order: &[&Entry], rooms: Rooms, names: &mut Names
             out.push(format!("refused {reason}: {}", places(&index, hashes)));
         }
     }
+    // What only a group at six holds: whose post-quantum keys count, and the boxes beside
+    // each rotation.
+    if state.level >= Level::Six {
+        let keys: Vec<String> = (state.pq_keys.iter())
+            .map(|(k, key)| format!("{k:?} {:02x?}", &key.as_bytes()[..4]))
+            .collect();
+        out.push(names.of(&format!("pq keys {}", keys.join(" "))));
+        let mut boxes: Vec<(usize, usize)> = Vec::new();
+        for hash in &state.applied {
+            if let Some(rotation) = PqBoxes::rotation_of(&log.entries[hash].body) {
+                boxes.push((index[&rotation], index[hash]));
+            }
+        }
+        out.push(format!("pq boxes {boxes:?}"));
+    }
     out.join("\n")
 }
 
@@ -1460,6 +1475,227 @@ fn the_judgment_of_level_five_never_changes() {
             "level five judges its corpus otherwise than when it was made, from line {} of \
              level-five.txt on (what it makes of it now is in {}). A change to what is kept \
              or applied comes as a new level, never as a change to level five.",
+            line + 1,
+            path.display()
+        );
+    }
+}
+
+/// `f` run as a copy of the version that brought level six judges: one that knows no
+/// level after it.
+fn as_level_six<T>(f: impl FnOnce() -> T) -> T {
+    crate::state::HIGHEST.with(|h| h.set(Level::Six));
+    let out = f();
+    crate::state::HIGHEST.with(|h| h.set(Level::CURRENT));
+    out
+}
+
+/// The corpus the judgment of level six is pinned on, made by
+/// [`write_the_level_six_corpus`] with the version that brought level six (beta 14), before
+/// any later level, and never made again, in the format of [`CORPUS_FIVE`]. A later version
+/// judges it as level six did, as a copy of level six ([`as_level_six`]).
+const CORPUS_SIX: &[u8] = include_bytes!("level-six.bin");
+
+/// What level six makes of [`CORPUS_SIX`], as [`judged_with`] writes it.
+const JUDGED_SIX: &str = include_str!("level-six.txt");
+
+/// The new entries of copy 0 since it held `had`, handed to every copy and noted.
+fn handed_from_copy_0(h: &mut Hostile, had: &BTreeSet<EntryHash>) -> Vec<Entry> {
+    let new: Vec<Entry> = h.world.logs[0]
+        .entries_in_order()
+        .into_iter()
+        .filter(|e| !had.contains(&e.hash()))
+        .cloned()
+        .collect();
+    for entry in &new {
+        for log in &mut h.world.logs {
+            let _ = log.insert(entry.clone());
+        }
+        h.written.push(entry.clone());
+    }
+    new
+}
+
+/// Every member of copy 0 publishes its post-quantum key there, handed to every copy.
+fn keys_published(h: &mut Hostile) {
+    let time = h.world.time;
+    let had: BTreeSet<EntryHash> = h.world.logs[0].hashes().copied().collect();
+    for i in 0..h.world.devices.len() {
+        let id = DeviceIdentity::from_secret_bytes(&h.world.devices[i].id.secret_bytes());
+        let _ = h.world.logs[0].publish_pq_key(&id, time);
+    }
+    handed_from_copy_0(h, &had);
+}
+
+/// The first manager of copy 0 rotates the group key there (with its hybrid boxes), handed
+/// to every copy.
+fn rotated_on_copy_0(h: &mut Hostile) {
+    h.world.time += 1;
+    let time = h.world.time;
+    let state = h.world.logs[0].state();
+    let Some(i) = (0..h.world.devices.len()).find(|&i| state.is_manager(&h.world.devices[i].key()))
+    else {
+        return;
+    };
+    let id = DeviceIdentity::from_secret_bytes(&h.world.devices[i].id.secret_bytes());
+    let had: BTreeSet<EntryHash> = h.world.logs[0].hashes().copied().collect();
+    let _ = h.world.logs[0].rotate(&id, time);
+    handed_from_copy_0(h, &had);
+}
+
+/// A world of level six: a random history raised to three, four, five and six, with a
+/// ceiling a few dozen entries above copy 0's log at the raise to five, members publishing
+/// their post-quantum keys and a manager rotating with hybrid boxes. Then a manager removes
+/// a member (a removal and its boxes) while two members flood on what they saw before it;
+/// keys published again as they were, boxes written twice by the rotation's author and once
+/// by someone else; and every member writes a `Level` entry naming the level after six.
+/// Every entry written is noted, kept or not.
+fn level_six_corpus_world(seed: u64) -> World {
+    let mut h = Hostile::new(seed);
+    raise_written(&mut h, Level::Three);
+    for i in 0..120 {
+        if i % 3 == 0 {
+            h.hostile_step(1 + i % 2);
+        } else {
+            h.honest_step();
+        }
+        if i == 30 {
+            raise_written(&mut h, Level::Four);
+        }
+        if i == 60 {
+            let room = h.world.logs[0].fill().entries + 60;
+            for log in &mut h.world.logs {
+                log.set_ceiling(room, CEILING.bytes);
+            }
+            raise_written(&mut h, Level::Five);
+            raise_written(&mut h, Level::Six);
+        }
+        if i == 61 || i == 100 {
+            keys_published(&mut h);
+        }
+        if i == 90 || i == 110 {
+            rotated_on_copy_0(&mut h);
+        }
+    }
+    for (to, entry) in std::mem::take(&mut h.late) {
+        let _ = h.world.logs[to].insert(entry);
+    }
+    let written = h.written.clone();
+    h.world.logs[0].insert_all(written);
+    let all: Vec<usize> = (0..h.world.logs.len()).collect();
+    let handed = |h: &mut Hostile, entry: Entry, to: &[usize]| {
+        for &i in to {
+            let _ = h.world.logs[i].insert(entry.clone());
+        }
+        h.written.push(entry);
+    };
+    let state = h.world.logs[0].state();
+    let group = h.world.logs[0].group_id();
+    let members: Vec<usize> = (0..h.world.devices.len())
+        .filter(|&i| state.is_member(&h.world.devices[i].key()))
+        .collect();
+    let identity = |h: &Hostile, i: usize| {
+        DeviceIdentity::from_secret_bytes(&h.world.devices[i].id.secret_bytes())
+    };
+    // A removal and its boxes, on copy 0, and a flood signed on what was there before it.
+    let stale = h.world.logs[0].heads();
+    let remover = members
+        .iter()
+        .copied()
+        .find(|&i| state.is_manager(&h.world.devices[i].key()));
+    let mut removal = None;
+    if let Some(m) = remover {
+        let below = state.below(&h.world.devices[m].key()).first().copied();
+        if let Some(member) = below {
+            h.world.time += 1;
+            let id = identity(&h, m);
+            let had: BTreeSet<EntryHash> = h.world.logs[0].hashes().copied().collect();
+            if h.world.logs[0].remove(&id, member, h.world.time).is_ok() {
+                removal = Some((m, handed_from_copy_0(&mut h, &had)));
+            }
+        }
+    }
+    let flooders: Vec<usize> = members.iter().rev().take(2).copied().collect();
+    let mut parents = stale;
+    for k in 0..70 {
+        h.world.time += 1;
+        let who = identity(&h, flooders[k % flooders.len()]);
+        let body = Body::Rename {
+            name: format!("flood {k}"),
+        };
+        let entry = Entry::sign(&who, group, parents.clone(), h.world.time, body);
+        parents = vec![entry.hash()];
+        handed(&mut h, entry, &all);
+    }
+    // Keys published again as they were, and boxes written again and by someone else.
+    let state = h.world.logs[0].state();
+    for &i in &members {
+        let id = identity(&h, i);
+        if state.pq_keys.contains_key(&id.public_key()) {
+            h.world.time += 1;
+            let body = PqKey {
+                key: id.pq_public(),
+            }
+            .body();
+            let heads = h.world.logs[0].heads();
+            let entry = Entry::sign(&id, group, heads, h.world.time, body);
+            handed(&mut h, entry, &all);
+        }
+    }
+    if let Some((m, written)) = removal {
+        let boxes = written.iter().find(|e| PqBoxes::of(&e.body).is_some());
+        if let Some(boxes) = boxes.cloned() {
+            let other = members.iter().copied().find(|&i| i != m).unwrap_or(m);
+            for by in [m, other] {
+                h.world.time += 1;
+                let id = identity(&h, by);
+                let heads = h.world.logs[0].heads();
+                let entry = Entry::sign(&id, group, heads, h.world.time, boxes.body.clone());
+                handed(&mut h, entry, &all);
+            }
+        }
+    }
+    let heads = h.world.logs[0].heads();
+    for &i in &members {
+        let level = Body::Level {
+            level: Level::Six.number() + 1,
+        };
+        let entry = Entry::sign(&identity(&h, i), group, heads.clone(), h.world.time, level);
+        handed(&mut h, entry, &all);
+    }
+    World {
+        run: h.world.logs[0].run_room.entries,
+        ceiling: h.world.logs[0].ceiling.entries,
+        variants: false,
+        entries: h.written,
+        devices: (h.world.devices.iter())
+            .map(|d| DeviceIdentity::from_secret_bytes(&d.id.secret_bytes()))
+            .collect(),
+    }
+}
+
+/// What level six keeps and applies of its corpus is what it kept and applied when the
+/// corpus was made (see [`JUDGED_SIX`]), judged as a copy of level six: post-quantum keys
+/// and hybrid boxes, at the ceiling too. A change to it comes as a new level, as for the
+/// levels before.
+#[test]
+fn the_judgment_of_level_six_never_changes() {
+    let worlds = corpus_five_of(CORPUS_SIX);
+    assert!(!worlds.is_empty());
+    let now = as_level_six(|| judged_with(&worlds, false));
+    let then = JUDGED_SIX.replace("\r\n", "\n");
+    if now != then {
+        let path = std::env::temp_dir().join("level-six-now.txt");
+        let _ = std::fs::write(&path, &now);
+        let line = now
+            .lines()
+            .zip(then.lines())
+            .position(|(a, b)| a != b)
+            .unwrap_or(now.lines().count().min(then.lines().count()));
+        panic!(
+            "level six judges its corpus otherwise than when it was made, from line {} of \
+             level-six.txt on (what it makes of it now is in {}). A change to what is kept \
+             or applied comes as a new level, never as a change to level six.",
             line + 1,
             path.display()
         );
