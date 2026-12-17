@@ -769,6 +769,9 @@ struct Inner {
     direct: direct::Chats,
     /// New versions from friends and members, once started ([`Core::start_updates`]).
     updates: std::sync::OnceLock<Arc<updates::Updater>>,
+    /// The friend book whose last write failed, until one is written: written again with
+    /// what waits as the core stops (`save_friends` in node_events.rs).
+    unsaved_friends: Arc<Mutex<Option<FriendBook>>>,
 }
 
 #[derive(Default)]
@@ -1214,6 +1217,7 @@ impl Core {
             _running: running,
             direct: chats,
             updates: std::sync::OnceLock::new(),
+            unsaved_friends: Arc::default(),
         });
         // A move into an invitation waits for the person's yes, or is never followed. Set
         // before anything the node does is taken: a start a member sends takes longer.

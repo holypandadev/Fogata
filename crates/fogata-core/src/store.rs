@@ -1308,7 +1308,7 @@ pub fn write_private(path: &Path, contents: &[u8]) -> Result<()> {
     let written = write_new(&tmp, contents)
         .with_context(|| format!("cannot write {}", tmp.display()))
         .and_then(|()| {
-            fs::rename(&tmp, path).with_context(|| format!("cannot write {}", path.display()))
+            rename_retrying(&tmp, path).with_context(|| format!("cannot write {}", path.display()))
         });
     if written.is_err()
         && let Err(e) = fs::remove_file(&tmp)
@@ -1319,6 +1319,22 @@ pub fn write_private(path: &Path, contents: &[u8]) -> Result<()> {
     written?;
     sync_folder(path);
     Ok(())
+}
+
+/// Renames `from` to `to`. On Windows a rename over a file another program has open for a
+/// moment (an antivirus or the search indexer looking at what was just written) is refused:
+/// it is tried again a few times, for about half a second in all, before it fails.
+fn rename_retrying(from: &Path, to: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    for wait_ms in [10, 40, 100, 300] {
+        match fs::rename(from, to) {
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                std::thread::sleep(std::time::Duration::from_millis(wait_ms));
+            }
+            done => return done,
+        }
+    }
+    fs::rename(from, to)
 }
 
 /// Writes made to fail in tests, as a full disk or a computer that stops half way would:

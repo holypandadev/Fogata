@@ -4,7 +4,7 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    sync::{Arc, Weak, atomic::Ordering},
+    sync::{Arc, Mutex, Weak, atomic::Ordering},
     time::Instant,
 };
 
@@ -14,7 +14,7 @@ use fogata_net::{GroupSetup, NodeEvent, NodeEvents, Path, RoomChange};
 
 use crate::{
     CoreEvent, Inner, calls, direct, now_ms, saves,
-    store::{DeclineLeave, Offered},
+    store::{DeclineLeave, Offered, Store},
     writer,
 };
 
@@ -203,25 +203,52 @@ fn save_friends_soon(inner: &Arc<Inner>, book: FriendBook) {
     }
 }
 
-/// Writes the friend book if a write waits.
+/// Writes the friend book if a write waits, or again the last one if its write failed.
 pub(crate) fn save_waiting_friends(inner: &Inner) {
     let book = {
         let mut state = inner.lock();
         state.friends_saves.take_waiting(Instant::now());
         state.unsaved_book.take()
     };
-    if let Some(book) = book {
-        save_friends(inner, book);
+    match book {
+        Some(book) => save_friends(inner, book),
+        None => {
+            // After any write asked for before, which may write a newer book: only if the
+            // last write still failed then. Not one that takes the place of a write waiting.
+            let store = inner.store.clone();
+            let unsaved = inner.unsaved_friends.clone();
+            inner.writer.after(move || {
+                let book = unsaved.lock().unwrap_or_else(|e| e.into_inner()).take();
+                if let Some(book) = book {
+                    write_friends(&store, &unsaved, book);
+                }
+            });
+        }
     }
 }
 
+/// Writes `book` in turn.
 fn save_friends(inner: &Inner, book: FriendBook) {
     let store = inner.store.clone();
+    let unsaved = inner.unsaved_friends.clone();
     inner.writer.soon(writer::File::Friends, move || {
-        if let Err(e) = store.save_friends(&book) {
-            tracing::warn!("cannot save friends: {e:#}");
-        }
+        write_friends(&store, &unsaved, book);
     });
+}
+
+/// Writes `book`. One that cannot be written (a file held on Windows, say) is kept in
+/// `unsaved` until another is, and written again as the core stops: a friend added just
+/// before quitting is not lost with it.
+fn write_friends(store: &Store, unsaved: &Mutex<Option<FriendBook>>, book: FriendBook) {
+    let written = store.save_friends(&book);
+    let mut unsaved = unsaved.lock().unwrap_or_else(|e| e.into_inner());
+    match written {
+        Ok(()) => *unsaved = None,
+        Err(e) => {
+            tracing::warn!("cannot save friends: {e:#}");
+            *unsaved = Some(book);
+        }
+    }
 }
 
 /// Forgets the animations and profiles of people no longer friends nor members of any group
@@ -1032,6 +1059,32 @@ mod tests {
         fn next(&mut self) -> impl std::future::Future<Output = Option<u32>> + Send {
             self.recv()
         }
+    }
+
+    /// A friend book that could not be written is kept, and goes at the next write of it
+    /// (as the core stops): the friend added just before is not lost.
+    #[cfg(unix)]
+    #[test]
+    fn a_friend_book_not_written_is_kept_for_the_next_write() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = std::env::temp_dir().join(format!("fogata-unsaved-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = Store::open(dir.clone()).unwrap();
+        let (me, _) = store.identity().unwrap();
+        let book = FriendBook::new(&me, "Ana", 1).unwrap();
+        let unsaved = Mutex::new(None);
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+        write_friends(&store, &unsaved, book.clone());
+        let refused = unsaved.lock().unwrap().is_some();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        if refused {
+            assert!(store.friends().unwrap().is_none());
+            let kept = unsaved.lock().unwrap().take().unwrap();
+            write_friends(&store, &unsaved, kept);
+        }
+        assert!(unsaved.lock().unwrap().is_none());
+        assert_eq!(store.friends().unwrap().unwrap().profile.name, "Ana");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// A panic while one event is handled loses that event only: the ones after it are
