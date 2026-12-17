@@ -408,7 +408,10 @@ token that can only read; a failure there is for the maintainers to look at, it 
   as reviewed, without a warning. The whole diff is the `vendor-diff` artifact. Report only.
 - `webrtc`: `tools/webrtc/check_stable.py`, `tools/webrtc/pins.sh` against the milestone on
   Chrome's Stable channel (chromiumdash): a warning one milestone behind or with newer merges
-  on the same branch-head, a failure two milestones behind.
+  on the same branch-head, a failure once they were not taken within the time stated (7
+  days for merges, 21 for a milestone, from Chrome's first Stable release with them) and
+  two milestones behind. `tools/beta/release.py` asks the same before a release
+  (docs/releasing-beta.md, "Checks before a release", 8).
 - `dates`: `tools/beta/deadlines.py --online`, the dates after which something of the
   pre-releases breaks (the newest release's expiry, read from its `release.json` on GitHub;
   the Mac signing certificate's, kept in the script): a warning 75 days before, a failure 30

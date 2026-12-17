@@ -7,8 +7,10 @@ the last release (with a stand-in for gh).
     python3 -I tools/beta/test_release.py
 """
 
+import contextlib
 import hashlib
 import importlib.util
+import io
 import os
 import pathlib
 import shutil
@@ -1049,6 +1051,36 @@ class Tested(unittest.TestCase):
             subprocess.run(["git", "init", "-q", str(repo)], check=True, env=env)
             self.assertEqual(release.records_folder(repo),
                              (repo / ".git/fogata-ci").resolve())
+
+
+class WebrtcCurrent(unittest.TestCase):
+    """The WebRTC pins against Chrome's Stable channel before a release: a late one
+    refuses it, a warning does not, and chromiumdash out of reach refuses it too."""
+
+    def check(self, findings):
+        def found():
+            if isinstance(findings, Exception):
+                raise findings
+            return findings
+        with contextlib.redirect_stdout(io.StringIO()):
+            release.check_webrtc_current(True, found)
+
+    def test_only_a_late_move_or_no_answer_refuses_a_release(self):
+        self.check([("Linux", "ok", "up to date"), ("Mac", "warning", "for 3 days")])
+        for findings, says in [([("Windows", "error", "past the 7 days")], "past the 7 days"),
+                               (OSError("offline"), "cannot ask chromiumdash")]:
+            with self.subTest(says=says), self.assertRaises(SystemExit) as stop:
+                self.check(findings)
+            self.assertIn(says, str(stop.exception))
+            self.assertIn("--no-webrtc-check", str(stop.exception))
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            release.check_webrtc_current(False, lambda: self.fail("asked"))
+        self.assertIn("NOT CHECKED", said.getvalue())
+
+    def test_the_check_is_tools_webrtc_check_stable(self):
+        module = release.load_check_stable()
+        self.assertTrue(callable(module.check))
+        self.assertGreater(module.MOVE_MILESTONE_DAYS, module.MOVE_FIX_DAYS)
 
 
 class SigningProgram(unittest.TestCase):

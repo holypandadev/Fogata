@@ -14,8 +14,9 @@
 #                     fork, a warning in the run's annotations too, unless its FOGATA.md
 #                     says it was reviewed against that one). Report only.
 #   webrtc            tools/webrtc/pins.sh against Chrome's Stable channel
-#                     (tools/webrtc/check_stable.py): a warning one milestone behind, a
-#                     failure two behind.
+#                     (tools/webrtc/check_stable.py): a warning while Chrome's newer
+#                     merges or milestone are to be taken, a failure once the time stated
+#                     ran out (7 days for merges, 21 for a milestone) or two behind.
 #   dates             tools/beta/deadlines.py --online: the newest release's expiry and the
 #                     dates kept in that script (the Mac signing certificate's): a warning 75
 #                     days before, a failure 30 days before.

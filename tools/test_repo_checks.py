@@ -311,10 +311,16 @@ class VendorDiff(unittest.TestCase):
 class WebrtcStable(unittest.TestCase):
     BRANCHES = {158: "8127", 157: "8103", 156: "8078", 155: "8059"}
     COMMIT = "1" * 40
+    DAY = 24 * 60 * 60 * 1000
+    NOW = 1_800_000_000_000
 
-    def stable(self, milestone, webrtc=None):
+    def stable(self, milestone, webrtc=None, days_ago=1):
         return {"milestone": milestone, "version": f"{milestone}.0.1.2", "platform": "Linux",
-                "hashes": {"webrtc": webrtc or self.COMMIT}}
+                "hashes": {"webrtc": webrtc or self.COMMIT},
+                "time": self.NOW - days_ago * self.DAY}
+
+    def verdict(self, pins, *releases):
+        return check_stable.verdict(pins, list(releases), self.BRANCHES, self.NOW)
 
     def test_the_pins_are_read(self):
         milestone, branch, commit = check_stable.pinned(check_stable.PINS.read_text())
@@ -323,17 +329,60 @@ class WebrtcStable(unittest.TestCase):
 
     def test_how_far_behind_decides(self):
         pins = (156, "8078", self.COMMIT)
-        self.assertEqual(check_stable.verdict(pins, self.stable(156), self.BRANCHES)[0], "ok")
-        self.assertEqual(check_stable.verdict(pins, self.stable(156, "2" * 40),
-                                              self.BRANCHES)[0], "warning")
-        self.assertEqual(check_stable.verdict(pins, self.stable(157), self.BRANCHES)[0],
-                         "warning")
-        level, text = check_stable.verdict(pins, self.stable(158), self.BRANCHES)
+        self.assertEqual(self.verdict(pins, self.stable(156))[0], "ok")
+        self.assertEqual(self.verdict(pins, self.stable(156, "2" * 40))[0], "warning")
+        self.assertEqual(self.verdict(pins, self.stable(157))[0], "warning")
+        level, text = self.verdict(pins, self.stable(158))
         self.assertEqual(level, "error")
         self.assertIn("2 milestone(s) behind", text)
         # A branch-head that is not the milestone's is an error of the pins.
-        self.assertEqual(check_stable.verdict((156, "8103", self.COMMIT), self.stable(156),
-                                              self.BRANCHES)[0], "error")
+        self.assertEqual(self.verdict((156, "8103", self.COMMIT), self.stable(156))[0],
+                         "error")
+
+    def test_chrome_s_fixes_and_milestones_are_taken_in_the_time_stated(self):
+        pins = (156, "8078", self.COMMIT)
+        fix_days = check_stable.MOVE_FIX_DAYS
+        new = "2" * 40
+        # Newer merges on the branch-head: counted from the first Stable release with them,
+        # however many came after.
+        level, text = self.verdict(pins, self.stable(156, new, 1),
+                                   self.stable(156, new, fix_days), self.stable(156, None, 30))
+        self.assertEqual(level, "warning", text)
+        level, text = self.verdict(pins, self.stable(156, new, 1),
+                                   self.stable(156, new, fix_days + 1),
+                                   self.stable(156, None, 30))
+        self.assertEqual(level, "error", text)
+        self.assertIn(f"past the {fix_days} days", text)
+        # A new milestone: from its first Stable release.
+        days = check_stable.MOVE_MILESTONE_DAYS
+        level, _ = self.verdict(pins, self.stable(157, days_ago=2),
+                                self.stable(157, days_ago=days), self.stable(156, days_ago=40))
+        self.assertEqual(level, "warning")
+        level, text = self.verdict(pins, self.stable(157, days_ago=2),
+                                   self.stable(157, days_ago=days + 1),
+                                   self.stable(156, days_ago=40))
+        self.assertEqual(level, "error", text)
+        # Without dates, a warning as before.
+        undated = self.stable(157)
+        del undated["time"]
+        self.assertEqual(self.verdict(pins, undated)[0], "warning")
+
+    def test_every_platform_is_asked(self):
+        milestone, branch, commit = check_stable.pinned(check_stable.PINS.read_text())
+        asked = []
+
+        def fetch(path):
+            asked.append(path)
+            if path.startswith("fetch_milestones"):
+                return [{"milestone": milestone, "webrtc_branch": branch}]
+            platform = re.search(r"platform=(\w+)", path).group(1)
+            return [{"milestone": milestone, "version": "1", "platform": platform,
+                     "hashes": {"webrtc": commit}, "time": self.NOW}]
+
+        found = check_stable.check(fetch, self.NOW)
+        self.assertEqual([(p, level) for p, level, _ in found],
+                         [(p, "ok") for p in check_stable.PLATFORMS])
+        self.assertTrue(all(f"num={check_stable.RELEASES}" in a for a in asked[1:]))
 
 
 class Deadlines(unittest.TestCase):

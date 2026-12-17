@@ -184,6 +184,13 @@ name, in the release's notes for the maintainers, never passed over in silence.
 7. **The last release updated itself.** The `Update install` run made after the last
    release was published passed on Windows and on the Flatpak ("A release", step 7): a
    release is not prepared on top of one whose update nobody saw install.
+8. **WebRTC as Chrome ships it.** `tools/webrtc/check_stable.py` passes: the WebRTC of
+   `tools/webrtc/pins.sh` took the newer merges of its branch-head (security fixes, as a
+   rule) within 7 days of Chrome's Stable channel shipping them, and moved to Chrome's new
+   milestone within 21 days of its first Stable release; two milestones behind never
+   passes. `release.py` asks it itself (online, chromiumdash) and refuses the release
+   otherwise; the weekly workflow runs it too, a warning while the time runs and a failure
+   once it has run out. Moving is `docs/native-components.md`'s libwebrtc row.
 
 A call between two real networks cannot be made from one local network: the network lab
 and the public-address check of 3 stand in for it, and the notes of the release say that
@@ -387,7 +394,8 @@ it was not tried for real.
    large letters that nothing was compared. It refuses to go on while `RELEASE_KEYS` lacks a release key or a rescue key (no copy would
    take the release), while the checkout has changes not committed, while nothing says the
    commit passed CI and the test against the last release (step 1; `--no-ci-check`,
-   `--no-previous-check`), or while the command-line
+   `--no-previous-check`), while the WebRTC pins are behind Chrome past the time stated
+   (check 8 of "Checks before a release"; `--no-webrtc-check`), or while the command-line
    program that packs and signs (`target/release/fogata`, or `--fogata`) was built from
    another commit or with changes (its own commit marker says which: build it again after
    every commit), refuses debug and

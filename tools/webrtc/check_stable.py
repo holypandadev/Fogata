@@ -3,29 +3,42 @@
 
     python3 -I tools/webrtc/check_stable.py
 
-Asks chromiumdash (Chrome's release dashboard) which milestone is on the Stable channel for
-desktop now, with the WebRTC commit it ships, and which WebRTC branch-head each milestone
-has, then compares them with the milestone, branch and commit pins.sh pins. Security fixes
-of WebRTC land on the branch-head of the milestone Chrome ships (docs/native-components.md):
+Asks chromiumdash (Chrome's release dashboard) for the newest releases on the Stable channel
+for desktop, with the WebRTC commit each ships and when it came out, and which WebRTC
+branch-head each milestone has, then compares them with the milestone, branch and commit
+pins.sh pins. Security fixes of WebRTC land on the branch-head of the milestone Chrome
+ships (docs/native-components.md), and Fogata takes them within a stated time of Chrome:
 
 - the same milestone, the same commit: up to date;
-- the same milestone, another commit: newer merges on the branch-head; a warning;
-- one milestone behind: a warning (Chrome moves every four weeks; the move is planned);
-- two or more behind: a failure, exit status 1: that branch-head no longer takes fixes.
+- the same milestone, another commit: newer merges on the branch-head (fixes, as a rule):
+  a warning for MOVE_FIX_DAYS after Chrome's Stable first shipped it, then a failure;
+- one milestone behind: a warning for MOVE_MILESTONE_DAYS after Chrome's Stable first
+  shipped the new one (Chrome moves every four weeks; the move is planned), then a failure;
+- two or more behind: a failure: that branch-head no longer takes fixes.
 
-Prints GitHub's ::warning:: and ::error:: lines, which the weekly workflow shows.
+A failure is exit status 1. The weekly workflow runs it, and so does tools/beta/release.py
+before it makes a release (docs/releasing-beta.md, "Checks before a release"). Prints
+GitHub's ::warning:: and ::error:: lines, which the workflow shows.
 """
 
 import json
 import pathlib
 import re
 import sys
+import time
 import urllib.request
 
 sys.dont_write_bytecode = True  # no __pycache__ in the repository
 PINS = pathlib.Path(__file__).resolve().parent / "pins.sh"
 DASH = "https://chromiumdash.appspot.com"
 PLATFORMS = ("Linux", "Windows", "Mac")
+# Days Fogata takes, after Chrome's Stable channel, to take newer merges of its branch-head,
+# and to move to a new milestone.
+MOVE_FIX_DAYS = 7
+MOVE_MILESTONE_DAYS = 21
+# Releases of each platform read: enough to reach back past both.
+RELEASES = 40
+DAY_MS = 24 * 60 * 60 * 1000
 
 
 def pinned(text):
@@ -42,26 +55,74 @@ def pinned(text):
     return int(version.group(1)), branch.group(1), commit.group(1)
 
 
-def verdict(pins, stable, branches):
-    """(level, text) for `pins` (milestone, branch, commit) against `stable`, the newest
-    Stable release of one platform as chromiumdash gives it, and `branches`, {milestone:
-    WebRTC branch}. Level is "ok", "warning" or "error"."""
+def since(releases, newer):
+    """When the oldest of the newest `releases` (newest first) for which `newer` holds came
+    out, in ms, walking back until one for which it does not; None when chromiumdash gives
+    no time. Past the releases read, it is at least that old."""
+    first = None
+    for release in releases:
+        if not newer(release):
+            break
+        first = release.get("time", first)
+    return first
+
+
+def verdict(pins, releases, branches, now_ms):
+    """(level, text) for `pins` (milestone, branch, commit) against `releases`, the newest
+    Stable releases of one platform as chromiumdash gives them (newest first), and
+    `branches`, {milestone: WebRTC branch}, at `now_ms`. Level is "ok", "warning" or
+    "error"."""
     milestone, branch, commit = pins
+    stable = releases[0]
     shipped = stable["milestone"]
     where = f"Chrome {stable['version']} ({stable['platform']} Stable)"
     if branches.get(milestone) not in (None, branch):
         return "error", (f"pins.sh says M{milestone} is branch-head {branch}, chromiumdash "
                          f"says {branches[milestone]}")
+
+    def late(newer, days, text):
+        first = since(releases, newer)
+        if first is None:
+            return "warning", f"{text} (since when, chromiumdash does not say)"
+        age = (now_ms - first) // DAY_MS
+        if age > days:
+            return "error", f"{text}, for {age} days: past the {days} days to take it"
+        return "warning", f"{text}, for {age} days: to take within {days} days of Chrome"
+
+    def webrtc(release):
+        return release.get("hashes", {}).get("webrtc")
+
     if milestone >= shipped:
-        if stable.get("hashes", {}).get("webrtc") not in (None, commit) and milestone == shipped:
-            return "warning", (f"{where} ships WebRTC {stable['hashes']['webrtc'][:12]} of "
-                               f"branch-head {branch}; pins.sh has {commit[:12]}: newer merges "
-                               "to take")
+        if webrtc(stable) not in (None, commit) and milestone == shipped:
+            return late(lambda r: r["milestone"] == milestone and webrtc(r) not in (None, commit),
+                        MOVE_FIX_DAYS,
+                        f"{where} ships WebRTC {webrtc(stable)[:12]} of branch-head {branch}; "
+                        f"pins.sh has {commit[:12]}: newer merges to take")
         return "ok", f"M{milestone} (branch-head {branch}) is what {where} ships, or newer"
     behind = shipped - milestone
     text = (f"pins.sh has M{milestone} (branch-head {branch}); {where} is M{shipped} "
             f"(branch-head {branches.get(shipped, '?')}): {behind} milestone(s) behind")
-    return ("warning" if behind == 1 else "error"), text
+    if behind > 1:
+        return "error", text
+    return late(lambda r: r["milestone"] > milestone, MOVE_MILESTONE_DAYS, text)
+
+
+def check(fetch_json=None, now_ms=None):
+    """[(platform, level, text)] for pins.sh now; `fetch_json` reads chromiumdash."""
+    fetch_json = fetch_json or fetch
+    now_ms = int(time.time() * 1000) if now_ms is None else now_ms
+    pins = pinned(PINS.read_text())
+    branches = {m["milestone"]: m.get("webrtc_branch")
+                for m in fetch_json("fetch_milestones?only_branched=true")}
+    out = []
+    for platform in PLATFORMS:
+        releases = fetch_json(f"fetch_releases?channel=Stable&platform={platform}"
+                              f"&num={RELEASES}")
+        if not releases:
+            out.append((platform, "error", f"chromiumdash lists no {platform} Stable release"))
+            continue
+        out.append((platform, *verdict(pins, releases, branches, now_ms)))
+    return out
 
 
 def fetch(path):
@@ -72,13 +133,8 @@ def fetch(path):
 
 
 def main():
-    pins = pinned(PINS.read_text())
-    branches = {m["milestone"]: m.get("webrtc_branch")
-                for m in fetch("fetch_milestones?only_branched=true")}
     worst = "ok"
-    for platform in PLATFORMS:
-        [stable] = fetch(f"fetch_releases?channel=Stable&platform={platform}&num=1")
-        level, text = verdict(pins, stable, branches)
+    for _, level, text in check():
         print(text if level == "ok" else f"::{level}::{text}")
         if level == "error" or (level == "warning" and worst == "ok"):
             worst = level

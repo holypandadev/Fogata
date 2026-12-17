@@ -44,8 +44,9 @@ release (--allow-no-keys for tests), and the checkout must have no changes to it
 The commit must have passed CI: GitHub's `CI` workflow (asked with gh), or, when GitHub
 cannot be asked or has no run of it, tools/ci.sh's record here saying `result: pass`; and the
 test against the last release: the job previous-release of a run of the weekly workflow at
-this commit, or tools/previous-release.sh's record here. --no-ci-check and
---no-previous-check leave each out, said loudly.
+this commit, or tools/previous-release.sh's record here. And the WebRTC pins must be within
+the time stated after Chrome's Stable channel (tools/webrtc/check_stable.py, asked online).
+--no-ci-check, --no-previous-check and --no-webrtc-check leave each out, said loudly.
 Every build must be a release build (not debug or profile) made from the commit checked out
 here with no changes, holding that build and trusting exactly the keys RELEASE_KEYS names
 (`fogata release pack --expect-build --expect-key --expect-rescue-key --expect-commit`): a
@@ -406,6 +407,40 @@ def check_commit_tested(commit, ci_check, previous_check, records, gh=ask_github
         if not ok:
             fail(f"{how} (or give {flag}, if you know why)")
         print(how)
+
+
+def load_check_stable():
+    """tools/webrtc/check_stable.py, the WebRTC pins against Chrome's Stable channel."""
+    sys.dont_write_bytecode = True  # no __pycache__ in the repository
+    spec = importlib.util.spec_from_file_location("check_stable",
+                                                  REPO / "tools/webrtc/check_stable.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def check_webrtc_current(check, found=None):
+    """Stops unless the WebRTC pins took Chrome's newer milestone or merges within the time
+    tools/webrtc/check_stable.py states; `found` gives its findings (asked online by default).
+    Left out by --no-webrtc-check, said loudly."""
+    if not check:
+        line = "!" * 78
+        print(f"\n{line}\nrelease.py: --no-webrtc-check given: NOT CHECKED that the WebRTC "
+              f"pins are within the time stated after Chrome\n{line}\n", file=sys.stderr)
+        return
+    try:
+        findings = found() if found else load_check_stable().check()
+    except (OSError, ValueError, KeyError) as e:
+        fail(f"cannot ask chromiumdash how far the WebRTC pins are behind Chrome: {e} (or "
+             "give --no-webrtc-check, if you know why)")
+    late = [f"{platform}: {text}" for platform, level, text in findings if level == "error"]
+    for platform, level, text in findings:
+        if level != "error":
+            print(f"WebRTC, {platform}: {text}")
+    if late:
+        fail("the WebRTC pins are behind Chrome past the time stated (tools/webrtc/pins.sh, "
+             "docs/native-components.md): " + "; ".join(late) + " (or give --no-webrtc-check, "
+             "if you know why)")
 
 
 def check_cli_commit(fogata, commit):
@@ -1161,6 +1196,10 @@ def main():
     parser.add_argument("--no-previous-check", action="store_true",
                         help="make the release although no run says the test against the last "
                              "release passed for the commit (said loudly)")
+    parser.add_argument("--no-webrtc-check", action="store_true",
+                        help="make the release although the WebRTC pins could not be checked "
+                             "against Chrome's Stable channel, or are behind it past the time "
+                             "stated (said loudly)")
     parser.add_argument("--ci-builds", type=pathlib.Path,
                         help="the folder tools/beta/ci_builds.py fetch made: every build given "
                              "must be the one GitHub built and attested there")
@@ -1177,6 +1216,7 @@ def main():
              "every system from that commit")
     check_commit_tested(commit, not args.no_ci_check, not args.no_previous_check,
                         records_folder())
+    check_webrtc_current(not args.no_webrtc_check)
     if not release_keys_named() and not args.allow_no_keys:
         fail("RELEASE_KEYS in crates/fogata-update/src/lib.rs names no key: no build takes "
              "releases. Add the key (fogata release keygen prints the line) and build again")
