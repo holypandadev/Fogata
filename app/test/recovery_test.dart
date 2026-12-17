@@ -147,10 +147,10 @@ class FakeCore implements RustLibApi {
   String crateApiRecoveryRecoveryCopyName() => 'Fogata-2026-11-05.fogata-copy';
 
   @override
-  bool crateApiRecoveryRecoveryInDataFolder({
+  Future<bool> crateApiRecoveryRecoveryInDataFolder({
     required String dataDir,
     required String path,
-  }) => path.startsWith(dataDir);
+  }) async => path.startsWith(dataDir);
 
   @override
   Future<PlatformInt64> crateApiRecoveryRecoveryAttachmentsBytes({

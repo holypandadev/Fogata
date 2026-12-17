@@ -862,7 +862,13 @@ class _MakeCopyDialogState extends State<MakeCopyDialog> {
   Future<void> _choose() async {
     final path = await chooseWhereToSave(api.recoveryCopyName(), widget.folder);
     if (path == null || !mounted) return;
-    if (api.recoveryInDataFolder(dataDir: widget.dataDir, path: path)) {
+    // Resolved on a worker: a stalled network folder must not freeze the window. A failure
+    // reads as outside, as a path that cannot be resolved always has.
+    final inside = await api
+        .recoveryInDataFolder(dataDir: widget.dataDir, path: path)
+        .catchError((Object _) => false);
+    if (!mounted) return;
+    if (inside) {
       setState(() => _error = l10n.recoveryCopyInDataFolder);
       return;
     }

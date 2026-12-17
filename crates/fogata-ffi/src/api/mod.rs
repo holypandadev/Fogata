@@ -30,7 +30,6 @@ mod tests {
         "recovery_forget_new_key",
         "recovery_key_problem",
         "recovery_copy_name",
-        "recovery_in_data_folder",
         "events_taken",
         "default_data_dir",
         "prepare_data_dir",

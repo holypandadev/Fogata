@@ -319,9 +319,10 @@ pub fn recovery_copy_name() -> String {
 
 /// Whether `path` is inside the data folder, where a copy is never kept (it would go into
 /// the next copy, and to another computer with a move), and from where none is restored.
-#[frb(sync)]
-pub fn recovery_in_data_folder(data_dir: String, path: String) -> bool {
-    in_folder(Path::new(&data_dir), Path::new(&path))
+/// On a worker: resolving a path waits on its disk, and a stalled network folder would
+/// otherwise freeze the window.
+pub async fn recovery_in_data_folder(data_dir: String, path: String) -> Result<bool> {
+    blocking(move || in_folder(Path::new(&data_dir), Path::new(&path))).await
 }
 
 fn in_folder(dir: &Path, path: &Path) -> bool {

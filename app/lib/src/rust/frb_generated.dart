@@ -422,7 +422,7 @@ abstract class RustLibApi extends BaseApi {
     required String dataDir,
   });
 
-  bool crateApiRecoveryRecoveryInDataFolder({
+  Future<bool> crateApiRecoveryRecoveryInDataFolder({
     required String dataDir,
     required String path,
   });
@@ -3784,25 +3784,26 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
-  bool crateApiRecoveryRecoveryInDataFolder({
+  Future<bool> crateApiRecoveryRecoveryInDataFolder({
     required String dataDir,
     required String path,
   }) {
-    return handler.executeSync(
-      SyncTask(
-        callFfi: () {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_String(dataDir, serializer);
           sse_encode_String(path, serializer);
-          return pdeCallFfi(
+          pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
             funcId: 104,
-          )!;
+            port: port_,
+          );
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_bool,
-          decodeErrorData: null,
+          decodeErrorData: sse_decode_AnyhowException,
         ),
         constMeta: kCrateApiRecoveryRecoveryInDataFolderConstMeta,
         argValues: [dataDir, path],

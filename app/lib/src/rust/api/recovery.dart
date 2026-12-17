@@ -52,11 +52,15 @@ String recoveryCopyName() =>
 
 /// Whether `path` is inside the data folder, where a copy is never kept (it would go into
 /// the next copy, and to another computer with a move), and from where none is restored.
-bool recoveryInDataFolder({required String dataDir, required String path}) =>
-    RustLib.instance.api.crateApiRecoveryRecoveryInDataFolder(
-      dataDir: dataDir,
-      path: path,
-    );
+/// On a worker: resolving a path waits on its disk, and a stalled network folder would
+/// otherwise freeze the window.
+Future<bool> recoveryInDataFolder({
+  required String dataDir,
+  required String path,
+}) => RustLib.instance.api.crateApiRecoveryRecoveryInDataFolder(
+  dataDir: dataDir,
+  path: path,
+);
 
 /// The bytes the files sent in chats would add to a copy.
 Future<PlatformInt64> recoveryAttachmentsBytes({required String dataDir}) =>

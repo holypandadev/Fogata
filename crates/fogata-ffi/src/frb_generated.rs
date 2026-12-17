@@ -3807,15 +3807,16 @@ fn wire__crate__api__recovery__recovery_forget_replaced_impl(
     )
 }
 fn wire__crate__api__recovery__recovery_in_data_folder_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
     rust_vec_len_: i32,
     data_len_: i32,
-) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
-    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_async::<flutter_rust_bridge::for_generated::SseCodec, _, _, _>(
         flutter_rust_bridge::for_generated::TaskInfo {
             debug_name: "recovery_in_data_folder",
-            port: None,
-            mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
         },
         move || {
             let message = unsafe {
@@ -3830,13 +3831,17 @@ fn wire__crate__api__recovery__recovery_in_data_folder_impl(
             let api_data_dir = <String>::sse_decode(&mut deserializer);
             let api_path = <String>::sse_decode(&mut deserializer);
             deserializer.end();
-            transform_result_sse::<_, ()>((move || {
-                let output_ok = Ok::<_, ()>(crate::api::recovery::recovery_in_data_folder(
-                    api_data_dir,
-                    api_path,
-                ))?;
-                std::result::Result::Ok(output_ok)
-            })())
+            move |context| async move {
+                transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>(
+                    (move || async move {
+                        let output_ok =
+                            crate::api::recovery::recovery_in_data_folder(api_data_dir, api_path)
+                                .await?;
+                        std::result::Result::Ok(output_ok)
+                    })()
+                    .await,
+                )
+            }
         },
     )
 }
@@ -8753,6 +8758,12 @@ fn pde_ffi_dispatcher_primary_impl(
             rust_vec_len,
             data_len,
         ),
+        104 => wire__crate__api__recovery__recovery_in_data_folder_impl(
+            port,
+            ptr,
+            rust_vec_len,
+            data_len,
+        ),
         105 => wire__crate__api__recovery__recovery_inspect_impl(port, ptr, rust_vec_len, data_len),
         108 => wire__crate__api__recovery__recovery_open_impl(port, ptr, rust_vec_len, data_len),
         109 => wire__crate__api__recovery__recovery_restore_impl(port, ptr, rust_vec_len, data_len),
@@ -8835,9 +8846,6 @@ fn pde_ffi_dispatcher_sync_impl(
         100 => wire__crate__api__recovery__recovery_copy_name_impl(ptr, rust_vec_len, data_len),
         102 => {
             wire__crate__api__recovery__recovery_forget_new_key_impl(ptr, rust_vec_len, data_len)
-        }
-        104 => {
-            wire__crate__api__recovery__recovery_in_data_folder_impl(ptr, rust_vec_len, data_len)
         }
         106 => wire__crate__api__recovery__recovery_key_problem_impl(ptr, rust_vec_len, data_len),
         107 => wire__crate__api__recovery__recovery_new_key_impl(ptr, rust_vec_len, data_len),
