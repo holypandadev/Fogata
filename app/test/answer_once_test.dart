@@ -60,4 +60,25 @@ void main() {
       expect(core.accepted, ['call', 'call']);
     },
   );
+
+  test('a call that rings again while the last answer waits for the microphone can be answered', () async {
+    core
+      ..accepted.clear()
+      ..answer = (Completer()..complete());
+    final state = fakeRoom(people: 2)..callState.call = null;
+    // Entering the call waits, as for the system's question about the microphone.
+    final asking = Completer<bool>();
+    state.soundServer = () => asking.future;
+    final call = _ringing();
+    state.callState.calls = [call];
+    unawaited(state.acceptCall(call).catchError((_) {}));
+    await pumpEventQueue();
+    expect(core.accepted, ['call']);
+    // Answered again (it rang again, say): the core is asked, not ignored.
+    unawaited(state.acceptCall(call).catchError((_) {}));
+    await pumpEventQueue();
+    expect(core.accepted, ['call', 'call']);
+    asking.complete(false);
+    await pumpEventQueue();
+  });
 }
