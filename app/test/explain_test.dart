@@ -1,8 +1,10 @@
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fogata/src/format.dart';
+import 'package:fogata/src/l10n.dart';
 
 void main() {
   test('known messages of the core read as sentences for people', () {
@@ -105,6 +107,22 @@ void main() {
     expect(explain(AnyhowException('the disk is full')), 'The disk is full.');
     expect(explain('Already a sentence.'), 'Already a sentence.');
     expect(explain(''), 'Something went wrong.');
+  });
+
+  test('in another language anything else is said in it, not in English', () {
+    useLanguage('es');
+    addTearDown(() => useLanguage('en'));
+    final print = debugPrint;
+    final printed = <String>[];
+    debugPrint = (message, {wrapWidth}) => printed.add(message ?? '');
+    addTearDown(() => debugPrint = print);
+    expect(explain(AnyhowException('the disk is full')), l10n.errSomething);
+    expect(printed, ['not put in words: the disk is full']);
+    // Known messages are still said in the language's own words.
+    expect(
+      explain(AnyhowException('that voice room is full: 8 people at most')),
+      l10n.errRoomFull(8),
+    );
   });
 
   test('the parts of messages looked for are those the core checks', () {

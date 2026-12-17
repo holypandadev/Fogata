@@ -1,4 +1,4 @@
-import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:flutter/foundation.dart' show debugPrint, visibleForTesting;
 import 'package:flutter_rust_bridge/flutter_rust_bridge.dart';
 import 'package:intl/intl.dart';
 
@@ -205,7 +205,9 @@ String ordinal(int n) {
 /// messages are found by a part of their words, which stay as the core writes them. A
 /// panic of the core's, or a task of it that ended in one, says only that something went
 /// wrong: its words (scrubbed, see crates/fogata-ffi/src/bridge.rs) are for the log, and
-/// tell people nothing.
+/// tell people nothing. Any other message is shown as the core wrote it only in English:
+/// in another language the person reads that something went wrong, in that language, and
+/// the core's words go to the log.
 String explain(Object error) {
   if (error is PanicException) return l10n.errSomething;
   var text = error is AnyhowException ? error.message : error.toString();
@@ -220,6 +222,10 @@ String explain(Object error) {
     if (text.contains(entry.key)) return entry.value();
   }
   if (text.isEmpty) return l10n.errSomething;
+  if (currentLanguage != 'en') {
+    debugPrint('not put in words: $text');
+    return l10n.errSomething;
+  }
   // Anything else as a sentence, in the core's words.
   final sentence = capitalized(text);
   return RegExp(r'[.!?…]$').hasMatch(sentence) ? sentence : '$sentence.';

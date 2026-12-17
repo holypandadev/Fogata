@@ -1079,7 +1079,7 @@
   "settingsSoundEffects": "Soundeffekte",
   "settingsSoundEffectsNote": "Raum betreten und verlassen, Leute, die kommen und gehen, Chatnachrichten, das Mikrofon und das Teilen.",
   "settingsSounds": "Töne",
-  "settingsChangeFailed": "Fogata konnte das nicht ändern: {reason}",
+  "settingsChangeFailed": "Fogata konnte das nicht ändern. Versuche es gleich noch einmal.",
   "settingsAutostartApprove": "Erlaube Fogata unter Systemeinstellungen › Allgemein › Anmeldeobjekte.",
   "settingsAutostartOldMac": "Dafür ist macOS 13 oder neuer nötig.",
   "settingsAutostartUnsupported": "Diese Fogata-Installation kann nicht von selbst starten.",

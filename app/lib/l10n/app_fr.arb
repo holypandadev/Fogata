@@ -1079,7 +1079,7 @@
   "settingsSoundEffects": "Effets sonores",
   "settingsSoundEffectsNote": "Entrée et sortie d’un salon, arrivées et départs, messages du chat, micro et partage.",
   "settingsSounds": "Sons",
-  "settingsChangeFailed": "Fogata n’a pas pu modifier ce réglage : {reason}",
+  "settingsChangeFailed": "Fogata n’a pas pu modifier ce réglage. Réessaie dans un instant.",
   "settingsAutostartApprove": "Autorise Fogata dans Réglages Système › Général › Ouverture.",
   "settingsAutostartOldMac": "Il faut macOS 13 ou une version plus récente.",
   "settingsAutostartUnsupported": "Cette version de Fogata ne peut pas s’ouvrir toute seule.",

@@ -1079,7 +1079,7 @@
   "settingsSoundEffects": "Efectos de sonido",
   "settingsSoundEffectsNote": "Entrar y salir de una sala, gente que llega y se va, mensajes del chat, el micrófono y compartir.",
   "settingsSounds": "Sonidos",
-  "settingsChangeFailed": "Fogata no pudo cambiar eso: {reason}",
+  "settingsChangeFailed": "Fogata no pudo cambiar eso. Vuelve a intentarlo en un momento.",
   "settingsAutostartApprove": "Permite Fogata en Ajustes del Sistema › General › Ítems de inicio.",
   "settingsAutostartOldMac": "Esto necesita macOS 13 o posterior.",
   "settingsAutostartUnsupported": "Esta copia de Fogata no puede abrirse sola.",

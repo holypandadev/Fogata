@@ -1,4 +1,5 @@
-import 'package:flutter/foundation.dart' show listEquals, visibleForTesting;
+import 'package:flutter/foundation.dart'
+    show debugPrint, listEquals, visibleForTesting;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -747,10 +748,12 @@ class _SettingsState extends State<Settings> {
     try {
       now = await autostart.write(on);
     } catch (e) {
-      state.say(
-        l10n.settingsChangeFailed('${e is PlatformException ? e.message : e}'),
-        error: true,
+      // The system's words, often English, go to the log; the person reads their own
+      // language.
+      debugPrint(
+        'opening at startup not changed: ${e is PlatformException ? e.message : e}',
       );
+      state.say(l10n.settingsChangeFailed, error: true);
       try {
         now = await autostart.read();
       } catch (_) {}

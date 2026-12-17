@@ -1079,7 +1079,7 @@
   "settingsSoundEffects": "効果音",
   "settingsSoundEffectsNote": "ルームへの入退室、人の出入り、チャットメッセージ、マイク、共有のときに鳴ります。",
   "settingsSounds": "サウンド",
-  "settingsChangeFailed": "Fogataはその設定を変更できませんでした：{reason}",
+  "settingsChangeFailed": "Fogataはその設定を変更できませんでした。少し待ってからもう一度お試しください。",
   "settingsAutostartApprove": "システム設定 › 一般 › ログイン項目でFogataを許可してください。",
   "settingsAutostartOldMac": "macOS 13以降が必要です。",
   "settingsAutostartUnsupported": "このFogataは自動では起動できません。",

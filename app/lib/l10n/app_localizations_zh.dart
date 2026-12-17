@@ -4510,9 +4510,7 @@ class L10nZh extends L10n {
   String get settingsSounds => '声音';
 
   @override
-  String settingsChangeFailed(String reason) {
-    return 'Fogata无法更改这项设置：$reason';
-  }
+  String get settingsChangeFailed => 'Fogata无法更改这项设置。请稍后重试。';
 
   @override
   String get settingsAutostartApprove => '请在“系统设置 › 通用 › 登录项”中允许Fogata。';

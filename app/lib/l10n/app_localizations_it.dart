@@ -4885,9 +4885,8 @@ class L10nIt extends L10n {
   String get settingsSounds => 'Suoni';
 
   @override
-  String settingsChangeFailed(String reason) {
-    return 'Fogata non è riuscito a cambiarlo: $reason';
-  }
+  String get settingsChangeFailed =>
+      'Fogata non è riuscito a cambiarlo. Riprova tra un momento.';
 
   @override
   String get settingsAutostartApprove =>

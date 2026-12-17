@@ -6687,14 +6687,9 @@
   "@settingsSounds": {
     "description": "Settings › Sounds: name of the switch that turns the sound effects on or off (read by screen readers)."
   },
-  "settingsChangeFailed": "Fogata could not change that: {reason}",
+  "settingsChangeFailed": "Fogata could not change that. Try again in a moment.",
   "@settingsChangeFailed": {
-    "description": "Toast when a system setting (opening at startup) could not be changed; {reason} is the system's own text, often English.",
-    "placeholders": {
-      "reason": {
-        "type": "String"
-      }
-    }
+    "description": "Toast when a system setting (opening at startup) could not be changed; the system's own words go to the log."
   },
   "settingsAutostartApprove": "Allow Fogata in System Settings › General › Login Items.",
   "@settingsAutostartApprove": {

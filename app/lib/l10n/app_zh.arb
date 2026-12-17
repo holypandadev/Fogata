@@ -1079,7 +1079,7 @@
   "settingsSoundEffects": "音效",
   "settingsSoundEffectsNote": "进入和离开房间、有人进出、聊天消息、麦克风和共享时播放。",
   "settingsSounds": "声音",
-  "settingsChangeFailed": "Fogata无法更改这项设置：{reason}",
+  "settingsChangeFailed": "Fogata无法更改这项设置。请稍后重试。",
   "settingsAutostartApprove": "请在“系统设置 › 通用 › 登录项”中允许Fogata。",
   "settingsAutostartOldMac": "这需要macOS 13或更高版本。",
   "settingsAutostartUnsupported": "这个版本的Fogata无法自行启动。",

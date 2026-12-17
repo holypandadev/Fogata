@@ -1079,7 +1079,7 @@
   "settingsSoundEffects": "Звуковые эффекты",
   "settingsSoundEffectsNote": "Вход в комнату и выход из неё, приход и уход людей, сообщения чата, микрофон и показ экрана.",
   "settingsSounds": "Звуки",
-  "settingsChangeFailed": "Fogata не удалось это изменить: {reason}",
+  "settingsChangeFailed": "Fogata не удалось это изменить. Попробуйте ещё раз чуть позже.",
   "settingsAutostartApprove": "Разрешите Fogata в разделе «Системные настройки › Основные › Объекты входа».",
   "settingsAutostartOldMac": "Для этого нужна macOS 13 или новее.",
   "settingsAutostartUnsupported": "Эта копия Fogata не может открываться сама.",

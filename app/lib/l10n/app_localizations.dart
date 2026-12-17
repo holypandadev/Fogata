@@ -6637,11 +6637,11 @@ abstract class L10n {
   /// **'Sounds'**
   String get settingsSounds;
 
-  /// Toast when a system setting (opening at startup) could not be changed; {reason} is the system's own text, often English.
+  /// Toast when a system setting (opening at startup) could not be changed; the system's own words go to the log.
   ///
   /// In en, this message translates to:
-  /// **'Fogata could not change that: {reason}'**
-  String settingsChangeFailed(String reason);
+  /// **'Fogata could not change that. Try again in a moment.'**
+  String get settingsChangeFailed;
 
   /// Settings › Behaviour, macOS: Open at startup waits for approval. Use the names macOS shows in this language for System Settings › General › Login Items.
   ///
