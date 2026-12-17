@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- What software centres show of Fogata: the Flatpak installs it as
+     /app/share/metainfo/dev.holypanda.fogata.metainfo.xml (tools/beta/flatpak.sh), beside the
+     desktop entry it names. tools/test_desktop_entry.py checks it. -->
+<component type="desktop-application">
+  <id>dev.holypanda.fogata</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>AGPL-3.0-only</project_license>
+  <name>Fogata</name>
+  <summary>Text, voice and video for small groups of friends, peer to peer</summary>
+  <developer id="dev.holypanda">
+    <name>holypanda.dev</name>
+  </developer>
+  <description>
+    <p>
+      Fogata is a place to talk with your friends: groups with voice rooms that light up when
+      someone comes in, direct chats and calls, cameras, and screens shared with their sound.
+      There are no accounts and no Fogata servers: every device talks straight to the others.
+    </p>
+    <ul>
+      <li>Friends add each other with a one-time link, code or QR code</li>
+      <li>Everything a device says is signed by it and encrypted between devices</li>
+      <li>Files shared in a room or a chat go straight from one device to the other</li>
+      <li>Light and dark looks, a tray icon, and nine languages</li>
+    </ul>
+    <p>
+      Devices connect directly, so the members of a group, and the friends you call, can see
+      your device's address on the internet.
+    </p>
+  </description>
+  <launchable type="desktop-id">dev.holypanda.fogata.desktop</launchable>
+  <url type="homepage">https://github.com/holypandadev/Fogata</url>
+  <url type="bugtracker">https://github.com/holypandadev/Fogata/issues</url>
+  <url type="vcs-browser">https://github.com/holypandadev/Fogata</url>
+  <screenshots>
+    <screenshot type="default">
+      <caption>A voice room watching a shared screen, with the room's chat</caption>
+      <image>https://raw.githubusercontent.com/holypandadev/Fogata/main/docs/screenshots/voice-room.png</image>
+    </screenshot>
+  </screenshots>
+  <categories>
+    <category>Network</category>
+    <category>Chat</category>
+    <category>InstantMessaging</category>
+    <category>VideoConference</category>
+  </categories>
+  <keywords>
+    <keyword>chat</keyword>
+    <keyword>voice</keyword>
+    <keyword>video</keyword>
+    <keyword>call</keyword>
+    <keyword>peer to peer</keyword>
+  </keywords>
+  <supports>
+    <control>pointing</control>
+    <control>keyboard</control>
+  </supports>
+  <requires>
+    <internet>always</internet>
+  </requires>
+  <content_rating type="oars-1.1">
+    <content_attribute id="social-chat">intense</content_attribute>
+    <content_attribute id="social-audio">intense</content_attribute>
+  </content_rating>
+</component>

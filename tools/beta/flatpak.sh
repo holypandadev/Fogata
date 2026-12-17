@@ -107,7 +107,7 @@ build=$work/build
 flatpak build-init "$build" "$APP_ID" "$RUNTIME" "$RUNTIME" "$RUNTIME_VERSION" > /dev/null
 files=$build/files
 mkdir -p "$files/bin" "$files/share/applications" "$files/share/icons/hicolor/256x256/apps" \
-    "$files/share/icons/hicolor/512x512/apps"
+    "$files/share/icons/hicolor/512x512/apps" "$files/share/metainfo"
 if [[ -n $cli ]]; then
     install -m 755 "$cli" "$files/bin/fogata"
 else
@@ -121,6 +121,9 @@ if [[ -n $extra_libs ]]; then
 fi
 install -m 644 "$repo_root/app/linux/dev.holypanda.fogata.desktop" \
     "$files/share/applications/$APP_ID.desktop"
+# What software centres show of it (AppStream).
+install -m 644 "$repo_root/app/linux/dev.holypanda.fogata.metainfo.xml" \
+    "$files/share/metainfo/$APP_ID.metainfo.xml"
 install -m 644 "$repo_root/app/linux/runner/resources/app_icon.png" \
     "$files/share/icons/hicolor/256x256/apps/$APP_ID.png"
 install -m 644 "$repo_root/app/assets/images/app-icon.png" \

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Tests of app/linux/dev.holypanda.fogata.desktop, the entry the Flatpak installs: what
-desktops read from it to show, find and group Fogata's window.
+desktops read from it to show, find and group Fogata's window; and of the AppStream file
+beside it, what software centres show.
 
     python3 -I -B tools/test_desktop_entry.py
 """
@@ -10,6 +11,7 @@ import pathlib
 import re
 import sys
 import unittest
+import xml.etree.ElementTree as ElementTree
 
 sys.dont_write_bytecode = True  # no __pycache__ in the repository
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -49,6 +51,53 @@ class DesktopEntry(unittest.TestCase):
                 self.assertTrue(all(values.split(";")[:-1]), f"{key} has an empty value")
         self.assertIn("chat", self.entry["Keywords"].split(";"))
         self.assertIn("Network", self.entry["Categories"].split(";"))
+
+
+class Metainfo(unittest.TestCase):
+    def setUp(self):
+        self.app_id = application_id()
+        path = ROOT / f"app/linux/{self.app_id}.metainfo.xml"
+        self.root = ElementTree.parse(path).getroot()
+        entry = configparser.ConfigParser(interpolation=None, strict=True)
+        entry.optionxform = str
+        entry.read_string(
+            (ROOT / f"app/linux/{self.app_id}.desktop").read_text(encoding="utf-8")
+        )
+        self.entry = entry["Desktop Entry"]
+
+    def test_it_names_the_application_and_its_entry(self):
+        self.assertEqual(self.root.tag, "component")
+        self.assertEqual(self.root.get("type"), "desktop-application")
+        self.assertEqual(self.root.findtext("id"), self.app_id)
+        self.assertEqual(self.root.findtext("name"), self.entry["Name"])
+        self.assertEqual(
+            self.root.findtext("launchable[@type='desktop-id']"), f"{self.app_id}.desktop"
+        )
+        self.assertEqual(
+            [c.text for c in self.root.iterfind("categories/category")],
+            self.entry["Categories"].split(";")[:-1],
+        )
+
+    def test_what_a_software_centre_needs(self):
+        for tag in ("metadata_license", "project_license", "summary", "developer/name"):
+            with self.subTest(tag=tag):
+                self.assertTrue((self.root.findtext(tag) or "").strip())
+        self.assertEqual(self.root.findtext("metadata_license"), "CC0-1.0")
+        cargo = (ROOT / "Cargo.toml").read_text()
+        self.assertIn(f'license = "{self.root.findtext("project_license")}"', cargo)
+        # A summary is a phrase, without a period at its end.
+        self.assertFalse(self.root.findtext("summary").endswith("."))
+        self.assertIsNotNone(self.root.find("description/p"))
+        self.assertIsNotNone(self.root.find("content_rating[@type='oars-1.1']"))
+        for image in self.root.iterfind("screenshots/screenshot/image"):
+            self.assertTrue(image.text.startswith("https://"))
+
+    def test_the_flatpak_installs_it(self):
+        script = (ROOT / "tools/beta/flatpak.sh").read_text()
+        self.assertIn(
+            f'"$repo_root/app/linux/{self.app_id}.metainfo.xml"', script
+        )
+        self.assertIn('"$files/share/metainfo/$APP_ID.metainfo.xml"', script)
 
 
 if __name__ == "__main__":
