@@ -6693,4 +6693,15 @@ class L10nEn extends L10n {
 
   @override
   String get bellRecoverySetUp => 'Set it up';
+
+  @override
+  String get appMembersSeeAddress =>
+      'Members of a group connect straight to this device, so they can see its internet address (IP address).';
+
+  @override
+  String get settingsAddressTitle => 'Who sees your address';
+
+  @override
+  String get settingsAddressNote =>
+      'Your friends and the members of your groups connect straight to this device, so they can see its internet address (IP address). So can the computers of the public network Fogata asks to find them.';
 }

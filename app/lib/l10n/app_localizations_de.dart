@@ -6828,4 +6828,15 @@ class L10nDe extends L10n {
 
   @override
   String get bellRecoverySetUp => 'Einrichten';
+
+  @override
+  String get appMembersSeeAddress =>
+      'Mitglieder einer Gruppe verbinden sich direkt mit diesem Gerät und können daher seine Internetadresse (IP-Adresse) sehen.';
+
+  @override
+  String get settingsAddressTitle => 'Wer deine Adresse sieht';
+
+  @override
+  String get settingsAddressNote =>
+      'Deine Freunde und die Mitglieder deiner Gruppen verbinden sich direkt mit diesem Gerät und können daher seine Internetadresse (IP-Adresse) sehen. Das können auch die Computer des öffentlichen Netzes, die Fogata fragt, um sie zu finden.';
 }

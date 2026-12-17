@@ -529,6 +529,15 @@ void main() {
     await _done(tester);
   });
 
+  testWidgets('the network settings say who sees this device\'s address', (
+    tester,
+  ) async {
+    await _settings(tester, SettingsSection.network);
+    expect(find.text('Who sees your address'), findsOneWidget);
+    expect(find.textContaining('(IP address)'), findsOneWidget);
+    await _done(tester);
+  });
+
   testWidgets('a setting the system would not give says so', (tester) async {
     autostart = _Unreadable();
     addTearDown(() => autostart = MemoryAutostart());

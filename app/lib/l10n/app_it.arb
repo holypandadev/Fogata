@@ -1558,5 +1558,8 @@
   "roomShareWindowSoundToo": "{system, select, macos{Condividi anche l’audio: tutto ciò che riproduce l’app della finestra, non solo questa finestra (con Safari, anche le pagine web di altre app)} other{Condividi anche l’audio: tutto ciò che riproduce il programma della finestra, non solo questa finestra}}",
   "bellRecoveryTitle": "Tieni una copia di recupero",
   "bellRecoveryText": "Se il disco o il portachiavi di questo computer va perso, una copia di recupero ti restituisce identità, amici e gruppi. Configurarla richiede un minuto.",
-  "bellRecoverySetUp": "Configura"
+  "bellRecoverySetUp": "Configura",
+  "appMembersSeeAddress": "I membri di un gruppo si collegano direttamente a questo dispositivo, quindi possono vederne l’indirizzo internet (indirizzo IP).",
+  "settingsAddressTitle": "Chi vede il tuo indirizzo",
+  "settingsAddressNote": "I tuoi amici e i membri dei tuoi gruppi si collegano direttamente a questo dispositivo, quindi possono vederne l’indirizzo internet (indirizzo IP). Lo vedono anche i computer della rete pubblica a cui Fogata chiede per trovarli."
 }

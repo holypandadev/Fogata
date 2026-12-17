@@ -102,6 +102,10 @@ class Prefs extends Piece {
   int recoveryInviteMs = 0;
   bool recoveryInviteDismissed = false;
 
+  /// The person was told, at their first group, that its members see this device's
+  /// address: said once.
+  bool addressTold = false;
+
   /// The emoji picked last, newest first, in their default form. Picking one tells
   /// nobody: a picker open keeps its order until it opens again.
   List<String> recentEmoji = [];
@@ -324,6 +328,11 @@ class Prefs extends Piece {
         recoveryInviteDismissed = dismissed;
       }
     });
+    field('addressTold', () {
+      if (typed<bool>(prefs['addressTold']) case final told?) {
+        addressTold = told;
+      }
+    });
     field('emoji', () {
       recentEmoji = [
         for (final e in listOf<String>('emoji'))
@@ -384,6 +393,7 @@ class Prefs extends Piece {
         'noticesSeen': noticesSeenMs,
         'recoveryInvite': recoveryInviteMs,
         'recoveryInviteDismissed': recoveryInviteDismissed,
+        'addressTold': addressTold,
         'emoji': recentEmoji,
         'emojiTone': emojiTone,
         'uiLanguage': ?(languageChosen ? language : null),

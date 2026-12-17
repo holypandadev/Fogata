@@ -841,6 +841,24 @@ class _SettingsState extends State<Settings> {
     final state = AppScope.only(context, settingsParts);
     final c = context.fg;
     return _blocks([
+      // Who sees this device's address: said at the first group, and here for good.
+      Panel(
+        key: const ValueKey('settings-address'),
+        child: Padding(
+          padding: const EdgeInsets.all(20),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                l10n.settingsAddressTitle,
+                style: tx(c.fg, size: 16, weight: w600, spacing: -.16),
+              ),
+              const SizedBox(height: 4),
+              Text(l10n.settingsAddressNote, style: tx(c.fg2, size: 13)),
+            ],
+          ),
+        ),
+      ),
       _block(
         l10n.settingsHelping,
         l10n.settingsHelpingNote,

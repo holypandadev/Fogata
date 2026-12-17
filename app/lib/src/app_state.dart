@@ -990,8 +990,22 @@ class AppState extends ChangeNotifier {
   // ----- Toasts -----
 
   /// Says [text] in a toast; one with [path] can show that file or copy its path.
-  void say(String text, {bool error = false, String? path}) =>
-      toasts.say(text, error: error, path: path);
+  void say(
+    String text, {
+    bool error = false,
+    String? path,
+    bool long = false,
+  }) => toasts.say(text, error: error, path: path, long: long);
+
+  /// At the first group this device creates or joins, says once that the members of a
+  /// group can see its address on the internet: they connect straight to it. Settings
+  /// says it for good (Network).
+  void _tellAddressOnce() {
+    if (prefs.addressTold) return;
+    prefs.addressTold = true;
+    say(l10n.appMembersSeeAddress, long: true);
+    prefs.save();
+  }
 
   /// Runs [work]; whether it worked. Tells the person what went wrong if it failed.
   Future<bool> succeeds(Future<void> Function() work) async {
@@ -2259,6 +2273,7 @@ class AppState extends ChangeNotifier {
     final id = await attempt(
       () => api.createGroup(name: name, icon: icon, friends: friendIds),
     );
+    if (id != null) _tellAddressOnce();
     await refreshGroups();
     return id;
   }
@@ -2450,11 +2465,12 @@ class AppState extends ChangeNotifier {
 
   /// Joins a group a friend added this device to, or declines it.
   Future<void> answerInvitation(String group, bool accept) async {
-    await attempt(
+    final ok = await succeeds(
       () => accept
           ? api.acceptGroupInvitation(groupId: group)
           : api.declineGroupInvitation(groupId: group),
     );
+    if (ok && accept) _tellAddressOnce();
     await refreshGroups();
   }
 
@@ -2476,6 +2492,7 @@ class AppState extends ChangeNotifier {
       final name = await attempt(() => api.joinGroup(text: t));
       if (name == null) return false;
       say(l10n.appAskingToJoin(name));
+      _tellAddressOnce();
       return true;
     }
     if (!await succeeds(() => api.addFriend(text: t))) return false;

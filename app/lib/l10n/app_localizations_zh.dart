@@ -6346,4 +6346,14 @@ class L10nZh extends L10n {
 
   @override
   String get bellRecoverySetUp => '去设置';
+
+  @override
+  String get appMembersSeeAddress => '群组成员会直接连接到这台设备，因此能看到它的网络地址（IP 地址）。';
+
+  @override
+  String get settingsAddressTitle => '谁能看到你的地址';
+
+  @override
+  String get settingsAddressNote =>
+      '你的好友和群组成员会直接连接到这台设备，因此能看到它的网络地址（IP 地址）。Fogata 为找到他们而询问的公共网络上的计算机也能看到。';
 }

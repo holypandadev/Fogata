@@ -1558,5 +1558,8 @@
   "roomShareWindowSoundToo": "{system, select, macos{同时共享声音：不只是此窗口，而是该窗口所属应用播放的全部声音（若是 Safari，还包括其他应用中的网页声音）} other{同时共享声音：不只是此窗口，而是该窗口所属程序播放的全部声音}}",
   "bellRecoveryTitle": "保留一份恢复副本",
   "bellRecoveryText": "如果这台电脑的磁盘或钥匙串丢失，恢复副本可以找回你的身份、好友和群组。设置只需一分钟。",
-  "bellRecoverySetUp": "去设置"
+  "bellRecoverySetUp": "去设置",
+  "appMembersSeeAddress": "群组成员会直接连接到这台设备，因此能看到它的网络地址（IP 地址）。",
+  "settingsAddressTitle": "谁能看到你的地址",
+  "settingsAddressNote": "你的好友和群组成员会直接连接到这台设备，因此能看到它的网络地址（IP 地址）。Fogata 为找到他们而询问的公共网络上的计算机也能看到。"
 }

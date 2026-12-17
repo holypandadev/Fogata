@@ -4,9 +4,12 @@ import 'piece.dart';
 
 /// Something said in passing at the bottom of the window.
 class Toast {
-  Toast(this.text, {this.error = false, this.path});
+  Toast(this.text, {this.error = false, this.path, this.long = false});
   final String text;
   final bool error;
+
+  /// Something to read, said once: it stays as long as one with a file.
+  final bool long;
 
   /// A file the toast is about: it can be shown in its folder, and its path copied.
   final String? path;
@@ -56,8 +59,8 @@ class ToastBoard extends Piece {
     waiting.forEach(_show);
   }
 
-  void say(String text, {bool error = false, String? path}) {
-    final toast = Toast(text, error: error, path: path);
+  void say(String text, {bool error = false, String? path, bool long = false}) {
+    final toast = Toast(text, error: error, path: path, long: long);
     if (_held) {
       _waiting.add(toast);
       if (_waiting.length > maxShown) _waiting.removeAt(0);
@@ -74,17 +77,21 @@ class ToastBoard extends Piece {
       list.removeAt(0);
     }
     changed();
-    // One with a file stays long enough to use its buttons.
-    _after(Duration(seconds: error ? 7 : (path != null ? 10 : 4)), () {
-      // Gone already, for newer ones.
-      if (!list.contains(toast)) return;
-      toast.leaving = true;
-      changed();
-      _after(const Duration(milliseconds: 260), () {
-        list.remove(toast);
+    // One with a file stays long enough to use its buttons, one to read long enough to
+    // read it.
+    _after(
+      Duration(seconds: error ? 7 : (path != null || toast.long ? 10 : 4)),
+      () {
+        // Gone already, for newer ones.
+        if (!list.contains(toast)) return;
+        toast.leaving = true;
         changed();
-      });
-    });
+        _after(const Duration(milliseconds: 260), () {
+          list.remove(toast);
+          changed();
+        });
+      },
+    );
   }
 
   @override

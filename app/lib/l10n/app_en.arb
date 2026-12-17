@@ -9195,5 +9195,17 @@
   "bellRecoverySetUp": "Set it up",
   "@bellRecoverySetUp": {
     "description": "Button of the bell's invitation to make a recovery copy: opens Settings where the copy is set up. Short."
+  },
+  "appMembersSeeAddress": "Members of a group connect straight to this device, so they can see its internet address (IP address).",
+  "@appMembersSeeAddress": {
+    "description": "Toast shown once, when the person creates or joins their first group: members connect straight to this device, so they can see its IP address. Stays about ten seconds."
+  },
+  "settingsAddressTitle": "Who sees your address",
+  "@settingsAddressTitle": {
+    "description": "Title of a block in Settings > Network that says who can see this device's IP address."
+  },
+  "settingsAddressNote": "Your friends and the members of your groups connect straight to this device, so they can see its internet address (IP address). So can the computers of the public network Fogata asks to find them.",
+  "@settingsAddressNote": {
+    "description": "Text of the block settingsAddressTitle in Settings > Network: friends and group members connect directly and see this device's IP address, as do the nodes of the public network (the IPFS distributed hash table) Fogata asks to find them."
   }
 }

@@ -6446,4 +6446,15 @@ class L10nJa extends L10n {
 
   @override
   String get bellRecoverySetUp => '設定する';
+
+  @override
+  String get appMembersSeeAddress =>
+      'グループのメンバーはこのデバイスに直接接続するため、このデバイスのインターネット上のアドレス（IPアドレス）を見ることができます。';
+
+  @override
+  String get settingsAddressTitle => 'アドレスが見える相手';
+
+  @override
+  String get settingsAddressNote =>
+      'フレンドやグループのメンバーはこのデバイスに直接接続するため、このデバイスのインターネット上のアドレス（IPアドレス）を見ることができます。Fogataが相手を見つけるために問い合わせる公開ネットワーク上のコンピューターからも見えます。';
 }

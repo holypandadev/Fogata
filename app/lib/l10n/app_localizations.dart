@@ -9516,6 +9516,24 @@ abstract class L10n {
   /// In en, this message translates to:
   /// **'Set it up'**
   String get bellRecoverySetUp;
+
+  /// Toast shown once, when the person creates or joins their first group: members connect straight to this device, so they can see its IP address. Stays about ten seconds.
+  ///
+  /// In en, this message translates to:
+  /// **'Members of a group connect straight to this device, so they can see its internet address (IP address).'**
+  String get appMembersSeeAddress;
+
+  /// Title of a block in Settings > Network that says who can see this device's IP address.
+  ///
+  /// In en, this message translates to:
+  /// **'Who sees your address'**
+  String get settingsAddressTitle;
+
+  /// Text of the block settingsAddressTitle in Settings > Network: friends and group members connect directly and see this device's IP address, as do the nodes of the public network (the IPFS distributed hash table) Fogata asks to find them.
+  ///
+  /// In en, this message translates to:
+  /// **'Your friends and the members of your groups connect straight to this device, so they can see its internet address (IP address). So can the computers of the public network Fogata asks to find them.'**
+  String get settingsAddressNote;
 }
 
 class _L10nDelegate extends LocalizationsDelegate<L10n> {
