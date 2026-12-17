@@ -16,11 +16,13 @@
 //!   arguments, and this one quits.
 //! - **Windows**: the application lives in `%LOCALAPPDATA%\Programs\Fogata`. The package
 //!   (that folder's contents) is unpacked beside it as `Fogata.new`; a hidden PowerShell
-//!   waits for this process to end, moves the old folder aside, puts the new one in its
-//!   place, starts it and removes the old one (or puts it back and starts it, if the swap
-//!   fails). A lock file beside the folder keeps a second install from working on the same
-//!   folders meanwhile. Files written by Fogata itself carry no mark of the web, so
-//!   SmartScreen does not ask again.
+//!   waits for this process to end, moves the old folder aside as `Fogata.old`, puts the
+//!   new one in its place and starts it (or puts the old one back and starts it, if the
+//!   swap fails). The old folder is removed only once the new version has said it is up
+//!   ([`note_started`], a mark beside the folder): a new version that ends before that is
+//!   moved back out and the old one is put back and started. A lock file beside the
+//!   folder keeps a second install from working on the same folders meanwhile. Files
+//!   written by Fogata itself carry no mark of the web, so SmartScreen does not ask again.
 //! - **macOS**: the package is the `Fogata.app` bundle, unpacked into the data folder (inside
 //!   the sandbox's container). The sandboxed application cannot replace its own bundle, so
 //!   the helper inside it (`Contents/Library/Helpers/Fogata Updater.app`, signed by the same
@@ -96,6 +98,32 @@ pub fn installer() -> Installer {
     {
         Installer::None("this system has no updates".into())
     }
+}
+
+/// The lock file beside the Windows install folder, held while an install works on it.
+#[cfg_attr(not(windows), allow(dead_code))]
+const UPDATE_LOCK: &str = "Fogata.update.lock";
+/// The mark beside the Windows install folder that a version just put in place is up.
+#[cfg_attr(not(windows), allow(dead_code))]
+const STARTED_MARK: &str = "Fogata.started";
+
+/// Says that this copy is up (its core started), for an install that is waiting to know it
+/// before it lets go of the version this one replaced: on Windows, the mark beside the
+/// install folder while an install holds it. Nothing elsewhere, nor when no install runs.
+pub fn note_started() {
+    #[cfg(windows)]
+    windows::note_started();
+}
+
+/// Writes the mark that the new version is up in `parent`, the install folder's, when an
+/// install holds the folder (its lock is there); whether it did.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn mark_started(parent: &Path) -> io::Result<bool> {
+    if fs::symlink_metadata(parent.join(UPDATE_LOCK)).is_err() {
+        return Ok(false);
+    }
+    fs::write(parent.join(STARTED_MARK), crate::now_ms().to_string())?;
+    Ok(true)
 }
 
 /// Installs `manifest`'s package for `platform`, kept in data folder `data`. On success the
@@ -569,14 +597,33 @@ mod windows {
         }
     }
 
+    /// See [`super::note_started`].
+    pub(super) fn note_started() {
+        if let Installer::Folder { dir } = installer()
+            && let Some(parent) = dir.parent()
+            && let Err(e) = super::mark_started(parent)
+        {
+            tracing::warn!("cannot say the update started: {e}");
+        }
+    }
+
     /// Waits for Fogata to end, swaps the folders, starts the new one; puts the old one back
     /// and starts it when the swap fails; lets go of the install lock at the end. Each move
     /// is tried for 20 seconds (an antivirus holds new files a while); a copy that cannot be
     /// put back is started from where it is, and the next install puts it back. Paths come
     /// in the environment, so nothing needs quoting.
+    ///
+    /// The old folder stays aside until the new version writes its mark that it is up
+    /// ([`super::note_started`]). If the new version ends without it (it crashed or did not
+    /// start at all) and no other copy of it runs (one that started itself again), it is
+    /// moved back out as `Fogata.new`, the old one is put back and started, and the exit
+    /// code is 2. One still running without the mark after `FOGATA_UPDATE_WAIT` seconds is
+    /// left running, and the old folder is left aside: it is not ended while the person may
+    /// be using it, and the next install removes the old folder.
     const SWAP: &str = r#"
 $ErrorActionPreference = 'Stop'
 $app = $env:FOGATA_UPDATE_DIR; $new = $env:FOGATA_UPDATE_NEW; $old = $env:FOGATA_UPDATE_OLD
+$started = $env:FOGATA_UPDATE_STARTED; $wait = [int]$env:FOGATA_UPDATE_WAIT
 function Rename-Folder([string]$from, [string]$to) {
   for ($i = 0; $i -lt 40; $i++) {
     try { Rename-Item -LiteralPath $from -NewName (Split-Path $to -Leaf); return $true }
@@ -585,11 +632,38 @@ function Rename-Folder([string]$from, [string]$to) {
   return $false
 }
 function Open([string]$dir) {
-  try { Start-Process -FilePath (Join-Path $dir 'fogata.exe') } catch {}
+  try { Start-Process -FilePath (Join-Path $dir 'fogata.exe') | Out-Null } catch {}
+}
+function Is-Up { return [bool](Test-Path -LiteralPath $started) }
+function Running-New {
+  $inside = $app.TrimEnd('\') + '\'
+  try {
+    return Get-Process -Name 'fogata' -ErrorAction SilentlyContinue |
+      Where-Object {
+        $_.Path -and $_.Path.StartsWith($inside, [System.StringComparison]::OrdinalIgnoreCase)
+      } |
+      Select-Object -First 1
+  } catch { return $null }
+}
+function Wait-Up($process) {
+  for ($i = 0; $i -lt $wait; $i++) {
+    if (Is-Up) { return 'up' }
+    if (($null -eq $process) -or $process.HasExited) {
+      Start-Sleep -Seconds 1
+      if (Is-Up) { return 'up' }
+      $process = Running-New
+      if ($null -eq $process) { return 'down' }
+    }
+    Start-Sleep -Seconds 1
+  }
+  if (Is-Up) { return 'up' }
+  return 'unknown'
 }
 function Swap {
   try { Wait-Process -Id ([int]$env:FOGATA_UPDATE_PID) -Timeout 120 } catch {}
   if (Get-Process -Id ([int]$env:FOGATA_UPDATE_PID) -ErrorAction SilentlyContinue) { return 1 }
+  try { Remove-Item -LiteralPath $started -Force -ErrorAction SilentlyContinue } catch {}
+  if (Is-Up) { Open $app; return 1 }
   if (Test-Path -LiteralPath $old) {
     try { Remove-Item -LiteralPath $old -Recurse -Force } catch { Open $app; return 1 }
   }
@@ -598,7 +672,17 @@ function Swap {
     if (Rename-Folder $old $app) { Open $app } else { Open $old }
     return 1
   }
-  Open $app
+  $process = $null
+  try { $process = Start-Process -FilePath (Join-Path $app 'fogata.exe') -PassThru } catch {}
+  $up = Wait-Up $process
+  if ($up -eq 'down') {
+    if (Rename-Folder $app $new) {
+      if (Rename-Folder $old $app) { Open $app } else { Open $old }
+    } else { Open $old }
+    return 2
+  }
+  if ($up -eq 'unknown') { return 0 }
+  try { Remove-Item -LiteralPath $started -Force -ErrorAction SilentlyContinue } catch {}
   for ($i = 0; $i -lt 30; $i++) {
     try { Remove-Item -LiteralPath $old -Recurse -Force; break } catch { Start-Sleep -Seconds 1 }
   }
@@ -609,11 +693,22 @@ Remove-Item -LiteralPath $env:FOGATA_UPDATE_LOCK -Force -ErrorAction SilentlyCon
 exit [int]($code | Select-Object -Last 1)
 "#;
 
+    /// How long the swap waits for a new version still running to say it is up, in seconds:
+    /// a first start after an update may upgrade the data folder.
+    const WAIT_UP_SECS: u32 = 600;
+
     /// The step that waits for the process `pid` to end and swaps the folders (SWAP), started
     /// with no window. Not as a detached process: PowerShell started with no console at all
     /// (`DETACHED_PROCESS`) ends before it runs anything, so the swap never happened. A child
     /// goes on after its parent ends on Windows without it. The tests start it the same way.
-    fn swap(pid: u32, app: &Path, new: &Path, old: &Path, lock: &Path) -> std::process::Command {
+    fn swap(
+        pid: u32,
+        app: &Path,
+        new: &Path,
+        old: &Path,
+        lock: &Path,
+        started: &Path,
+    ) -> std::process::Command {
         use std::os::windows::process::CommandExt as _;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let powershell = std::env::var_os("SystemRoot")
@@ -637,6 +732,8 @@ exit [int]($code | Select-Object -Last 1)
             .env("FOGATA_UPDATE_NEW", new)
             .env("FOGATA_UPDATE_OLD", old)
             .env("FOGATA_UPDATE_LOCK", lock)
+            .env("FOGATA_UPDATE_STARTED", started)
+            .env("FOGATA_UPDATE_WAIT", WAIT_UP_SECS.to_string())
             .creation_flags(CREATE_NO_WINDOW);
         command
     }
@@ -680,7 +777,8 @@ exit [int]($code | Select-Object -Last 1)
         let parent = app.parent().context("the install folder has no parent")?;
         let new = parent.join("Fogata.new");
         let old = parent.join("Fogata.old");
-        let lock = parent.join("Fogata.update.lock");
+        let lock = parent.join(super::UPDATE_LOCK);
+        let started = parent.join(super::STARTED_MARK);
         take_lock(&lock)?;
         let max = manifest
             .artifacts
@@ -706,7 +804,7 @@ exit [int]($code | Select-Object -Last 1)
         }
         store::note_installing(&store::dir(data), manifest.build)?;
         super::leave_restart_note(data)?;
-        let spawned = swap(std::process::id(), app, &new, &old, &lock).spawn();
+        let spawned = swap(std::process::id(), app, &new, &old, &lock, &started).spawn();
         if let Err(e) = spawned {
             let _ = std::fs::remove_file(&lock);
             return Err(e).context("cannot start the step that puts the new version in place");
@@ -714,7 +812,9 @@ exit [int]($code | Select-Object -Last 1)
         Ok(())
     }
     /// The swap run for real, by PowerShell, on folders in the temporary folder; the "copy"
-    /// started is the system's hostname.exe, which ends at once.
+    /// started is the system's hostname.exe, which ends at once. A new version that comes
+    /// up is played by the test writing the mark once the new folder is in place
+    /// ([`up_once_in`]).
     #[cfg(test)]
     mod tests {
         use std::fs;
@@ -727,6 +827,7 @@ exit [int]($code | Select-Object -Last 1)
             new: PathBuf,
             old: PathBuf,
             lock: PathBuf,
+            started: PathBuf,
         }
 
         fn folders(name: &str) -> Folders {
@@ -737,7 +838,8 @@ exit [int]($code | Select-Object -Last 1)
                 app: root.join("Fogata"),
                 new: root.join("Fogata.new"),
                 old: root.join("Fogata.old"),
-                lock: root.join("Fogata.update.lock"),
+                lock: root.join(super::super::UPDATE_LOCK),
+                started: root.join(super::super::STARTED_MARK),
                 root,
             };
             copy(&folders.app, "installed");
@@ -776,7 +878,8 @@ exit [int]($code | Select-Object -Last 1)
                 .spawn()
                 .unwrap();
             ended.wait().unwrap();
-            super::swap(ended.id(), &f.app, &f.new, &f.old, &f.lock)
+            super::swap(ended.id(), &f.app, &f.new, &f.old, &f.lock, &f.started)
+                .env("FOGATA_UPDATE_WAIT", "60")
                 .status()
                 .unwrap()
                 .code()
@@ -785,6 +888,21 @@ exit [int]($code | Select-Object -Last 1)
 
         fn which(dir: &Path) -> Option<String> {
             fs::read_to_string(dir.join("which.txt")).ok()
+        }
+
+        /// Plays a new version that comes up: once the new folder has taken the installed
+        /// one's place, writes the mark it is up, as [`super::super::mark_started`] does.
+        fn up_once_in(f: &Folders) -> std::thread::JoinHandle<()> {
+            let (app, root) = (f.app.clone(), f.root.clone());
+            std::thread::spawn(move || {
+                let start = std::time::Instant::now();
+                while which(&app).as_deref() != Some("new")
+                    && start.elapsed() < std::time::Duration::from_secs(90)
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                assert!(super::super::mark_started(&root).unwrap());
+            })
         }
 
         fn clean(f: Folders) {
@@ -800,9 +918,24 @@ exit [int]($code | Select-Object -Last 1)
         fn an_update_takes_the_place_of_the_installed_copy() {
             let f = folders("plain");
             copy(&f.old, "left from before");
+            let up = up_once_in(&f);
             assert_eq!(run(&f), 0);
+            up.join().unwrap();
             assert_eq!(which(&f.app).as_deref(), Some("new"));
             assert!(!f.new.exists() && !f.old.exists() && !f.lock.exists());
+            assert!(!f.started.exists());
+            clean(f);
+        }
+
+        #[test]
+        fn a_new_copy_that_ends_before_it_is_up_gives_the_installed_one_back() {
+            let f = folders("down");
+            // A mark left from an earlier install does not count.
+            fs::write(&f.started, b"1").unwrap();
+            assert_eq!(run(&f), 2);
+            assert_eq!(which(&f.app).as_deref(), Some("installed"));
+            assert_eq!(which(&f.new).as_deref(), Some("new"));
+            assert!(!f.old.exists() && !f.lock.exists() && !f.started.exists());
             clean(f);
         }
 
@@ -834,8 +967,10 @@ exit [int]($code | Select-Object -Last 1)
                 std::thread::sleep(std::time::Duration::from_secs(1));
                 drop(held);
             });
+            let up = up_once_in(&f);
             assert_eq!(run(&f), 0);
             release.join().unwrap();
+            up.join().unwrap();
             assert_eq!(which(&f.app).as_deref(), Some("new"));
             assert!(!f.new.exists() && !f.old.exists() && !f.lock.exists());
             clean(f);
@@ -929,5 +1064,25 @@ mod macos {
         // The helper takes the id only of a process that is running when it looks.
         tokio::time::sleep(std::time::Duration::from_secs(2)).await;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    #[test]
+    fn the_started_mark_is_written_only_while_an_install_holds_the_folder() {
+        let root = std::env::temp_dir().join(format!("fogata-started-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        // No install under way: an ordinary start writes nothing.
+        assert!(!super::mark_started(&root).unwrap());
+        assert!(!root.join(super::STARTED_MARK).exists());
+        // While one holds the lock, the new version says it is up.
+        fs::write(root.join(super::UPDATE_LOCK), b"").unwrap();
+        assert!(super::mark_started(&root).unwrap());
+        assert!(root.join(super::STARTED_MARK).is_file());
+        fs::remove_dir_all(&root).unwrap();
     }
 }

@@ -442,6 +442,8 @@ pub async fn start(data_dir: String) -> Result<UiProfile> {
                 move |e| event(e, &me),
                 move |e| deliver(e, run),
             ));
+            // Up: an update that put this version in place lets go of the one it replaced.
+            let _ = blocking(fogata_core::updates::note_started).await;
         }
     }
     my_profile().await

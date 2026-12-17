@@ -39,7 +39,7 @@ use fogata_net::{
 use fogata_update::{KeyRole, Manifest, Refusal, ReleaseKey, Signed};
 use tokio::sync::mpsc;
 
-pub use install::{Installer, installer};
+pub use install::{Installer, installer, note_started};
 pub use store::publish;
 pub use web::WebSource;
 

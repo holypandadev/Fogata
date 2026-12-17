@@ -1138,21 +1138,50 @@ pub(crate) fn put_aside_once(path: &Path, bytes: &[u8]) -> std::io::Result<PathB
 }
 
 /// Copies `from` to `to`, a new file only this user reads: never through a link, nor over
-/// anything, left at `to`.
+/// anything, left at `to`. The copy is written whole under `to` with `.part` added and only
+/// then given the name `to`, so a crash halfway leaves no cut-short copy holding that name
+/// (what it leaves is under the prefix of the copies, cleared and sealed with them, and
+/// taken away by the next copy to `to`).
 pub(crate) fn copy_aside(from: &Path, to: &Path) -> std::io::Result<()> {
     #[cfg(test)]
     faults::check()?;
     let mut source = fs::File::open(from)?;
+    let part = with_suffix(to, ".part");
+    match fs::remove_file(&part) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut out = options.open(to)?;
-    let copied = std::io::copy(&mut source, &mut out).and_then(|_| out.sync_all());
+    let mut out = options.open(&part)?;
+    let copied = std::io::copy(&mut source, &mut out)
+        .and_then(|_| out.sync_all())
+        .and_then(|()| {
+            drop(out);
+            name_new(&part, to)
+        });
     if copied.is_err() {
-        let _ = fs::remove_file(to);
+        let _ = fs::remove_file(&part);
     }
     copied
+}
+
+/// Gives `part` the name `to`, never replacing a file or a link there: a hard link is made,
+/// which fails if anything has the name, and the part's name is removed. Where hard links
+/// cannot be made (FAT drives, some network folders), `part` is renamed once nothing is
+/// seen at `to`.
+fn name_new(part: &Path, to: &Path) -> io::Result<()> {
+    match fs::hard_link(part, to) {
+        Ok(()) => fs::remove_file(part),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(e),
+        Err(_) if fs::symlink_metadata(to).is_ok() => Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            format!("{} is there already", to.display()),
+        )),
+        Err(_) => fs::rename(part, to),
+    }
 }
 
 /// Plain copies of damaged files made before the folder was sealed are sealed under this.
@@ -1429,6 +1458,37 @@ mod tests {
     use fogata_state::{Body, GroupBanner, GroupPicture};
 
     use super::*;
+
+    #[test]
+    fn a_copy_put_aside_takes_its_name_only_once_whole() {
+        let dir = std::env::temp_dir().join(format!("fogata-copy-aside-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let from = dir.join("journal");
+        fs::write(&from, b"the whole journal").unwrap();
+        let to = dir.join("journal.damaged");
+        // What a crash halfway through an earlier copy left: it holds no name.
+        fs::write(dir.join("journal.damaged.part"), b"the wh").unwrap();
+        assert_eq!(aside_path(&from), to);
+        copy_aside(&from, &to).unwrap();
+        assert_eq!(fs::read(&to).unwrap(), b"the whole journal");
+        assert!(!dir.join("journal.damaged.part").exists());
+        // Never over anything already at the name, and nothing left behind.
+        fs::write(&from, b"a later journal").unwrap();
+        let refused = copy_aside(&from, &to).unwrap_err();
+        assert_eq!(refused.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&to).unwrap(), b"the whole journal");
+        assert!(!dir.join("journal.damaged.part").exists());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            assert_eq!(
+                fs::metadata(&to).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+        fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn a_roaming_data_folder_moves_to_the_local_one_and_still_opens() {

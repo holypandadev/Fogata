@@ -161,8 +161,12 @@ that lead out, and writes into a folder made new, owner only, never through a li
   `Fogata.sha256` in the download lists, checks each copy's SHA-256 and clears the mark of
   the web of those files alone). The package is unpacked beside
   it as `Fogata.new`; a hidden PowerShell waits for the application to end, moves the old
-  folder aside, puts the new one in its place and starts it, or puts the old one back and
-  starts it if a step fails. Files Fogata writes itself carry no mark of the web, so
+  folder aside as `Fogata.old`, puts the new one in its place and starts it, or puts the old
+  one back and starts it if a step fails. The old folder is removed only once the new version
+  has written `Fogata.started` beside it, which it does when its core is up; a new version that
+  ends before that is moved back out and the old one is put back and started (it then says the
+  update did not take). One still running without the mark after ten minutes is left running
+  with the old folder aside, which the next install removes. Files Fogata writes itself carry no mark of the web, so
   SmartScreen is not shown again (the manifest's signature stands for the files instead).
 - *macOS*: the sandboxed application cannot replace its own bundle, so it unpacks the new
   `Fogata.app` into `updates/` in its container and opens
