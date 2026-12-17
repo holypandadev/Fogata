@@ -287,8 +287,7 @@ impl Server {
         match request {
             Request::Ask { have } => {
                 if self.too_soon(device, ASK) {
-                    idle(stream.write_all(&[BUSY])).await?;
-                    return stream.close().await;
+                    return answer(&mut stream, BUSY).await;
                 }
                 let held = self
                     .shelf
@@ -319,8 +318,7 @@ impl Server {
                 first,
             } => {
                 if self.failed_fetch_lately(device) {
-                    idle(stream.write_all(&[BUSY])).await?;
-                    return stream.close().await;
+                    return answer(&mut stream, BUSY).await;
                 }
                 self.send_package(peer, device, stream, build, platform, first)
                     .await?;
@@ -334,7 +332,7 @@ impl Server {
             }
             Request::Unknown => return Ok(()),
         }
-        stream.close().await
+        idle(stream.close()).await
     }
 
     async fn send_package(
@@ -348,8 +346,7 @@ impl Server {
     ) -> io::Result<()> {
         let Some(held) = self.shelf.get().filter(|h| h.manifest.build == build) else {
             self.too_soon(device, FETCH);
-            stream.write_all(&[NOT_HERE]).await?;
-            return stream.close().await;
+            return answer(&mut stream, NOT_HERE).await;
         };
         let (Some(artifact), Some(path)) = (
             held.manifest.artifacts.get(&platform),
@@ -359,27 +356,27 @@ impl Server {
             if held.manifest.artifacts.contains_key(&platform) {
                 let _ = self.heard.send(Heard::Wanted { platform, build });
             }
-            stream.write_all(&[NOT_HERE]).await?;
-            return stream.close().await;
+            return answer(&mut stream, NOT_HERE).await;
         };
         if first >= artifact.chunk_count() {
             self.too_soon(device, FETCH);
-            stream.write_all(&[NOT_HERE]).await?;
-            return stream.close().await;
+            return answer(&mut stream, NOT_HERE).await;
         }
         // One upload per device, a few in all.
-        let Ok(_permit) = self.uploads.try_acquire() else {
+        let Ok(permit) = self.uploads.try_acquire() else {
             self.waiting.note(device);
-            stream.write_all(&[BUSY]).await?;
-            return stream.close().await;
+            return answer(&mut stream, BUSY).await;
         };
         // What is left of the package must fit in the device's day, so that it is never cut
         // off on its way: past it, the device is told to ask later, and goes on from there.
+        // The upload's place is given back before that answer: a device that does not read
+        // it must not hold one of the few.
         let left = artifact.size.saturating_sub(first * CHUNK);
         if !self.sent.fits(&device, left) || !locked(&self.uploading).insert(device) {
-            stream.write_all(&[BUSY]).await?;
-            return stream.close().await;
+            drop(permit);
+            return answer(&mut stream, BUSY).await;
         }
+        let _permit = permit;
         let _uploading = Uploading(&self.uploading, device);
         let _ = self.heard.send(Heard::Given {
             platform: platform.clone(),
@@ -426,7 +423,7 @@ impl Server {
             idle(stream.write_all(&buf[..len])).await?;
             reader.took(len as u64, writing.elapsed(), MIN_UPLOAD_RATE);
         }
-        stream.close().await
+        idle(stream.close()).await
     }
 }
 
@@ -759,6 +756,16 @@ impl Throttle {
             tokio::time::sleep(wait).await;
         }
     }
+}
+
+/// Writes the one byte of a short answer and closes, within [`IDLE`]: a device that does
+/// not read it holds nothing for longer.
+async fn answer(stream: &mut Stream, byte: u8) -> io::Result<()> {
+    idle(async {
+        stream.write_all(&[byte]).await?;
+        stream.close().await
+    })
+    .await
 }
 
 async fn idle<T>(io: impl Future<Output = io::Result<T>>) -> io::Result<T> {

@@ -1041,9 +1041,7 @@ async fn send_file(
         .entry(group, &id)
         .filter(|_| node.is_member_of(&peer, &group));
     let Some((source, mut gone)) = served else {
-        stream.write_all(&[NOT_HERE]).await?;
-        stream.close().await?;
-        return Ok(None);
+        return answer_short(stream, &[NOT_HERE]).await;
     };
     if let Some(wait) = shared.day.used_up(asker, tokio::time::Instant::now()) {
         return answer_later(stream, wait).await;
@@ -1069,10 +1067,11 @@ async fn send_file(
         true => open(offset).await,
         false => None,
     };
+    // A refusal gives the turn back (and closes the file) before it is written: an asker
+    // that does not read it must not hold one of the few.
     let Some((file, size)) = file.filter(|(_, size)| offset <= *size) else {
-        stream.write_all(&[NOT_HERE]).await?;
-        stream.close().await?;
-        return Ok(None);
+        drop(turn);
+        return answer_short(stream, &[NOT_HERE]).await;
     };
     // The whole rest of the file counts against the asker's day as it starts.
     let began = match shared
@@ -1080,7 +1079,10 @@ async fn send_file(
         .start(asker, size - offset, tokio::time::Instant::now())
     {
         Ok(began) => began,
-        Err(wait) => return answer_later(stream, wait).await,
+        Err(wait) => {
+            drop((turn, file));
+            return answer_later(stream, wait).await;
+        }
     };
     let mut counted = Counted {
         day: shared.day.clone(),
@@ -1091,8 +1093,11 @@ async fn send_file(
     let mut file = Some(file);
     let mut paced = false;
     let mut at = offset;
-    stream.write_all(&[FOUND]).await?;
-    stream.write_all(&size.to_be_bytes()).await?;
+    let mut found = vec![FOUND];
+    found.extend_from_slice(&size.to_be_bytes());
+    until_gone(&mut gone, idle(stream.write_all(&found)))
+        .await
+        .ok_or_else(|| io::Error::other("no longer shared with that device"))??;
     let mut buf = vec![0u8; CHUNK];
     let stopped = || io::Error::other("no longer shared with that device");
     let mut reader = Reader::new(all.window);
@@ -1161,19 +1166,29 @@ async fn send_file(
         at += n as u64;
         counted.left = counted.left.saturating_sub(n as u64);
     }
-    stream.close().await?;
+    idle(stream.close()).await?;
     Ok(Some((group, id)))
 }
 
 /// Answers that the asker asks again in `wait`, and when.
-async fn answer_later(
-    mut stream: Stream,
-    wait: Duration,
-) -> io::Result<Option<(GroupId, [u8; 32])>> {
+async fn answer_later(stream: Stream, wait: Duration) -> io::Result<Option<(GroupId, [u8; 32])>> {
     let seconds = u32::try_from(wait.as_secs().saturating_add(1)).unwrap_or(u32::MAX);
-    stream.write_all(&[LATER]).await?;
-    stream.write_all(&seconds.to_be_bytes()).await?;
-    stream.close().await?;
+    let mut later = vec![LATER];
+    later.extend_from_slice(&seconds.to_be_bytes());
+    answer_short(stream, &later).await
+}
+
+/// Writes a short answer that ends the request, and closes, within [`IDLE`]: the request's
+/// place is held until then, and an asker that does not read keeps it no longer.
+async fn answer_short(
+    mut stream: Stream,
+    answer: &[u8],
+) -> io::Result<Option<(GroupId, [u8; 32])>> {
+    idle(async {
+        stream.write_all(answer).await?;
+        stream.close().await
+    })
+    .await?;
     Ok(None)
 }
 
