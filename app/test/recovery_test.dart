@@ -934,6 +934,22 @@ void main() {
         find.byKey(const ValueKey('recovery-upgrade-note')),
         findsOneWidget,
       );
+      // A click into the field, or the cursor moved, keeps it said: only typing clears it.
+      await tester.tap(field);
+      await tester.pump();
+      tester
+          .widget<TextField>(
+            find.descendant(of: field, matching: find.byType(TextField)),
+          )
+          .controller!
+          .selection = const TextSelection.collapsed(
+        offset: 3,
+      );
+      await tester.pump();
+      expect(
+        find.text('That isn’t the recovery key for your copies.'),
+        findsOneWidget,
+      );
 
       // The right one: upgraded, said, the field emptied and the notice gone.
       core.upgradeOtherKey = false;

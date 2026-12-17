@@ -224,7 +224,15 @@ class _RecoveryCopyPanelState extends State<RecoveryCopyPanel> {
     super.dispose();
   }
 
-  void _upgradeTyped() => setState(() => _upgradeError = null);
+  /// The key as last typed: the field also says when only its cursor moved (a click into
+  /// it), which must not take away why the key did not upgrade the copies.
+  String _upgradeText = '';
+
+  void _upgradeTyped() {
+    if (_upgradeKey.text == _upgradeText) return;
+    _upgradeText = _upgradeKey.text;
+    setState(() => _upgradeError = null);
+  }
 
   /// Said while the key is typed, as on the restore: a wrong character as soon as the key
   /// is whole, anything else once it was submitted.
