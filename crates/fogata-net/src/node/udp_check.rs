@@ -222,8 +222,11 @@ pub(super) fn udp_lost(error: &(dyn std::error::Error + 'static)) -> bool {
                     next = Some(io);
                     continue;
                 }
+                // Only quinn's own words for its timeout, whole: a connection the peer closed
+                // says so first ("aborted by peer: …"), and the reason after it is the
+                // peer's to choose.
                 libp2p::quic::Error::Connection(c) => {
-                    return c.to_string().contains("timed out");
+                    return c.to_string() == "timed out";
                 }
                 _ => return false,
             }
@@ -268,6 +271,10 @@ pub(super) fn not_tried(error: &libp2p::swarm::DialError) -> bool {
 /// ([`libp2p::quic::Error::NoTurn`]). The words decide, not the chain of sources: the error
 /// comes wrapped in the transports' `Either`, whose source skips it, and the DNS transport
 /// gathers its attempts in a list of its own, whose source would be the last one alone.
+/// Each attempt must say those words and nothing else, as every wrapper on the way writes
+/// them: an attempt that reached the peer says how first ("aborted by peer: …"), and a
+/// reason the peer gave for closing, after that, could end with the same words, so that
+/// its dial would not count.
 fn no_turn(error: &(dyn std::error::Error + 'static)) -> bool {
     let words = libp2p::quic::Error::NoTurn.to_string();
     let text = error.to_string();
@@ -280,7 +287,7 @@ fn no_turn(error: &(dyn std::error::Error + 'static)) -> bool {
                 .trim()
         })
         .collect();
-    !leaves.is_empty() && leaves.iter().all(|leaf| leaf.ends_with(words.as_str()))
+    !leaves.is_empty() && leaves.iter().all(|leaf| *leaf == words)
 }
 
 /// What a dial error's own words say: each attempt in `text` ("Multiple dial errors
@@ -558,5 +565,22 @@ mod tests {
             at.clone(),
             TransportError::Other(Error::other(listed))
         )])));
+        // A peer that closed the handshake with those words as its reason, alone or in a
+        // list, or with a list of its own made up in the reason.
+        let closed = format!("aborted by peer: the cause of an error: {words}");
+        let forged = format!("aborted by peer: 0x0: x\n - {words}");
+        for text in [
+            closed.clone(),
+            format!("Multiple dial errors occurred:\n - {closed}\n - {words}"),
+            forged,
+        ] {
+            assert!(
+                !not_tried(&DialError::Transport(vec![(
+                    at.clone(),
+                    TransportError::Other(Error::other(text.clone()))
+                )])),
+                "{text}"
+            );
+        }
     }
 }
