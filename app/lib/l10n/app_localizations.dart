@@ -9498,6 +9498,24 @@ abstract class L10n {
   /// In en, this message translates to:
   /// **'{system, select, macos{Share the sound too: all that the window’s app plays, not only this window (for Safari, also web pages in other apps)} other{Share the sound too: all that the window’s program plays, not only this window}}'**
   String roomShareWindowSoundToo(String system);
+
+  /// Title of a gentle notice in the bell, shown once the person has a friend or a group and no recovery copy is set up: an invitation to make one (recoveryTitle). Dismissing it keeps it away for good.
+  ///
+  /// In en, this message translates to:
+  /// **'Keep a recovery copy'**
+  String get bellRecoveryTitle;
+
+  /// Text of the bell's invitation to make a recovery copy (bellRecoveryTitle): what it protects against. The copy is set up in Settings, under Storage & downloads.
+  ///
+  /// In en, this message translates to:
+  /// **'If this computer’s disk or keychain is lost, a recovery copy brings back your identity, friends and groups. Setting it up takes a minute.'**
+  String get bellRecoveryText;
+
+  /// Button of the bell's invitation to make a recovery copy: opens Settings where the copy is set up. Short.
+  ///
+  /// In en, this message translates to:
+  /// **'Set it up'**
+  String get bellRecoverySetUp;
 }
 
 class _L10nDelegate extends LocalizationsDelegate<L10n> {

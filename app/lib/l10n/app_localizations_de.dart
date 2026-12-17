@@ -6818,4 +6818,14 @@ class L10nDe extends L10n {
     });
     return '$_temp0';
   }
+
+  @override
+  String get bellRecoveryTitle => 'Leg eine Wiederherstellungskopie an';
+
+  @override
+  String get bellRecoveryText =>
+      'Wenn die Festplatte oder der Schlüsselbund dieses Computers verloren geht, bringt eine Wiederherstellungskopie deine Identität, deine Freunde und deine Gruppen zurück. Das Einrichten dauert eine Minute.';
+
+  @override
+  String get bellRecoverySetUp => 'Einrichten';
 }

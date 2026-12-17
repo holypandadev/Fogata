@@ -6436,4 +6436,14 @@ class L10nJa extends L10n {
     });
     return '$_temp0';
   }
+
+  @override
+  String get bellRecoveryTitle => '復元用コピーを残しておきましょう';
+
+  @override
+  String get bellRecoveryText =>
+      'このコンピューターのディスクやキーチェーンが失われても、復元用コピーがあれば、ID、フレンド、グループを取り戻せます。設定は1分ほどで終わります。';
+
+  @override
+  String get bellRecoverySetUp => '設定する';
 }

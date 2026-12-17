@@ -6867,4 +6867,14 @@ class L10nPt extends L10n {
     });
     return '$_temp0';
   }
+
+  @override
+  String get bellRecoveryTitle => 'Guarde uma cópia de recuperação';
+
+  @override
+  String get bellRecoveryText =>
+      'Se o disco ou o chaveiro deste computador se perder, uma cópia de recuperação traz de volta sua identidade, seus amigos e seus grupos. Configurar leva um minuto.';
+
+  @override
+  String get bellRecoverySetUp => 'Configurar';
 }

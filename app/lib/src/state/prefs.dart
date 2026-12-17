@@ -97,6 +97,11 @@ class Prefs extends Piece {
   final Set<String> dismissedNotices = {};
   int noticesSeenMs = 0;
 
+  /// When the bell first invited the person to make a recovery copy (0: not yet), and
+  /// whether they dismissed it, which keeps it away for good.
+  int recoveryInviteMs = 0;
+  bool recoveryInviteDismissed = false;
+
   /// The emoji picked last, newest first, in their default form. Picking one tells
   /// nobody: a picker open keeps its order until it opens again.
   List<String> recentEmoji = [];
@@ -309,6 +314,16 @@ class Prefs extends Piece {
         noticesSeenMs = seen;
       }
     });
+    field('recoveryInvite', () {
+      if (typed<int>(prefs['recoveryInvite']) case final at?) {
+        recoveryInviteMs = at;
+      }
+    });
+    field('recoveryInviteDismissed', () {
+      if (typed<bool>(prefs['recoveryInviteDismissed']) case final dismissed?) {
+        recoveryInviteDismissed = dismissed;
+      }
+    });
     field('emoji', () {
       recentEmoji = [
         for (final e in listOf<String>('emoji'))
@@ -367,6 +382,8 @@ class Prefs extends Piece {
         'screenSilenced': screenSilenced.toList(),
         'dismissed': dismissedNotices.toList(),
         'noticesSeen': noticesSeenMs,
+        'recoveryInvite': recoveryInviteMs,
+        'recoveryInviteDismissed': recoveryInviteDismissed,
         'emoji': recentEmoji,
         'emojiTone': emojiTone,
         'uiLanguage': ?(languageChosen ? language : null),

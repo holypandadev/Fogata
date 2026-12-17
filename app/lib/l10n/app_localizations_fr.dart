@@ -6869,4 +6869,14 @@ class L10nFr extends L10n {
     });
     return '$_temp0';
   }
+
+  @override
+  String get bellRecoveryTitle => 'Garde une copie de secours';
+
+  @override
+  String get bellRecoveryText =>
+      'Si le disque ou le trousseau de cet ordinateur est perdu, une copie de secours te rend ton identité, tes amis et tes groupes. La mettre en place prend une minute.';
+
+  @override
+  String get bellRecoverySetUp => 'La mettre en place';
 }

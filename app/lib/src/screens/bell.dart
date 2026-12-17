@@ -394,6 +394,18 @@ class _NoticeRow extends StatelessWidget {
         null,
         () => state.dismissNotice(n),
       ),
+      // Opens the settings where copies are turned on; dismissed, it never comes back.
+      NoticeKind.recoveryInvite => (
+        l10n.bellRecoveryTitle,
+        l10n.bellRecoveryText,
+        l10n.bellRecoverySetUp,
+        l10n.bellDismiss,
+        () {
+          if (state.notices.bellFrom != null) state.toggleBell(null);
+          state.openSettings(SettingsSection.storage);
+        },
+        () => state.dismissNotice(n),
+      ),
       // Restarts into the newer version once one is ready, as the title bar's word does.
       NoticeKind.groupUpdate => (
         l10n.bellGroupUpdate(n.group!.name),
@@ -422,6 +434,7 @@ class _NoticeRow extends StatelessWidget {
       NoticeKind.invitationDeclined => (Ic.userMinus, c.amber, c.amberSoft),
       NoticeKind.warning => (Ic.warning, c.amber, c.amberSoft),
       NoticeKind.groupUpdate => (Ic.download, c.amber, c.amberSoft),
+      NoticeKind.recoveryInvite => (Ic.hardDrives, c.blue, c.blueSoft),
     };
     final group =
         n.group ??
@@ -462,6 +475,13 @@ class _NoticeRow extends StatelessWidget {
         alignment: Alignment.center,
         decoration: BoxDecoration(color: c.amberSoft, shape: BoxShape.circle),
         child: FgIcon(Ic.warning, size: 17, color: c.amber),
+      ),
+      NoticeKind.recoveryInvite => Container(
+        width: 36,
+        height: 36,
+        alignment: Alignment.center,
+        decoration: BoxDecoration(color: c.blueSoft, shape: BoxShape.circle),
+        child: FgIcon(Ic.hardDrives, size: 17, color: c.blue),
       ),
     };
     return Container(

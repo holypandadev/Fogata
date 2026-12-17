@@ -6983,4 +6983,14 @@ class L10nRu extends L10n {
     });
     return '$_temp0';
   }
+
+  @override
+  String get bellRecoveryTitle => 'Сохраните резервную копию';
+
+  @override
+  String get bellRecoveryText =>
+      'Если диск или связка ключей этого компьютера будут потеряны, резервная копия вернёт вашу личность, друзей и группы. Настройка займёт минуту.';
+
+  @override
+  String get bellRecoverySetUp => 'Настроить';
 }

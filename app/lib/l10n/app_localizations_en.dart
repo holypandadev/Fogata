@@ -6683,4 +6683,14 @@ class L10nEn extends L10n {
     });
     return '$_temp0';
   }
+
+  @override
+  String get bellRecoveryTitle => 'Keep a recovery copy';
+
+  @override
+  String get bellRecoveryText =>
+      'If this computer’s disk or keychain is lost, a recovery copy brings back your identity, friends and groups. Setting it up takes a minute.';
+
+  @override
+  String get bellRecoverySetUp => 'Set it up';
 }

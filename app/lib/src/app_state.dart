@@ -26,6 +26,7 @@ import 'splash.dart';
 import 'rust/api/account_move.dart' as moves;
 import 'rust/api/app.dart' as api;
 import 'rust/api/direct.dart' as dm;
+import 'rust/api/recovery.dart' as recovery;
 import 'rust/api/types.dart';
 import 'shown.dart';
 import 'test_switches.dart';
@@ -909,6 +910,11 @@ class AppState extends ChangeNotifier {
       await _shareBanner();
       await _shareMoving();
       try {
+        noteRecovery((await recovery.recoveryState(dataDir: dataDir)).isOn);
+      } catch (e) {
+        debugPrint('whether recovery copies are on could not be read: $e');
+      }
+      try {
         notices.firewallCommand = await api.firewallCommand();
         notices.firewallSinceMs = DateTime.now().millisecondsSinceEpoch;
         notices.known = true;
@@ -1536,6 +1542,7 @@ class AppState extends ChangeNotifier {
       if (shown != null) await leaveIfDeleted(shown);
       _followCall();
       _timeOutsTick();
+      _noteRecoveryInvite();
       _readAgain('groups');
     } catch (e) {
       _notRead('groups', e);
@@ -1693,6 +1700,7 @@ class AppState extends ChangeNotifier {
         (id, _) => !contacts.friends.any((f) => f.person.id == id),
       );
       contacts.forgetGonePeople();
+      _noteRecoveryInvite();
       _readAgain('friends');
     } catch (e) {
       _notRead('friends', e);
@@ -2287,10 +2295,34 @@ class AppState extends ChangeNotifier {
   /// from the core; null until then.
   Iterable<String>? _noticeKeysNow() => notices.keysNow;
 
+  /// Whether recovery copies are on, as the core said at start or the recovery settings
+  /// say after a change: while they are off, the bell invites the person to make one.
+  void noteRecovery(bool on) {
+    notices.recoveryOn = on;
+    _noteRecoveryInvite();
+    notices.changed();
+  }
+
+  /// Notes, once and for good, when the invitation to make a recovery copy first became
+  /// due (the first friend or group, with copies off): the bell shows it from then on,
+  /// new only that first time.
+  void _noteRecoveryInvite() {
+    if (!notices.recoveryInviteDue || prefs.recoveryInviteMs > 0) return;
+    prefs.recoveryInviteMs = DateTime.now().millisecondsSinceEpoch;
+    prefs.save();
+  }
+
   /// Takes a notice out of the bell: a missed call is forgotten, in Friends too; the
   /// others stay dismissed in the next runs as well.
   void dismissNotice(Notice n) {
     final person = n.person?.id;
+    // Said no to: the invitation never comes back, whatever is added later.
+    if (n.kind == NoticeKind.recoveryInvite) {
+      prefs.recoveryInviteDismissed = true;
+      notices.changed();
+      prefs.save();
+      return;
+    }
     if (n.kind == NoticeKind.missedCall && person != null) {
       if (notices.missedCalls[person] == n.atMs) {
         notices.missedCalls.remove(person);

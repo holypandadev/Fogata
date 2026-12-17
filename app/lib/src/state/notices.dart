@@ -10,8 +10,8 @@ import 'prefs.dart';
 
 /// Something for the bell: a missed call, a friend request, someone asking to join a
 /// group this device manages, a group a friend added it to, messages from a friend
-/// not read yet, this identity open on another computer too, or someone who declined an
-/// invitation of this device to a group.
+/// not read yet, this identity open on another computer too, someone who declined an
+/// invitation of this device to a group, or an invitation to make a recovery copy.
 enum NoticeKind {
   missedCall,
   friendRequest,
@@ -23,6 +23,7 @@ enum NoticeKind {
   invitationDeclined,
   warning,
   groupUpdate,
+  recoveryInvite,
 }
 
 class Notice {
@@ -143,6 +144,18 @@ class Notices extends Piece {
   /// What this run found about this computer at start ([Warning]).
   final List<Warning> warnings = [];
 
+  /// Whether recovery copies are on in this data folder; null until known. While they are
+  /// off and there is a friend or a group to lose, the bell invites the person once to
+  /// turn them on ([recoveryInviteDue]), until dismissed.
+  bool? recoveryOn;
+
+  /// Whether the invitation to make a recovery copy is due: copies off, something to
+  /// lose, and not dismissed. [Prefs.recoveryInviteMs] says since when, once noted.
+  bool get recoveryInviteDue =>
+      recoveryOn == false &&
+      !_prefs.recoveryInviteDismissed &&
+      (_from.friends.isNotEmpty || _from.groups.isNotEmpty);
+
   /// When each group invitation was first seen, for the bell's order.
   final Map<String, int> invitationSeen = {};
 
@@ -233,6 +246,8 @@ class Notices extends Piece {
             updateSeen[g.id] ?? 0,
             group: g,
           ),
+      if (recoveryInviteDue && _prefs.recoveryInviteMs > 0)
+        Notice(NoticeKind.recoveryInvite, 'recovery', _prefs.recoveryInviteMs),
       for (final c in direct.chats)
         if (c.unread > 0 && c.endedMs == null && !direct.reading(c.friend.id))
           Notice(
@@ -304,10 +319,12 @@ class Notices extends Piece {
   Set<String>? _sounded;
   int _lastSound = 0;
 
-  /// What the bell holds, by key; the firewall's notice is the computer's, not news.
+  /// What the bell holds, by key; the firewall's notice is the computer's, and the
+  /// invitation to make a recovery copy a quiet one: neither is news.
   Set<String> _keys() => {
     for (final n in list)
-      if (n.kind != NoticeKind.firewall) n.key,
+      if (n.kind != NoticeKind.firewall && n.kind != NoticeKind.recoveryInvite)
+        n.key,
   };
 
   /// From now on, notices the bell gets make a sound; those it holds already do not.

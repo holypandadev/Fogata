@@ -412,4 +412,69 @@ void main() {
       expect(state.notices.list, isEmpty);
     },
   );
+
+  testWidgets('the bell invites once to make a recovery copy, quietly', (
+    tester,
+  ) async {
+    final state = AppState('/nonexistent/fogata-notices-test')
+      ..notices.listen();
+    // Copies off, nothing to lose yet: no invitation.
+    state.noteRecovery(false);
+    expect(state.notices.list, isEmpty);
+    // The first friend.
+    state.contacts.friends = [
+      const UiFriend(
+        person: marta,
+        fingerprint: '7Q4M K2XR',
+        presence: UiPresence.online,
+        delivered: true,
+      ),
+    ];
+    state.noteRecovery(false);
+    state.notices.soundForNew();
+    final since = state.prefs.recoveryInviteMs;
+    expect(since, greaterThan(0));
+    expect(state.notices.list.single.kind, NoticeKind.recoveryInvite);
+    // News once, without a chime.
+    expect(state.notices.unseen, 1);
+    expect(state.played, isEmpty);
+    // Noted once: later checks keep the first time.
+    state.noteRecovery(false);
+    expect(state.prefs.recoveryInviteMs, since);
+
+    state.notices.bellFrom = const Rect.fromLTWH(700, 10, 32, 32);
+    await tester.pumpWidget(
+      AppScope(
+        state: state,
+        child: MaterialApp(
+          theme: Fg.darkTokens.themeData,
+          home: const Material(child: Stack(children: [BellLayer()])),
+        ),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.text('Keep a recovery copy'), findsOneWidget);
+    expect(find.text('Set it up'), findsOneWidget);
+    await tester.tap(find.text('Dismiss'));
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(state.notices.list, isEmpty);
+    expect(state.prefs.recoveryInviteDismissed, isTrue);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  test('copies turned on take the invitation away', () {
+    final state = AppState('/nonexistent/fogata-notices-test')
+      ..contacts.friends = [
+        const UiFriend(
+          person: marta,
+          fingerprint: '7Q4M K2XR',
+          presence: UiPresence.online,
+          delivered: true,
+        ),
+      ];
+    state.noteRecovery(false);
+    expect(state.notices.list.single.kind, NoticeKind.recoveryInvite);
+    state.noteRecovery(true);
+    expect(state.notices.list, isEmpty);
+  });
 }

@@ -6809,4 +6809,14 @@ class L10nIt extends L10n {
     });
     return '$_temp0';
   }
+
+  @override
+  String get bellRecoveryTitle => 'Tieni una copia di recupero';
+
+  @override
+  String get bellRecoveryText =>
+      'Se il disco o il portachiavi di questo computer va perso, una copia di recupero ti restituisce identità, amici e gruppi. Configurarla richiede un minuto.';
+
+  @override
+  String get bellRecoverySetUp => 'Configura';
 }

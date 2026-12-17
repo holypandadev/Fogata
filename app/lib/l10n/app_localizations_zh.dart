@@ -6337,4 +6337,13 @@ class L10nZh extends L10n {
     });
     return '$_temp0';
   }
+
+  @override
+  String get bellRecoveryTitle => '保留一份恢复副本';
+
+  @override
+  String get bellRecoveryText => '如果这台电脑的磁盘或钥匙串丢失，恢复副本可以找回你的身份、好友和群组。设置只需一分钟。';
+
+  @override
+  String get bellRecoverySetUp => '去设置';
 }

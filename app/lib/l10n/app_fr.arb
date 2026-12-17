@@ -1555,5 +1555,8 @@
   "updateRequiredComingTip": "Cette version ne fonctionne plus avec la plus récente de tes amis. Fogata est en train de la télécharger.",
   "updateRequiredFailedTip": "{kind, select, noPackage{Il n’y a pas encore de nouvelle version pour ce système. Fogata continue de chercher.} disk{Impossible d’enregistrer la nouvelle version sur cet ordinateur. Vérifie l’espace libre, puis réessaie.} cannotInstall{Cette copie de Fogata ne peut pas se mettre à jour toute seule. Installe la nouvelle version à la main.} other{La nouvelle version n’a pas encore pu être installée. Fogata réessaie tout seul.}}",
   "windowOtherCopyStuck": "Fogata est déjà ouvert, mais il n’a pas répondu. Si tu ne vois pas sa fenêtre, quitte-le depuis son icône près de l’horloge ou arrête-le dans la liste des applications en cours de ton système, puis rouvre Fogata.",
-  "roomShareWindowSoundToo": "{system, select, macos{Partager aussi le son : tout ce que joue l’app de la fenêtre, pas seulement cette fenêtre (pour Safari, aussi les pages web d’autres apps)} other{Partager aussi le son : tout ce que joue le programme de la fenêtre, pas seulement cette fenêtre}}"
+  "roomShareWindowSoundToo": "{system, select, macos{Partager aussi le son : tout ce que joue l’app de la fenêtre, pas seulement cette fenêtre (pour Safari, aussi les pages web d’autres apps)} other{Partager aussi le son : tout ce que joue le programme de la fenêtre, pas seulement cette fenêtre}}",
+  "bellRecoveryTitle": "Garde une copie de secours",
+  "bellRecoveryText": "Si le disque ou le trousseau de cet ordinateur est perdu, une copie de secours te rend ton identité, tes amis et tes groupes. La mettre en place prend une minute.",
+  "bellRecoverySetUp": "La mettre en place"
 }
