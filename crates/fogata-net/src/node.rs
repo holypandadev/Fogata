@@ -269,7 +269,7 @@ pub(crate) fn start_with(
     let tasks = crate::Tasks::new();
     let typing = typing::Typing::start(
         swarm.behaviour().stream.new_control(),
-        verified.clone(),
+        member_devices.clone(),
         stopped.clone(),
         tasks.clone(),
     )?;

@@ -16,18 +16,19 @@
 
 use std::{
     collections::HashMap,
+    hash::Hash,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
-use fogata_crypto::GroupId;
+use fogata_crypto::{DevicePublicKey, GroupId};
 use fogata_state::VoiceRoomId;
 use futures::{AsyncReadExt as _, AsyncWriteExt as _};
 use libp2p::{PeerId, StreamProtocol};
 use tokio::sync::mpsc;
 
 use super::Node;
-use crate::{NodeEvent, behaviour::VerifiedPeers};
+use crate::{MemberDevices, NodeEvent};
 
 /// The stream protocol of typing signals.
 pub const TYPING_PROTOCOL: StreamProtocol = StreamProtocol::new("/fogata/typing/1");
@@ -40,7 +41,8 @@ const VERSION: u8 = 1;
 
 /// How long a stream may take to open, send or arrive.
 const STREAM_TIME: Duration = Duration::from_secs(5);
-/// Streams being read at once, in all and from one peer; more are closed unread.
+/// Streams being read at once, in all and from one device (whatever sessions it connects
+/// with); more are closed unread.
 const MAX_READING: usize = 32;
 const MAX_READING_PER_PEER: usize = 2;
 /// Signals taken from one peer at once, and how often one more is allowed after that.
@@ -145,10 +147,11 @@ pub(super) struct Typing {
 
 impl Typing {
     /// Takes signals from verified members over [`TYPING_PROTOCOL`] and passes them to the
-    /// node, which checks them further.
+    /// node, which checks them further. `members` gives the device each verified member's
+    /// peer proved to be: a device's sessions share its streams being read.
     pub(super) fn start(
         mut streams: libp2p_stream::Control,
-        verified: VerifiedPeers,
+        members: MemberDevices,
         stop: crate::Stopped,
         tasks: crate::Tasks,
     ) -> Result<Self, crate::NetError> {
@@ -156,17 +159,17 @@ impl Typing {
             .accept(TYPING_PROTOCOL)
             .map_err(|e| crate::NetError::Setup(e.to_string()))?;
         let (to_node, incoming) = mpsc::channel(QUEUE);
-        let reading: Arc<Mutex<HashMap<PeerId, usize>>> = Default::default();
+        let reading: Arc<Mutex<HashMap<DevicePublicKey, usize>>> = Default::default();
         let readers = tasks.clone();
         tasks.spawn(async move {
             while let Some((peer, mut stream)) =
                 crate::next_until_stopped(&stop, &mut accepted).await
             {
-                let member = verified.lock().map(|v| v.contains(&peer)).unwrap_or(false);
-                if !member || !Reading::start(&reading, peer) {
+                let device = crate::locked(&members).get(&peer).copied();
+                let Some(device) = device.filter(|d| Reading::start(&reading, *d)) else {
                     continue;
-                }
-                let guard = Reading(reading.clone(), peer);
+                };
+                let guard = Reading(reading.clone(), device);
                 let to_node = to_node.clone();
                 readers.spawn(async move {
                     let _guard = guard;
@@ -200,12 +203,12 @@ impl Typing {
     }
 }
 
-/// Streams being read from a peer; one less when dropped.
-struct Reading(Arc<Mutex<HashMap<PeerId, usize>>>, PeerId);
+/// Streams being read from a device; one less when dropped.
+struct Reading<K: Hash + Eq + Copy>(Arc<Mutex<HashMap<K, usize>>>, K);
 
-impl Reading {
+impl<K: Hash + Eq + Copy> Reading<K> {
     /// Counts one more stream being read from `peer`, if there is room for it.
-    fn start(reading: &Mutex<HashMap<PeerId, usize>>, peer: PeerId) -> bool {
+    fn start(reading: &Mutex<HashMap<K, usize>>, peer: K) -> bool {
         let Ok(mut map) = reading.lock() else {
             return false;
         };
@@ -222,7 +225,7 @@ impl Reading {
     }
 }
 
-impl Drop for Reading {
+impl<K: Hash + Eq + Copy> Drop for Reading<K> {
     fn drop(&mut self) {
         if let Ok(mut map) = self.0.lock()
             && let Some(n) = map.get_mut(&self.1)
@@ -547,5 +550,28 @@ mod tests {
         assert_eq!(others, MAX_READING - MAX_READING_PER_PEER);
         // Refused peers leave nothing behind.
         assert_eq!(reading.lock().unwrap().len(), 1 + others);
+    }
+
+    /// The streams being read are counted by the device the member proved to be, so one
+    /// device that connects with many sessions does not hold every reader.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_device_with_many_sessions_is_read_as_one() {
+        let ana = fogata_crypto::DeviceIdentity::generate()
+            .unwrap()
+            .public_key();
+        let members: MemberDevices = Default::default();
+        let sessions: Vec<PeerId> = (0..5).map(|_| PeerId::random()).collect();
+        for s in &sessions {
+            crate::locked(&members).insert(*s, ana);
+        }
+        let reading = Mutex::new(HashMap::new());
+        let started = sessions
+            .iter()
+            .filter(|s| {
+                let device = crate::locked(&members).get(s).copied();
+                device.is_some_and(|d| Reading::start(&reading, d))
+            })
+            .count();
+        assert_eq!(started, MAX_READING_PER_PEER);
     }
 }
