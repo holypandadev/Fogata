@@ -1,4 +1,4 @@
-import 'package:flutter/foundation.dart' show listEquals;
+import 'package:flutter/foundation.dart' show listEquals, visibleForTesting;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -1032,7 +1032,7 @@ class _Column extends StatelessWidget {
               spacing: 8,
               runSpacing: 4,
               crossAxisAlignment: WrapCrossAlignment.center,
-              children: const [_PreReleasePill()],
+              children: const [VersionPill()],
             ),
           ),
         ],
@@ -1042,33 +1042,40 @@ class _Column extends StatelessWidget {
 }
 
 /// This version of Fogata, in the red label of a pre-release: the version names its beta,
-/// and the label says it is one (its tooltip and what a screen reader says, too). One line,
-/// so the settings' column keeps all its parts in view in the smallest window.
-class _PreReleasePill extends StatelessWidget {
-  const _PreReleasePill();
+/// and the label says it is one (its tooltip and what a screen reader says, too). A release
+/// shows its version alone, in a quiet label. One line, so the settings' column keeps all
+/// its parts in view in the smallest window.
+class VersionPill extends StatelessWidget {
+  const VersionPill({super.key, @visibleForTesting this.version = appVersion});
+
+  /// The version shown: this one's, but for tests.
+  final String version;
 
   @override
   Widget build(BuildContext context) {
     final c = context.fg;
-    final version = 'Fogata $appVersion';
+    final name = 'Fogata $version';
+    final pre = isPreRelease(version);
+    final pill = Container(
+      key: ValueKey(pre ? 'pre-release' : 'release'),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 1),
+      decoration: BoxDecoration(
+        color: pre ? c.redSoft : null,
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: pre ? c.redLine : c.edge),
+      ),
+      child: Text(
+        name,
+        style: tx(pre ? c.red : c.fg3, size: 11, weight: w600, height: 1.45),
+      ),
+    );
+    if (!pre) return pill;
     return Tooltip(
       message: l10n.settingsPreRelease,
       child: Semantics(
-        label: '$version, ${l10n.settingsPreRelease}',
+        label: '$name, ${l10n.settingsPreRelease}',
         excludeSemantics: true,
-        child: Container(
-          key: const ValueKey('pre-release'),
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 1),
-          decoration: BoxDecoration(
-            color: c.redSoft,
-            borderRadius: BorderRadius.circular(999),
-            border: Border.all(color: c.redLine),
-          ),
-          child: Text(
-            version,
-            style: tx(c.red, size: 11, weight: w600, height: 1.45),
-          ),
-        ),
+        child: pill,
       ),
     );
   }
