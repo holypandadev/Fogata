@@ -1826,8 +1826,28 @@ class AppState extends ChangeNotifier {
 
   // ----- Rooms -----
 
-  /// Shows a group's room, entering it.
+  /// The room being opened ([openRoom]), its group and voice room, until it is.
+  String? _openingRoom;
+
+  /// The rooms opened so far: one opened after another took the window from it.
+  int _roomOpens = 0;
+
+  /// Shows a group's room, entering it. A room already being opened (a double click) is
+  /// opened once; one opened while another is on its way takes the window, and the
+  /// first neither starts its call nor goes back where it came from.
   Future<void> openRoom(String group, {String? voice}) async {
+    final key = '$group\n${voice ?? contacts.voiceToOpen(group)}';
+    if (_openingRoom == key) return;
+    _openingRoom = key;
+    final asked = ++_roomOpens;
+    try {
+      await _openRoom(group, voice, asked);
+    } finally {
+      if (_openingRoom == key) _openingRoom = null;
+    }
+  }
+
+  Future<void> _openRoom(String group, String? voice, int asked) async {
     // A direct call hangs up: this device is in one room at a time.
     final direct = callState.activeCall;
     if (direct != null) {
@@ -1864,10 +1884,16 @@ class AppState extends ChangeNotifier {
       await _endCall();
       // Signals kept until now were for a call this device is no longer in.
       _forgetSignalsBefore();
-      if (!await succeeds(() => api.joinRoom(groupId: group, voice: target))) {
+      final joined = await succeeds(
+        () => api.joinRoom(groupId: group, voice: target),
+      );
+      // Another room was opened meanwhile: it has the window, and the call.
+      if (asked != _roomOpens) return;
+      if (!joined) {
         // Full, for one: the core said no before leaving the room this device was in,
         // which goes on as it was, with its call.
         await refreshGroups();
+        if (asked != _roomOpens) return;
         final back =
             fromGroup != null && contacts.joinedVoice(fromGroup) == fromVoice
             ? fromGroup
@@ -1901,6 +1927,7 @@ class AppState extends ChangeNotifier {
       }
     }
     await refreshRoom();
+    if (asked != _roomOpens) return;
     await _startCall(group);
   }
 
