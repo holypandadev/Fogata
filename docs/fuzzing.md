@@ -40,7 +40,6 @@ order its entries come in; a packet split in parts comes back whole.
 | `invite` | Group invites, friend links and friend codes as people paste them |
 | `records` | Group banners (also read for their stamp alone, unchecked), animations, profiles, banners, bios, the friends file |
 | `at_rest` | Sealed files, chat journals (sealed and plain), sealed attachments, group log files |
-| `mls` | Log entries of groups on MLS (and the chain worked out with them), KeyPackages, a device's MLS state file, Commits followed and Welcomes joined with |
 | `ogg_read` | A friend's voice message file (Ogg Opus), as it came and with its checksums fixed; one that reads is written again and must read back the same |
 | `voice_play` | A voice message played to its end at two speeds the first byte chooses, within as many steps as its length allows at the slowest |
 | `wsola_step` | Voice stretched in time from only what each step says it needs, which must be what stretching from all of it gives |

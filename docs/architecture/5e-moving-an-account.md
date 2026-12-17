@@ -5,7 +5,7 @@ Part of [Fogata architecture](../architecture.md).
 The person shows a code on the new computer ("Bring your account from another computer" on
 the welcome page, or Settings → Move account) and types it on the old one (Settings → Move
 account → Move to another computer). The identity, the profile and friends, every group
-with its log and MLS state, the direct chats with their attachments and the settings go
+with its log, the direct chats with their attachments and the settings go
 straight from one to the other, encrypted, and the old computer stops using the identity, so
 there is never a second copy of the person. The CLI does the same with `fogata transfer
 receive` and `fogata transfer send CODE` (and `status`, `forget`, `keep`, `discard`).
@@ -113,7 +113,7 @@ changed.
 **Meeting.** Each side runs a node of its own for the move, with a new transport identity and
 no friend or group, so nobody sees it come online meanwhile: the old computer's own node is
 stopped first (the application quits its core), so nothing in the folder changes while it is
-read and the MLS state and logs move at the epochs they are at. Both announce under the
+read and the logs move at the epochs they are at. Both announce under the
 rendezvous secret (6-hour keys as for groups) and look it up at every punch slot (10 s); what
 they find is dialled at once and at the punch slots, as members are (3.4), and on one local
 network mDNS finds it anyway. Their local addresses go in the announcements sealed (3.3) under
@@ -150,8 +150,8 @@ later), or for what it was when it was put aside already sealed (`friends`; a ch
 chat's, read up to its damage); one that opens as none of those (damaged in its box too)
 stays behind, said in the log, rather than stop the move or a copy (5g). Each file goes as its path, its pieces
 (256 KiB) and the BLAKE3 of its contents, checked at the end. The new computer decides from
-the path alone what a file is and how to seal it (the identity, the friends file, the MLS
-states and the friends' profiles whole, a chat's journal and pins as chains, attachments as
+the path alone what a file is and how to seal it (the identity, the friends file and
+the friends' profiles whole, a chat's journal and pins as chains, attachments as
 streams, copies of damaged ones whole for `damaged`, the rest as they are), takes only paths of those kinds (no `..`, no root, at most four
 deep, never twice), and writes everything into `incoming/` of its folder (how far the move
 got is kept beside it in `incoming.json`, where nothing the old computer sends can land), sealed with a new
@@ -188,7 +188,7 @@ and in `meta.json` the port, which the new computer keeps its own of.
    `Moved` (the new computer then empties the secret where it keeps it; without that word it
    keeps it for a week, to finish the move with an old computer still waiting, and empties
    it at the first start after) and deletes the identity,
-   the friends file and its copies, the MLS state, the tickets of invites waiting for a
+   the friends file and its copies, the tickets of invites waiting for a
    manager (`joins.json`) and any plain copies left from sealing. Chats, files and logs stay, sealed,
    until the person deletes them (`forget`: everything, and the folder's key in the keychain;
    Fogata then starts there like new).
@@ -252,5 +252,5 @@ of the shell's history and the list of processes.
   can fill the new folder with an account of its choice (only inside `incoming/`, and the
   person sees whose account it is before it starts); it cannot write outside the folder.
 - The old computer keeps chats and attachments, sealed with its own key, until the person
-  deletes them; the identity, the friend secrets, the recovery key, the MLS states, the plain
+  deletes them; the identity, the friend secrets, the recovery key, the plain
   copies made while sealing and the files sealing refused are written over and gone from it.

@@ -78,7 +78,6 @@ deny = [
     { crate = "ghash", deny-multiple-versions = true },
     { crate = "hkdf", deny-multiple-versions = true },
     { crate = "hmac", deny-multiple-versions = true },
-    { crate = "hpke", deny-multiple-versions = true },
     { crate = "inout", deny-multiple-versions = true },
     { crate = "md-5", deny-multiple-versions = true },
     { crate = "password-hash", deny-multiple-versions = true },

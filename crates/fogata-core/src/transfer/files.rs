@@ -22,7 +22,7 @@ use crate::{
         CHAT_CHAINS, CHAT_OPEN, CHAT_PROFILE, CHAT_SUMMARY, CHAT_TAILS, plain_records,
         sealed_records,
     },
-    store::{DAMAGED, SEALING_FILE, SET_ASIDE_FILE, is_temp_name, mls_context, write_private},
+    store::{DAMAGED, SEALING_FILE, SET_ASIDE_FILE, is_temp_name, write_private},
     vault::SEALED_FILE,
 };
 
@@ -128,10 +128,6 @@ pub(crate) fn kind_of(rel: &str) -> Option<Kind> {
         [name] if name.starts_with(&format!("{}.damaged", crate::recovery::KEY_FILE)) => None,
         ["friends.bin" | "friends.bin.bak"] => Some(Kind::Whole("friends".into())),
         [name] if name.starts_with("friends.bin.damaged") => Some(Kind::Damaged(Damaged::Friends)),
-        ["mls", file] => file
-            .strip_suffix(".bin")
-            .map(|group| Kind::Whole(mls_context(group))),
-        ["mls", ..] => None,
         ["direct", dir, ..] if *dir == CHAT_OPEN => None,
         ["direct", chat, file] if is_chat(chat) => {
             if let Some(chain) = CHAT_CHAINS.iter().find(|c| *c == file) {
@@ -749,10 +745,6 @@ mod tests {
             kind_of("friends.bin.damaged.1"),
             Some(Kind::Damaged(Damaged::Friends))
         );
-        assert_eq!(
-            kind_of("mls/abcd.bin"),
-            Some(Kind::Whole("mls/abcd".into()))
-        );
         assert_eq!(kind_of("logs/crew.log"), Some(Kind::Plain));
         // Rooms' shares kept on disk by the run that wrote them, with a key of its own.
         assert_eq!(
@@ -828,7 +820,6 @@ mod tests {
             "Videos/x.mp4",
             "IDENTITY.KEY",
             "Friends.bin",
-            "MLS/abcd.bin",
             &format!("direct/{}/journal", CHAT.to_uppercase()),
             &format!("direct/{CHAT}/JOURNAL"),
             "logs/CON",

@@ -1105,67 +1105,30 @@ that missed a rotation still find the group. A removed device can therefore see 
 addresses for one more epoch, but cannot join or read anything new.
 
 A removed member keeps whatever it already saw. Stronger guarantees (recovery after a device
-compromise, efficient rotation for large groups) are what MLS adds; this design keeps the
-same membership model so it can move to MLS later.
+compromise, efficient rotation for large groups) are not part of this design.
 
-### 5.5 MLS (in progress)
+### 5.5 Log entries kept for MLS (reserved)
 
-Groups are to move their keys to MLS (RFC 9420) in "exporter mode": MLS keeps a ratchet tree
-of the members' devices, and each epoch's secret comes from MLS's exporter
-(`fogata/v3/epoch`, with the group id as context) instead of a random secret sealed to every
-member; every key above it (5.4: messages, proofs, rendezvous, rooms) is derived as now, with
-the first 16 bytes of MLS's epoch authenticator as the epoch id. Past epochs' secrets are
-kept for the last 3 epochs and at most a week after the next one started, then deleted. A
-copy of a device's data will then read nothing older than that, and only until the device
-next updates its own keys (each device will do so once a week). None of this is used yet: no entry below is written, and
-groups and copies work exactly as before.
+MLS (RFC 9420) is not part of Fogata: the application never writes or reads MLS messages and
+keeps no MLS state. The group log still has the entry kinds of an abandoned plan to move groups
+to MLS, 20 to 23 (`MlsKeyPackage`, `MlsJoin`, `Commit`, `Resync`; `crates/fogata-state`), and
+versions already released judge them as described here and in 5.1. These kinds stay reserved,
+and every version reads them exactly the same way, so that devices on any version derive the
+same group state from the same log; changing how they are judged would split groups.
 
-**What exists (`crates/fogata-mls`, `crates/fogata-state/src/chain.rs`).**
-
-- A crypto provider for OpenMLS on the `hpke` crate and the RustCrypto crates (the providers
-  published with OpenMLS depend on `hpke-rs`, MPL-2.0). One ciphersuite: 0x0003, X25519,
-  ChaCha20-Poly1305, SHA-256, Ed25519. Checked against RFC 9180's test vectors (A.2.1) and
-  against messages recorded from OpenMLS's own provider (`src/testdata`).
-- A device's credential is its device key followed by the device key's signature over its
-  MLS signing key, which is derived from the device key's secret (never the same key; always
-  the same for one device, so a device that lost its MLS state comes back under the same
-  credential and MLS replaces its old leaf). Every leaf must carry one that checks.
-- Log entries for MLS groups, kinds 20 to 23: `MlsKeyPackage`, `MlsJoin` (a join with the
-  device's KeyPackage), `Commit` (the epoch it builds on and the `Commit` entry that started
-  it, the devices it adds and removes, and the digests of the MLS Commit and Welcome, which
-  are kept beside the log) and `Resync` (an external Commit by a member that lost its MLS
-  state). Versions from before them (with unknown kinds) keep them as entries of a
-  kind they do not know; this version reads only the encoding it writes and keeps anything
-  else under these kinds the same way, so every copy keeps the same entries. Until group
-  rules take them, they change nothing.
-- The chain of epochs (`GroupLog::mls_chain`): Commits name the Commit they build on, so they
-  form a tree. A Commit counts if it fits in its author's run (5.1), if its author may make every change in it, judged on the group
-  as its entry saw it (adds by managers, of members not in the tree; removals of devices that
-  are no longer members, by a manager or a member that stood above the removed one, or by any
-  member for a device that left; updates of the author's own keys at most once a day; resyncs only by a
+- Versions from before them (with unknown kinds) keep them as entries of a kind they do not
+  know; this version reads only the encoding it writes and keeps anything else under these
+  kinds the same way, so every copy keeps the same entries. No group rule takes them, so they
+  change nothing in a group.
+- The chain of epochs (`GroupLog::mls_chain`, `crates/fogata-state/src/chain.rs`): Commits name
+  the Commit they build on, so they form a tree. A Commit counts if it fits in its author's run
+  (5.1), if its author may make every change in it, judged on the group as its entry saw it
+  (adds by managers, of members not in the tree; removals of devices that are no longer
+  members, by a manager or a member that stood above the removed one, or by any member for a
+  device that left; updates of the author's own keys at most once a day; resyncs only by a
   device in the tree; the first Commit by any manager), if it builds on a Commit that counts,
-  if no removal, move to the end or leave of its author outranks it, and if its MLS message is not known to be bad. Among the Commits
-  that count on one epoch, the one with the longest line after it wins, ties to the smallest
-  entry hash. Every device with the same entries gets the same chain, whatever order they came
-  in (tested over random histories of six devices that meet only now and then).
-- A device's MLS state for a group (`GroupMember`): KeyPackages, Commits that wait until their
-  entry wins, checking others' Commits against their entries (sender, epoch, and exactly the
-  changes the entry names), joining from a Welcome, resync from a GroupInfo, and following the
-  chain: on to new links, back to a snapshot (one per link, the last 8, at most 2 days) when a
-  branch it was on lost. A Commit or Resync under this device's key that this state did not
-  make means another copy of the device took its place. The state is written whole as one
-  file per group (`mls/<group>.bin`), sealed with the folder's data key like the other secrets.
-
-**Still to come.** Group rules that switch a group to MLS, KeyPackages in joins and
-in the friend book, the Welcome in `Admitted`, the messages beside the log and their
-transfer, who commits when, the weekly update of each device's keys, resync over the member
-connection, the notice when another copy of a device takes its place, full epoch ids on the
-wire, migration of existing groups (without waiting for a member that has not
-updated: it adds itself later with a KeyPackage), direct chats, and a way to start the
-tree again when no device holds its last epoch any more (every device that had it lost its
-state, or the others were on a branch that lost for longer than their snapshots go back).
-When it is wired in, a `Welcome` taken to join, and a `GroupInfo` taken to resync, must be
-checked against the log: the ratchet tree they carry holds exactly the members the log has at
-that link (each leaf's credential one of their device keys), so a member cannot hand a device
-an MLS group with someone the log never let in, or without someone it did. Until then nothing
-of MLS runs in the application (only the `fuzzing` feature uses it).
+  if no removal, move to the end or leave of its author outranks it, and if its MLS message is
+  not known to be bad (the chain takes such verdicts as input; nothing supplies any). Among the
+  Commits that count on one epoch, the one with the longest line after it wins, ties to the
+  smallest entry hash. Every device with the same entries gets the same chain, whatever order
+  they came in.

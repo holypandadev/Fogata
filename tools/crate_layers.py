@@ -33,16 +33,15 @@ LAYERS = {
     "fogata-friends": 1,
     "fogata-update": 1,
     "fogata-state-before": 1,  # the frozen level-one copy of fogata-state, for its tests
-    "fogata-mls": 2,
     # The node: transport, groups, friends and files over the network.
-    "fogata-net": 3,
+    "fogata-net": 2,
     # Calls on top of the node.
-    "fogata-media": 4,
+    "fogata-media": 3,
     # The application's logic, which the programs drive.
-    "fogata-core": 5,
+    "fogata-core": 4,
     # The programs: the command line and the bridge of the Flutter app.
-    "fogata": 6,
-    "fogata-ffi": 6,
+    "fogata": 5,
+    "fogata-ffi": 5,
 }
 
 # The edges each crate may have (normal and build dependencies), today's: a new one goes here.
@@ -56,13 +55,11 @@ ALLOWED = {
     "fogata-friends": {"fogata-crypto"},
     "fogata-update": {"fogata-crypto"},
     "fogata-state-before": {"fogata-crypto"},
-    "fogata-mls": {"fogata-crypto", "fogata-state"},
     "fogata-net": {"fogata-crypto", "fogata-friends", "fogata-proto", "fogata-state",
                    "fogata-update"},
     "fogata-media": {"fogata-net"},
-    "fogata-core": {"fogata-crypto", "fogata-friends", "fogata-media", "fogata-mls",
-                    "fogata-net", "fogata-proto", "fogata-state", "fogata-update",
-                    "fogata-voice"},
+    "fogata-core": {"fogata-crypto", "fogata-friends", "fogata-media", "fogata-net",
+                    "fogata-proto", "fogata-state", "fogata-update", "fogata-voice"},
     # The programs still reach some crates around fogata-core; no more without a reason.
     "fogata": {"fogata-core", "fogata-crypto", "fogata-friends", "fogata-media", "fogata-net",
                "fogata-proto", "fogata-state", "fogata-update"},

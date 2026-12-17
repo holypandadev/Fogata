@@ -134,7 +134,7 @@ being sealed or plain on its own. `sealing.json` (which stays on this computer w
 account moves) says how far it got: `pending` before the first file is sealed, `failed`
 with why (a copy that cannot be made in `before-sealing/`, a full disk, a file that does not
 read back), and `done` only once every secret in the folder (the identity, the friends file
-and its copy, the MLS state, each chat's journal, pins and profile) was found sealed and
+and its copy, each chat's journal, pins and profile) was found sealed and
 opening with the key; copies of damaged files need only be sealed. Until then the folder
 does not count as sealed (`Store::sealed`, `Sealing::Unfinished`), and when `sealed.json`
 itself cannot be written the keychain forgets the new key and the account runs plain that
@@ -143,7 +143,7 @@ not `done`. Attachments are sealed afterwards in the background, each
 checked against its BLAKE3 id before it takes the plain one's place, with no copy. The
 copies of the direct chats in `before-sealing/` go as soon as sealing is `done` (they would
 keep in the clear, for as long as the application runs, messages that disappear meanwhile);
-the others (the identity, the friends file, the MLS state), and all of them when sealing was
+the others (the identity, the friends file), and all of them when sealing was
 cut short, at a later start than the one that found it `done`, which opens the folder whole
 with the key the keychain gives again. While sealing is not `done`, or an attachment is
 still plain, the settings and the bell at start say that not all of this computer's data is
@@ -151,7 +151,7 @@ encrypted yet (`at_rest` is `Unfinished`). A keychain that gives the key back on
 or an item tied to the program's signature) leaves the folder refusing to open, and the
 account still in those copies.
 
-A plain secret (the identity, the friends file or its copy, the recovery key, an MLS state)
+A plain secret (the identity, the friends file or its copy, the recovery key)
 found in a folder that has a key is sealed only while sealing is under way as a note sealed
 with that key says (`sealing.json` is sealed from 0.1.0-beta.8 on): anyone who can write the
 folder could have put it there. Otherwise it is refused: moved, as it is, to `refused/`,

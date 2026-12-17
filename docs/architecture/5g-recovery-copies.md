@@ -39,8 +39,8 @@ and with every copy, to compare.
 
 **What a copy holds** is what a move moves, with its list and exclusions (5e: never
 `sealed.json`, `sealing.json`, `running.lock` nor `before-sealing/`), each file in the form a
-folder without a key keeps it: the identity, the profile and friends, every group with its log
-and MLS state, the direct chats, the settings and `recovery.bin`. The attachments of chats
+folder without a key keeps it: the identity, the profile and friends, every group with its log,
+the direct chats, the settings and `recovery.bin`. The attachments of chats
 only when the person asks (`size` says what they would add first). A copy is made with no core
 running on the folder, as a move is, so the files read are the folder at one moment.
 
@@ -95,7 +95,7 @@ folder is as it was. Then the record says `commit` and the files are put in plac
 (the folder's own aside to `replaced/`, the new ones out): a computer that stops in the middle
 finishes it at the next start, and one that stopped before throws it away, never leaving some
 of each (tested by making every write fail in turn). A folder that holds anything of an account
-(the identity, a profile even damaged, groups, MLS states, chats or the copies sealing left:
+(the identity, a profile even damaged, groups, chats or the copies sealing left:
 anything a move takes but the settings a new folder starts with; not a data key alone, which
 the application makes for a new folder the first time it opens it, before any account, nor a
 device key alone, which the welcome page makes to show its fingerprint and nobody knows yet:
@@ -135,18 +135,13 @@ the person's language. Once restored, the application starts with the account, a
 move.
 
 **The same identity.** A restore brings back the same device key, as a move does: the device
-key is the identity (1), friends know it by it and groups have it in their members and MLS
-credentials, so a new key would be another person to all of them. A copy restored while
+key is the identity (1), friends know it by it and groups have it in their members, so a new
+key would be another person to all of them. A copy restored while
 another computer still uses the account makes two of the same person; the screens say to
 restore only when no other computer has it (and to move it otherwise), and two live sessions of
 one identity are told already (4.3). A copy made before the group went on to a new epoch comes
 back behind it: the log a member's sync brings has the new epochs' secrets sealed to the same
-device, so it reads and writes in the group again by itself (tested). With MLS (5.5, not used
-yet), a state put back follows the Commits it missed from where it was, unless the device
-itself committed after the copy (its weekly update, an add or a removal): then the state put
-back sees its own key write a link it did not make and is out of the tree, and only a resync
-from a member's GroupInfo brings it back (tested in fogata-mls). When MLS is wired in, a
-restored group in that case must resync like a device that lost its state.
+device, so it reads and writes in the group again by itself (tested).
 
 **Threat model.**
 - A stolen copy without the key: nothing but the header, and 256 bits to guess; for a copy

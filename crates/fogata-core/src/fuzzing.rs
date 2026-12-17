@@ -23,17 +23,13 @@ use fogata_friends::{
     Introduction, Profile, RunKeys, TransferCode, run_start,
 };
 pub use fogata_media::fuzzing::{parts, turn};
-use fogata_mls::{ChainLink, Followed, GroupMember};
 use fogata_net::fuzzing::{device, encoded, framed, sample_log};
 pub use fogata_net::fuzzing::{
     friend_wire, log, member_wire, node_friend, node_join, node_request, room_event, sealed_name,
     typing,
 };
 use fogata_proto::{DirectFile, DirectFileKind, DirectPayload, WireVideo, WireVoice};
-use fogata_state::{
-    Body, Changes, Entry, EntryHash, EpochLink, GroupBanner, GroupLog, GroupPicture, Ticket,
-    Verdict, payload_digest,
-};
+use fogata_state::{Body, Entry, GroupBanner, GroupPicture, Ticket};
 pub use fogata_voice::fuzzing::{ogg_read, recorder, resample, voice_play, wsola_step};
 use zeroize::Zeroizing;
 
@@ -149,11 +145,6 @@ pub const TARGETS: &[Target] = &[
         name: "at_rest",
         run: at_rest,
         seeds: at_rest_seeds,
-    },
-    Target {
-        name: "mls",
-        run: mls,
-        seeds: mls_seeds,
     },
     Target {
         name: "ogg_read",
@@ -666,226 +657,6 @@ fn at_rest_seeds() -> Vec<Vec<u8>> {
     .into_iter()
     .map(|(kind, file)| [&[kind][..], &file].concat())
     .collect()
-}
-
-/// A group on MLS for the `mls` target, made once: Ana's log with Bea's KeyPackage and the
-/// first Commit, the MLS messages beside it, Ana's state after it, and the state of a
-/// device (Cid) holding a KeyPackage and waiting to be added.
-struct MlsFixture {
-    log: GroupLog,
-    first: EntryHash,
-    first_changes: Changes,
-    first_payload: Vec<u8>,
-    first_welcome: Vec<u8>,
-    ana: Vec<u8>,
-    cid: Vec<u8>,
-    /// Bea's KeyPackage, a Commit of hers on epoch 1, Cid's KeyPackage, and a Welcome for
-    /// Cid from Ana.
-    bea_package: Vec<u8>,
-    bea_update: Vec<u8>,
-    cid_package: Vec<u8>,
-    cid_welcome: Vec<u8>,
-}
-
-fn mls_fixture() -> &'static MlsFixture {
-    static FIXTURE: std::sync::OnceLock<MlsFixture> = std::sync::OnceLock::new();
-    FIXTURE.get_or_init(|| {
-        let (ana, bea, cid) = (device(0), device(1), device(2));
-        let mut log = GroupLog::create(&ana, "friends", NOW_MS - 10_000).expect("created");
-        log.add(&ana, bea.public_key(), "Bea", NOW_MS - 9_000)
-            .expect("added");
-        let group = log.group_id();
-        let mut bea_mls = GroupMember::new(&bea, group);
-        let bea_package = bea_mls.key_package().expect("a key package");
-        let entry = Entry::sign(
-            &bea,
-            group,
-            log.heads(),
-            NOW_MS - 8_000,
-            Body::MlsKeyPackage {
-                key_package: bea_package.clone(),
-            },
-        );
-        log.insert(entry).expect("inserted");
-        let mut ana_mls = GroupMember::new(&ana, group);
-        ana_mls.start().expect("started");
-        let proposed = ana_mls
-            .commit(&[(bea.public_key(), &bea_package)], &[])
-            .expect("a commit");
-        let first_welcome = proposed.welcome.clone().expect("a welcome");
-        let entry = Entry::sign(
-            &ana,
-            group,
-            log.heads(),
-            NOW_MS - 7_000,
-            Body::Commit {
-                link: EpochLink {
-                    epoch: 0,
-                    prev: None,
-                },
-                changes: proposed.changes.clone(),
-                payload: payload_digest(&proposed.payload),
-                welcome: Some(payload_digest(&first_welcome)),
-            },
-        );
-        let first = entry.hash();
-        log.insert(entry).expect("inserted");
-        let link = ChainLink {
-            entry: first,
-            author: ana.public_key(),
-            digest: payload_digest(&proposed.payload),
-            changes: Some(&proposed.changes),
-            payload: Some(&proposed.payload),
-            welcome: Some(&first_welcome),
-        };
-        assert_eq!(
-            ana_mls.follow(&[link], NOW_MS).expect("followed"),
-            Followed::UpToDate
-        );
-        assert_eq!(
-            bea_mls.follow(&[link], NOW_MS).expect("followed"),
-            Followed::UpToDate
-        );
-        let bea_update = bea_mls.commit(&[], &[]).expect("an update").payload;
-        let cid_mls = GroupMember::new(&cid, group);
-        let cid_package = cid_mls.key_package().expect("a key package");
-        let cid_welcome = GroupMember::from_bytes(&ana, &ana_mls.to_bytes())
-            .expect("reads")
-            .commit(&[(cid.public_key(), &cid_package)], &[])
-            .expect("a commit")
-            .welcome
-            .expect("a welcome");
-        MlsFixture {
-            log,
-            first,
-            first_changes: proposed.changes.clone(),
-            first_payload: proposed.payload,
-            first_welcome,
-            ana: ana_mls.to_bytes().to_vec(),
-            cid: cid_mls.to_bytes().to_vec(),
-            bea_package,
-            bea_update,
-            cid_package,
-            cid_welcome,
-        }
-    })
-}
-
-/// What groups on MLS read from outside: a log entry, read and put in a log whose chain
-/// is then worked out (first byte 0); a KeyPackage (1); this device's state, as its file
-/// holds it (2); a Commit of Bea's, followed by Ana (3); a Welcome for Cid (4).
-pub fn mls(data: &[u8]) {
-    let Some((&kind, rest)) = data.split_first() else {
-        return;
-    };
-    let fixture = mls_fixture();
-    match kind % 5 {
-        0 => {
-            if let Ok(entry) = Entry::decode(rest) {
-                assert_eq!(Entry::decode(&entry.encode()).as_ref(), Ok(&entry));
-                let mut log = fixture.log.clone();
-                if log.insert(entry).is_ok() {
-                    let _ = log.mls_chain(|_| Verdict::Unknown);
-                }
-            }
-        }
-        1 => {
-            let _ = fogata_mls::read_key_package(rest, &device(1).public_key());
-        }
-        2 => {
-            if let Ok(member) = GroupMember::from_bytes(&device(0), rest) {
-                let _ = member.to_bytes();
-            }
-        }
-        3 => {
-            let mut ana = GroupMember::from_bytes(&device(0), &fixture.ana).expect("reads");
-            let none = Changes::default();
-            let links = [
-                ChainLink {
-                    entry: fixture.first,
-                    author: device(0).public_key(),
-                    digest: payload_digest(&fixture.first_payload),
-                    changes: Some(&fixture.first_changes),
-                    payload: Some(&fixture.first_payload),
-                    welcome: Some(&fixture.first_welcome),
-                },
-                ChainLink {
-                    entry: [7; 32],
-                    author: device(1).public_key(),
-                    digest: payload_digest(rest),
-                    changes: Some(&none),
-                    payload: Some(rest),
-                    welcome: None,
-                },
-            ];
-            let _ = ana.follow(&links, NOW_MS);
-        }
-        _ => {
-            let mut cid = GroupMember::from_bytes(&device(2), &fixture.cid).expect("reads");
-            let changes = Changes::new([device(2).public_key()], []);
-            let link = ChainLink {
-                entry: [8; 32],
-                author: device(0).public_key(),
-                digest: [9; 32],
-                changes: Some(&changes),
-                payload: None,
-                welcome: Some(rest),
-            };
-            let _ = cid.follow(&[link], NOW_MS);
-        }
-    }
-}
-
-fn mls_seeds() -> Vec<Vec<u8>> {
-    let fixture = mls_fixture();
-    let mut entries: Vec<Vec<u8>> = fixture
-        .log
-        .entries()
-        .filter(|e| e.body.is_mls())
-        .map(Entry::encode)
-        .collect();
-    let ana = device(0);
-    let group = fixture.log.group_id();
-    let ticket = fixture.log.issue_ticket(&ana, NOW_MS).expect("a ticket");
-    for body in [
-        Body::MlsJoin {
-            ticket,
-            name: "Cid".into(),
-            key_package: fixture.cid_package.clone(),
-        },
-        Body::Commit {
-            link: EpochLink {
-                epoch: 1,
-                prev: Some(fixture.first),
-            },
-            changes: Changes::default(),
-            payload: payload_digest(&fixture.bea_update),
-            welcome: None,
-        },
-        Body::Resync {
-            link: EpochLink {
-                epoch: 1,
-                prev: Some(fixture.first),
-            },
-            payload: payload_digest(b"resync"),
-        },
-    ] {
-        entries.push(Entry::sign(&ana, group, fixture.log.heads(), NOW_MS, body).encode());
-    }
-    let mut seeds: Vec<Vec<u8>> = entries
-        .into_iter()
-        .map(|e| [&[0u8][..], &e].concat())
-        .collect();
-    for (kind, bytes) in [
-        (1u8, &fixture.bea_package),
-        (2, &fixture.ana),
-        (3, &fixture.bea_update),
-        (4, &fixture.cid_welcome),
-        (4, &fixture.first_welcome),
-    ] {
-        seeds.push([&[kind][..], bytes].concat());
-    }
-    seeds
 }
 
 /// The code of the runs' account moves, the same in every run.

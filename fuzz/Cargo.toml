@@ -159,13 +159,6 @@ doc = false
 bench = false
 
 [[bin]]
-name = "mls"
-path = "fuzz_targets/mls.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
 name = "ogg_read"
 path = "fuzz_targets/ogg_read.rs"
 test = false

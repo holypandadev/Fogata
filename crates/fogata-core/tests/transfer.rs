@@ -343,7 +343,7 @@ async fn a_moved_account_talks_to_its_friend_and_group_and_the_old_copy_stops() 
         (moved.state, moved.to.as_str(), moved.name.as_str()),
         (MovedState::Moved, "Leo's desktop", "Ana")
     );
-    for gone in ["identity.key", "friends.bin", "friends.bin.bak", "mls"] {
+    for gone in ["identity.key", "friends.bin", "friends.bin.bak"] {
         assert!(!dir_a.join(gone).exists(), "{gone} is still there");
     }
     let Err(error) = Core::start(dir_a.clone(), net(0, &[])) else {

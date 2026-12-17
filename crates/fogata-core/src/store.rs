@@ -67,9 +67,6 @@ use self::sealing::SealPhase;
 pub use self::sealing::{BACKUP_DIR, REFUSED_DIR, SEALING_FILE, SET_ASIDE_FILE, Sealing};
 use crate::vault::{self, Keychain};
 
-/// Where this device keeps its MLS state, one file per group.
-const MLS_DIR: &str = "mls";
-
 /// The file in a data folder that says which layout of it the build that last opened it
 /// writes: its files and folders and what they hold ([`LAYOUT`]).
 pub(crate) const LAYOUT_FILE: &str = "layout";
@@ -467,14 +464,9 @@ impl Store {
             .map(|entry| entry.path())
             .filter(|path| path.is_dir())
             .collect();
-        for dir in [
-            self.dir.clone(),
-            self.dir.join("logs"),
-            self.dir.join(MLS_DIR),
-            direct,
-        ]
-        .into_iter()
-        .chain(chats)
+        for dir in [self.dir.clone(), self.dir.join("logs"), direct]
+            .into_iter()
+            .chain(chats)
         {
             let Ok(entries) = fs::read_dir(&dir) else {
                 continue;
@@ -980,55 +972,6 @@ impl Store {
             .join(format!("{}.picture", hex::encode(group_id.as_bytes())))
     }
 
-    /// This device's MLS state for a group, in a file of its own written whole, so that what
-    /// a newer state leaves out (secrets of past epochs, say) goes from the disk with the
-    /// file it replaces.
-    fn mls_path(&self, group_id: &GroupId) -> PathBuf {
-        self.dir
-            .join(MLS_DIR)
-            .join(format!("{}.bin", hex::encode(group_id.as_bytes())))
-    }
-
-    /// This device's MLS state for the group, if it keeps one (see
-    /// `fogata_mls::GroupMember::to_bytes`).
-    pub fn mls_state(&self, group_id: &GroupId) -> Result<Option<Zeroizing<Vec<u8>>>> {
-        let key = self.data_key()?;
-        let path = self.mls_path(group_id);
-        let bytes = match fs::read(&path) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-            read => {
-                Zeroizing::new(read.with_context(|| format!("cannot read {}", path.display()))?)
-            }
-        };
-        let context = mls_context(&hex::encode(group_id.as_bytes()));
-        Ok(Some(
-            from_disk(key.as_ref(), &context, &bytes)
-                .with_context(|| format!("{} is damaged", path.display()))?,
-        ))
-    }
-
-    /// Keeps `state` as this device's MLS state for the group, sealed with the folder's key
-    /// when it has one, under a context that names the group.
-    pub fn save_mls_state(&self, group_id: &GroupId, state: &[u8]) -> Result<()> {
-        let key = self.data_key()?;
-        let dir = self.dir.join(MLS_DIR);
-        fs::create_dir_all(&dir).with_context(|| format!("cannot create {}", dir.display()))?;
-        let context = mls_context(&hex::encode(group_id.as_bytes()));
-        write_private(
-            &self.mls_path(group_id),
-            &to_disk(key.as_ref(), &context, state)?,
-        )
-    }
-
-    /// Forgets this device's MLS state for the group.
-    pub fn remove_mls_state(&self, group_id: &GroupId) -> Result<()> {
-        let path = self.mls_path(group_id);
-        match fs::remove_file(&path) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-            removed => removed.with_context(|| format!("cannot remove {}", path.display())),
-        }
-    }
-
     /// Loads this device's identity, creating it on first use.
     pub fn identity(&self) -> Result<(DeviceIdentity, bool)> {
         // An account moved to another computer is never used here again, nor replaced.
@@ -1192,12 +1135,6 @@ fn copy_aside(from: &Path, to: &Path) -> std::io::Result<()> {
 
 /// Plain copies of damaged files made before the folder was sealed are sealed under this.
 pub(crate) const DAMAGED: &str = "damaged";
-
-/// What the MLS state of the group named `group` (in hex) is sealed for: a group's file put
-/// in another's place does not open.
-pub(crate) fn mls_context(group: &str) -> String {
-    format!("{MLS_DIR}/{group}")
-}
 
 /// What a file holds: `bytes` opened with `key` when they are sealed, else as they are. A
 /// sealed file without a key does not read.

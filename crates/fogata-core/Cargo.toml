@@ -13,7 +13,6 @@ base64.workspace = true
 fogata-crypto.workspace = true
 fogata-friends.workspace = true
 fogata-media.workspace = true
-fogata-mls = { workspace = true, optional = true }
 fogata-net.workspace = true
 fogata-proto.workspace = true
 fogata-voice.workspace = true
@@ -47,7 +46,6 @@ lab = []
 # Entry points for fuzzing the decoders of everything that comes from outside (`fuzzing`
 # module; `fuzz/` and `tools/fuzz.sh` run them).
 fuzzing = [
-    "dep:fogata-mls",
     "fogata-friends/fuzzing",
     "fogata-media/fuzzing",
     "fogata-net/fuzzing",
@@ -60,7 +58,6 @@ workspace = true
 [dev-dependencies]
 fogata-friends = { workspace = true, features = ["fuzzing"] }
 fogata-media = { workspace = true, features = ["fuzzing"] }
-fogata-mls.workspace = true
 fogata-net = { workspace = true, features = ["fuzzing"] }
 fogata-state = { workspace = true, features = ["counts"] }
 fogata-voice = { workspace = true, features = ["fuzzing"] }

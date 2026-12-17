@@ -74,7 +74,6 @@ long_runs!(
     invite,
     records,
     at_rest,
-    mls,
     ogg_read,
     voice_play,
     wsola_step,

@@ -47,7 +47,7 @@ contents below.
    [the ladder](architecture/5-group-management.md#52-the-ladder),
    [invites](architecture/5-group-management.md#53-invites),
    [epochs and keys](architecture/5-group-management.md#54-epochs-and-keys),
-   [MLS](architecture/5-group-management.md#55-mls-in-progress)
+   [log entries kept for MLS](architecture/5-group-management.md#55-log-entries-kept-for-mls-reserved)
    - 5b. [Profiles and friends](architecture/5b-profiles-and-friends.md#5b-profiles-and-friends-fogata-friends)
    - 5c. [The application core](architecture/5c-application-core.md#5c-the-application-core-fogata-core)
    - 5d. [The desktop application](architecture/5d-desktop-application.md#5d-the-desktop-application-app-fogata-ffi)
@@ -131,9 +131,6 @@ Fogata/
                           the chain of MLS epochs, and a voice room's state (room.rs).
                           `before/` is the crate as it was at level one, for its tests (5.1).
                           No I/O.
-    fogata-mls/           MLS (RFC 9420) for group keys: its own crypto provider, a device's
-                          MLS state for a group, the epoch secrets it exports (5.5). Not used
-                          by the application yet. No I/O.
     fogata-friends/       Profiles, friend secrets, invite links and codes, friend handshakes.
                           No I/O.
     fogata-core/          What the application builds on: storage, one node for every group
@@ -177,11 +174,10 @@ made on purpose and said why, never only a line in a `Cargo.toml`.
 |---|---|---|
 | 0 | fogata-crypto, fogata-voice, fogata-denoise, fogata-tray | Pieces of their own, on nothing of Fogata's |
 | 1 | fogata-proto, fogata-state, fogata-friends, fogata-update | What is said and kept: wire formats, the group log, friends, releases (each on fogata-crypto) |
-| 2 | fogata-mls | MLS for group keys, on fogata-state's chain |
-| 3 | fogata-net | The node: transport, discovery, groups, friends, files and updates over the network |
-| 4 | fogata-media | Calls, on the node |
-| 5 | fogata-core | The application's logic and storage, on everything above |
-| 6 | fogata (fogata-cli), fogata-ffi | The programs: the command line and the bridge of the Flutter app |
+| 2 | fogata-net | The node: transport, discovery, groups, friends, files and updates over the network |
+| 3 | fogata-media | Calls, on the node |
+| 4 | fogata-core | The application's logic and storage, on everything above |
+| 5 | fogata (fogata-cli), fogata-ffi | The programs: the command line and the bridge of the Flutter app |
 
 Tests may also use a crate of their own layer (fogata-state's compare it with its frozen
 copy, `fogata-state-before`) or further down, never one above. Two edges are there for

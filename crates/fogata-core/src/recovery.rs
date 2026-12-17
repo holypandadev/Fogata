@@ -1035,7 +1035,7 @@ fn restore_in(
 }
 
 /// Whether `dir` holds anything of an account worth keeping: a profile even damaged, groups,
-/// MLS states, chats, the plain copies sealing left, or an identity with any of them:
+/// chats, the plain copies sealing left, or an identity with any of them:
 /// anything a move would take but the settings a new folder starts with. A profile that does
 /// not read is still an account: its identity, groups and chats are there. A data key alone
 /// (`sealed.json`, and how far sealing got) is not: the application makes one for a new
@@ -1348,7 +1348,7 @@ mod tests {
         dir
     }
 
-    /// An account with a profile, a group with its MLS state, and a chat with a picture.
+    /// An account with a profile, a group, and a chat with a picture.
     struct Account {
         identity: DeviceIdentity,
         manager: DeviceIdentity,
@@ -1367,9 +1367,6 @@ mod tests {
         let mut log = GroupLog::create(&manager, "Home", 1).unwrap();
         log.add(&manager, identity.public_key(), name, 2).unwrap();
         store.save_group_log(&log, "Home").unwrap();
-        store
-            .save_mls_state(&log.group_id(), format!("{name}'s MLS state").as_bytes())
-            .unwrap();
         let chats = DirectStore::open_sealed(dir, store.data_key().unwrap());
         let friend = DeviceIdentity::generate().unwrap().public_key();
         let picture = Attachment {
@@ -1418,7 +1415,7 @@ mod tests {
     struct Seen {
         device: DevicePublicKey,
         name: String,
-        groups: Vec<(String, Vec<fogata_state::EntryHash>, Option<Vec<u8>>)>,
+        groups: Vec<(String, Vec<fogata_state::EntryHash>)>,
         chat: Chat,
         picture: Option<Vec<u8>>,
     }
@@ -1431,11 +1428,7 @@ mod tests {
             .iter()
             .map(|g| {
                 let log = store.load_log(g).unwrap();
-                let mls = store
-                    .mls_state(&log.group_id())
-                    .unwrap()
-                    .map(|s| s.to_vec());
-                (g.name.clone(), log.hashes_in_order(), mls)
+                (g.name.clone(), log.hashes_in_order())
             })
             .collect();
         let chats = DirectStore::open_sealed(dir, store.data_key().unwrap());
@@ -2508,9 +2501,7 @@ mod tests {
 
     /// A member's account restored from a copy made before the group started a new epoch:
     /// the log it gets from the members brings the new epoch's secret, sealed to the same
-    /// device, so it reads and writes in the group again by itself. (MLS does not run in the
-    /// application yet: fogata-mls's `an_older_copy_put_back_catches_up_unless_it_committed`
-    /// says what it will do then.)
+    /// device, so it reads and writes in the group again by itself.
     #[test]
     fn a_member_restored_from_an_older_copy_gets_the_group_s_newer_epoch() {
         let base = folder("epoch");

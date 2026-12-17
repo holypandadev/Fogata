@@ -7,7 +7,7 @@
 //! everything after it with the run's keys (fogata-friends' `transfer`).
 //!
 //! The computer with the account stops its node before anything is read, so what moves is
-//! the folder as it was, the MLS state and the group logs at the same epochs. Every file goes
+//! the folder as it was, the group logs at the epochs they are at. Every file goes
 //! in the form a folder without a key keeps it and is sealed again on the new computer with a
 //! key of its own keychain, in `incoming/` of its data folder. Nothing is used there until the
 //! end, which goes in three steps so that there is never a second "you":
@@ -18,7 +18,7 @@
 //!    and says `Commit`.
 //! 3. The new one puts `incoming/` in place of its folder's files, a step that goes on at the
 //!    next start if the computer stops in the middle, and says `Active`; the old one then
-//!    deletes its identity, its friend secrets and its MLS state, and shows that the account
+//!    deletes its identity and its friend secrets, and shows that the account
 //!    moved. Chats and files stay there, sealed, until the person deletes them ([`forget`]).
 //!
 //! A move cut short before step 2 changes nothing on either side: the new computer throws
@@ -2733,7 +2733,7 @@ fn mark_moved(dir: &Path, moved: &Moved) -> Result<()> {
 }
 
 /// The new computer uses the account now: this one keeps nothing that makes it that person
-/// (the identity, the friend secrets, the MLS state), only what the person may delete later.
+/// (the identity, the friend secrets), only what the person may delete later.
 /// Each of those files is written over before it goes ([`wipe`]).
 fn deactivate(dir: &Path) -> Result<()> {
     if vault::key_name(dir).is_none() {
@@ -2760,7 +2760,7 @@ fn deactivate(dir: &Path) -> Result<()> {
     }
     // The plain files refused by sealing are secrets of the account too, or were taken
     // for some, in the clear.
-    for sub in ["mls", crate::store::BACKUP_DIR, crate::store::REFUSED_DIR] {
+    for sub in [crate::store::BACKUP_DIR, crate::store::REFUSED_DIR] {
         let path = dir.join(sub);
         if fs::symlink_metadata(&path).is_ok() {
             wipe(&path)?;
@@ -3973,12 +3973,7 @@ mod tests {
         ] {
             fs::write(dir.join(file), b"x").unwrap();
         }
-        for sub in [
-            "mls",
-            crate::store::BACKUP_DIR,
-            crate::store::REFUSED_DIR,
-            "logs",
-        ] {
+        for sub in [crate::store::BACKUP_DIR, crate::store::REFUSED_DIR, "logs"] {
             fs::create_dir_all(dir.join(sub)).unwrap();
             fs::write(dir.join(sub).join("x"), b"x").unwrap();
         }
@@ -4009,23 +4004,24 @@ mod tests {
     #[test]
     fn what_a_move_leaves_behind_is_written_over() {
         let dir = folder("wiped");
-        fs::create_dir_all(dir.join("mls")).unwrap();
+        let backup = dir.join(crate::store::BACKUP_DIR);
+        fs::create_dir_all(&backup).unwrap();
         let secret = b"0123456789abcdef0123456789abcdef";
         fs::write(dir.join("identity.key"), secret).unwrap();
-        fs::write(dir.join("mls").join("g.bin"), secret).unwrap();
+        fs::write(backup.join("identity.key"), secret).unwrap();
         let outside = folder("wiped-outside");
         fs::create_dir_all(&outside).unwrap();
         fs::write(outside.join("kept"), secret).unwrap();
         std::os::unix::fs::symlink(outside.join("kept"), dir.join("friends.bin")).unwrap();
-        let (seen, seen_mls) = (outside.join("seen"), outside.join("seen-mls"));
+        let (seen, seen_copy) = (outside.join("seen"), outside.join("seen-copy"));
         fs::hard_link(dir.join("identity.key"), &seen).unwrap();
-        fs::hard_link(dir.join("mls").join("g.bin"), &seen_mls).unwrap();
+        fs::hard_link(backup.join("identity.key"), &seen_copy).unwrap();
         deactivate(&dir).unwrap();
         assert!(!dir.join("identity.key").exists());
         assert!(fs::symlink_metadata(dir.join("friends.bin")).is_err());
-        assert!(!dir.join("mls").exists());
+        assert!(!backup.exists());
         assert_eq!(fs::read(&seen).unwrap(), [0; 32]);
-        assert_eq!(fs::read(&seen_mls).unwrap(), [0; 32]);
+        assert_eq!(fs::read(&seen_copy).unwrap(), [0; 32]);
         assert_eq!(fs::read(outside.join("kept")).unwrap(), secret);
         fs::remove_dir_all(&dir).unwrap();
         fs::remove_dir_all(&outside).unwrap();

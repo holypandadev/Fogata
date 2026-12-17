@@ -16,8 +16,8 @@ use zeroize::Zeroizing;
 #[cfg(test)]
 use super::faults;
 use super::{
-    DAMAGED, DoesNotOpen, MLS_DIR, Store, aside_path, copy_aside, key_lock, mls_context,
-    remove_copies, sealed_bytes, take_lock, with_suffix, write_private,
+    DAMAGED, DoesNotOpen, Store, aside_path, copy_aside, key_lock, remove_copies, sealed_bytes,
+    take_lock, with_suffix, write_private,
 };
 use crate::vault::{self, Keychain};
 
@@ -70,7 +70,7 @@ struct Noted {
 }
 
 /// What a start does with the plain secrets (the identity, the friends file and its copies,
-/// the recovery key, the MLS state) it finds in a folder that has a key.
+/// the recovery key) it finds in a folder that has a key.
 ///
 /// Anyone who can write the folder but not read the keychain (a synced or backed-up copy, a
 /// computer left alone) can put plain files there. Sealing them as a folder being sealed
@@ -87,7 +87,7 @@ enum PlainSecrets {
     /// Sealing is under way, as noted with the key: plain secrets are the account's own.
     Seal,
     /// Sealing was begun by an earlier version, noted in the clear (or not at all), and
-    /// neither the identity nor the friends file is sealed yet: they and the MLS state are
+    /// neither the identity nor the friends file is sealed yet: they are
     /// sealed (taking them over gives nothing more than putting a whole other folder in this
     /// one's place would), and a plain recovery key is refused: copies of what is sealed here
     /// must not go to a key someone put next to it. Its person turns copies on again.
@@ -101,7 +101,7 @@ enum PlainSecrets {
     ///
     /// Someone who can write the folder could leave such a folder too, but only while the
     /// account's identity lies in it in the clear (until the start after sealing ended),
-    /// where they could read it, and the friends file and the MLS state beside it, anyway.
+    /// where they could read it, and the friends file beside it, anyway.
     Resume,
     /// Every plain secret is refused.
     Refuse,
@@ -249,7 +249,7 @@ impl Store {
     /// every secret in it was found sealed and opening with `key`, which is checked once,
     /// when sealing ends; later starts refuse the plain secrets they find ([`PlainSecrets`]).
     /// Then the plain copies of the chats go at once: they would keep, in the clear, what
-    /// disappears from the chats meanwhile. The identity, the friends file and the MLS state
+    /// disappears from the chats meanwhile. The identity and the friends file
     /// keep theirs until a later start opens the folder whole ([`Store::drop_backup`]): a
     /// keychain that gave the key back once may still lose it (a reset keychain, an item
     /// tied to the program's signature), and without those copies the account would be gone.
@@ -353,7 +353,7 @@ impl Store {
     }
 
     /// Checks that every secret of the folder is sealed and opens with `key`: the identity,
-    /// the friends file and its copy, the MLS state and the direct chats' journals, pins and
+    /// the friends file and its copy, and the direct chats' journals, pins and
     /// profiles. Copies of damaged files only need to be sealed: being damaged, they may not
     /// open. Attachments are sealed in the background, and told apart when asked
     /// ([`crate::direct::store::DirectStore::holds_plain_file`]).
@@ -380,16 +380,6 @@ impl Store {
                 .starts_with("friends.bin.damaged")
             {
                 sealed_bytes(&entry.path())?;
-            }
-        }
-        for entry in fs::read_dir(self.dir.join(MLS_DIR))
-            .into_iter()
-            .flatten()
-            .flatten()
-        {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if let Some(group) = name.strip_suffix(".bin") {
-                opens(&entry.path(), &mls_context(group))?;
             }
         }
         crate::direct::store::check_sealed(&self.dir, key)
@@ -439,16 +429,6 @@ impl Store {
                 .starts_with("friends.bin.damaged")
             {
                 self.seal_whole(key, &entry.path(), DAMAGED, take)?;
-            }
-        }
-        for entry in fs::read_dir(self.dir.join(MLS_DIR))
-            .into_iter()
-            .flatten()
-            .flatten()
-        {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if let Some(group) = name.strip_suffix(".bin") {
-                self.seal_whole(key, &entry.path(), &mls_context(group), take)?;
             }
         }
         crate::direct::store::seal_plain(&self.dir, key, &|path, bytes| self.back_up(path, bytes))
@@ -530,36 +510,22 @@ impl Store {
     /// ([`PlainSecrets::Resume`]): only while the identity's plain copy of that sealing is
     /// still there ([`Store::cut_short_here`]), only when its copy holds the same (or it has
     /// none: sealing never reached it), and only where nothing is now (a profile made since
-    /// stays). The friends file and its copy, the MLS state and the recovery key (only as
+    /// stays). The friends file and its copy and the recovery key (only as
     /// its copy holds it) are taken back; anything else stays refused.
     fn take_back_refused(&self, key: &DataKey) {
         let refused = self.dir.join(REFUSED_DIR);
         if !refused.is_dir() || !self.cut_short_here(key) {
             return;
         }
-        let mut back = vec![
-            (self.friends_path(), "friends".to_string(), false),
-            (self.friends_copy_path(), "friends".to_string(), false),
+        let back = [
+            (self.friends_path(), "friends", false),
+            (self.friends_copy_path(), "friends", false),
             (
                 self.dir.join(crate::recovery::KEY_FILE),
-                crate::recovery::KEY_CONTEXT.to_string(),
+                crate::recovery::KEY_CONTEXT,
                 true,
             ),
         ];
-        for entry in fs::read_dir(refused.join(MLS_DIR))
-            .into_iter()
-            .flatten()
-            .flatten()
-        {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if let Some(group) = name.strip_suffix(".bin") {
-                back.push((
-                    self.dir.join(MLS_DIR).join(&name),
-                    mls_context(group),
-                    false,
-                ));
-            }
-        }
         let mut friends_kept_since = false;
         for (path, context, recovery) in back {
             // The friends file's copy goes with it: beside one made since, it would hold
@@ -568,7 +534,7 @@ impl Store {
                 continue;
             }
             let take = PlainSecrets::Resume.take(recovery);
-            match self.take_back(key, &path, &context, take) {
+            match self.take_back(key, &path, context, take) {
                 Ok(true) => {}
                 Ok(false) if path == self.friends_path() => {
                     friends_kept_since =
@@ -579,9 +545,7 @@ impl Store {
             }
         }
         // Nothing left in it: it goes, and nothing says files were refused any more.
-        for dir in [refused.join(MLS_DIR), refused] {
-            let _ = fs::remove_dir(dir);
-        }
+        let _ = fs::remove_dir(refused);
     }
 
     /// Takes the refused file for `path` back to it, sealed for `context`, when `take` says
@@ -724,8 +688,8 @@ impl Store {
         Ok(())
     }
 
-    /// Removes the plain copies left by sealing (those of the identity, the friends file and
-    /// the MLS state, and all of them when sealing was cut short), at a start after the one
+    /// Removes the plain copies left by sealing (those of the identity and the friends file,
+    /// and all of them when sealing was cut short), at a start after the one
     /// that found every secret sealed ([`SealPhase::Done`]), once the folder opened whole
     /// with the key the keychain gave again.
     pub fn drop_backup(&self) {
@@ -842,9 +806,8 @@ impl Store {
     /// (a friends file saved meanwhile, a chat that took new records) is not damaged any
     /// more. The damaged file is kept aside first (a link, or a copy), and only then is the
     /// plain copy from before sealing put in its place, sealed, in one step, so the folder never
-    /// lacks the file. Only the identity and the friends file are taken back so: an MLS
-    /// state from before sealing would bring back an epoch, and keys, the group left behind,
-    /// and chats keep no plain copy once sealed; those are only set aside.
+    /// lacks the file. Only the identity and the friends file are taken back so: chats
+    /// keep no plain copy once sealed; those are only set aside.
     fn set_aside(&self, key: &DataKey, bytes: &[u8]) -> Result<()> {
         let note = key
             .open_whole(SET_ASIDE_CONTEXT, bytes)
@@ -955,7 +918,7 @@ mod tests {
         time::Duration,
     };
 
-    use fogata_crypto::{DeviceIdentity, DevicePublicKey, GroupId, at_rest::DataKey};
+    use fogata_crypto::{DeviceIdentity, DevicePublicKey, at_rest::DataKey};
     use fogata_friends::FriendBook;
 
     use super::*;
@@ -1051,46 +1014,6 @@ mod tests {
         let name = copy.file_name().unwrap().to_string_lossy().into_owned();
         assert!(!copy.with_file_name(format!("{name}.damaged")).exists());
         assert!(!dir.join(SET_ASIDE_FILE).exists());
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    /// A group's MLS state set aside is not taken back from before sealing: that would
-    /// bring back an epoch, and its keys, the group left behind.
-    #[test]
-    fn a_damaged_mls_state_is_set_aside_without_taking_an_old_one_back() {
-        let dir = folder("mls-aside");
-        plain_folder(&dir);
-        let group = GroupId::from_bytes(&[7; 16]).unwrap();
-        {
-            let store = Store::open_with(dir.clone(), Keychain::Off).unwrap();
-            store.save_mls_state(&group, b"epoch one").unwrap();
-        }
-        let keys = Arc::new(MemoryKeyStore::default());
-        let open = || Store::open_with(dir.clone(), Keychain::Seal(keys.clone())).unwrap();
-        let store = open();
-        store.identity().unwrap();
-        assert!(store.sealed());
-        let state = store.mls_path(&group);
-        drop(store);
-        let mut bytes = fs::read(&state).unwrap();
-        let middle = bytes.len() / 2;
-        bytes[middle] ^= 1;
-        fs::write(&state, &bytes).unwrap();
-        fs::remove_file(dir.join(SEALING_FILE)).unwrap();
-        let store = open();
-        store.identity().unwrap();
-        assert_eq!(store.damaged(), Some(state.clone()));
-        store.set_aside_at_next_start(&state).unwrap();
-        drop(store);
-        let store = open();
-        store.identity().unwrap();
-        assert!(!state.exists(), "an old MLS state was taken back");
-        let name = state.file_name().unwrap().to_string_lossy().into_owned();
-        assert_eq!(
-            fs::read(state.with_file_name(format!("{name}.damaged"))).unwrap(),
-            bytes
-        );
-        assert!(store.sealed(), "{:?}", store.unfinished());
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -1385,57 +1308,6 @@ mod tests {
     }
 
     #[test]
-    fn mls_state_is_sealed_for_its_group_and_goes_whole() {
-        let dir = folder("mls");
-        let groups = [
-            GroupId::from_bytes(&[1; 16]).unwrap(),
-            GroupId::from_bytes(&[2; 16]).unwrap(),
-        ];
-        let secret = b"the secrets of an MLS epoch".to_vec();
-        // A plain folder keeps it plain, and seals it with the rest.
-        let plain = Store::open_with(dir.clone(), Keychain::Off).unwrap();
-        plain.identity().unwrap();
-        assert_eq!(plain.mls_state(&groups[0]).unwrap(), None);
-        plain.save_mls_state(&groups[0], &secret).unwrap();
-        let path = dir
-            .join(MLS_DIR)
-            .join(format!("{}.bin", hex::encode([1u8; 16])));
-        assert_eq!(fs::read(&path).unwrap(), secret);
-        drop(plain);
-        let keys = Arc::new(MemoryKeyStore::default());
-        let store = Store::open_with(dir.clone(), Keychain::Seal(keys.clone())).unwrap();
-        assert_eq!(
-            store.mls_state(&groups[0]).unwrap().map(|s| s.to_vec()),
-            Some(secret.to_vec())
-        );
-        assert!(store.sealed());
-        let sealed = fs::read(&path).unwrap();
-        assert!(sealed_form(&sealed).is_some());
-        assert!(!contains(&sealed, &secret));
-        // Written again, the file holds only the new state; another group's file in its
-        // place does not open.
-        store.save_mls_state(&groups[0], b"newer").unwrap();
-        store.save_mls_state(&groups[1], b"other group").unwrap();
-        assert_eq!(
-            store.mls_state(&groups[0]).unwrap().map(|s| s.to_vec()),
-            Some(b"newer".to_vec())
-        );
-        let other = dir
-            .join(MLS_DIR)
-            .join(format!("{}.bin", hex::encode([2u8; 16])));
-        fs::copy(&other, &path).unwrap();
-        assert!(store.mls_state(&groups[0]).is_err());
-        store.remove_mls_state(&groups[0]).unwrap();
-        store.remove_mls_state(&groups[0]).unwrap();
-        assert_eq!(store.mls_state(&groups[0]).unwrap(), None);
-        assert_eq!(
-            store.mls_state(&groups[1]).unwrap().map(|s| s.to_vec()),
-            Some(b"other group".to_vec())
-        );
-        fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
     fn sealing_cut_short_goes_on_at_the_next_start() {
         let dir = folder("cut");
         let (me, friend, chat) = plain_folder(&dir);
@@ -1494,15 +1366,13 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// The secrets of a folder made by [`plain_folder`] and given an MLS state.
+    /// The secrets of a folder made by [`plain_folder`].
     fn secrets(dir: &Path, friend: &DevicePublicKey) -> Vec<PathBuf> {
         let chat_dir = dir.join("direct").join(hex::encode(friend.as_bytes()));
         vec![
             dir.join("identity.key"),
             dir.join("friends.bin"),
             dir.join("friends.bin.bak"),
-            dir.join(MLS_DIR)
-                .join(format!("{}.bin", hex::encode([3u8; 16]))),
             chat_dir.join("journal"),
             chat_dir.join("profile"),
         ]
@@ -1510,17 +1380,6 @@ mod tests {
 
     fn is_sealed(path: &Path) -> bool {
         sealed_form(&fs::read(path).unwrap()).is_some()
-    }
-
-    /// [`plain_folder`] with the MLS state of a group too.
-    fn plain_folder_with_mls(dir: &Path) -> (DevicePublicKey, DevicePublicKey, Chat) {
-        let made = plain_folder(dir);
-        let store = Store::open_with(dir.to_path_buf(), Keychain::Off).unwrap();
-        let group = GroupId::from_bytes(&[3; 16]).unwrap();
-        store
-            .save_mls_state(&group, b"the secrets of an epoch")
-            .unwrap();
-        made
     }
 
     /// Opens the folder as the application does, and checks it holds the account whole.
@@ -1533,11 +1392,6 @@ mod tests {
         let store = Store::open_with(dir.to_path_buf(), Keychain::Seal(keys.clone())).unwrap();
         assert_eq!(store.identity().unwrap().0.public_key(), *me);
         assert_eq!(store.friends().unwrap().unwrap().profile.name, "Marta R");
-        let group = GroupId::from_bytes(&[3; 16]).unwrap();
-        assert_eq!(
-            store.mls_state(&group).unwrap().map(|s| s.to_vec()),
-            Some(b"the secrets of an epoch".to_vec())
-        );
         let chats = DirectStore::open_sealed(dir, store.data_key().unwrap());
         assert_eq!(chats.load(friend).unwrap().chat, *chat);
         store
@@ -1548,7 +1402,7 @@ mod tests {
     #[test]
     fn a_folder_whose_copies_cannot_be_made_says_it_is_not_sealed() {
         let dir = folder("no-copies");
-        let made = plain_folder_with_mls(&dir);
+        let made = plain_folder(&dir);
         let plain = files_of(&dir);
         fs::write(dir.join(BACKUP_DIR), b"not a folder").unwrap();
         let keys = Arc::new(MemoryKeyStore::default());
@@ -1587,11 +1441,11 @@ mod tests {
     #[test]
     fn a_folder_sealed_before_sealing_was_noted_is_checked_at_its_next_start() {
         let dir = folder("unnoted");
-        let made = plain_folder_with_mls(&dir);
+        let made = plain_folder(&dir);
         let plain = files_of(&dir);
         let keys = Arc::new(MemoryKeyStore::default());
         drop(opens_whole(&dir, &keys, &made));
-        let journal = secrets(&dir, &made.1)[4].clone();
+        let journal = secrets(&dir, &made.1)[3].clone();
         fs::write(&journal, &plain[&journal]).unwrap();
         fs::remove_file(dir.join(SEALING_FILE)).unwrap();
         let store = opens_whole(&dir, &keys, &made);
@@ -1616,10 +1470,10 @@ mod tests {
     /// The plain recovery key of the folders below: what it holds does not matter here.
     const RECOVERY: &[u8] = b"the recovery key of the account";
 
-    /// The folder [`plain_folder_with_mls`] makes, with a recovery key, as 0.1.0-beta.7 or
+    /// The folder [`plain_folder`] makes, with a recovery key, as 0.1.0-beta.7 or
     /// earlier left it when sealing it stopped after the identity (a full disk, a computer
     /// that stopped): the identity sealed, with its plain copy aside, the friends file, its
-    /// copy, the recovery key, the MLS state and a chat's journal still plain, and sealing
+    /// copy, the recovery key and a chat's journal still plain, and sealing
     /// noted as `phase` in the clear, as those versions wrote the note. `copied` names the
     /// plain files sealing had copied aside before it stopped. Returns the plain files.
     fn cut_short_by_an_older_version(
@@ -1631,7 +1485,7 @@ mod tests {
         (DevicePublicKey, DevicePublicKey, Chat),
         BTreeMap<PathBuf, Vec<u8>>,
     ) {
-        let made = plain_folder_with_mls(dir);
+        let made = plain_folder(dir);
         fs::write(dir.join(crate::recovery::KEY_FILE), RECOVERY).unwrap();
         let plain = files_of(dir);
         drop(
@@ -1663,14 +1517,9 @@ mod tests {
         (made, plain)
     }
 
-    /// The paths of the folder's friends file, its copy and the group's MLS state.
-    fn account_files(dir: &Path) -> [PathBuf; 3] {
-        [
-            dir.join("friends.bin"),
-            dir.join("friends.bin.bak"),
-            dir.join(MLS_DIR)
-                .join(format!("{}.bin", hex::encode([3u8; 16]))),
-        ]
+    /// The paths of the folder's friends file and its copy.
+    fn account_files(dir: &Path) -> [PathBuf; 2] {
+        [dir.join("friends.bin"), dir.join("friends.bin.bak")]
     }
 
     /// A folder whose sealing an older version cut short, noted in the clear as begun or
@@ -1699,7 +1548,7 @@ mod tests {
             let recovery = dir.join(crate::recovery::KEY_FILE);
             let mut copied: Vec<&Path> = vec![&files[0]];
             if copied_all {
-                copied.extend([files[1].as_path(), files[2].as_path(), recovery.as_path()]);
+                copied.extend([files[1].as_path(), recovery.as_path()]);
             }
             let (made, _) = cut_short_by_an_older_version(&dir, &keys, &phase, &copied);
             // Asked first, as the application does: the profile is there.
@@ -1775,7 +1624,7 @@ mod tests {
         );
         // The rest, which sealing never reached, is sealed; the folder says where the
         // friends file is kept, rather than look like a new device's.
-        assert!(is_sealed(&files[1]) && is_sealed(&files[2]));
+        assert!(is_sealed(&files[1]));
         assert!(store.friends().unwrap().is_none());
         assert_eq!(store.friends_kept(), Some(dir.join(REFUSED_DIR)));
         // A profile made then sets the copy aside rather than write over it.
@@ -1791,15 +1640,14 @@ mod tests {
         // Sealed whole, and started again: the identity's plain copy is gone. A plain note
         // and plain secrets with copies of their own put back are refused.
         let dir = folder("planted-note-later");
-        let made = plain_folder_with_mls(&dir);
+        let made = plain_folder(&dir);
         let keys = Arc::new(MemoryKeyStore::default());
         drop(opens_whole(&dir, &keys, &made));
         opens_whole(&dir, &keys, &made).drop_backup();
         assert!(!dir.join(BACKUP_DIR).exists());
         let files = account_files(&dir);
-        let before: Vec<_> = files.iter().map(|p| fs::read(p).unwrap()).collect();
         fs::create_dir_all(dir.join(BACKUP_DIR)).unwrap();
-        for path in &files[..2] {
+        for path in &files {
             fs::write(path, &theirs).unwrap();
             fs::write(
                 dir.join(BACKUP_DIR).join(path.file_name().unwrap()),
@@ -1815,7 +1663,6 @@ mod tests {
             assert_eq!(fs::read(dir.join(REFUSED_DIR).join(name)).unwrap(), theirs);
         }
         assert_eq!(store.friends_kept(), Some(dir.join(REFUSED_DIR)));
-        assert_eq!(fs::read(&files[2]).unwrap(), before[2]);
         drop(store);
         fs::remove_dir_all(&dir).unwrap();
 
@@ -1836,11 +1683,6 @@ mod tests {
         assert_eq!(
             fs::read(dir.join(REFUSED_DIR).join("friends.bin")).unwrap(),
             theirs
-        );
-        assert!(
-            dir.join(REFUSED_DIR)
-                .join(files[2].strip_prefix(&dir).unwrap())
-                .exists()
         );
         drop(store);
         fs::remove_dir_all(&dir).unwrap();
@@ -1900,23 +1742,22 @@ mod tests {
             drop(store);
             let store = opens_whole(&dir, &keys, &made);
             assert!(store.sealed());
-            for path in &files[..3] {
+            for path in &files[..2] {
                 assert!(is_sealed(path), "{}", path.display());
             }
             if copied_all {
-                assert!(is_sealed(&files[3]));
+                assert!(is_sealed(&files[2]));
                 assert!(!refused.exists());
                 assert!(!store.holds_refused());
             } else {
                 // A recovery key sealing never copied aside stays refused, and is told.
-                assert!(!files[3].exists());
+                assert!(!files[2].exists());
                 assert_eq!(
                     fs::read(refused.join(crate::recovery::KEY_FILE)).unwrap(),
                     RECOVERY
                 );
                 assert!(store.holds_refused());
                 assert!(!refused.join("friends.bin").exists());
-                assert!(!refused.join(MLS_DIR).exists());
             }
             drop(store);
             opens_whole(&dir, &keys, &made).drop_backup();
@@ -1970,7 +1811,7 @@ mod tests {
         assert!(refused.join("friends.bin").exists());
         assert!(refused.join("friends.bin.bak").exists());
         assert!(!files[1].exists());
-        assert!(is_sealed(&files[2]) && is_sealed(&files[3]));
+        assert!(is_sealed(&files[2]));
         assert!(store.holds_refused());
         assert_eq!(store.friends_kept(), None);
         drop(store);
@@ -1991,7 +1832,7 @@ mod tests {
         assert!(!store.has_profile().unwrap());
         assert!(!files[0].exists() && !files[1].exists());
         assert_eq!(store.friends_kept(), Some(dir.join(REFUSED_DIR)));
-        // The MLS state, as its copy holds it, came back.
+        // The recovery key, as its copy holds it, came back.
         assert!(is_sealed(&files[2]));
         drop(store);
         fs::remove_dir_all(&dir).unwrap();
@@ -2005,7 +1846,7 @@ mod tests {
     fn sealing_stopped_at_each_write_never_says_sealed_before_it_is() {
         for n in 0.. {
             let dir = folder(&format!("stop-{n}"));
-            let made = plain_folder_with_mls(&dir);
+            let made = plain_folder(&dir);
             let plain = files_of(&dir);
             let keys = Arc::new(MemoryKeyStore::default());
             faults::fail_after(Some(n));
@@ -2113,7 +1954,7 @@ mod tests {
             let dir = disk.join("folder");
             let _ = fs::remove_dir_all(&dir);
             let _ = fs::remove_file(&filler);
-            let made = plain_folder_with_mls(&dir);
+            let made = plain_folder(&dir);
             // Fill the disk, then give back `room` pages of it.
             let mut file = fs::File::create(&filler).unwrap();
             let page = [0u8; 4096];
