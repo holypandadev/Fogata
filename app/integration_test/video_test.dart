@@ -161,6 +161,28 @@ void main() {
     }
   });
 
+  testWidgets('pictures too large are refused before decoding', (tester) async {
+    // Linux's player checks the size the stream's headers give before any decoder runs;
+    // the others check it otherwise (see their players).
+    if (!Platform.isLinux) return;
+    // Two MJPEG pictures of 8200 by 16 pixels that no decoder can decode (no quantization
+    // table): a decoder that ran would fail on them, with an error of its own or by
+    // dropping them until the video ends. Refused first, the video stops with the error
+    // of pictures too large.
+    final dir = await Directory.systemTemp.createTemp('fogata-large');
+    final large = File('${dir.path}/large.mkv');
+    await large.writeAsBytes(_undecodableMjpeg(8200, 16));
+    expect(await probeVideo(large.path, maxWidth: 320), isNull);
+    final player = await VideoPlayer.open(large.path);
+    expect(player, isNotNull);
+    await player!.setVolume(0);
+    await player.play();
+    final state = await stateWhen(player, (s) => s.ended || s.error != null);
+    expect(state.error, 'its pictures are too large to play');
+    await player.close();
+    await dir.delete(recursive: true);
+  });
+
   testWidgets('a video in MJPEG plays', (tester) async {
     // Two seconds of a test pattern, MJPEG in AVI, as some cameras record.
     final mjpeg = '$videos/mjpeg.avi';
@@ -256,6 +278,69 @@ List<int> quarterTurned(List<int> mp4) {
     return bytes;
   }
   throw StateError('no tkhd');
+}
+
+/// A Matroska file of two MJPEG pictures of [width] by [height] that cannot be decoded:
+/// each is the start of a JPEG (its frame header and the start of its scan) with no
+/// quantization table.
+Uint8List _undecodableMjpeg(int width, int height) {
+  // An element: its ID, its size in eight bytes, then its content.
+  List<int> element(int id, List<int> content) => [
+    for (var shift = 24; shift >= 0; shift -= 8)
+      if (id >> shift != 0) (id >> shift) & 0xFF,
+    0x01,
+    for (var shift = 48; shift >= 0; shift -= 8)
+      (content.length >> shift) & 0xFF,
+    ...content,
+  ];
+  List<int> uint(int id, int value) => element(id, [
+    (value >> 24) & 0xFF,
+    (value >> 16) & 0xFF,
+    (value >> 8) & 0xFF,
+    value & 0xFF,
+  ]);
+  List<int> text(int id, String value) => element(id, value.codeUnits);
+  List<int> hex(String bytes) => [
+    for (final byte in bytes.split(' ')) int.parse(byte, radix: 16),
+  ];
+  final jpeg = [
+    ...hex('FF D8'), // Start of image.
+    ...hex('FF C0 00 0B 08'), // A baseline frame, 8 bits a value,
+    ...[height >> 8, height & 0xFF, width >> 8, width & 0xFF], // its size,
+    ...hex('01 01 11 00'), // one component, quantization table 0 (not given).
+    ...hex('FF DA 00 08 01 01 00 00 3F 00'), // The start of its scan,
+    ...List.filled(64, 0), // and a little of it.
+    ...hex('FF D9'), // End of image.
+  ];
+  List<int> block(int time) => element(0xA3, [0x81, 0x00, time, 0x80, ...jpeg]);
+  return Uint8List.fromList([
+    ...element(0x1A45DFA3, [
+      ...uint(0x4286, 1),
+      ...uint(0x42F7, 1),
+      ...uint(0x42F2, 4),
+      ...uint(0x42F3, 8),
+      ...text(0x4282, 'matroska'),
+      ...uint(0x4287, 2),
+      ...uint(0x4285, 2),
+    ]),
+    ...element(0x18538067, [
+      ...element(0x1549A966, [
+        ...uint(0x2AD7B1, 1000000),
+        ...text(0x4D80, 'test'),
+        ...text(0x5741, 'test'),
+      ]),
+      ...element(0x1654AE6B, [
+        ...element(0xAE, [
+          ...uint(0xD7, 1),
+          ...uint(0x73C5, 1),
+          ...uint(0x83, 1),
+          ...text(0x86, 'V_MJPEG'),
+          ...element(0xE0, [...uint(0xB0, width), ...uint(0xBA, height)]),
+        ]),
+      ]),
+      ...element(0x1F43B675, [...uint(0xE7, 0), ...block(0), ...block(40)]),
+    ]),
+  ]);
 }
 
 /// A picture's RGBA pixels.

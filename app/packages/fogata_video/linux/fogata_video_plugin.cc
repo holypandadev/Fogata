@@ -245,12 +245,12 @@ struct SizeGate {
   std::atomic<bool> too_large{false};
 };
 
-// Refuses, on a video decoder's input or output, a stream whose caps give a picture larger
-// than a picture played. The input's caps come from the parser (the size the stream's own
-// headers give) or, for codecs with none, the demuxer (the size the file gives), before
-// the decoder makes room for any picture; the output's are the size it decodes, after
-// its first picture at most. The caps go no further, and neither does anything after
-// them.
+// Refuses, on the input or output of a decoder of pictures, a stream whose caps give a
+// picture larger than a picture played. The input's caps come from the parser (the size
+// the stream's own headers give) or, for codecs with none, the demuxer (the size the
+// file gives), before the decoder makes room for any picture; the output's are the size
+// it decodes, after its first picture at most. The caps go no further, and neither does
+// anything after them.
 int refuse_large_caps(void* pad, void* info, gpointer data) {
   auto* gate = static_cast<SizeGate*>(data);
   const Gst* g = gst();
@@ -279,15 +279,18 @@ int drop_when_too_large(void* pad, void* info, gpointer data) {
   return static_cast<SizeGate*>(data)->too_large ? kProbeDrop : kProbeOk;
 }
 
-// playbin's element-setup: puts every video decoder, as it is made, behind the gate.
+// playbin's element-setup: puts every decoder of pictures, as it is made, behind the
+// gate: video decoders, and image ones, as jpegdec, MJPEG's, calls itself.
 void guard_decoder(void* playbin, void* element, gpointer data) {
   const Gst* g = gst();
   void* factory = g->element_get_factory(element);
   const gchar* klass =
       factory != nullptr ? g->element_factory_get_metadata(factory, "klass")
                          : nullptr;
-  if (klass == nullptr || strstr(klass, "Decoder") == nullptr ||
-      strstr(klass, "Video") == nullptr) {
+  const bool pictures =
+      klass != nullptr &&
+      (strstr(klass, "Video") != nullptr || strstr(klass, "Image") != nullptr);
+  if (!pictures || strstr(klass, "Decoder") == nullptr) {
     return;
   }
   for (const char* name : {"sink", "src"}) {
