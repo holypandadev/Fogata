@@ -1153,10 +1153,15 @@ end of all time would keep the group on that key for good. In a direct chat's gr
 friend who made it first starts the new epoch, and a call's group never rotates. That bounds how long a stolen epoch key reads new messages; it is
 not forward secrecy, since the older secrets stay in the log sealed to each member's device
 key. From level six (5.1) those boxes are sealed with X25519 and ML-KEM-768 together (X-Wing,
-`fogata_crypto::HybridSealed`) to every member that published a post-quantum key, so a log
-recorded now stays closed to a quantum computer later; only the boxes of members without a key
-yet, and those of `Add` and `Welcome`, are X25519 alone, and a manager seals the epoch again
-once those members publish one. A rotation adds about 140 bytes per member to the log (1.3 KB with 8 members, 3 KB with
+`fogata_crypto::HybridSealed`) to every member that published a post-quantum key, so those
+boxes, recorded now, stay closed to a quantum computer later. The others are X25519 alone, and
+stay in the log as they are: those of members without a key yet, those of `Create`, `Add` and
+`Welcome` and of the start of a log after a move, and those of a rotation whose hybrid boxes
+did not fit. A manager seals the epoch again once those members publish one, so the later
+epochs are closed, but the secrets of the epochs given that way open to whoever has a copy of
+the log and a quantum computer later; group logs are not sealed on the disk (5c), so a copy of
+the data folder is such a copy. What those secrets read is small: messages travel under the
+hybrid TLS of the connections, and room chats are not kept. A rotation adds about 140 bytes per member to the log (1.3 KB with 8 members, 3 KB with
 20, so about 70 KB and 160 KB a year). Messages carry their epoch. Members keep the secrets of earlier epochs to
 read messages in flight. Membership proofs state their epoch; a peer is accepted only if its
 device is a member in the current state, whatever epoch it proves with, so a member who was

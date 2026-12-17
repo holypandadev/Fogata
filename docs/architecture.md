@@ -198,13 +198,13 @@ make clearer.
 | Group key schedule | HKDF-SHA256 from the epoch secret and group id: `auth_key`, `message_key`, rendezvous keys |
 | Membership proof | HMAC-SHA256 + Ed25519 signature |
 | Group messages | XChaCha20-Poly1305, then Ed25519 signature |
-| Sealing secrets to a member | X25519 (converted from the Ed25519 device key) + HKDF-SHA256 + XChaCha20-Poly1305 |
+| Sealing secrets to a member | X25519 (converted from the Ed25519 device key) + HKDF-SHA256 + XChaCha20-Poly1305; from group level six, to a member that published a post-quantum key, X25519 and X-Wing (ML-KEM-768 with X25519) together, combined by HKDF-SHA256 (`HybridSealed`, 5.4); the boxes of `Create`, `Add`, `Welcome` and of members without a key stay X25519 alone |
 | Friend hellos, link requests, probe tags | HMAC-SHA256 keyed by a friend secret or link token, bodies sealed to the device key |
 | Friend codes | Argon2id (64 MiB, 3 passes), then SPAKE2 (Ed25519 group) and XChaCha20-Poly1305 |
 | File ids and integrity | BLAKE3 of the whole file, checked after the download |
 | Data at rest | XChaCha20-Poly1305 with a random 32-byte data key kept by the OS keychain: whole files, per-record journals, 64 KiB chunked streams (5c) |
 | Pre-releases | Ed25519 by the release key over a labelled manifest; BLAKE3 per 1 MiB chunk and of the whole package, SHA-256 of the whole package (5f) |
-| Recovery copies | X25519 to the recovery key's public half, HKDF-SHA256 salted with the header, XChaCha20-Poly1305 frames numbered by their nonce with the header as associated data; BLAKE3 per file (5g) |
+| Recovery copies | X25519 and X-Wing (ML-KEM-768 with X25519) to the recovery key's two public halves (version 2; version 1, for a key set before hybrid copies, X25519 alone until the key is in hand again), HKDF-SHA256 salted with the header, XChaCha20-Poly1305 frames numbered by their nonce with the header as associated data; BLAKE3 per file (5g) |
 
 ## 7. Threat model summary
 
