@@ -48,9 +48,10 @@
 //!   ask for is capped by `net.core.wmem_max`, the same by default; the transport asks for
 //!   more on Linux, so with that cap at its default the kernel gives twice it, 425984 bytes.
 //!   The dials that take turns leave [`IN_ALL`] + [`VOUCHED_IN_ALL`] = 114688 + 65536 =
-//!   180224 bytes waiting at most, and the replies to handshakes [`REPLIES_IN_ALL`] = 28672
-//!   more: 208896 bytes, 49% of that (98% of the default buffer itself, where the larger
-//!   one is not given). Packets to addresses that answered lately are not counted: they go
+//!   180224 bytes waiting at most, the replies to handshakes [`REPLIES_IN_ALL`] = 28672
+//!   more, and the retry packets sent when that share is full [`RETRIES_IN_ALL`] = 3840:
+//!   212736 bytes, 50% of that (just under the default buffer itself, where the larger one
+//!   is not given). Packets to addresses that answered lately are not counted: they go
 //!   to hosts that are there.
 //! - The first packet of an incoming handshake can come from a forged source on the
 //!   device's own network, which leaves the replies waiting for a neighbour that is not
@@ -117,7 +118,20 @@ pub(crate) const IN_ALL: usize = 8 * DIAL_HOLDS;
 pub(crate) const VOUCHED_IN_ALL: usize = 2 * PUNCH_HOLDS;
 /// A socket's default send buffer on Linux (`net.core.wmem_default`).
 const DEFAULT_BUFFER: usize = 212992;
-const _: () = assert!(IN_ALL + VOUCHED_IN_ALL + REPLIES_IN_ALL < DEFAULT_BUFFER);
+/// What one retry packet sent in place of the replies to a handshake can leave waiting
+/// for a neighbour: a packet of some 200 bytes, which takes under 1280 counted against the
+/// socket.
+pub(crate) const RETRY_HOLDS: usize = 1280;
+/// What the retry packets sent when the replies' room is full may hold at once: three.
+/// A real peer comes back with the retry's token, proving its address, and its handshake
+/// then needs no room; a slow host that holds the replies' room is answered all the same,
+/// and once its connection is set up its address counts as answering for the dials to it.
+/// Without them, a handshake that found the room full was left unanswered and its host
+/// might never answer: in the network lab's dht-liars the dials to the made-up members at
+/// a slow host's address then kept taking turns, and A and B met up to 34 s late.
+pub(crate) const RETRIES_IN_ALL: usize = 3 * RETRY_HOLDS;
+const _: () =
+    assert!(IN_ALL + VOUCHED_IN_ALL + REPLIES_IN_ALL + RETRIES_IN_ALL < DEFAULT_BUFFER);
 /// How long a dial whose address did not reply still holds its room after it ends: its
 /// last packets may still wait for the neighbour that long.
 pub(crate) const LINGER: Duration = Duration::from_millis(3500);
@@ -200,6 +214,9 @@ pub(crate) enum Part {
     /// The replies to incoming handshakes: [`REPLIES_IN_ALL`]. Never a dial's, and no one
     /// waits in it.
     Replies,
+    /// The retry packets sent when the replies' share is full: [`RETRIES_IN_ALL`]. No one
+    /// waits in it either.
+    Retries,
 }
 
 impl Part {
@@ -216,6 +233,7 @@ impl Part {
             Part::Vouched => VOUCHED_IN_ALL,
             Part::Other => IN_ALL,
             Part::Replies => REPLIES_IN_ALL,
+            Part::Retries => RETRIES_IN_ALL,
         }
     }
 }
@@ -229,6 +247,7 @@ struct Room {
     vouched: Share,
     other: Share,
     replies: Share,
+    retries: Share,
     /// Room of dials that ended, given back at the time noted.
     lingering: Vec<(Instant, Part, IpAddr, usize)>,
     next_waiter: u64,
@@ -302,6 +321,7 @@ impl Room {
             Part::Vouched => &mut self.vouched,
             Part::Other => &mut self.other,
             Part::Replies => &mut self.replies,
+            Part::Retries => &mut self.retries,
         }
     }
 
@@ -418,6 +438,23 @@ impl DialRoom {
         Some(self.held(part, ip, REPLY_HOLDS))
     }
 
+    /// Room for one retry packet to `ip`, sent in place of the replies to its handshake
+    /// when their share is full, now or not at all ([`RETRIES_IN_ALL`]). Given back once
+    /// the packet can no longer wait, or at once when the address answers.
+    pub(crate) fn take_retry(&self, ip: IpAddr) -> Option<Held> {
+        let part = Part::Retries;
+        let mut room = self.lock();
+        room.expire(Instant::now());
+        let share = room.share(part);
+        if share.held + RETRY_HOLDS > part.room() {
+            return None;
+        }
+        share.held += RETRY_HOLDS;
+        *share.by_address.entry(ip).or_default() += RETRY_HOLDS;
+        drop(room);
+        Some(self.held(part, ip, RETRY_HOLDS))
+    }
+
     fn take_in(&self, part: Part, ip: IpAddr, cost: usize) -> Turn {
         let (sender, receiver) = oneshot::channel();
         let mut id = 0;
@@ -450,6 +487,7 @@ impl DialRoom {
                 Part::Vouched => &room.vouched.waiting,
                 Part::Other => &room.other.waiting,
                 Part::Replies => &room.replies.waiting,
+                Part::Retries => &room.retries.waiting,
             };
             let answering: Vec<u64> = waiting
                 .iter()
@@ -771,6 +809,23 @@ mod tests {
         assert_eq!(room.held_in(Part::Replies), (REPLY_HOLDS, 0));
         assert!(room.take_reply(ip(42)).is_some());
         drop((third, open));
+    }
+
+    /// Retry packets sent when the replies' room is full take room of their own, at once
+    /// or not at all, and it lingers as a dial's does.
+    #[test]
+    fn retries_take_room_at_once_or_none() {
+        let room = DialRoom::default();
+        let retries: Vec<Held> = (0..3)
+            .map(|last| room.take_retry(ip(90 + last)).expect("room for three"))
+            .collect();
+        assert!(room.take_retry(ip(95)).is_none(), "a fourth retry found room");
+        assert_eq!(room.held_in(Part::Retries), (RETRIES_IN_ALL, 0));
+        assert_eq!(room.held_in(Part::Replies), (0, 0));
+        drop(retries);
+        assert!(room.take_retry(ip(95)).is_none(), "its room came back early");
+        linger_over(&room);
+        assert!(room.take_retry(ip(95)).is_some(), "the room did not come back");
     }
 
     /// The replies to a handshake are never held by dials: with both parts of the dials'

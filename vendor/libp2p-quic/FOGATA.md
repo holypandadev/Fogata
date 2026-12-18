@@ -89,17 +89,23 @@ QUIC in 4.2 and the bounds of incoming connections in 3.2, says why):
    an incoming handshake from such an address that needs a turn take room too
    (`REPLY_HOLDS`, as much as a dial's: before the sender's address is proven QUIC sends
    three times what came, so six packets), in a share of their own, `REPLIES_IN_ALL` (28 KiB,
-   two handshakes), that no dial takes and no dial waits in, at once or not at all
-   (`DialRoom::take_reply`): the first packet may come from a forged source on the device's
-   own network, whose replies would wait for a neighbour that is not there. Without room
-   the listener ignores the handshake (sends nothing), and a real peer tries again; dials,
+   two handshakes, one per address, `REPLIES_PER_ADDRESS`), that no dial takes and no dial
+   waits in, at once or not at all (`DialRoom::take_reply`): the first packet may come from
+   a forged source on the device's own network, whose replies would wait for a neighbour
+   that is not there. Without room the listener sends a retry packet in their place when
+   one fits in a share of its own, `RETRIES_IN_ALL` (three packets, `DialRoom::take_retry`),
+   and a real peer comes back with its token, its address proven, needing no room; with
+   neither, it ignores the handshake and a real peer tries again. (Ignoring every handshake
+   that found the room full left a slow host that held it unanswered, so its address never
+   counted as answering and the dials to the made-up members there kept taking turns: the
+   lab's `dht-liars` met in up to 34 s, past its 30.) Dials,
    however many wait, never hold a reply up (an earlier version took the replies' room in
    the dials' part, behind waiting dials, and made the network lab's `dht-liars` connect in
    48 s instead of 20). The room is held while the handshake runs (`Connecting::counted`),
    given back at once when it completes, and lingers as a dial's when it does not; a sender
-   that came back with a retry's token proved its address and takes none. All three parts
-   together are 49% of what the kernel gives with `net.core.wmem_max` at its default, 98% of
-   the default buffer. Tests: `dials_to_addresses_that_have_not_answered_wait_for_room`,
+   that came back with a retry's token proved its address and takes none. All four parts
+   together are 50% of what the kernel gives with `net.core.wmem_max` at its default, just
+   under the default buffer. Tests: `dials_to_addresses_that_have_not_answered_wait_for_room`,
    `a_dial_whose_address_answered_gives_its_room_back_at_once`,
    `a_dial_that_got_a_reply_does_not_linger`, `a_dial_that_sent_nothing_does_not_linger`,
    `a_waiting_dial_goes_when_its_address_answers`, `a_punch_is_not_passed_by_later_dials`,

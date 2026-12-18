@@ -830,8 +830,23 @@ impl<P: Provider> Stream for Listener<P> {
                     ) {
                         ReplyRoom::Needless => None,
                         ReplyRoom::Taken(held) => Some(held),
+                        // Without room, a retry packet goes back in its place when there is
+                        // room for one: a real peer comes back with its token, its address
+                        // proven, and needs no room then.
                         ReplyRoom::Full => {
-                            incoming.ignore();
+                            let remote = incoming.remote_address().ip();
+                            if incoming.may_retry()
+                                && let Some(_retry) = self.room.take_retry(remote)
+                            {
+                                match incoming.retry() {
+                                    Ok(()) => {
+                                        self.retries.fetch_add(1, Ordering::SeqCst);
+                                    }
+                                    Err(e) => e.into_incoming().ignore(),
+                                }
+                            } else {
+                                incoming.ignore();
+                            }
                             continue;
                         }
                     };
