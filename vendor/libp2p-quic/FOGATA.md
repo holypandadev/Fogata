@@ -85,21 +85,7 @@ QUIC in 4.2 and the bounds of incoming connections in 3.2, says why):
    packet of a dial or a punch (after the check for a punch already going);
    `src/connection/connecting.rs` and `src/connection.rs` note the remote address of every
    connection set up (incoming or outgoing) on one of its links as one that answers until
-   it closes, and any other reply to a dial of this device's as an answer. The replies to
-   an incoming handshake from such an address that needs a turn take room too
-   (`REPLY_HOLDS`, as much as a dial's: before the sender's address is proven QUIC sends
-   three times what came, so six packets), in a share of their own, `REPLIES_IN_ALL` (28 KiB,
-   two handshakes), that no dial takes and no dial waits in, at once or not at all
-   (`DialRoom::take_reply`): the first packet may come from a forged source on the device's
-   own network, whose replies would wait for a neighbour that is not there. Without room
-   the listener ignores the handshake (sends nothing), and a real peer tries again; dials,
-   however many wait, never hold a reply up (an earlier version took the replies' room in
-   the dials' part, behind waiting dials, and made the network lab's `dht-liars` connect in
-   48 s instead of 20). The room is held while the handshake runs (`Connecting::counted`),
-   given back at once when it completes, and lingers as a dial's when it does not; a sender
-   that came back with a retry's token proved its address and takes none. All three parts
-   together are 49% of what the kernel gives with `net.core.wmem_max` at its default, 98% of
-   the default buffer. Tests: `dials_to_addresses_that_have_not_answered_wait_for_room`,
+   it closes, and any other reply to a dial of this device's as an answer. Tests: `dials_to_addresses_that_have_not_answered_wait_for_room`,
    `a_dial_whose_address_answered_gives_its_room_back_at_once`,
    `a_dial_that_got_a_reply_does_not_linger`, `a_dial_that_sent_nothing_does_not_linger`,
    `a_waiting_dial_goes_when_its_address_answers`, `a_punch_is_not_passed_by_later_dials`,
@@ -111,11 +97,7 @@ QUIC in 4.2 and the bounds of incoming connections in 3.2, says why):
    `vouches_expire_and_are_bounded`, `vouching_is_for_one_peer_at_one_address`,
    `a_change_of_networks_forgets_vouches_and_closed_answers`,
    `a_dial_waiting_before_room_lingers_goes_when_it_comes_back`,
-   `dials_to_the_devices_own_networks_take_turns`,
-   `replies_to_handshakes_take_room_at_once_or_none`, `a_reply_is_never_held_by_dials`,
-   `dials_never_take_the_replies_room`,
-   `replies_to_handshakes_from_the_devices_own_networks_take_room`; the network lab's
-   `media-silent`, `dht-liars` and
+   `dials_to_the_devices_own_networks_take_turns`; the network lab's `media-silent` and
    `lan-first-contact`.
 6. A connection the swarm lets go of is closed. libp2p-swarm calls the muxer's `poll_close`
    only when a behaviour closes a connection; one it closes for being idle, after an error,
