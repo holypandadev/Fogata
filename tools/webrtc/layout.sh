@@ -6,7 +6,7 @@
 # Stops unless build folder $1 sees the sources ($src) as ../../webrtc/src.
 same_layout() {
     local seen
-    seen=$(python3 -I -c 'import os, sys; print(os.path.relpath(*map(os.path.realpath, sys.argv[1:])))' \
+    seen=$(python3 -I -c 'import os, sys; print(os.path.relpath(*map(os.path.realpath, sys.argv[1:])).replace(os.sep, "/"))' \
         "$src" "$1")
     [[ $seen == ../../webrtc/src ]] ||
         { echo "$1 sees the sources as $seen, not ../../webrtc/src: use fetch.sh's layout" >&2; exit 1; }
