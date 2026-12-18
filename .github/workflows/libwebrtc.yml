@@ -1,0 +1,62 @@
+# Builds Fogata's libwebrtc for Linux x64 on GitHub's runner (tools/webrtc/README.md), as
+# tools/webrtc/fetch.sh and build-linux.sh do on a Linux computer, and keeps the archive and
+# its SHA-256 as an artifact of the run. It compares the SHA-256 with the one
+# libwebrtc_version.ini names for that version, when the ini names the version pins.sh
+# builds: the same sources give the same archive. Nothing here publishes anything; a release
+# of holypandadev/fogata-libwebrtc is made by hand from the artifact.
+#
+#   runs on a push to a branch named lab/webrtc-*, or: gh workflow run libwebrtc.yml --ref <branch>
+name: libwebrtc
+
+on:
+  push:
+    branches: ["lab/webrtc-*"]
+    paths: ["tools/webrtc/**", ".github/workflows/libwebrtc.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: libwebrtc-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Room on the disk
+        run: |
+          df -h / /mnt
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL \
+            /usr/local/share/boost /usr/local/.ghcup /usr/share/swift /usr/local/share/powershell
+          sudo docker image prune --all --force > /dev/null || true
+          sudo mkdir -p /mnt/work && sudo chown "$USER" /mnt/work
+          df -h / /mnt
+      - name: Fetch
+        run: tools/webrtc/fetch.sh /mnt/work linux
+      - name: Build, test and pack
+        run: |
+          df -h / /mnt
+          JOBS=$(nproc) FOGATA_LIBWEBRTC_DIR=/mnt/store tools/webrtc/build-linux.sh /mnt/work
+          df -h / /mnt
+      - name: Against the ini
+        run: |
+          . tools/webrtc/pins.sh
+          got=$(cut -d' ' -f1 "/mnt/work/dist/$LIBWEBRTC_VERSION/libwebrtc-linux-x64-release.zip.sha256")
+          ini=app/third_party/flutter_webrtc/third_party/libwebrtc_version.ini
+          echo "built $LIBWEBRTC_VERSION: $got" | tee -a "$GITHUB_STEP_SUMMARY"
+          if grep -q "^binary_version = $LIBWEBRTC_VERSION\$" "$ini"; then
+            want=$(sed -n 's/^sha256_linux-x64 *= *//p' "$ini")
+            echo "the ini names: $want" | tee -a "$GITHUB_STEP_SUMMARY"
+            [[ $got == "$want" ]] || { echo "::error::the archive differs from the one the ini names"; exit 1; }
+          else
+            echo "the ini names another version: nothing to compare" | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: libwebrtc-linux-x64
+          path: /mnt/work/dist/
+          retention-days: 30
