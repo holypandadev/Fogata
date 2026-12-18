@@ -26,7 +26,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Room on the disk
         run: |
           df -h / /mnt
@@ -59,4 +61,32 @@ jobs:
         with:
           name: libwebrtc-linux-x64
           path: /mnt/work/dist/
+          retention-days: 30
+
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 350
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false && git config --global core.longpaths true
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: What the runner has
+        run: |
+          df -h /c /d || true
+          ls "/c/Program Files/Microsoft Visual Studio" "/c/Program Files (x86)/Windows Kits/10/Include" || true
+          nproc
+      - name: Build, test and pack
+        run: |
+          mkdir -p /d/w
+          JOBS=$(nproc) tools/webrtc/build-windows-native.sh /d/w
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: libwebrtc-win-x64
+          path: /d/w/dist/
+          if-no-files-found: ignore
           retention-days: 30
