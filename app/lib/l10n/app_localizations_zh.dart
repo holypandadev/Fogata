@@ -6296,7 +6296,8 @@ class L10nZh extends L10n {
   String get groupSettingsHistoryMoveHint => '把群组移到新的历史：所有人都会保留群组、它的名称和其中的内容。';
 
   @override
-  String get groupSettingsHistoryFirstMoves => '它的第一位成员可以把它移到新的历史。';
+  String get groupSettingsHistoryFirstMoves =>
+      '它的第一位成员可以把它移到新的历史；在最新的保护级别下，历史满了之后任何管理员也可以。';
 
   @override
   String get groupSettingsMoveGroup => '移到新的历史';

@@ -6640,7 +6640,7 @@ class L10nEn extends L10n {
 
   @override
   String get groupSettingsHistoryFirstMoves =>
-      'Its first member can move it to a fresh history.';
+      'Its first member can move it to a fresh history; at the newest protection level any manager can too, once it is full.';
 
   @override
   String get groupSettingsMoveGroup => 'Move to a fresh history';

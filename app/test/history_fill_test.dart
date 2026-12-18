@@ -62,7 +62,8 @@ void main() {
   const hint =
       'Move the group to a fresh history: everyone keeps the group, its name '
       'and what it holds.';
-  const firstMoves = 'Its first member can move it to a fresh history.';
+  const firstMoves =
+      'Its first member can move it to a fresh history; at the newest protection level any manager can too, once it is full.';
   final move = find.byKey(const ValueKey('move-group'));
 
   for (final fill in [null, 0.5, 0.74]) {

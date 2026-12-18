@@ -9138,9 +9138,9 @@
   "@groupSettingsHistoryMoveHint": {
     "description": "Group settings › Members, under groupSettingsHistoryNearlyFull or groupSettingsHistoryFull, shown to the group's first member, the only one who can move it: moving it starts a fresh history that everyone follows."
   },
-  "groupSettingsHistoryFirstMoves": "Its first member can move it to a fresh history.",
+  "groupSettingsHistoryFirstMoves": "Its first member can move it to a fresh history; at the newest protection level any manager can too, once it is full.",
   "@groupSettingsHistoryFirstMoves": {
-    "description": "Group settings › Members, under groupSettingsHistoryNearlyFull or groupSettingsHistoryFull, shown to members who are not first in the group: only the first member can move the group to a fresh history."
+    "description": "Group settings › Members, under groupSettingsHistoryNearlyFull or groupSettingsHistoryFull, shown to members who may not move the group: the first member can move it to a fresh history, and at the newest protection level (seven) any manager can too once it is full."
   },
   "groupSettingsMoveGroup": "Move to a fresh history",
   "@groupSettingsMoveGroup": {

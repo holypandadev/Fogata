@@ -1547,7 +1547,7 @@
   "groupSettingsHistoryNearlyFull": "Der Verlauf dieser Gruppe ist fast voll.",
   "groupSettingsHistoryFull": "Der Verlauf dieser Gruppe ist voll: Bis sie in einen neuen umzieht, funktionieren nur noch das Entfernen von Mitgliedern, das Verlassen und der Umzug.",
   "groupSettingsHistoryMoveHint": "Zieh die Gruppe in einen neuen Verlauf um: Alle behalten die Gruppe, ihren Namen und ihren Inhalt.",
-  "groupSettingsHistoryFirstMoves": "Ihr erstes Mitglied kann sie in einen neuen Verlauf umziehen.",
+  "groupSettingsHistoryFirstMoves": "Ihr erstes Mitglied kann sie in einen neuen Verlauf umziehen; auf der neuesten Schutzstufe kann das auch jede verwaltende Person, sobald er voll ist.",
   "groupSettingsMoveGroup": "In neuen Verlauf umziehen",
   "groupSettingsMoveTitle": "Diese Gruppe in einen neuen Verlauf umziehen?",
   "groupSettingsMoveText": "Alle behalten die Gruppe, ihren Namen und ihren Verlauf. Die anderen folgen, sobald sie sich verbinden; Mitglieder, die länger als 30 Tage weg sind, müssen eventuell neu hinzugefügt werden.",

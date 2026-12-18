@@ -6940,7 +6940,7 @@ class L10nRu extends L10n {
 
   @override
   String get groupSettingsHistoryFirstMoves =>
-      'Её первый участник может перевести её в новую историю.';
+      'Её первый участник может перевести её в новую историю; на новейшем уровне защиты, когда история заполнена, это может сделать и любой администратор.';
 
   @override
   String get groupSettingsMoveGroup => 'Перейти в новую историю';

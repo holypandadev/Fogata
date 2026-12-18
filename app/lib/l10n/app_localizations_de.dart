@@ -6775,7 +6775,7 @@ class L10nDe extends L10n {
 
   @override
   String get groupSettingsHistoryFirstMoves =>
-      'Ihr erstes Mitglied kann sie in einen neuen Verlauf umziehen.';
+      'Ihr erstes Mitglied kann sie in einen neuen Verlauf umziehen; auf der neuesten Schutzstufe kann das auch jede verwaltende Person, sobald er voll ist.';
 
   @override
   String get groupSettingsMoveGroup => 'In neuen Verlauf umziehen';

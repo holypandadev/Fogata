@@ -6824,7 +6824,7 @@ class L10nPt extends L10n {
 
   @override
   String get groupSettingsHistoryFirstMoves =>
-      'O primeiro membro pode passá-lo para um histórico novo.';
+      'O primeiro membro pode passá-lo para um histórico novo; no nível de proteção mais recente, qualquer administrador também pode, quando estiver cheio.';
 
   @override
   String get groupSettingsMoveGroup => 'Passar para um histórico novo';

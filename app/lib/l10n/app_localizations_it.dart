@@ -6766,7 +6766,7 @@ class L10nIt extends L10n {
 
   @override
   String get groupSettingsHistoryFirstMoves =>
-      'Il suo primo membro può spostarlo in una nuova cronologia.';
+      'Il suo primo membro può spostarlo in una nuova cronologia; al livello di protezione più recente può farlo anche qualsiasi amministratore, quando è piena.';
 
   @override
   String get groupSettingsMoveGroup => 'Sposta in una nuova cronologia';

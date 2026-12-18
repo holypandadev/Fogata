@@ -9445,10 +9445,10 @@ abstract class L10n {
   /// **'Move the group to a fresh history: everyone keeps the group, its name and what it holds.'**
   String get groupSettingsHistoryMoveHint;
 
-  /// Group settings › Members, under groupSettingsHistoryNearlyFull or groupSettingsHistoryFull, shown to members who are not first in the group: only the first member can move the group to a fresh history.
+  /// Group settings › Members, under groupSettingsHistoryNearlyFull or groupSettingsHistoryFull, shown to members who may not move the group: the first member can move it to a fresh history, and at the newest protection level (seven) any manager can too once it is full.
   ///
   /// In en, this message translates to:
-  /// **'Its first member can move it to a fresh history.'**
+  /// **'Its first member can move it to a fresh history; at the newest protection level any manager can too, once it is full.'**
   String get groupSettingsHistoryFirstMoves;
 
   /// Group settings › Members, the button under groupSettingsHistoryMoveHint that moves the group to a fresh history (its first member only).

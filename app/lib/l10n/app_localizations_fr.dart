@@ -6826,7 +6826,7 @@ class L10nFr extends L10n {
 
   @override
   String get groupSettingsHistoryFirstMoves =>
-      'Son premier membre peut le déplacer vers un nouvel historique.';
+      'Son premier membre peut le déplacer vers un nouvel historique ; au niveau de protection le plus récent, tout gestionnaire le peut aussi une fois plein.';
 
   @override
   String get groupSettingsMoveGroup => 'Déplacer vers un nouvel historique';

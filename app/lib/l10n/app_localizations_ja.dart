@@ -6394,7 +6394,8 @@ class L10nJa extends L10n {
       'グループを新しい履歴に移しましょう：全員がグループ、その名前、その内容をそのまま保持します。';
 
   @override
-  String get groupSettingsHistoryFirstMoves => '最初のメンバーが新しい履歴に移せます。';
+  String get groupSettingsHistoryFirstMoves =>
+      '最初のメンバーが新しい履歴に移せます。最新の保護レベルでは、履歴がいっぱいになれば管理者なら誰でも移せます。';
 
   @override
   String get groupSettingsMoveGroup => '新しい履歴に移す';

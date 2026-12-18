@@ -886,12 +886,13 @@ class UiGroup {
 
   /// How much of its history's ceiling the group holds, from 0 to 1, from protection level
   /// five; None below it. From three quarters on its first member is told to move it to a
-  /// fresh history ([`super::app::move_group`]); from 1 only removals, leaves and the move
-  /// still apply.
+  /// fresh history ([`super::app::move_group`]), and from level seven, once it is full, any
+  /// manager may too; from 1 only removals, leaves and the move still apply.
   final double? fill;
 
   /// This device may move the group to a fresh history: it is first on the group's list,
-  /// the group is at level five or higher, and it has not moved.
+  /// the group is at level five or higher, and it has not moved; or, from level seven, it
+  /// manages the group and the history is full.
   final bool mayMove;
 
   const UiGroup({

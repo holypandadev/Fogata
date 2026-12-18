@@ -269,8 +269,9 @@ class _Note extends StatelessWidget {
   );
 }
 
-/// How full the group's history is, once it nears its ceiling: a note, and for the first
-/// member ([UiGroup.mayMove]) the button that moves the group to a fresh history. Full,
+/// How full the group's history is, once it nears its ceiling: a note, and for a member who
+/// may move it ([UiGroup.mayMove]: the first, or from level seven any manager once it is
+/// full) the button that moves the group to a fresh history. Full,
 /// only removing members, leaving and the move still work until it moves.
 @visibleForTesting
 class HistoryFill extends StatefulWidget {

@@ -1547,7 +1547,7 @@
   "groupSettingsHistoryNearlyFull": "L’historique de ce groupe est presque plein.",
   "groupSettingsHistoryFull": "L’historique de ce groupe est plein : tant qu’il n’est pas déplacé vers un nouveau, seuls retirer des membres, quitter et le déplacement fonctionnent encore.",
   "groupSettingsHistoryMoveHint": "Déplacez le groupe vers un nouvel historique : tout le monde garde le groupe, son nom et ce qu’il contient.",
-  "groupSettingsHistoryFirstMoves": "Son premier membre peut le déplacer vers un nouvel historique.",
+  "groupSettingsHistoryFirstMoves": "Son premier membre peut le déplacer vers un nouvel historique ; au niveau de protection le plus récent, tout gestionnaire le peut aussi une fois plein.",
   "groupSettingsMoveGroup": "Déplacer vers un nouvel historique",
   "groupSettingsMoveTitle": "Déplacer ce groupe vers un nouvel historique ?",
   "groupSettingsMoveText": "Tout le monde garde le groupe, son nom et son historique. Les autres le suivent en se connectant ; les membres absents depuis plus de 30 jours devront peut-être être ajoutés à nouveau.",
