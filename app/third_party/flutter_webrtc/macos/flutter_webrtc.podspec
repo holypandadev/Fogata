@@ -17,7 +17,7 @@ A new flutter plugin project.
 
   s.dependency 'FlutterMacOS'
   s.weak_frameworks = 'ScreenCaptureKit'
-  s.dependency 'WebRTC-SDK', '159.8154.1'
+  s.dependency 'WebRTC-SDK', '159.8154.2'
   s.osx.deployment_target = '10.15'
   # Fogata: the test hooks (FOGATA_TEST_STALL, FOGATA_TEST_HOLD_SIGNALLING) are left out of
   # the release build.
