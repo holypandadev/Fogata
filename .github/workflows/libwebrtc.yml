@@ -79,6 +79,23 @@ jobs:
           df -h /c /d || true
           ls "/c/Program Files/Microsoft Visual Studio" "/c/Program Files (x86)/Windows Kits/10/Include" || true
           nproc
+      - name: The Windows SDK the branch names
+        shell: pwsh
+        run: |
+          # SDK_VERSION in build/vs_toolchain.py of the pinned WebRTC tree (WINDOWS.md).
+          $want = '10.0.28000'
+          $build = $want.Split('.')[2]
+          if (Test-Path "C:\Program Files (x86)\Windows Kits\10\Include\$want.0\um") { "SDK $want.0 is there"; exit 0 }
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          "adding Windows 11 SDK $build to $vs"
+          $p = Start-Process -Wait -PassThru "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\setup.exe" -ArgumentList "modify --installPath `"$vs`" --add Microsoft.VisualStudio.Component.Windows11SDK.$build --quiet --norestart --nocache"
+          "installer exit $($p.ExitCode)"
+          if (-not (Test-Path "C:\Program Files (x86)\Windows Kits\10\Include\$want.0\um")) {
+            "trying winget"
+            winget install --id "Microsoft.WindowsSDK.$want" --silent --accept-package-agreements --accept-source-agreements --disable-interactivity
+          }
+          Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\Include"
+          if (-not (Test-Path "C:\Program Files (x86)\Windows Kits\10\Include\$want.0\um")) { throw "no SDK $want.0" }
       - name: Build, test and pack
         run: |
           mkdir -p /d/w
