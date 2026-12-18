@@ -499,6 +499,42 @@ void main() {
     expect(peer.connection, connection);
   });
 
+  // The TURN user of a connection, exactly as the media bridge reads it
+  // (`user_named` in crates/fogata-media/src/bridge.rs): the bridge's user, the call's
+  // number in decimal digits, and the member's device key in lowercase hex. Anything
+  // else is refused, and the call's connections never come up.
+  test('a connection names the bridge user, the call and the member', () {
+    final member = List.filled(32, 'a7').join();
+    final first = Call(group: 'g', me: zoe)
+      ..bridgeForTests = const UiMediaBridge(
+        host: '127.0.0.1',
+        port: 3478,
+        username: '0f1e2d3c4b5a6978',
+        password: 'p',
+      );
+    final second = Call(group: 'g', me: zoe)
+      ..bridgeForTests = const UiMediaBridge(
+        host: '127.0.0.1',
+        port: 3478,
+        username: '0f1e2d3c4b5a6978',
+        password: 'p',
+      );
+    for (final call in [first, second]) {
+      final network = call.networkForTests(member);
+      final server = (network['iceServers'] as List).single as Map;
+      final username = server['username'] as String;
+      expect(username, '0f1e2d3c4b5a6978.${call.numberForTests}.$member');
+      expect(
+        RegExp(r'^[0-9a-f]{16}\.[0-9]{1,19}\.[0-9a-f]{64}$').hasMatch(username),
+        isTrue,
+        reason: username,
+      );
+      expect(server['credential'], 'p');
+      expect(network['iceTransportPolicy'], 'relay');
+    }
+    expect(first.numberForTests, isNot(second.numberForTests));
+  });
+
   test('offers are taken one a second at most, the newest of them', () async {
     // Ana has the smaller id and offers a new connection as fast as signals go.
     final call = Call(group: 'g', me: zoe)

@@ -2189,6 +2189,17 @@ mod tests {
             auth.auth_handle(&member_user("x8", &[3; 32]), REALM, src)
                 .is_err()
         );
+        // As the application writes a call's connection's user (`_network` in
+        // app/lib/src/call/signalling.dart, checked by app/test/call_signals_test.dart):
+        // answered, and its allocations are that call's.
+        let hex = "03".repeat(32);
+        let app = format!("x9.17.{hex}");
+        assert_eq!(app, call_member_user("x9", 17, &[3; 32]));
+        assert!(auth.auth_handle(&app, REALM, src).is_ok());
+        assert_eq!(user_named("x9", &app), Some((Some(17), [3; 32])));
+        // What it wrote once by mistake (a function in place of the number): refused.
+        let wrong = format!("x9.Closure: (String?) => int? from Function '_number'..{hex}");
+        assert!(auth.auth_handle(&wrong, REALM, src).is_err());
     }
 
     /// A member can take a transport identity in another's block (some 16 million tries):

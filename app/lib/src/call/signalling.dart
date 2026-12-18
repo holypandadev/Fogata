@@ -726,7 +726,9 @@ extension _Signalling on Call {
       'iceServers': [
         {
           'urls': 'turn:${bridge.host}:${bridge.port}?transport=udp',
-          'username': '${bridge.username}.$_number.$member',
+          // `this.`: in an extension a bare `_number` is the library's function of that
+          // name (sdp.dart), not the call's number.
+          'username': '${bridge.username}.${this._number}.$member',
           'credential': bridge.password,
         },
       ],

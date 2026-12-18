@@ -3104,6 +3104,14 @@ class Call extends ChangeNotifier {
   @visibleForTesting
   set bridgeForTests(UiMediaBridge bridge) => _bridge = bridge;
 
+  /// What a connection for [member] is made with ([_network]), for tests.
+  @visibleForTesting
+  Map<String, dynamic> networkForTests(String member) => _network(member);
+
+  /// This call's number for the plugin and the media bridge, for tests.
+  @visibleForTesting
+  int get numberForTests => _number;
+
   Future<RTCPeerConnection> _connect(CallPeer peer) async {
     if (peer._keptOut) throw StateError('kept out of the call');
     await peer._close();
