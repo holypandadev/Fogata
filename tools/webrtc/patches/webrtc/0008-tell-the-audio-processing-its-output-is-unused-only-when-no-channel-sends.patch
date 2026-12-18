@@ -13,7 +13,7 @@ gain control, until some audio sender got a track again (a shared screen's sound
 to go out to a watcher), which turned all three on in the middle of the call.
 
 The engine now keeps the send streams that send sound, of every channel, by channel and
-ssrc (on the worker thread, where every channel calls it), and tells the processing its
+ssrc (on the network thread, where every channel calls it), and tells the processing its
 output will be muted only while there is none. A stream that goes (RemoveSendStream,
 also as its channel goes) leaves the set, telling the processing only if it was the last
 one sending. Channels never outlive the engine (the connection context holds it until
@@ -21,76 +21,127 @@ every connection is gone). Tested by the wrapper's test/voice_engine_muted.test.
 (WebRTC's own webrtc_voice_engine_unittest.cc no longer builds since 0002 changed the
 engine's constructor).
 
+On 8154: WebRTC now gathers the mute state of every send channel itself (its commit
+725a452: WebRtcVoiceEngine::OnChannelMuteStateChange, called from MuteStream and
+RemoveSendStream), but by another rule: it tells the processing nothing when a channel's
+last stream goes, so a connection closed while only it sent leaves the processing told
+its output is used, and it skips telling what it told last. Fogata's count replaces it
+(as patch 0018 reads it and the wrapper's test expects every change told): the engine
+keeps the channels' registry WebRTC added, without the recount, and a channel that goes
+forgets its streams in its destructor, which no longer goes through RemoveSendStream.
+
 diff --git a/media/engine/webrtc_voice_engine.cc b/media/engine/webrtc_voice_engine.cc
-index 793519f6f1..a0a2927426 100644
+index a0093e7..24f8743 100644
 --- a/media/engine/webrtc_voice_engine.cc
 +++ b/media/engine/webrtc_voice_engine.cc
-@@ -844,6 +844,36 @@ AudioProcessing* WebRtcVoiceEngine::apm() const {
-   return apm_.get();
+@@ -838,6 +838,34 @@ AudioDeviceModule* WebRtcVoiceEngine::adm() {
+   return adm_.get();
  }
  
 +void WebRtcVoiceEngine::SetSendStreamMuted(const void* channel,
 +                                           uint32_t ssrc,
 +                                           bool muted) {
-+  RTC_DCHECK_RUN_ON(&worker_thread_checker_);
++  RTC_DCHECK_RUN_ON(&network_thread_checker_);
 +  const std::pair<const void*, uint32_t> stream(channel, ssrc);
 +  if (muted) {
 +    unmuted_send_streams_.erase(stream);
 +  } else {
 +    unmuted_send_streams_.insert(stream);
 +  }
-+  AudioProcessing* ap = apm();
-+  if (ap) {
-+    ap->set_output_will_be_muted(unmuted_send_streams_.empty());
++  if (apm_) {
++    apm_->set_output_will_be_muted(unmuted_send_streams_.empty());
 +  }
 +}
 +
 +void WebRtcVoiceEngine::ForgetSendStream(const void* channel, uint32_t ssrc) {
-+  RTC_DCHECK_RUN_ON(&worker_thread_checker_);
++  RTC_DCHECK_RUN_ON(&network_thread_checker_);
 +  // A stream that sent nothing changes nothing; the last one that sent sound
 +  // going leaves nothing sending.
 +  if (unmuted_send_streams_.erase(std::make_pair(channel, ssrc)) == 0 ||
 +      !unmuted_send_streams_.empty()) {
 +    return;
 +  }
-+  AudioProcessing* ap = apm();
-+  if (ap) {
-+    ap->set_output_will_be_muted(true);
++  if (apm_) {
++    apm_->set_output_will_be_muted(true);
 +  }
 +}
 +
  AudioState* WebRtcVoiceEngine::audio_state() {
-   RTC_DCHECK_RUN_ON(&worker_thread_checker_);
+   RTC_DCHECK_RUN_ON(&network_thread_checker_);
    RTC_DCHECK(audio_state_);
-@@ -1708,6 +1738,8 @@ bool WebRtcVoiceSendChannel::RemoveSendStream(uint32_t ssrc) {
+@@ -852,31 +880,9 @@ void WebRtcVoiceEngine::RegisterSendChannel(WebRtcVoiceSendChannel* channel) {
+ 
+ void WebRtcVoiceEngine::UnregisterSendChannel(WebRtcVoiceSendChannel* channel) {
+   RTC_DCHECK_RUN_ON(&network_thread_checker_);
+-  if (send_channels_.erase(channel) > 0) {
+-    OnChannelMuteStateChange();
+-  }
+-}
+-
+-void WebRtcVoiceEngine::OnChannelMuteStateChange() {
+-  RTC_DCHECK_RUN_ON(&network_thread_checker_);
+-  if (!apm_) {
+-    return;
+-  }
+-  std::optional<bool> muted;
+-  for (const WebRtcVoiceSendChannel* channel : send_channels_) {
+-    std::optional<bool> channel_muted = channel->muted();
+-    if (channel_muted == false) {
+-      muted = false;
+-      break;
+-    }
+-    if (channel_muted == true) {
+-      muted = true;
+-    }
+-  }
+-  if (muted.has_value() && output_will_be_muted_ != muted) {
+-    output_will_be_muted_ = muted;
+-    apm_->set_output_will_be_muted(*muted);
+-  }
++  // Fogata: the channel's streams were forgotten as it let go of them
++  // (SetSendStreamMuted, ForgetSendStream).
++  send_channels_.erase(channel);
+ }
+ 
+ // --------------------------------- WebRtcVoiceSendChannel ------------------
+@@ -1366,6 +1372,8 @@ WebRtcVoiceSendChannel::~WebRtcVoiceSendChannel() {
+   RTC_DLOG(LS_VERBOSE) << "WebRtcVoiceSendChannel::~WebRtcVoiceSendChannel";
+   for (const auto& [ssrc, stream] : send_streams_) {
+     stream->SetSend(false);
++    // Fogata: no longer counted as sending sound (WebRtcVoiceEngine).
++    engine_->ForgetSendStream(this, ssrc);
+     delete stream;
+   }
+   send_streams_.clear();
+@@ -1742,13 +1750,14 @@ bool WebRtcVoiceSendChannel::RemoveSendStream(uint32_t ssrc) {
    }
  
    it->second->SetSend(false);
 +  // Fogata: no longer counted as sending sound (WebRtcVoiceEngine).
-+  engine()->ForgetSendStream(this, ssrc);
++  engine_->ForgetSendStream(this, ssrc);
  
    delete it->second;
    send_streams_.erase(it);
-@@ -1844,14 +1876,9 @@ bool WebRtcVoiceSendChannel::MuteStream(uint32_t ssrc, bool muted) {
-   // This implementation is not ideal, instead we should signal the AGC when
-   // the mic channel is muted/unmuted. We can't do it today because there
-   // is no good way to know which stream is mapping to the mic channel.
--  bool all_muted = muted;
--  for (const auto& kv : send_streams_) {
--    all_muted = all_muted && kv.second->muted();
--  }
--  AudioProcessing* ap = engine()->apm();
--  if (ap) {
--    ap->set_output_will_be_muted(all_muted);
--  }
-+  // Fogata: all the channels of the engine, not only this one's streams (see
-+  // WebRtcVoiceEngine::unmuted_send_streams_).
-+  engine()->SetSendStreamMuted(this, ssrc, muted);
+   if (send_streams_.empty()) {
+     SetSend(false);
+   }
+-  engine_->OnChannelMuteStateChange();
+   return true;
+ }
+ 
+@@ -1888,7 +1897,9 @@ bool WebRtcVoiceSendChannel::MuteStream(uint32_t ssrc, bool muted) {
+   }
+   it->second->SetMuted(muted);
+ 
+-  engine_->OnChannelMuteStateChange();
++  // Fogata: told for all the channels of the engine, by the engine's own count
++  // (WebRtcVoiceEngine::unmuted_send_streams_), which patch 0018 also reads.
++  engine_->SetSendStreamMuted(this, ssrc, muted);
  
    return true;
  }
 diff --git a/media/engine/webrtc_voice_engine.h b/media/engine/webrtc_voice_engine.h
-index 7cc47d876b..f064d86f54 100644
+index aa5dcb2..971e672 100644
 --- a/media/engine/webrtc_voice_engine.h
 +++ b/media/engine/webrtc_voice_engine.h
 @@ -19,6 +19,7 @@
@@ -101,24 +152,26 @@ index 7cc47d876b..f064d86f54 100644
  #include <vector>
  
  #include "absl/base/nullability.h"
-@@ -138,6 +139,13 @@ class WebRtcVoiceEngine final : public VoiceEngineInterface {
+@@ -148,10 +149,11 @@ class WebRtcVoiceEngine final : public VoiceEngineInterface {
+   void RegisterSendChannel(WebRtcVoiceSendChannel* channel);
+   void UnregisterSendChannel(WebRtcVoiceSendChannel* channel);
  
-   AudioDeviceModule* adm();
-   AudioProcessing* apm() const;
-+
+-  // Recomputes aggregate mute state across `send_channels_` and updates
+-  // AudioProcessing::set_output_will_be_muted() if the effective boolean mute
+-  // state changed.
+-  void OnChannelMuteStateChange();
 +  // Fogata: whether the send stream `ssrc` of `channel` sends sound (`muted` false)
 +  // or not, and when it goes; the audio processing is told its output will be muted
 +  // only while no send stream of any channel sends sound.
 +  void SetSendStreamMuted(const void* channel, uint32_t ssrc, bool muted);
 +  void ForgetSendStream(const void* channel, uint32_t ssrc);
-+
+ 
    std::vector<RtpHeaderExtensionCapability> GetRtpHeaderExtensions(
        const FieldTrialsView* field_trials) const override;
- 
-@@ -173,6 +181,14 @@ class WebRtcVoiceEngine final : public VoiceEngineInterface {
-   const scoped_refptr<AudioDecoderFactory> decoder_factory_;
+@@ -189,6 +191,14 @@ class WebRtcVoiceEngine final : public VoiceEngineInterface {
    // The audio processing module.
-   scoped_refptr<AudioProcessing> apm_ RTC_GUARDED_BY(worker_thread_checker_);
+   const scoped_refptr<AudioProcessing> apm_
+       RTC_GUARDED_BY(network_thread_checker_);
 +  // Fogata: the send streams that send sound, of every channel, by channel and ssrc.
 +  // With unified plan every audio section has a send channel of its own (a call's
 +  // voice, a shared screen's sound, one per connection), while the audio processing
@@ -126,7 +179,17 @@ index 7cc47d876b..f064d86f54 100644
 +  // connection closed) told it that all sound was muted while another channel's
 +  // microphone still sent, and the microphone went out unprocessed.
 +  std::set<std::pair<const void*, uint32_t>> unmuted_send_streams_
-+      RTC_GUARDED_BY(worker_thread_checker_);
++      RTC_GUARDED_BY(network_thread_checker_);
    // The primary instance of WebRtc VoiceEngine.
    const scoped_refptr<AudioState> audio_state_;
    const std::vector<Codec> legacy_send_codecs_;
+@@ -198,9 +208,6 @@ class WebRtcVoiceEngine final : public VoiceEngineInterface {
+   // UnregisterSendChannel().
+   absl::flat_hash_set<WebRtcVoiceSendChannel*> send_channels_
+       RTC_GUARDED_BY(network_thread_checker_);
+-  // Last boolean mute value forwarded to `apm_->set_output_will_be_muted()`.
+-  std::optional<bool> output_will_be_muted_
+-      RTC_GUARDED_BY(network_thread_checker_);
+   bool initialized_ RTC_GUARDED_BY(network_thread_checker_) = false;
+ };
+ 

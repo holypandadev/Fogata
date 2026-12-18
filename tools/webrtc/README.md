@@ -5,7 +5,7 @@ The Linux and Windows app links `libwebrtc`: WebRTC with webrtc-sdk's C++ wrappe
 written against. These scripts build it from source, at the commits `pins.sh` names, with
 the patches in `patches/`:
 
-- **WebRTC branch-head 8127**, the branch of Chrome 158. webrtc-sdk's prebuilt releases
+- **WebRTC branch-head 8154**, the branch of Chrome 159. webrtc-sdk's prebuilt releases
   were eight milestones behind (m150), without the security fixes Chrome made since.
 - **Only the codecs calls use**: VP8 (with its retransmission codec) and Opus. No H.264,
   H.265, VP9, AV1 (encoder or decoder), G.722, PCM or L16 is built in, so none can be
@@ -19,7 +19,7 @@ the patches in `patches/`:
   (`fogataFrameTooLarge`), which keeps the sender out of the call. Interframes after a
   refused keyframe are refused too until the next keyframe let through.
 - **Only the wrapper's API is exported** from the Linux library, as in webrtc-sdk's
-  builds (WebRTC M158 has parts in Rust whose bridge would otherwise be exported).
+  builds (WebRTC has parts in Rust since M158, whose bridge would otherwise be exported).
 - **Cameras through the Camera portal and PipeWire on Linux**, when asked (the plugin asks
   in a Flatpak): the wrapper opened cameras through V4L2 alone (`/dev/video*`), which a
   Flatpak has only with every device of the computer. It asks xdg-desktop-portal's Camera
@@ -86,7 +86,7 @@ muted state, of the echo controller made anew, of the arrays it hands across, of
 shared screen encoder and of a connection closed while another thread calls it, and writes
 into `<work>/dist`:
 
-    fogata-libwebrtc.m158.8127.19/libwebrtc-linux-x64-release.zip   (+ .sha256)
+    fogata-libwebrtc.m159.8154.1/libwebrtc-linux-x64-release.zip   (+ .sha256)
 
 laid out like webrtc-sdk's archives (`linux-x64-release/{lib,include,LICENSE,NOTICE.md}`),
 with `PATCHES.txt` beside them (below).
@@ -166,14 +166,14 @@ Cross-compiled on Linux with a Visual Studio toolchain packed once on Windows:
 
 ## Building for macOS
 
-On a Mac, with the Objective-C SDK of webrtc-sdk moved to M158 (`patches/apple`):
+On a Mac, with the Objective-C SDK of webrtc-sdk moved to M159 (`patches/apple`):
 `MACOS.md`, `build-macos.sh`, and `app/macos/WebRTC-SDK.podspec` for CocoaPods.
 
 ## Changing what is built
 
 - Which milestone a branch-head is: in the fetched tree, `git -C <work>/webrtc/src log -1`
-  shows the pinned commit, a merge into that branch titled `[M158] ...` and ending in
-  `Cr-Commit-Position: refs/branch-heads/8127@{#n}` and `Cr-Branched-From:` (the commit of
+  shows the pinned commit, a merge into that branch titled `[M159] ...` and ending in
+  `Cr-Commit-Position: refs/branch-heads/8154@{#n}` and `Cr-Branched-From:` (the commit of
   main the branch started from). Which milestone Chrome's stable channel
   is on is in Chrome's release notes.
 - A new WebRTC branch: change `WEBRTC_BRANCH`/`WEBRTC_COMMIT` in `pins.sh`, run `fetch.sh`,
@@ -191,7 +191,7 @@ On a Mac, with the Objective-C SDK of webrtc-sdk moved to M158 (`patches/apple`)
    with an older libstdc++ (webrtc-sdk/libwebrtc's own patches).
 2. `0002-custom-audio-transport`: the factory takes the `AudioTransport` the wrapper uses
    for custom audio sources (webrtc-sdk/libwebrtc `custom_audio_source_m150.patch`,
-   moved to M158).
+   moved to M158 and then M159).
 3. `0003-audio-device-observer`: from webrtc-sdk/webrtc, the audio device module tells
    an observer when devices come and go (the wrapper's `OnDeviceChange`, used on
    Windows), and PulseAudio and ALSA start and stop recording more safely.
@@ -217,7 +217,9 @@ On a Mac, with the Objective-C SDK of webrtc-sdk moved to M158 (`patches/apple`)
 8. `0008-tell-the-audio-processing-its-output-is-unused-only-when-no-channel-sends`: the
    voice engine keeps the send streams that send sound, of every channel, and tells the
    audio processing its output will be muted only while there is none (each channel told
-   it from its own streams, so the one touched last decided for all). On macOS
+   it from its own streams, so the one touched last decided for all). WebRTC gathers the
+   channels' mute state itself since M159, by a rule that tells nothing when a channel's
+   last stream goes; Fogata's count replaces it. On macOS
    `patches/apple/0001` keeps webrtc-sdk's own rule in `MuteStream`, which never takes a
    sender with no track for muted.
 9. `0009-make-the-echo-controller-anew-when-recording-starts-for-a-call`: when the audio
@@ -418,7 +420,7 @@ On a Mac, with the Objective-C SDK of webrtc-sdk moved to M158 (`patches/apple`)
    down for seconds after an unmute tells why.
 30. `0030-flush-an-audio-receiver-s-jitter-buffer-without-a-renegotiation` (item 40): an
    audio receiver drops what its jitter buffer holds on demand
-   (`RtpReceiverInterface::FlushJitterBuffer`: NetEq's buffers and the NACK list flushed
+   (`RtpReceiverInterface::FlushJitterBuffer`, on the network thread: NetEq's buffers and the NACK list flushed
    through the stream and its channel, the stream's playout and the audio device's left
    running), with nothing signalled, so the other side keeps recording and sending; the
    call drops a voice held up by the network that way instead of pausing it by an offer
@@ -442,8 +444,10 @@ On a Mac, with the Objective-C SDK of webrtc-sdk moved to M158 (`patches/apple`)
 
 `patches/wrapper` (to webrtc-sdk/libwebrtc):
 
-1. builds against M158 (moved headers and targets, header extension ids, a data
-   channel's buffer made from a span);
+1. builds against M159 (moved headers and targets, header extension ids, a data
+   channel's buffer made from a span; since M159 the tests are an `rtc_cc_test` in an
+   `rtc_test_suite`, and the custom audio transport passes the older
+   `RecordedDataIsAvailable` on with no capture time);
 2. VP8 and Opus only;
 3. the VP8 size check, with its tests (`test/vp8_size_gate.test.cc`), and
    `RTCVideoFrame::TooLarge`;

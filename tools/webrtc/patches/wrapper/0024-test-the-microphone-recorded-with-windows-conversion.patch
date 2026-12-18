@@ -8,10 +8,10 @@ takes that path for the computer's first capture device
 blocks arrive at 48 kHz in the channels chosen. Without a capture device it is skipped.
 
 diff --git a/BUILD.gn b/BUILD.gn
-index 57fabaa..5b362a9 100644
+index 7e64df4..5f18049 100644
 --- a/BUILD.gn
 +++ b/BUILD.gn
-@@ -450,5 +450,14 @@ if (rtc_include_tests) {
+@@ -452,6 +452,15 @@ if (rtc_include_tests) {
        "//test:test_support",
        "//test:test_main",
      ]
@@ -25,7 +25,8 @@ index 57fabaa..5b362a9 100644
 +      ]
 +    }
    }
- }
+ 
+   rtc_test_suite("libwebrtc_cpp_api_unittests") {
 diff --git a/test/capture_conversion.test.cc b/test/capture_conversion.test.cc
 new file mode 100644
 index 0000000..adcc9c4

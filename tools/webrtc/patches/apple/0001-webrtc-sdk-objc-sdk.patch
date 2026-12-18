@@ -1,5 +1,5 @@
 webrtc-sdk/webrtc's m150_release (2a0b277: its m150 commit 89d790b and the 17 after it) moved
-to branch-head 8078 and then to 8127, for the macOS framework only: the Objective-C SDK the plugin's macOS
+to branch-head 8078, then to 8127 and then to 8154, for the macOS framework only: the Objective-C SDK the plugin's macOS
 code is written against (the audio engine device module, desktop capture, audio
 processing, YUV helper, simulcast factory...) and the C++ it needs. Left out: Android,
 its README and TESTING notes, the webrtc-sdk/build fork (tvOS and visionOS only), and its
@@ -20,8 +20,18 @@ task queue's Delete keeps only the commit's check of the queue it runs on, which
 covers a task of that queue (the port to 8078 kept WebRTC's own check before it, whose
 dispatch_sync deadlocked first where the commit's check was meant to help); the tests'
 build changes go to the targets 8127 splits the test suites into.
+
+On 8154: the network thread takes the worker thread's place in what the commit adds (the
+receivers' frame transformer and should-receive observer, the voice engine's audio
+processing options, the media engine accessor ConnectionContext::media_engine_n); the
+voice engine keeps the commit's apm() accessor, which WebRTC removed, and its send
+streams keep their muted() of WebRTC beside the commit's IsMuted(); the commit's
+WebRtcVideoReceiveStream::SetFeedbackParameters goes with goog-lntf, which WebRTC
+removed; RTCCallbackLogger keeps WebRTC's LogLineRef sink; RTCPeerConnectionFactory keeps
+WebRTC's teardown of a factory released on one of its own threads.
+
 diff --git a/BUILD.gn b/BUILD.gn
-index bc574a97c9..134bf6534a 100644
+index 5d27d8e..1d160a6 100644
 --- a/BUILD.gn
 +++ b/BUILD.gn
 @@ -896,6 +896,7 @@ if (rtc_include_tests && !build_with_chromium) {
@@ -34,7 +44,7 @@ index bc574a97c9..134bf6534a 100644
          "rtc_base:ssl_stream_adapter_unittest",
 diff --git a/NOTICE b/NOTICE
 new file mode 100644
-index 0000000000..3958bac527
+index 0000000..3958bac
 --- /dev/null
 +++ b/NOTICE
 @@ -0,0 +1,27 @@
@@ -66,7 +76,7 @@ index 0000000000..3958bac527
 +
 +#####################################################################################
 diff --git a/api/BUILD.gn b/api/BUILD.gn
-index b73990f829..f132905e10 100644
+index e9b3961..bd0b90e 100644
 --- a/api/BUILD.gn
 +++ b/api/BUILD.gn
 @@ -164,6 +164,7 @@ rtc_library("media_stream_interface") {
@@ -77,7 +87,7 @@ index b73990f829..f132905e10 100644
      ":audio_options_api",
      ":ref_count",
      ":rtp_parameters",
-@@ -487,6 +488,7 @@ rtc_library("peer_connection_interface") {
+@@ -515,6 +516,7 @@ rtc_library("peer_connection_interface") {
      "audio:audio_frame_processor",
      "audio:audio_mixer_api",
      "audio:audio_processing",
@@ -86,10 +96,10 @@ index b73990f829..f132905e10 100644
      "crypto:options",
      "environment",
 diff --git a/api/audio/BUILD.gn b/api/audio/BUILD.gn
-index d1abef671d..b20273af21 100644
+index 1b6377a..6b972e8 100644
 --- a/api/audio/BUILD.gn
 +++ b/api/audio/BUILD.gn
-@@ -20,6 +20,36 @@ rtc_source_set("audio_device") {
+@@ -21,6 +21,36 @@ rtc_source_set("audio_device") {
    ]
  }
  
@@ -126,7 +136,7 @@ index d1abef671d..b20273af21 100644
  if (rtc_include_internal_audio_device) {
    rtc_library("create_audio_device_module") {
      visibility = [ "*" ]
-@@ -27,8 +57,15 @@ if (rtc_include_internal_audio_device) {
+@@ -28,8 +58,15 @@ if (rtc_include_internal_audio_device) {
        "create_audio_device_module.cc",
        "create_audio_device_module.h",
      ]
@@ -143,7 +153,7 @@ index d1abef671d..b20273af21 100644
        "../../modules/audio_device:audio_device_impl",
        "../environment",
 diff --git a/api/audio/audio_device.h b/api/audio/audio_device.h
-index 0343e67b00..cf4974dba7 100644
+index 3e8aa7c..944f00a 100644
 --- a/api/audio/audio_device.h
 +++ b/api/audio/audio_device.h
 @@ -16,7 +16,18 @@
@@ -165,7 +175,7 @@ index 0343e67b00..cf4974dba7 100644
  
  namespace webrtc {
  
-@@ -52,19 +63,68 @@ class AudioDeviceModule : public RefCountInterface {
+@@ -113,19 +124,68 @@ class AudioDeviceModule : public RefCountInterface {
      kAndroidAAudioAudio,
      kAndroidJavaInputAndAAudioOutputAudio,
      kDummyAudio,
@@ -239,7 +249,7 @@ index 0343e67b00..cf4974dba7 100644
    struct Stats {
      // The fields below correspond to similarly-named fields in the WebRTC stats
      // spec. https://w3c.github.io/webrtc-stats/#playoutstats-dict*
-@@ -92,6 +152,10 @@ class AudioDeviceModule : public RefCountInterface {
+@@ -153,6 +213,10 @@ class AudioDeviceModule : public RefCountInterface {
    };
  
   public:
@@ -250,7 +260,7 @@ index 0343e67b00..cf4974dba7 100644
    // Retrieve the currently utilized audio layer
    virtual int32_t ActiveAudioLayer(AudioLayer* audioLayer) const = 0;
  
-@@ -106,11 +170,9 @@ class AudioDeviceModule : public RefCountInterface {
+@@ -167,11 +231,9 @@ class AudioDeviceModule : public RefCountInterface {
    // Device enumeration
    virtual int16_t PlayoutDevices() = 0;
    virtual int16_t RecordingDevices() = 0;
@@ -264,7 +274,7 @@ index 0343e67b00..cf4974dba7 100644
                                        char guid[kAdmMaxGuidSize]) = 0;
  
    // Device selection
-@@ -176,12 +238,38 @@ class AudioDeviceModule : public RefCountInterface {
+@@ -237,12 +299,38 @@ class AudioDeviceModule : public RefCountInterface {
    // Playout delay
    virtual int32_t PlayoutDelay(uint16_t* delayMS) const = 0;
  
@@ -305,7 +315,7 @@ index 0343e67b00..cf4974dba7 100644
    virtual int32_t EnableBuiltInAEC(bool enable) = 0;
    virtual int32_t EnableBuiltInAGC(bool enable) = 0;
    virtual int32_t EnableBuiltInNS(bool enable) = 0;
-@@ -202,10 +290,8 @@ class AudioDeviceModule : public RefCountInterface {
+@@ -263,10 +351,8 @@ class AudioDeviceModule : public RefCountInterface {
      return std::nullopt;
    }
  
@@ -318,7 +328,7 @@ index 0343e67b00..cf4974dba7 100644
  
  // Only supported on iOS.
  #if defined(WEBRTC_IOS)
-@@ -213,6 +299,10 @@ class AudioDeviceModule : public RefCountInterface {
+@@ -274,6 +360,10 @@ class AudioDeviceModule : public RefCountInterface {
    virtual int GetRecordAudioParameters(AudioParameters* params) const = 0;
  #endif  // WEBRTC_IOS
  
@@ -329,7 +339,7 @@ index 0343e67b00..cf4974dba7 100644
   protected:
    ~AudioDeviceModule() override {}
  };
-@@ -235,8 +325,54 @@ class AudioDeviceObserver {
+@@ -296,8 +386,54 @@ class AudioDeviceObserver {
   public:
    virtual ~AudioDeviceObserver() = default;
  
@@ -386,10 +396,10 @@ index 0343e67b00..cf4974dba7 100644
  
  }  // namespace webrtc
 diff --git a/api/audio/audio_processing.h b/api/audio/audio_processing.h
-index 510c4b1bee..641dd25846 100644
+index a915dd1..8fe6183 100644
 --- a/api/audio/audio_processing.h
 +++ b/api/audio/audio_processing.h
-@@ -542,6 +542,7 @@ class RTC_EXPORT AudioProcessing : public RefCountInterface {
+@@ -548,6 +548,7 @@ class RTC_EXPORT AudioProcessing : public RefCountInterface {
    // Default false. This method takes a lock. To achieve this in a lock-less
    // manner the PostRuntimeSetting can instead be used.
    virtual void set_output_will_be_muted(bool muted) = 0;
@@ -399,7 +409,7 @@ index 510c4b1bee..641dd25846 100644
    virtual void SetRuntimeSetting(RuntimeSetting setting) = 0;
 diff --git a/api/audio/audio_processing_options_resolver.cc b/api/audio/audio_processing_options_resolver.cc
 new file mode 100644
-index 0000000000..32b98d9984
+index 0000000..32b98d9
 --- /dev/null
 +++ b/api/audio/audio_processing_options_resolver.cc
 @@ -0,0 +1,232 @@
@@ -637,7 +647,7 @@ index 0000000000..32b98d9984
 +}  // namespace webrtc
 diff --git a/api/audio/audio_processing_options_resolver.h b/api/audio/audio_processing_options_resolver.h
 new file mode 100644
-index 0000000000..e5c890617f
+index 0000000..e5c8906
 --- /dev/null
 +++ b/api/audio/audio_processing_options_resolver.h
 @@ -0,0 +1,100 @@
@@ -743,7 +753,7 @@ index 0000000000..e5c890617f
 +#endif  // API_AUDIO_AUDIO_PROCESSING_OPTIONS_RESOLVER_H_
 diff --git a/api/audio/audio_processing_options_result.h b/api/audio/audio_processing_options_result.h
 new file mode 100644
-index 0000000000..7ec1ab06e8
+index 0000000..7ec1ab0
 --- /dev/null
 +++ b/api/audio/audio_processing_options_result.h
 @@ -0,0 +1,59 @@
@@ -808,7 +818,7 @@ index 0000000000..7ec1ab06e8
 +#endif  // API_AUDIO_AUDIO_PROCESSING_OPTIONS_RESULT_H_
 diff --git a/api/audio/audio_processing_state.h b/api/audio/audio_processing_state.h
 new file mode 100644
-index 0000000000..a8b958421a
+index 0000000..a8b9584
 --- /dev/null
 +++ b/api/audio/audio_processing_state.h
 @@ -0,0 +1,101 @@
@@ -914,7 +924,7 @@ index 0000000000..a8b958421a
 +
 +#endif  // API_AUDIO_AUDIO_PROCESSING_STATE_H_
 diff --git a/api/audio/create_audio_device_module.cc b/api/audio/create_audio_device_module.cc
-index 26cb6c12d8..29e86390e1 100644
+index 26cb6c1..29e8639 100644
 --- a/api/audio/create_audio_device_module.cc
 +++ b/api/audio/create_audio_device_module.cc
 @@ -12,6 +12,9 @@
@@ -946,7 +956,7 @@ index 26cb6c12d8..29e86390e1 100644
  
  }  // namespace webrtc
 diff --git a/api/audio/create_audio_device_module.h b/api/audio/create_audio_device_module.h
-index b86873d16a..3ba3443beb 100644
+index b86873d..3ba3443 100644
 --- a/api/audio/create_audio_device_module.h
 +++ b/api/audio/create_audio_device_module.h
 @@ -20,7 +20,8 @@ namespace webrtc {
@@ -961,7 +971,7 @@ index b86873d16a..3ba3443beb 100644
  
 diff --git a/api/audio/create_audio_engine_device_module.h b/api/audio/create_audio_engine_device_module.h
 new file mode 100644
-index 0000000000..3003f5a34c
+index 0000000..3003f5a
 --- /dev/null
 +++ b/api/audio/create_audio_engine_device_module.h
 @@ -0,0 +1,41 @@
@@ -1008,7 +1018,7 @@ index 0000000000..3003f5a34c
 +#endif  // API_AUDIO_CREATE_AUDIO_ENGINE_DEVICE_MODULE_H_
 diff --git a/api/audio/create_audio_engine_device_module.mm b/api/audio/create_audio_engine_device_module.mm
 new file mode 100644
-index 0000000000..2a5ab7a225
+index 0000000..2a5ab7a
 --- /dev/null
 +++ b/api/audio/create_audio_engine_device_module.mm
 @@ -0,0 +1,30 @@
@@ -1043,7 +1053,7 @@ index 0000000000..2a5ab7a225
 +
 +}  // namespace webrtc
 diff --git a/api/audio_options.cc b/api/audio_options.cc
-index faab98d6cd..aba7e337bd 100644
+index faab98d..aba7e33 100644
 --- a/api/audio_options.cc
 +++ b/api/audio_options.cc
 @@ -27,6 +27,25 @@ void ToStringIfSet(StringBuilder* result,
@@ -1143,7 +1153,7 @@ index faab98d6cd..aba7e337bd 100644
    ToStringIfSet(&result, "audio_jitter_buffer_max_packets",
                  audio_jitter_buffer_max_packets);
 diff --git a/api/audio_options.h b/api/audio_options.h
-index 4a80a924d9..9ec233ef11 100644
+index 4a80a92..9ec233e 100644
 --- a/api/audio_options.h
 +++ b/api/audio_options.h
 @@ -18,6 +18,23 @@
@@ -1193,7 +1203,7 @@ index 4a80a924d9..9ec233ef11 100644
    std::optional<bool> stereo_swapping;
    // Audio receiver jitter buffer (NetEq) max capacity in number of packets.
 diff --git a/api/media_stream_interface.cc b/api/media_stream_interface.cc
-index a092855bb5..c0b83099a6 100644
+index a092855..c0b8309 100644
 --- a/api/media_stream_interface.cc
 +++ b/api/media_stream_interface.cc
 @@ -19,6 +19,10 @@ namespace webrtc {
@@ -1220,7 +1230,7 @@ index a092855bb5..c0b83099a6 100644
    return {};
  }
 diff --git a/api/media_stream_interface.h b/api/media_stream_interface.h
-index 31707ae9af..350dbf0611 100644
+index 31707ae..350dbf0 100644
 --- a/api/media_stream_interface.h
 +++ b/api/media_stream_interface.h
 @@ -23,6 +23,7 @@
@@ -1287,7 +1297,7 @@ index 31707ae9af..350dbf0611 100644
    virtual void AddSink(AudioTrackSinkInterface* sink) = 0;
    virtual void RemoveSink(AudioTrackSinkInterface* sink) = 0;
 diff --git a/api/peer_connection_interface.cc b/api/peer_connection_interface.cc
-index 2c8c928662..ac0b7bcc28 100644
+index 2c8c928..ac0b7bc 100644
 --- a/api/peer_connection_interface.cc
 +++ b/api/peer_connection_interface.cc
 @@ -125,6 +125,7 @@ bool PeerConnectionInterface::RTCConfiguration::operator==(
@@ -1307,7 +1317,7 @@ index 2c8c928662..ac0b7bcc28 100644
           enable_sctp_snap == o.enable_sctp_snap;
  }
 diff --git a/api/peer_connection_interface.h b/api/peer_connection_interface.h
-index 9aaa08b95f..fee533c0c1 100644
+index 8ebedee..98b50db 100644
 --- a/api/peer_connection_interface.h
 +++ b/api/peer_connection_interface.h
 @@ -85,6 +85,7 @@
@@ -1333,7 +1343,7 @@ index 9aaa08b95f..fee533c0c1 100644
  
      // Number of SCTP streams to negotiate at SCTP connection establishment.
      // Chiefly useful for testing what happens when you run out.
-@@ -1636,6 +1645,18 @@ class RTC_EXPORT PeerConnectionFactoryInterface : public RefCountInterface {
+@@ -1641,6 +1650,18 @@ class RTC_EXPORT PeerConnectionFactoryInterface : public RefCountInterface {
    // Stops logging the AEC dump.
    virtual void StopAecDump() = 0;
  
@@ -1353,7 +1363,7 @@ index 9aaa08b95f..fee533c0c1 100644
    // Dtor and ctor protected as objects shouldn't be created or deleted via
    // this interface.
 diff --git a/api/video/BUILD.gn b/api/video/BUILD.gn
-index 29370db41b..c0479df8a2 100644
+index 29370db..c0479df 100644
 --- a/api/video/BUILD.gn
 +++ b/api/video/BUILD.gn
 @@ -75,6 +75,19 @@ rtc_library("video_frame") {
@@ -1378,7 +1388,7 @@ index 29370db41b..c0479df8a2 100644
      sources = [ "video_frame_buffer.h" ]
 diff --git a/api/video/yuv_helper.cc b/api/video/yuv_helper.cc
 new file mode 100644
-index 0000000000..eab9126183
+index 0000000..eab9126
 --- /dev/null
 +++ b/api/video/yuv_helper.cc
 @@ -0,0 +1,416 @@
@@ -1800,7 +1810,7 @@ index 0000000000..eab9126183
 +}  // namespace webrtc
 diff --git a/api/video/yuv_helper.h b/api/video/yuv_helper.h
 new file mode 100644
-index 0000000000..5e86fb378b
+index 0000000..5e86fb3
 --- /dev/null
 +++ b/api/video/yuv_helper.h
 @@ -0,0 +1,316 @@
@@ -2121,7 +2131,7 @@ index 0000000000..5e86fb378b
 +
 +}  // namespace webrtc
 diff --git a/audio/audio_state.cc b/audio/audio_state.cc
-index 0cf769aa89..09b2627a6a 100644
+index 0ee0055..59bd3de 100644
 --- a/audio/audio_state.cc
 +++ b/audio/audio_state.cc
 @@ -156,13 +156,21 @@ void AudioState::AddSendingStream(webrtc::AudioSendStream* stream,
@@ -2152,10 +2162,10 @@ index 0cf769aa89..09b2627a6a 100644
    }
  }
 diff --git a/audio/audio_transport_impl.cc b/audio/audio_transport_impl.cc
-index cd83fd9e3b..38ebf3a1c1 100644
+index 625b859..497a1e8 100644
 --- a/audio/audio_transport_impl.cc
 +++ b/audio/audio_transport_impl.cc
-@@ -163,8 +163,12 @@ int32_t AudioTransportImpl::RecordedDataIsAvailable(
+@@ -146,8 +146,12 @@ int32_t AudioTransportImpl::RecordedDataIsAvailable(
    bool swap_stereo_channels = false;
    {
      MutexLock lock(&capture_lock_);
@@ -2171,21 +2181,21 @@ index cd83fd9e3b..38ebf3a1c1 100644
    }
  
 diff --git a/audio/channel_receive.cc b/audio/channel_receive.cc
-index 875de922ba..73c6879600 100644
+index 51d893d..7c493ac 100644
 --- a/audio/channel_receive.cc
 +++ b/audio/channel_receive.cc
-@@ -402,7 +402,6 @@ void ChannelReceive::OnReceivedPayloadData(std::span<const uint8_t> payload,
+@@ -397,7 +397,6 @@ void ChannelReceive::OnReceivedPayloadData(std::span<const uint8_t> payload,
  void ChannelReceive::InitFrameTransformerDelegate(
      scoped_refptr<FrameTransformerInterface> frame_transformer) {
    RTC_DCHECK(frame_transformer);
 -  RTC_DCHECK(!frame_transformer_delegate_);
-   RTC_DCHECK_RUN_ON(&worker_thread_checker_);
+   RTC_DCHECK_RUN_ON(network_thread_);
  
    // Pass a callback to ChannelReceive::OnReceivedPayloadData, to be called by
-@@ -965,21 +964,29 @@ void ChannelReceive::RtcpPacketTypesCounterUpdated(
+@@ -970,21 +969,29 @@ void ChannelReceive::RtcpPacketTypesCounterUpdated(
  void ChannelReceive::SetDepacketizerToDecoderFrameTransformer(
      scoped_refptr<FrameTransformerInterface> frame_transformer) {
-   RTC_DCHECK_RUN_ON(&worker_thread_checker_);
+   RTC_DCHECK_RUN_ON(network_thread_);
 -  if (!frame_transformer) {
 -    RTC_DCHECK_NOTREACHED() << "Not setting the transformer?";
 -    return;
@@ -2226,7 +2236,7 @@ index 875de922ba..73c6879600 100644
  
  void ChannelReceive::SetFrameDecryptor(
 diff --git a/call/rtp_transport_controller_send.cc b/call/rtp_transport_controller_send.cc
-index 98026e1a7f..68ffd0262e 100644
+index a066670..6521f5d 100644
 --- a/call/rtp_transport_controller_send.cc
 +++ b/call/rtp_transport_controller_send.cc
 @@ -286,6 +286,9 @@ void RtpTransportControllerSend::ReconfigureBandwidthEstimation(
@@ -2240,7 +2250,7 @@ index 98026e1a7f..68ffd0262e 100644
  
  void RtpTransportControllerSend::RegisterTargetTransferRateObserver(
 diff --git a/common_video/h264/sps_parser.cc b/common_video/h264/sps_parser.cc
-index e0681f3861..70b19e3646 100644
+index e0681f3..70b19e3 100644
 --- a/common_video/h264/sps_parser.cc
 +++ b/common_video/h264/sps_parser.cc
 @@ -177,8 +177,10 @@ std::optional<SpsParser::SpsState> SpsParser::ParseSpsUpToVui(
@@ -2255,7 +2265,7 @@ index e0681f3861..70b19e3646 100644
    sps.frame_mbs_only_flag = reader.ReadBit();
    if (!sps.frame_mbs_only_flag) {
 diff --git a/common_video/h264/sps_parser.h b/common_video/h264/sps_parser.h
-index 3091703a21..aaee5701f1 100644
+index 3091703..aaee570 100644
 --- a/common_video/h264/sps_parser.h
 +++ b/common_video/h264/sps_parser.h
 @@ -30,6 +30,8 @@ class RTC_EXPORT SpsParser {
@@ -2268,10 +2278,10 @@ index 3091703a21..aaee5701f1 100644
      uint32_t height = 0;
      uint32_t delta_pic_order_always_zero_flag = 0;
 diff --git a/media/BUILD.gn b/media/BUILD.gn
-index 318cca42c7..a4bed460fe 100644
+index 27db4ee..770047e 100644
 --- a/media/BUILD.gn
 +++ b/media/BUILD.gn
-@@ -450,6 +450,9 @@ rtc_library("rtc_audio_video") {
+@@ -451,6 +451,9 @@ rtc_library("rtc_audio_video") {
      "../api/audio:audio_frame_processor",
      "../api/audio:audio_mixer_api",
      "../api/audio:audio_processing",
@@ -2281,7 +2291,7 @@ index 318cca42c7..a4bed460fe 100644
      "../api/audio:audio_processing_statistics",
      "../api/audio_codecs:audio_codecs_api",
      "../api/crypto:frame_decryptor_interface",
-@@ -517,6 +520,8 @@ rtc_library("rtc_audio_video") {
+@@ -519,6 +522,8 @@ rtc_library("rtc_audio_video") {
    sources = [
      "engine/adm_helpers.cc",
      "engine/adm_helpers.h",
@@ -2290,8 +2300,8 @@ index 318cca42c7..a4bed460fe 100644
      "engine/webrtc_media_engine.cc",
      "engine/webrtc_media_engine.h",
      "engine/webrtc_video_engine.cc",
-@@ -1078,6 +1083,7 @@ if (rtc_include_tests) {
-           "../api:scoped_refptr",
+@@ -1081,6 +1086,7 @@ if (rtc_include_tests) {
+           "../api:sframe_types",
            "../api:transport_api",
            "../api/audio:audio_processing",
 +          "../api/audio:audio_processing_options_resolver",
@@ -2299,7 +2309,7 @@ index 318cca42c7..a4bed460fe 100644
            "../api/audio_codecs:audio_codecs_api",
            "../api/audio_codecs:builtin_audio_decoder_factory",
 diff --git a/media/base/fake_media_engine.cc b/media/base/fake_media_engine.cc
-index 05b897a9c5..1034393964 100644
+index 05b897a..1034393 100644
 --- a/media/base/fake_media_engine.cc
 +++ b/media/base/fake_media_engine.cc
 @@ -656,6 +656,7 @@ bool FakeVoiceEngine::StartAecDump(FileWrapper /* file */,
@@ -2311,7 +2321,7 @@ index 05b897a9c5..1034393964 100644
  
  std::vector<RtpHeaderExtensionCapability>
 diff --git a/media/base/fake_media_engine.h b/media/base/fake_media_engine.h
-index f38f8473c9..4fed484cfc 100644
+index f38f847..4fed484 100644
 --- a/media/base/fake_media_engine.h
 +++ b/media/base/fake_media_engine.h
 @@ -781,6 +781,7 @@ class FakeVoiceEngine : public VoiceEngineInterface {
@@ -2323,10 +2333,10 @@ index f38f8473c9..4fed484cfc 100644
        const FieldTrialsView* field_trials) const override;
    void SetRtpHeaderExtensions(
 diff --git a/media/base/media_channel.h b/media/base/media_channel.h
-index 8ed0e529d8..bd26f88df9 100644
+index bde1bf2..3684221 100644
 --- a/media/base/media_channel.h
 +++ b/media/base/media_channel.h
-@@ -1102,6 +1102,8 @@ class VideoMediaReceiveChannelInterface : public MediaReceiveChannelInterface {
+@@ -1107,6 +1107,8 @@ class VideoMediaReceiveChannelInterface : public MediaReceiveChannelInterface {
    GetStatsTask() = 0;
    virtual bool AddDefaultRecvStreamForTesting(const StreamParams& sp) = 0;
    virtual void SetReceiveNonSenderRttEnabled(bool enabled) = 0;
@@ -2336,7 +2346,7 @@ index 8ed0e529d8..bd26f88df9 100644
  
  }  // namespace webrtc
 diff --git a/media/base/media_engine.h b/media/base/media_engine.h
-index 5c024bf728..164ec48c93 100644
+index 5c024bf..164ec48 100644
 --- a/media/base/media_engine.h
 +++ b/media/base/media_engine.h
 @@ -19,6 +19,8 @@
@@ -2358,7 +2368,7 @@ index 5c024bf728..164ec48c93 100644
  
  class VideoEngineInterface : public RtpHeaderExtensionQueryInterface,
 diff --git a/media/base/media_engine_unittest.cc b/media/base/media_engine_unittest.cc
-index 005162910e..a3dfe79f51 100644
+index 0051629..a3dfe79 100644
 --- a/media/base/media_engine_unittest.cc
 +++ b/media/base/media_engine_unittest.cc
 @@ -96,6 +96,7 @@ class MostlyMockVoiceEngineInterface : public VoiceEngineInterface {
@@ -2371,7 +2381,7 @@ index 005162910e..a3dfe79f51 100644
  TEST(MediaEngineTest, CheckScalabilityModeValuesUnsupportedCodec) {
 diff --git a/media/engine/audio_processing_controller.cc b/media/engine/audio_processing_controller.cc
 new file mode 100644
-index 0000000000..2d14f3d1fd
+index 0000000..2d14f3d
 --- /dev/null
 +++ b/media/engine/audio_processing_controller.cc
 @@ -0,0 +1,438 @@
@@ -2815,7 +2825,7 @@ index 0000000000..2d14f3d1fd
 +}  // namespace webrtc
 diff --git a/media/engine/audio_processing_controller.h b/media/engine/audio_processing_controller.h
 new file mode 100644
-index 0000000000..9949649ced
+index 0000000..9949649
 --- /dev/null
 +++ b/media/engine/audio_processing_controller.h
 @@ -0,0 +1,53 @@
@@ -2873,42 +2883,10 @@ index 0000000000..9949649ced
 +
 +#endif  // MEDIA_ENGINE_AUDIO_PROCESSING_CONTROLLER_H_
 diff --git a/media/engine/webrtc_video_engine.cc b/media/engine/webrtc_video_engine.cc
-index 3188fe5bfa..61349f02e3 100644
+index fcb006a..b155993 100644
 --- a/media/engine/webrtc_video_engine.cc
 +++ b/media/engine/webrtc_video_engine.cc
-@@ -3759,6 +3759,31 @@ void WebRtcVideoReceiveChannel::WebRtcVideoReceiveStream::ReconfigureCodecs(
-   }
- }
- 
-+void WebRtcVideoReceiveChannel::WebRtcVideoReceiveStream::SetFeedbackParameters(
-+    bool lntf_enabled,
-+    bool nack_enabled,
-+    RtcpMode rtcp_mode,
-+    std::optional<int> rtx_time) {
-+  RTC_DCHECK(stream_);
-+
-+  if (config_.rtp.rtcp_mode != rtcp_mode) {
-+    config_.rtp.rtcp_mode = rtcp_mode;
-+    stream_->SetRtcpMode(rtcp_mode);
-+
-+    flexfec_config_.rtcp_mode = rtcp_mode;
-+    if (flexfec_stream_) {
-+      flexfec_stream_->SetRtcpMode(rtcp_mode);
-+    }
-+  }
-+
-+  config_.rtp.lntf.enabled = lntf_enabled;
-+  stream_->SetLossNotificationEnabled(lntf_enabled);
-+
-+  int nack_history_ms = nack_enabled ? rtx_time.value_or(kNackHistoryMs) : 0;
-+  config_.rtp.nack.rtp_history_ms = nack_history_ms;
-+  stream_->SetNackHistory(TimeDelta::Millis(nack_history_ms));
-+}
-+
- void WebRtcVideoReceiveChannel::WebRtcVideoReceiveStream::SetFlexFecPayload(
-     int payload_type) {
-   // TODO(bugs.webrtc.org/11993, tommi): See if it is better to always have a
-@@ -3813,6 +3838,24 @@ void WebRtcVideoReceiveChannel::WebRtcVideoReceiveStream::SetReceiverParameters(
+@@ -3801,6 +3801,24 @@ void WebRtcVideoReceiveChannel::WebRtcVideoReceiveStream::SetReceiverParameters(
    }
  }
  
@@ -2934,10 +2912,10 @@ index 3188fe5bfa..61349f02e3 100644
      CreateReceiveStream() {
    RTC_DCHECK(!stream_);
 diff --git a/media/engine/webrtc_video_engine.h b/media/engine/webrtc_video_engine.h
-index db1a0df850..42b77e6bdb 100644
+index 109a361..f1bcd98 100644
 --- a/media/engine/webrtc_video_engine.h
 +++ b/media/engine/webrtc_video_engine.h
-@@ -587,6 +587,8 @@ class WebRtcVideoReceiveChannel : public MediaChannelUtil,
+@@ -588,6 +588,8 @@ class WebRtcVideoReceiveChannel : public MediaChannelUtil,
  
    void EnableSframe() override;
  
@@ -2946,23 +2924,11 @@ index db1a0df850..42b77e6bdb 100644
   private:
    class WebRtcVideoReceiveStream;
    struct ChangedReceiverParameters {
-@@ -648,6 +650,11 @@ class WebRtcVideoReceiveChannel : public MediaChannelUtil,
-     void SetReceiverParameters(const ChangedReceiverParameters& recv_params);
-     void SetNonSenderRttMeasurement(bool enabled);
- 
-+    void SetFeedbackParameters(bool lntf_enabled,
-+                               bool nack_enabled,
-+                               RtcpMode rtcp_mode,
-+                               std::optional<int> rtx_time);
-+
-     void OnFrame(const VideoFrame& frame) override;
-     bool IsDefaultStream() const;
- 
 diff --git a/media/engine/webrtc_voice_engine.cc b/media/engine/webrtc_voice_engine.cc
-index a0a2927426..7fb2720cfd 100644
+index 2ba5cf0..3d75d98 100644
 --- a/media/engine/webrtc_voice_engine.cc
 +++ b/media/engine/webrtc_voice_engine.cc
-@@ -85,6 +85,7 @@
+@@ -86,6 +86,7 @@
  #include "media/base/media_engine.h"
  #include "media/base/stream_params.h"
  #include "media/engine/adm_helpers.h"
@@ -2970,13 +2936,13 @@ index a0a2927426..7fb2720cfd 100644
  #include "media/engine/webrtc_media_engine.h"
  #include "modules/async_audio_processing/async_audio_processing.h"
  #include "modules/audio_mixer/audio_mixer_impl.h"
-@@ -631,38 +632,13 @@ void WebRtcVoiceEngine::ApplyGlobalOptions(const AudioOptions& options) {
+@@ -633,38 +634,13 @@ void WebRtcVoiceEngine::ApplyGlobalOptions(const AudioOptions& options) {
    ApplyOptions(options);
  }
  
 -void WebRtcVoiceEngine::ApplyOptions(const AudioOptions& options_in) {
 +AudioProcessingOptionsResult WebRtcVoiceEngine::ApplyOptions(const AudioOptions &options_in) {
-   RTC_DCHECK_RUN_ON(&worker_thread_checker_);
+   RTC_DCHECK_RUN_ON(&network_thread_checker_);
    RTC_LOG(LS_INFO) << "WebRtcVoiceEngine::ApplyOptions: "
                     << options_in.ToString();
    AudioOptions options = options_in;  // The options are modified below.
@@ -3011,7 +2977,7 @@ index a0a2927426..7fb2720cfd 100644
    // Turn off the gain control if specified by the field trial.
    // The purpose of the field trial is to reduce the amount of resampling
    // performed inside the audio processing module on mobile platforms by
-@@ -681,93 +657,32 @@ void WebRtcVoiceEngine::ApplyOptions(const AudioOptions& options_in) {
+@@ -683,92 +659,32 @@ void WebRtcVoiceEngine::ApplyOptions(const AudioOptions& options_in) {
    }
  #endif
  
@@ -3069,12 +3035,11 @@ index a0a2927426..7fb2720cfd 100644
      audio_state()->SetStereoChannelSwapping(*options.stereo_swapping);
    }
  
--  AudioProcessing* ap = apm();
--  if (!ap) {
+-  if (!apm_) {
 -    return;
 -  }
 -
--  AudioProcessing::Config apm_config = ap->GetConfig();
+-  AudioProcessing::Config apm_config = apm_->GetConfig();
 +  // Jitter buffer options are not engine-level state; they are applied per
 +  // receive channel (see WebRtcVoiceReceiveChannel's constructor and
 +  // SetOptions).
@@ -3115,42 +3080,62 @@ index a0a2927426..7fb2720cfd 100644
 +  return AudioProcessingOptionsResult::Applied();
 +}
  
--  ap->ApplyConfig(apm_config);
+-  apm_->ApplyConfig(apm_config);
 +AudioProcessingState WebRtcVoiceEngine::GetAudioProcessingState() {
-+  RTC_DCHECK_RUN_ON(&worker_thread_checker_);
++  RTC_DCHECK_RUN_ON(&network_thread_checker_);
 +  return webrtc::GetAudioProcessingState(apm(), adm(), last_requested_audio_processing_options_,
 +                                                last_resolved_audio_processing_options_);
  }
  
  const std::vector<Codec>& WebRtcVoiceEngine::LegacySendCodecs() const {
-@@ -1053,7 +968,7 @@ class WebRtcVoiceSendChannel::WebRtcAudioSendStream : public AudioSource::Sink {
-     muted_ = muted;
-   }
+@@ -838,6 +754,11 @@ AudioDeviceModule* WebRtcVoiceEngine::adm() {
+   return adm_.get();
+ }
  
--  bool muted() const {
-+  bool IsMuted() const {
-     RTC_DCHECK_RUN_ON(&worker_thread_checker_);
++AudioProcessing* WebRtcVoiceEngine::apm() const {
++  RTC_DCHECK_RUN_ON(&network_thread_checker_);
++  return apm_.get();
++}
++
+ void WebRtcVoiceEngine::SetSendStreamMuted(const void* channel,
+                                            uint32_t ssrc,
+                                            bool muted) {
+@@ -1071,6 +992,11 @@ class WebRtcVoiceSendChannel::WebRtcAudioSendStream : public AudioSource::Sink {
      return muted_;
    }
-@@ -1080,6 +995,11 @@ class WebRtcVoiceSendChannel::WebRtcAudioSendStream : public AudioSource::Sink {
+ 
++  bool IsMuted() const {
++    RTC_DCHECK_RUN_ON(&network_thread_checker_);
++    return muted_.value_or(false);
++  }
++
+   AudioSendStream::Stats GetStats(bool has_remote_tracks) const {
+     RTC_DCHECK_RUN_ON(&network_thread_checker_);
+     RTC_DCHECK(stream_);
+@@ -1093,6 +1019,11 @@ class WebRtcVoiceSendChannel::WebRtcAudioSendStream : public AudioSource::Sink {
      UpdateSendState();
    }
  
 +  bool HasSource() const {
-+    RTC_DCHECK_RUN_ON(&worker_thread_checker_);
++    RTC_DCHECK_RUN_ON(&network_thread_checker_);
 +    return source_ != nullptr;
 +  }
 +
    // Stops sending by setting the sink of the AudioSource to nullptr. No data
    // callback will be received after this method.
    // This method is called on the libjingle worker thread.
-@@ -1876,9 +1796,47 @@ bool WebRtcVoiceSendChannel::MuteStream(uint32_t ssrc, bool muted) {
-   // This implementation is not ideal, instead we should signal the AGC when
-   // the mic channel is muted/unmuted. We can't do it today because there
-   // is no good way to know which stream is mapping to the mic channel.
--  // Fogata: all the channels of the engine, not only this one's streams (see
--  // WebRtcVoiceEngine::unmuted_send_streams_).
--  engine()->SetSendStreamMuted(this, ssrc, muted);
+@@ -1905,9 +1836,52 @@ bool WebRtcVoiceSendChannel::MuteStream(uint32_t ssrc, bool muted) {
+   }
+   it->second->SetMuted(muted);
+ 
+-  // Fogata: told for all the channels of the engine, by the engine's own count
+-  // (WebRtcVoiceEngine::unmuted_send_streams_), which patch 0018 also reads.
+-  engine_->SetSendStreamMuted(this, ssrc, muted);
++  // TODO(solenberg):
++  // We set the AGC to mute state only when all the channels are muted.
++  // This implementation is not ideal, instead we should signal the AGC when
++  // the mic channel is muted/unmuted. We can't do it today because there
++  // is no good way to know which stream is mapping to the mic channel.
 +  if (send_streams_.size() > 0) {
 +    // This will be true if MuteStream is called from
 +    // AudioRtpSender::ClearSend().
@@ -3164,7 +3149,7 @@ index a0a2927426..7fb2720cfd 100644
 +
 +    // Only mute the microphone if we're not in cleanup state
 +    // (i.e. if we have active send streams)
-+    webrtc::AudioProcessing* ap = engine()->apm();
++    webrtc::AudioProcessing* ap = engine_->apm();
 +    if (ap) {
 +      bool v = !is_all_no_source && is_all_muted;
 +      RTC_LOG(LS_INFO) << "WebRtcVoiceSendChannel::MuteStream: APM:" << v;
@@ -3173,7 +3158,7 @@ index a0a2927426..7fb2720cfd 100644
 +
 +    if (!is_all_no_source) {
 +      // We don't mute when ClearSend() is called.
-+      webrtc::AudioDeviceModule* adm = engine()->adm();
++      webrtc::AudioDeviceModule* adm = engine_->adm();
 +      if (adm) {
 +        RTC_LOG(LS_INFO) << "WebRtcVoiceSendChannel::MuteStream: ADM:"
 +                         << is_all_muted;
@@ -3196,10 +3181,10 @@ index a0a2927426..7fb2720cfd 100644
    return true;
  }
 diff --git a/media/engine/webrtc_voice_engine.h b/media/engine/webrtc_voice_engine.h
-index f064d86f54..65b59ba00e 100644
+index 49c26ac..096d20d 100644
 --- a/media/engine/webrtc_voice_engine.h
 +++ b/media/engine/webrtc_voice_engine.h
-@@ -29,6 +29,9 @@
+@@ -30,6 +30,9 @@
  #include "api/audio/audio_frame_processor.h"
  #include "api/audio/audio_mixer.h"
  #include "api/audio/audio_processing.h"
@@ -3209,7 +3194,7 @@ index f064d86f54..65b59ba00e 100644
  #include "api/audio_codecs/audio_decoder_factory.h"
  #include "api/audio_codecs/audio_encoder_factory.h"
  #include "api/audio_codecs/audio_format.h"
-@@ -63,6 +66,8 @@
+@@ -64,6 +67,8 @@
  #include "media/base/media_config.h"
  #include "media/base/media_engine.h"
  #include "media/base/stream_params.h"
@@ -3218,7 +3203,7 @@ index f064d86f54..65b59ba00e 100644
  #include "modules/rtp_rtcp/source/rtp_packet_received.h"
  #include "modules/sframe/sframe_encryption_config.h"
  #include "rtc_base/checks.h"
-@@ -128,9 +133,6 @@ class WebRtcVoiceEngine final : public VoiceEngineInterface {
+@@ -130,9 +135,6 @@ class WebRtcVoiceEngine final : public VoiceEngineInterface {
      return decoder_factory_;
    }
  
@@ -3228,7 +3213,15 @@ index f064d86f54..65b59ba00e 100644
    // Applies global engine-level processing options (e.g. APM settings like AEC,
    // AGC, NS). Global options govern all processing; local channel-level
    // settings for these fields are ignored and do not override the global
-@@ -158,15 +160,22 @@ class WebRtcVoiceEngine final : public VoiceEngineInterface {
+@@ -140,6 +142,7 @@ class WebRtcVoiceEngine final : public VoiceEngineInterface {
+   void ApplyGlobalOptions(const AudioOptions& options) override;
+ 
+   AudioDeviceModule* adm();
++  AudioProcessing* apm() const;
+ 
+   // Registers `channel` when its first send stream is added on the network
+   // thread, and unregisters it when `channel` is destroyed. Registration
+@@ -167,15 +170,22 @@ class WebRtcVoiceEngine final : public VoiceEngineInterface {
    // Stops AEC dump.
    void StopAecDump() override;
  
@@ -3252,18 +3245,18 @@ index f064d86f54..65b59ba00e 100644
 +  webrtc::AudioState* audio_state();
  
    SequenceChecker signal_thread_checker_{SequenceChecker::kDetached};
-   SequenceChecker worker_thread_checker_{SequenceChecker::kDetached};
-@@ -194,6 +203,8 @@ class WebRtcVoiceEngine final : public VoiceEngineInterface {
-   const std::vector<Codec> legacy_send_codecs_;
-   const std::vector<Codec> legacy_recv_codecs_;
-   bool initialized_ RTC_GUARDED_BY(worker_thread_checker_) = false;
-+  std::optional<AudioOptions> last_requested_audio_processing_options_ RTC_GUARDED_BY(worker_thread_checker_);
-+  std::optional<AudioOptions> last_resolved_audio_processing_options_ RTC_GUARDED_BY(worker_thread_checker_);
+   SequenceChecker network_thread_checker_{SequenceChecker::kDetached};
+@@ -209,6 +219,8 @@ class WebRtcVoiceEngine final : public VoiceEngineInterface {
+   absl::flat_hash_set<WebRtcVoiceSendChannel*> send_channels_
+       RTC_GUARDED_BY(network_thread_checker_);
+   bool initialized_ RTC_GUARDED_BY(network_thread_checker_) = false;
++  std::optional<AudioOptions> last_requested_audio_processing_options_ RTC_GUARDED_BY(network_thread_checker_);
++  std::optional<AudioOptions> last_resolved_audio_processing_options_ RTC_GUARDED_BY(network_thread_checker_);
  };
  
  class WebRtcVoiceSendChannel final : public MediaChannelUtil,
 diff --git a/media/engine/webrtc_voice_engine_unittest.cc b/media/engine/webrtc_voice_engine_unittest.cc
-index e723c6e096..c714e837f8 100644
+index 8a9194b..5c16df2 100644
 --- a/media/engine/webrtc_voice_engine_unittest.cc
 +++ b/media/engine/webrtc_voice_engine_unittest.cc
 @@ -25,6 +25,7 @@
@@ -3274,7 +3267,7 @@ index e723c6e096..c714e837f8 100644
  #include "api/audio/builtin_audio_processing_builder.h"
  #include "api/audio_codecs/audio_format.h"
  #include "api/audio_codecs/builtin_audio_decoder_factory.h"
-@@ -62,6 +63,7 @@
+@@ -63,6 +64,7 @@
  #include "media/base/media_constants.h"
  #include "media/base/media_engine.h"
  #include "media/base/stream_params.h"
@@ -3282,7 +3275,7 @@ index e723c6e096..c714e837f8 100644
  #include "media/engine/fake_webrtc_call.h"
  #include "modules/audio_device/include/mock_audio_device.h"
  #include "modules/audio_mixer/audio_mixer_impl.h"
-@@ -97,6 +99,24 @@ using ::testing::UnorderedElementsAreArray;
+@@ -100,6 +102,24 @@ using ::testing::UnorderedElementsAreArray;
  
  constexpr uint32_t kMaxUnsignaledRecvStreams = 4;
  
@@ -3307,7 +3300,7 @@ index e723c6e096..c714e837f8 100644
  const Codec kPcmuCodec = CreateAudioCodec(0, "PCMU", 8000, 1);
  const Codec kOpusCodec = CreateAudioCodec(111, "opus", 48000, 2);
  const Codec kG722CodecVoE = CreateAudioCodec(9, "G722", 16000, 1);
-@@ -206,6 +226,31 @@ std::vector<Codec> ReceiveCodecsWithId(WebRtcVoiceEngine& engine) {
+@@ -209,6 +229,31 @@ std::vector<Codec> ReceiveCodecsWithId(WebRtcVoiceEngine& engine) {
    return AddIdToCodecs(pt_mapper, std::move(codecs));
  }
  
@@ -3339,7 +3332,7 @@ index e723c6e096..c714e837f8 100644
  // Tests that our stub library "works".
  TEST(WebRtcVoiceEngineTestStubLibrary, StartupShutdown) {
    Environment env = CreateTestEnvironment();
-@@ -234,7 +279,694 @@ TEST(WebRtcVoiceEngineTestStubLibrary, StartupShutdown) {
+@@ -237,7 +282,694 @@ TEST(WebRtcVoiceEngineTestStubLibrary, StartupShutdown) {
    }
  }
  
@@ -4036,7 +4029,7 @@ index e723c6e096..c714e837f8 100644
    void OnData(const Data& /* audio */) override {}
  };
 diff --git a/modules/audio_device/BUILD.gn b/modules/audio_device/BUILD.gn
-index 407af4f72e..bdf50dc351 100644
+index 407af4f..bdf50dc 100644
 --- a/modules/audio_device/BUILD.gn
 +++ b/modules/audio_device/BUILD.gn
 @@ -255,12 +255,15 @@ rtc_library("audio_device_impl") {
@@ -4092,7 +4085,7 @@ index 407af4f72e..bdf50dc351 100644
    }
  }
 diff --git a/modules/audio_device/audio_device_impl.cc b/modules/audio_device/audio_device_impl.cc
-index 1b4993d763..4757e8c0a1 100644
+index 1b4993d..4757e8c 100644
 --- a/modules/audio_device/audio_device_impl.cc
 +++ b/modules/audio_device/audio_device_impl.cc
 @@ -61,8 +61,11 @@
@@ -4154,7 +4147,7 @@ index 1b4993d763..4757e8c0a1 100644
    }
  // END #if defined(WEBRTC_IOS)
 diff --git a/modules/audio_device/audio_device_impl.h b/modules/audio_device/audio_device_impl.h
-index 3f6915f35c..e37da2b536 100644
+index 3f6915f..e37da2b 100644
 --- a/modules/audio_device/audio_device_impl.h
 +++ b/modules/audio_device/audio_device_impl.h
 @@ -46,9 +46,12 @@ class AudioDeviceModuleImpl : public AudioDeviceModuleForTest {
@@ -4183,10 +4176,10 @@ index 3f6915f35c..e37da2b536 100644
    std::unique_ptr<AudioDeviceGeneric> audio_device_;
  };
 diff --git a/modules/audio_device/audio_device_unittest.cc b/modules/audio_device/audio_device_unittest.cc
-index 677ec1b094..6741c592d4 100644
+index 0063bda..47572f5 100644
 --- a/modules/audio_device/audio_device_unittest.cc
 +++ b/modules/audio_device/audio_device_unittest.cc
-@@ -591,7 +591,8 @@ class MAYBE_AudioDeviceTest
+@@ -593,7 +593,8 @@ class MAYBE_AudioDeviceTest
      // The value of `audio_layer_` is set at construction by GetParam() and two
      // different layers are tested on Windows only.
      if (audio_layer_ == AudioDeviceModule::kPlatformDefaultAudio) {
@@ -4198,7 +4191,7 @@ index 677ec1b094..6741c592d4 100644
        // We must initialize the COM library on a thread before we calling any of
 diff --git a/modules/audio_device/audio_engine_device.h b/modules/audio_device/audio_engine_device.h
 new file mode 100644
-index 0000000000..8e7155286a
+index 0000000..8e71552
 --- /dev/null
 +++ b/modules/audio_device/audio_engine_device.h
 @@ -0,0 +1,601 @@
@@ -4805,7 +4798,7 @@ index 0000000000..8e7155286a
 +#endif  // SDK_OBJC_NATIVE_SRC_AUDIO_AUDIO_DEVICE_AUDIOENGINE_H_
 diff --git a/modules/audio_device/audio_engine_device.mm b/modules/audio_device/audio_engine_device.mm
 new file mode 100644
-index 0000000000..53a2f59d6a
+index 0000000..53a2f59
 --- /dev/null
 +++ b/modules/audio_device/audio_engine_device.mm
 @@ -0,0 +1,3347 @@
@@ -8157,7 +8150,7 @@ index 0000000000..53a2f59d6a
 +
 +}  // namespace webrtc
 diff --git a/modules/audio_device/include/mock_audio_device.h b/modules/audio_device/include/mock_audio_device.h
-index 78ee79f94d..9e03386534 100644
+index 78ee79f..9e03386 100644
 --- a/modules/audio_device/include/mock_audio_device.h
 +++ b/modules/audio_device/include/mock_audio_device.h
 @@ -137,6 +137,8 @@ class MockAudioDeviceModule : public AudioDeviceModule {
@@ -8170,7 +8163,7 @@ index 78ee79f94d..9e03386534 100644
    MOCK_METHOD(int32_t, EnableBuiltInAGC, (bool enable), (override));
    MOCK_METHOD(int32_t, EnableBuiltInNS, (bool enable), (override));
 diff --git a/modules/audio_device/mac/audio_device_mac.cc b/modules/audio_device/mac/audio_device_mac.cc
-index 3fdb71bacb..d66a59f745 100644
+index 3fdb71b..d66a59f 100644
 --- a/modules/audio_device/mac/audio_device_mac.cc
 +++ b/modules/audio_device/mac/audio_device_mac.cc
 @@ -14,8 +14,10 @@
@@ -8660,7 +8653,7 @@ index 3fdb71bacb..d66a59f745 100644
    _renderBuffer.Write(std::span<const SInt16>(pPlayBuffer, nOutSamples));
  
 diff --git a/modules/audio_device/mac/audio_device_mac.h b/modules/audio_device/mac/audio_device_mac.h
-index 07a93e2b9a..93bd16adf5 100644
+index 07a93e2..93bd16a 100644
 --- a/modules/audio_device/mac/audio_device_mac.h
 +++ b/modules/audio_device/mac/audio_device_mac.h
 @@ -154,6 +154,13 @@ class AudioDeviceMac : public AudioDeviceGeneric {
@@ -8707,7 +8700,7 @@ index 07a93e2b9a..93bd16adf5 100644
  }  // namespace webrtc
 diff --git a/modules/audio_device/mac/audio_device_utils_mac.cc b/modules/audio_device/mac/audio_device_utils_mac.cc
 new file mode 100644
-index 0000000000..736aca4928
+index 0000000..736aca4
 --- /dev/null
 +++ b/modules/audio_device/mac/audio_device_utils_mac.cc
 @@ -0,0 +1,385 @@
@@ -9098,7 +9091,7 @@ index 0000000000..736aca4928
 +}  // namespace webrtc
 diff --git a/modules/audio_device/mac/audio_device_utils_mac.h b/modules/audio_device/mac/audio_device_utils_mac.h
 new file mode 100644
-index 0000000000..8e3ad21e6a
+index 0000000..8e3ad21
 --- /dev/null
 +++ b/modules/audio_device/mac/audio_device_utils_mac.h
 @@ -0,0 +1,58 @@
@@ -9161,7 +9154,7 @@ index 0000000000..8e3ad21e6a
 +
 +#endif  // MEDIA_AUDIO_MAC_CORE_AUDIO_UTIL_MAC_H_
 diff --git a/modules/audio_device/win/audio_device_module_win.cc b/modules/audio_device/win/audio_device_module_win.cc
-index d4985b69c7..7fd3a9f3da 100644
+index d4985b6..7fd3a9f 100644
 --- a/modules/audio_device/win/audio_device_module_win.cc
 +++ b/modules/audio_device/win/audio_device_module_win.cc
 @@ -448,9 +448,9 @@ class WindowsAudioDeviceModule : public AudioDeviceModuleForTest {
@@ -9178,10 +9171,10 @@ index d4985b69c7..7fd3a9f3da 100644
    int32_t AttachAudioBuffer() {
      RTC_DLOG(LS_INFO) << __FUNCTION__;
 diff --git a/modules/audio_processing/audio_processing_impl.cc b/modules/audio_processing/audio_processing_impl.cc
-index 356d1b0695..594accc91f 100644
+index d084d4c..42a6f3d 100644
 --- a/modules/audio_processing/audio_processing_impl.cc
 +++ b/modules/audio_processing/audio_processing_impl.cc
-@@ -633,6 +633,11 @@ void AudioProcessingImpl::InitializeLocked(const ProcessingConfig& config) {
+@@ -634,6 +634,11 @@ void AudioProcessingImpl::InitializeLocked(const ProcessingConfig& config) {
  
    formats_.api_format = config;
  
@@ -9193,7 +9186,7 @@ index 356d1b0695..594accc91f 100644
    // Choose maximum rate to use for the split filtering.
    RTC_DCHECK(config_.pipeline.maximum_internal_processing_rate == 48000 ||
               config_.pipeline.maximum_internal_processing_rate == 32000);
-@@ -816,6 +821,11 @@ size_t AudioProcessingImpl::num_output_channels() const {
+@@ -817,6 +822,11 @@ size_t AudioProcessingImpl::num_output_channels() const {
    return formats_.api_format.output_stream().num_channels();
  }
  
@@ -9206,10 +9199,10 @@ index 356d1b0695..594accc91f 100644
    MutexLock lock(&mutex_capture_);
    HandleCaptureOutputUsedSetting(!muted);
 diff --git a/modules/audio_processing/audio_processing_impl.h b/modules/audio_processing/audio_processing_impl.h
-index f4b8afd470..e5ee5b468f 100644
+index 302cd0a..9179bc0 100644
 --- a/modules/audio_processing/audio_processing_impl.h
 +++ b/modules/audio_processing/audio_processing_impl.h
-@@ -108,6 +108,7 @@ class AudioProcessingImpl : public AudioProcessing {
+@@ -110,6 +110,7 @@ class AudioProcessingImpl : public AudioProcessing {
    bool GetLinearAecOutput(
        std::span<std::array<float, 160>> linear_output) const override;
    void set_output_will_be_muted(bool muted) override;
@@ -9218,7 +9211,7 @@ index f4b8afd470..e5ee5b468f 100644
        RTC_EXCLUSIVE_LOCKS_REQUIRED(mutex_capture_);
    int set_stream_delay_ms(int delay) override;
 diff --git a/modules/audio_processing/include/mock_audio_processing.h b/modules/audio_processing/include/mock_audio_processing.h
-index b12b29a4e1..29f27e23e7 100644
+index c400f9a..642ae75 100644
 --- a/modules/audio_processing/include/mock_audio_processing.h
 +++ b/modules/audio_processing/include/mock_audio_processing.h
 @@ -119,6 +119,7 @@ class MockAudioProcessing : public AudioProcessing {
@@ -9230,7 +9223,7 @@ index b12b29a4e1..29f27e23e7 100644
    MOCK_METHOD(bool, PostRuntimeSetting, (RuntimeSetting setting), (override));
    MOCK_METHOD(int,
 diff --git a/modules/congestion_controller/goog_cc/probe_controller.cc b/modules/congestion_controller/goog_cc/probe_controller.cc
-index 4589173f12..ca0ccacde5 100644
+index 4589173..ca0ccac 100644
 --- a/modules/congestion_controller/goog_cc/probe_controller.cc
 +++ b/modules/congestion_controller/goog_cc/probe_controller.cc
 @@ -30,6 +30,7 @@
@@ -9301,7 +9294,7 @@ index 4589173f12..ca0ccacde5 100644
    return pending_probes;
  }
 diff --git a/modules/congestion_controller/goog_cc/probe_controller_unittest.cc b/modules/congestion_controller/goog_cc/probe_controller_unittest.cc
-index 2f99174c7c..30d0c2c7ca 100644
+index 2f99174..30d0c2c 100644
 --- a/modules/congestion_controller/goog_cc/probe_controller_unittest.cc
 +++ b/modules/congestion_controller/goog_cc/probe_controller_unittest.cc
 @@ -416,32 +416,6 @@ TEST(ProbeControllerTest, TestExponentialProbing) {
@@ -9338,7 +9331,7 @@ index 2f99174c7c..30d0c2c7ca 100644
    ProbeControllerFixture fixture(
        "WebRTC-Bwe-ProbingConfiguration/abort_further:true/");
 diff --git a/modules/desktop_capture/mac/screen_capturer_mac.mm b/modules/desktop_capture/mac/screen_capturer_mac.mm
-index 57ff0688a3..ac453e0eec 100644
+index 57ff068..ac453e0 100644
 --- a/modules/desktop_capture/mac/screen_capturer_mac.mm
 +++ b/modules/desktop_capture/mac/screen_capturer_mac.mm
 @@ -224,16 +224,7 @@ DesktopRect GetExcludedWindowPixelBounds(CGWindowID window,
@@ -9360,7 +9353,7 @@ index 57ff0688a3..ac453e0eec 100644
    DesktopRegion region;
    helper_.TakeInvalidRegion(&region);
 diff --git a/modules/desktop_capture/mac/screen_capturer_sck.mm b/modules/desktop_capture/mac/screen_capturer_sck.mm
-index 6a31c6a56f..05f1f60122 100644
+index 6a31c6a..05f1f60 100644
 --- a/modules/desktop_capture/mac/screen_capturer_sck.mm
 +++ b/modules/desktop_capture/mac/screen_capturer_sck.mm
 @@ -23,6 +23,7 @@
@@ -9417,7 +9410,7 @@ index 6a31c6a56f..05f1f60122 100644
    // method is still running on another thread.
    webrtc::Mutex _capturer_lock;
 diff --git a/modules/video_coding/codecs/av1/libaom_av1_encoder.cc b/modules/video_coding/codecs/av1/libaom_av1_encoder.cc
-index 6093995c96..661cbfd8c1 100644
+index 6093995..661cbfd 100644
 --- a/modules/video_coding/codecs/av1/libaom_av1_encoder.cc
 +++ b/modules/video_coding/codecs/av1/libaom_av1_encoder.cc
 @@ -821,6 +821,14 @@ int32_t LibaomAv1Encoder::Encode(
@@ -9460,10 +9453,10 @@ index 6093995c96..661cbfd8c1 100644
    }
  
 diff --git a/pc/BUILD.gn b/pc/BUILD.gn
-index bcc3767bf7..c590616c79 100644
+index f429147..1e043a2 100644
 --- a/pc/BUILD.gn
 +++ b/pc/BUILD.gn
-@@ -1375,6 +1375,7 @@ rtc_library("peer_connection") {
+@@ -1378,6 +1378,7 @@ rtc_library("peer_connection") {
      "../api:uma_metrics",
      "../api/adaptation:resource_adaptation_api",
      "../api/audio:audio_device",
@@ -9472,20 +9465,20 @@ index bcc3767bf7..c590616c79 100644
      "../api/environment",
      "../api/rtc_event_log",
 diff --git a/pc/audio_rtp_receiver.cc b/pc/audio_rtp_receiver.cc
-index 33922cd0f8..3726dc5543 100644
+index 38a5dbc..48a8bda 100644
 --- a/pc/audio_rtp_receiver.cc
 +++ b/pc/audio_rtp_receiver.cc
-@@ -321,7 +321,7 @@ void AudioRtpReceiver::Reconfigure(bool track_enabled, double volume) {
-     media_channel_->SetFrameDecryptor(*signaled_ssrc_, frame_decryptor_);
+@@ -322,7 +322,7 @@ void AudioRtpReceiver::Reconfigure(bool track_enabled, double volume) {
+     voice_channel->SetFrameDecryptor(*signaled_ssrc_, frame_decryptor_);
    }
  
 -  if (frame_transformer_) {
 +  if (frame_transformer_ && track_enabled) {
-     media_channel_->SetDepacketizerToDecoderFrameTransformer(
+     voice_channel->SetDepacketizerToDecoderFrameTransformer(
          signaled_ssrc_.value_or(0), frame_transformer_);
    }
 diff --git a/pc/audio_track.cc b/pc/audio_track.cc
-index dc446c42cc..365d08df6b 100644
+index dc446c4..365d08d 100644
 --- a/pc/audio_track.cc
 +++ b/pc/audio_track.cc
 @@ -18,6 +18,7 @@
@@ -9529,7 +9522,7 @@ index dc446c42cc..365d08df6b 100644
    RTC_DCHECK_RUN_ON(&signaling_thread_checker_);
    if (audio_source_)
 diff --git a/pc/audio_track.h b/pc/audio_track.h
-index 7b7f5af60b..b77c43883c 100644
+index 7b7f5af..b77c438 100644
 --- a/pc/audio_track.h
 +++ b/pc/audio_track.h
 @@ -49,6 +49,7 @@ class AudioTrack : public MediaStreamTrack<AudioTrackInterface>,
@@ -9541,33 +9534,33 @@ index 7b7f5af60b..b77c43883c 100644
    void AddSink(AudioTrackSinkInterface* sink) override;
    void RemoveSink(AudioTrackSinkInterface* sink) override;
 diff --git a/pc/connection_context.h b/pc/connection_context.h
-index 77b4c537c9..0ea96969aa 100644
+index d4e19fb..580ede3 100644
 --- a/pc/connection_context.h
 +++ b/pc/connection_context.h
-@@ -110,6 +110,10 @@ class ConnectionContext final : public RefCountedNonVirtual<ConnectionContext> {
+@@ -108,6 +108,10 @@ class ConnectionContext final : public RefCountedNonVirtual<ConnectionContext> {
      RTC_DCHECK_RUN_ON(signaling_thread_);
      return call_factory_.get();
    }
 +  // Non-const access to the media engine for factory-scoped reads. Must be
-+  // called on the worker thread. Usage that needs the media engine kept
++  // called on the network thread. Usage that needs the media engine kept
 +  // initialized should hold a MediaEngineReference instead.
-+  MediaEngineInterface* media_engine_w();
++  MediaEngineInterface* media_engine_n();
    UniqueRandomIdGenerator* ssrc_generator() { return &ssrc_generator_; }
  
-   // Apply global audio options. Must be called on the worker thread.
-@@ -125,10 +129,6 @@ class ConnectionContext final : public RefCountedNonVirtual<ConnectionContext> {
-   // media engine on the last reference. Must be called on the worker thread.
+   // Apply global audio options. Must be called on the network thread.
+@@ -123,10 +127,6 @@ class ConnectionContext final : public RefCountedNonVirtual<ConnectionContext> {
+   // media engine on the last reference. Must be called on the network thread.
    void ReleaseMediaEngine();
  
 -  // Non-const access requires using MediaEngineReference and calling methods
--  // on the worker thread.
--  MediaEngineInterface* media_engine_w();
+-  // on the network thread.
+-  MediaEngineInterface* media_engine_n();
 -
    ConnectionContext(
        const Environment& env,
        PeerConnectionFactoryDependencies* absl_nonnull dependencies);
 diff --git a/pc/local_audio_source.h b/pc/local_audio_source.h
-index 4c33a935dc..e3adc530ba 100644
+index 4c33a93..e3adc53 100644
 --- a/pc/local_audio_source.h
 +++ b/pc/local_audio_source.h
 @@ -31,6 +31,7 @@ class LocalAudioSource : public Notifier<AudioSourceInterface> {
@@ -9588,7 +9581,7 @@ index 4c33a935dc..e3adc530ba 100644
  
  }  // namespace webrtc
 diff --git a/pc/media_stream_track_proxy.h b/pc/media_stream_track_proxy.h
-index 8775ecd344..14ab54ff67 100644
+index 8775ecd..14ab54f 100644
 --- a/pc/media_stream_track_proxy.h
 +++ b/pc/media_stream_track_proxy.h
 @@ -30,6 +30,9 @@ BYPASS_PROXY_CONSTMETHOD0(std::string, id)
@@ -9611,10 +9604,10 @@ index 8775ecd344..14ab54ff67 100644
  PROXY_METHOD1(void, RegisterObserver, ObserverInterface*)
  PROXY_METHOD1(void, UnregisterObserver, ObserverInterface*)
 diff --git a/pc/peer_connection.cc b/pc/peer_connection.cc
-index 9498704b03..fd00862a52 100644
+index d26492a..23a9ecc 100644
 --- a/pc/peer_connection.cc
 +++ b/pc/peer_connection.cc
-@@ -2417,6 +2417,11 @@ PeerConnection::InitializePortAllocator_n(
+@@ -2416,6 +2416,11 @@ PeerConnection::InitializePortAllocator_n(
      RTC_LOG(LS_INFO) << "Disable candidates on link-local network interfaces.";
    }
  
@@ -9627,7 +9620,7 @@ index 9498704b03..fd00862a52 100644
    // No step delay is used while allocating ports.
    port_allocator_->set_step_delay(kMinimumStepDelay);
 diff --git a/pc/peer_connection_factory.cc b/pc/peer_connection_factory.cc
-index 648cf7599f..36036651c9 100644
+index 6c22fab..06f2111 100644
 --- a/pc/peer_connection_factory.cc
 +++ b/pc/peer_connection_factory.cc
 @@ -236,6 +236,26 @@ void PeerConnectionFactory::StopAecDump() {
@@ -9641,13 +9634,13 @@ index 648cf7599f..36036651c9 100644
 +        [this] { return GetAudioProcessingState(); });
 +  }
 +  // The audio processing module is owned by the shared media engine, so this
-+  // reflects the factory-scoped state. media_engine_w() is the worker-thread
++  // reflects the factory-scoped state. media_engine_n() is the network-thread
 +  // (non-const) accessor; the const media_engine() below cannot reach the
 +  // non-const GetAudioProcessingState(). The engine can be null even
 +  // when configured for media (a custom MediaFactory may fail engine
 +  // creation), so guard the dereference.
 +  if (context_->is_configured_for_media()) {
-+    if (MediaEngineInterface* media_engine = context_->media_engine_w()) {
++    if (MediaEngineInterface* media_engine = context_->media_engine_n()) {
 +      return media_engine->voice().GetAudioProcessingState();
 +    }
 +  }
@@ -9658,7 +9651,7 @@ index 648cf7599f..36036651c9 100644
    RTC_DCHECK(context_);
    return context_->media_engine();
 diff --git a/pc/peer_connection_factory.h b/pc/peer_connection_factory.h
-index 983106ce93..94e8d94181 100644
+index 01f7b9f..f49a756 100644
 --- a/pc/peer_connection_factory.h
 +++ b/pc/peer_connection_factory.h
 @@ -86,6 +86,8 @@ class PeerConnectionFactory : public PeerConnectionFactoryInterface {
@@ -9671,7 +9664,7 @@ index 983106ce93..94e8d94181 100644
      return context_->sctp_transport_factory();
    }
 diff --git a/pc/peer_connection_factory_proxy.h b/pc/peer_connection_factory_proxy.h
-index e046f66377..c07e27681c 100644
+index e046f66..c07e276 100644
 --- a/pc/peer_connection_factory_proxy.h
 +++ b/pc/peer_connection_factory_proxy.h
 @@ -56,6 +56,8 @@ PROXY_METHOD2(scoped_refptr<AudioTrackInterface>,
@@ -9684,10 +9677,10 @@ index e046f66377..c07e27681c 100644
  
  }  // namespace webrtc
 diff --git a/pc/peer_connection_rtp_unittest.cc b/pc/peer_connection_rtp_unittest.cc
-index 2124f7e725..5a6878bb05 100644
+index d298157..20eb37a 100644
 --- a/pc/peer_connection_rtp_unittest.cc
 +++ b/pc/peer_connection_rtp_unittest.cc
-@@ -1185,6 +1185,53 @@ TEST_F(PeerConnectionRtpTestUnifiedPlan, AddTransceiverErrorIfClosed) {
+@@ -1196,6 +1196,53 @@ TEST_F(PeerConnectionRtpTestUnifiedPlan, AddTransceiverErrorIfClosed) {
    EXPECT_FALSE(caller->observer()->has_negotiation_needed_event());
  }
  
@@ -9742,7 +9735,7 @@ index 2124f7e725..5a6878bb05 100644
         CanClosePeerConnectionWithoutCrashing) {
    auto caller = CreatePeerConnection();
 diff --git a/pc/remote_audio_source.cc b/pc/remote_audio_source.cc
-index b958e27c6d..0279e35b14 100644
+index b958e27..0279e35 100644
 --- a/pc/remote_audio_source.cc
 +++ b/pc/remote_audio_source.cc
 @@ -118,6 +118,9 @@ bool RemoteAudioSource::remote() const {
@@ -9767,7 +9760,7 @@ index b958e27c6d..0279e35b14 100644
    RTC_DCHECK_RUN_ON(main_thread_);
    RTC_DCHECK(observer != nullptr);
 diff --git a/pc/remote_audio_source.h b/pc/remote_audio_source.h
-index bd77fad39d..d9aefcdbc7 100644
+index bd77fad..d9aefcd 100644
 --- a/pc/remote_audio_source.h
 +++ b/pc/remote_audio_source.h
 @@ -13,6 +13,7 @@
@@ -9796,10 +9789,10 @@ index bd77fad39d..d9aefcdbc7 100644
  
  }  // namespace webrtc
 diff --git a/pc/rtp_sender.cc b/pc/rtp_sender.cc
-index 50d7c7e6c5..c4dfdef270 100644
+index 29b785f..d47fcf0 100644
 --- a/pc/rtp_sender.cc
 +++ b/pc/rtp_sender.cc
-@@ -1418,22 +1418,28 @@ void AudioRtpSender::OnChanged() {
+@@ -1422,22 +1422,28 @@ void AudioRtpSender::OnChanged() {
    RTC_DCHECK_RUN_ON(signaling_thread_);
    TRACE_EVENT0("webrtc", "AudioRtpSender::OnChanged");
    RTC_DCHECK(!stopped_);
@@ -9833,7 +9826,7 @@ index 50d7c7e6c5..c4dfdef270 100644
    audio_track()->AddSink(sink_adapter_.get());
  }
  
-@@ -1504,8 +1510,21 @@ void AudioRtpSender::SetSend() {
+@@ -1508,8 +1514,21 @@ void AudioRtpSender::SetSend() {
      UpdateCache(std::move(*parameters));
    }
    if (!success) {
@@ -9857,10 +9850,10 @@ index 50d7c7e6c5..c4dfdef270 100644
  
  void AudioRtpSender::ClearSend() {
 diff --git a/pc/rtp_sender.h b/pc/rtp_sender.h
-index 4f12ef2bd7..4d973188e9 100644
+index 8c9842e..f0d46ab 100644
 --- a/pc/rtp_sender.h
 +++ b/pc/rtp_sender.h
-@@ -542,11 +542,14 @@ class AudioRtpSender : public DtmfProviderInterface, public RtpSenderBase {
+@@ -543,11 +543,14 @@ class AudioRtpSender : public DtmfProviderInterface, public RtpSenderBase {
      return scoped_refptr<AudioTrackInterface>(
          static_cast<AudioTrackInterface*>(track_.get()));
    }
@@ -9876,7 +9869,7 @@ index 4f12ef2bd7..4d973188e9 100644
    // Used to pass the data callback from the `track_` to the other end of
    // webrtc::AudioSource.
 diff --git a/pc/rtp_sender_receiver_unittest.cc b/pc/rtp_sender_receiver_unittest.cc
-index e72dc8c1f8..6c4ac31d24 100644
+index e413fb8..854e230 100644
 --- a/pc/rtp_sender_receiver_unittest.cc
 +++ b/pc/rtp_sender_receiver_unittest.cc
 @@ -770,6 +770,51 @@ TEST_F(RtpSenderReceiverTest, LocalAudioSourceOptionsApplied) {
@@ -9964,7 +9957,7 @@ index e72dc8c1f8..6c4ac31d24 100644
  
    EXPECT_TRUE(
 diff --git a/pc/rtp_transceiver.cc b/pc/rtp_transceiver.cc
-index 699009a795..99dc92afa4 100644
+index 5cea216..1b145a0 100644
 --- a/pc/rtp_transceiver.cc
 +++ b/pc/rtp_transceiver.cc
 @@ -455,8 +455,8 @@ RtpTransceiver::~RtpTransceiver() {
@@ -9978,18 +9971,16 @@ index 699009a795..99dc92afa4 100644
    }
  
 diff --git a/pc/video_rtp_receiver.cc b/pc/video_rtp_receiver.cc
-index a1b152f0f1..909da37cda 100644
+index fd47671..c8856da 100644
 --- a/pc/video_rtp_receiver.cc
 +++ b/pc/video_rtp_receiver.cc
-@@ -70,15 +70,20 @@ VideoRtpReceiver::VideoRtpReceiver(
+@@ -72,14 +72,17 @@ VideoRtpReceiver::VideoRtpReceiver(
            Thread::Current(),
-           worker_thread,
-           VideoTrack::Create(receiver_id, source_, worker_thread))),
--      attachment_id_(GenerateUniqueId()) {
+           network_thread,
+           VideoTrack::Create(receiver_id, source_, network_thread))),
 +      cached_track_should_receive_(track_->should_receive()),
-+      attachment_id_(GenerateUniqueId()),
-+      worker_thread_safety_(PendingTaskSafetyFlag::CreateDetachedInactive()) {
-   RTC_DCHECK(worker_thread_);
+       attachment_id_(GenerateUniqueId()) {
+   RTC_DCHECK(network_thread_);
    SetStreams(streams);
 +  track_->RegisterObserver(this);
    RTC_DCHECK_EQ(source_->state(), MediaSourceInterface::kInitializing);
@@ -9997,13 +9988,11 @@ index a1b152f0f1..909da37cda 100644
  
  VideoRtpReceiver::~VideoRtpReceiver() {
    RTC_DCHECK_RUN_ON(&signaling_thread_checker_);
-   RTC_DCHECK(!media_channel_);
-+
 +  track_->UnregisterObserver(this);
  }
  
  std::vector<std::string> VideoRtpReceiver::stream_ids() const {
-@@ -116,6 +121,39 @@ void VideoRtpReceiver::Stop() {
+@@ -119,6 +122,42 @@ void VideoRtpReceiver::Stop() {
    track_->internal()->set_ended();
  }
  
@@ -10011,48 +10000,43 @@ index a1b152f0f1..909da37cda 100644
 +  RTC_DCHECK_RUN_ON(&signaling_thread_checker_);
 +  if (cached_track_should_receive_ != track_->should_receive()) {
 +    cached_track_should_receive_ = track_->should_receive();
-+    worker_thread_->PostTask(
++    network_thread_->PostTask(SafeTask(
++        network_thread_safety(),
 +        [this, receive = cached_track_should_receive_]() {
-+          RTC_DCHECK_RUN_ON(worker_thread_);
-+          if(receive) {
++          RTC_DCHECK_RUN_ON(network_thread_);
++          if (receive) {
 +            StartMediaChannel();
 +          } else {
 +            StopMediaChannel();
 +          }
-+        });
++        }));
 +  }
 +}
 +
-+void VideoRtpReceiver::StartMediaChannel() {  
-+  RTC_DCHECK_RUN_ON(worker_thread_);
-+  if (!media_channel_) {
++void VideoRtpReceiver::StartMediaChannel() {
++  RTC_DCHECK_RUN_ON(network_thread_);
++  VideoMediaReceiveChannelInterface* video_channel = video_media_channel();
++  if (!video_channel) {
 +    return;
 +  }
-+  media_channel_->StartReceive(signaled_ssrc_.value_or(0));
++  video_channel->StartReceive(signaled_ssrc_.value_or(0));
 +  OnGenerateKeyFrame();
 +}
 +
 +void VideoRtpReceiver::StopMediaChannel() {
-+  RTC_DCHECK_RUN_ON(worker_thread_);
-+  if (!media_channel_) {
++  RTC_DCHECK_RUN_ON(network_thread_);
++  VideoMediaReceiveChannelInterface* video_channel = video_media_channel();
++  if (!video_channel) {
 +    return;
 +  }
-+  media_channel_->StopReceive(signaled_ssrc_.value_or(0));
++  video_channel->StopReceive(signaled_ssrc_.value_or(0));
 +}
 +
  absl::AnyInvocable<void() &&>
  VideoRtpReceiver::GetRestartFunctionForMediaChannel(
      std::optional<uint32_t> ssrc) {
-@@ -212,6 +250,7 @@ void VideoRtpReceiver::set_transport(
- void VideoRtpReceiver::SetStreams(
-     const std::vector<scoped_refptr<MediaStreamInterface>>& streams) {
-   RTC_DCHECK_RUN_ON(&signaling_thread_checker_);
-+  
-   // Remove remote track from any streams that are going away.
-   for (const auto& existing_stream : streams_) {
-     bool removed = true;
 diff --git a/pc/video_rtp_receiver.h b/pc/video_rtp_receiver.h
-index 64241043ed..16823cb2af 100644
+index 98bbd72..927740f 100644
 --- a/pc/video_rtp_receiver.h
 +++ b/pc/video_rtp_receiver.h
 @@ -26,6 +26,8 @@
@@ -10084,16 +10068,16 @@ index 64241043ed..16823cb2af 100644
    // RtpReceiverInterface implementation
    scoped_refptr<MediaStreamTrackInterface> track() const override {
      return track_;
-@@ -110,6 +116,8 @@ class VideoRtpReceiver : public RtpReceiverBase {
-   void GetRestartFunctionForMediaChannel_w(
+@@ -108,6 +114,8 @@ class VideoRtpReceiver : public RtpReceiverBase {
+   void GetRestartFunctionForMediaChannel_n(
        std::optional<uint32_t> ssrc,
-       MediaSourceInterface::SourceState state) RTC_RUN_ON(worker_thread_);
-+  void StartMediaChannel();
-+  void StopMediaChannel();
-   void SetSink(VideoSinkInterface<VideoFrame>* sink) RTC_RUN_ON(worker_thread_);
-   void SetMediaChannel_w(MediaReceiveChannelInterface* media_channel)
-       RTC_RUN_ON(worker_thread_);
-@@ -143,6 +151,7 @@ class VideoRtpReceiver : public RtpReceiverBase {
+       MediaSourceInterface::SourceState state) RTC_RUN_ON(network_thread_);
++  void StartMediaChannel() RTC_RUN_ON(network_thread_);
++  void StopMediaChannel() RTC_RUN_ON(network_thread_);
+   void SetSink(VideoSinkInterface<VideoFrame>* sink)
+       RTC_RUN_ON(network_thread_);
+   void SetMediaChannel_n(MediaReceiveChannelInterface* media_channel)
+@@ -142,6 +150,7 @@ class VideoRtpReceiver : public RtpReceiverBase {
    const scoped_refptr<VideoTrackProxyWithInternal<VideoTrack>> track_;
    std::vector<scoped_refptr<MediaStreamInterface>> streams_
        RTC_GUARDED_BY(&signaling_thread_checker_);
@@ -10101,16 +10085,8 @@ index 64241043ed..16823cb2af 100644
    const int attachment_id_;
    scoped_refptr<DtlsTransportInterface> dtls_transport_
        RTC_GUARDED_BY(&signaling_thread_checker_);
-@@ -154,6 +163,7 @@ class VideoRtpReceiver : public RtpReceiverBase {
-   // or switched.
-   bool saved_generate_keyframe_ RTC_GUARDED_BY(worker_thread_) = false;
-   bool saved_encoded_sink_enabled_ RTC_GUARDED_BY(worker_thread_) = false;
-+  const webrtc::scoped_refptr<PendingTaskSafetyFlag> worker_thread_safety_;
- };
- 
- }  // namespace webrtc
 diff --git a/pc/video_track.cc b/pc/video_track.cc
-index 51f7fbed2e..91ce4b2c12 100644
+index 51f7fbe..91ce4b2 100644
 --- a/pc/video_track.cc
 +++ b/pc/video_track.cc
 @@ -93,6 +93,19 @@ VideoTrackSourceInterface* VideoTrack::GetSourceInternal() const {
@@ -10134,7 +10110,7 @@ index 51f7fbed2e..91ce4b2c12 100644
    RTC_DCHECK_RUN_ON(&signaling_thread_);
    return content_hint_;
 diff --git a/pc/video_track.h b/pc/video_track.h
-index 159654fb78..fc74c8253b 100644
+index 159654f..fc74c82 100644
 --- a/pc/video_track.h
 +++ b/pc/video_track.h
 @@ -47,6 +47,9 @@ class VideoTrack : public MediaStreamTrack<VideoTrackInterface>,
@@ -10156,10 +10132,10 @@ index 159654fb78..fc74c8253b 100644
  
  }  // namespace webrtc
 diff --git a/rtc_base/BUILD.gn b/rtc_base/BUILD.gn
-index 9d28dc9686..4371a5cb51 100644
+index 7d91204..d79965e 100644
 --- a/rtc_base/BUILD.gn
 +++ b/rtc_base/BUILD.gn
-@@ -1756,12 +1756,32 @@ rtc_library("ssl_adapter") {
+@@ -1759,12 +1759,32 @@ rtc_library("ssl_adapter") {
      "openssl_session_cache.h",
      "openssl_stream_adapter.cc",
      "openssl_stream_adapter.h",
@@ -10192,7 +10168,7 @@ index 9d28dc9686..4371a5cb51 100644
    deps = [
      ":async_socket",
      ":buffer",
-@@ -2625,6 +2645,7 @@ if (rtc_include_tests) {
+@@ -2631,6 +2651,7 @@ if (rtc_include_tests) {
          ":task_queue_for_test",
          ":timeutils",
          "../api/task_queue",
@@ -10200,7 +10176,7 @@ index 9d28dc9686..4371a5cb51 100644
          "../api/units:time_delta",
          "../test:test_support",
        ]
-@@ -3026,6 +3047,15 @@ if (rtc_include_tests) {
+@@ -3032,6 +3053,15 @@ if (rtc_include_tests) {
          }
        }
  
@@ -10217,7 +10193,7 @@ index 9d28dc9686..4371a5cb51 100644
          testonly = true
          sources = [ "distrusted_certificates_for_testing.h" ]
 diff --git a/rtc_base/openssl_adapter.cc b/rtc_base/openssl_adapter.cc
-index f648e977a1..8958408747 100644
+index f648e97..8958408 100644
 --- a/rtc_base/openssl_adapter.cc
 +++ b/rtc_base/openssl_adapter.cc
 @@ -35,6 +35,7 @@
@@ -10268,7 +10244,7 @@ index f648e977a1..8958408747 100644
          << "Failed to verify certificate chain using custom callback";
      return previous_status;
 diff --git a/rtc_base/openssl_adapter.h b/rtc_base/openssl_adapter.h
-index f6e3f632b5..7ab946fcd9 100644
+index f6e3f63..7ab946f 100644
 --- a/rtc_base/openssl_adapter.h
 +++ b/rtc_base/openssl_adapter.h
 @@ -137,6 +137,10 @@ class OpenSSLAdapter final : public SSLAdapter {
@@ -10284,7 +10260,7 @@ index f6e3f632b5..7ab946fcd9 100644
  
 diff --git a/rtc_base/platform_certificate_verifier.cc b/rtc_base/platform_certificate_verifier.cc
 new file mode 100644
-index 0000000000..e052f382e6
+index 0000000..e052f38
 --- /dev/null
 +++ b/rtc_base/platform_certificate_verifier.cc
 @@ -0,0 +1,39 @@
@@ -10329,7 +10305,7 @@ index 0000000000..e052f382e6
 +}  // namespace webrtc
 diff --git a/rtc_base/platform_certificate_verifier.h b/rtc_base/platform_certificate_verifier.h
 new file mode 100644
-index 0000000000..5aeea3f902
+index 0000000..5aeea3f
 --- /dev/null
 +++ b/rtc_base/platform_certificate_verifier.h
 @@ -0,0 +1,77 @@
@@ -10412,7 +10388,7 @@ index 0000000000..5aeea3f902
 +#endif  // RTC_BASE_PLATFORM_CERTIFICATE_VERIFIER_H_
 diff --git a/rtc_base/platform_certificate_verifier_apple.cc b/rtc_base/platform_certificate_verifier_apple.cc
 new file mode 100644
-index 0000000000..a6ac272e74
+index 0000000..a6ac272
 --- /dev/null
 +++ b/rtc_base/platform_certificate_verifier_apple.cc
 @@ -0,0 +1,137 @@
@@ -10555,7 +10531,7 @@ index 0000000000..a6ac272e74
 +}  // namespace webrtc
 diff --git a/rtc_base/platform_certificate_verifier_none.cc b/rtc_base/platform_certificate_verifier_none.cc
 new file mode 100644
-index 0000000000..9bcf55239d
+index 0000000..9bcf552
 --- /dev/null
 +++ b/rtc_base/platform_certificate_verifier_none.cc
 @@ -0,0 +1,31 @@
@@ -10592,7 +10568,7 @@ index 0000000000..9bcf55239d
 +}  // namespace webrtc
 diff --git a/rtc_base/platform_certificate_verifier_unittest.cc b/rtc_base/platform_certificate_verifier_unittest.cc
 new file mode 100644
-index 0000000000..879f772f60
+index 0000000..879f772
 --- /dev/null
 +++ b/rtc_base/platform_certificate_verifier_unittest.cc
 @@ -0,0 +1,202 @@
@@ -10800,7 +10776,7 @@ index 0000000000..879f772f60
 +}  // namespace webrtc
 diff --git a/rtc_base/platform_certificate_verifier_win.cc b/rtc_base/platform_certificate_verifier_win.cc
 new file mode 100644
-index 0000000000..158790b5a3
+index 0000000..158790b
 --- /dev/null
 +++ b/rtc_base/platform_certificate_verifier_win.cc
 @@ -0,0 +1,158 @@
@@ -10963,7 +10939,7 @@ index 0000000000..158790b5a3
 +
 +}  // namespace webrtc
 diff --git a/rtc_base/ssl_adapter_unittest.cc b/rtc_base/ssl_adapter_unittest.cc
-index 9e191d838d..14bd8e65cb 100644
+index 9e191d8..14bd8e6 100644
 --- a/rtc_base/ssl_adapter_unittest.cc
 +++ b/rtc_base/ssl_adapter_unittest.cc
 @@ -65,6 +65,14 @@ class MockCertVerifier : public SSLCertificateVerifier {
@@ -11014,7 +10990,7 @@ index 9e191d838d..14bd8e65cb 100644
  TEST_F(SSLAdapterTestTLS_ECDSA, TestTLSConnect) {
    SetMockCertVerifier(/*return_value=*/true);
 diff --git a/rtc_base/ssl_certificate.h b/rtc_base/ssl_certificate.h
-index 6c9f5c105c..e8020f9a12 100644
+index 6c9f5c1..e8020f9 100644
 --- a/rtc_base/ssl_certificate.h
 +++ b/rtc_base/ssl_certificate.h
 @@ -134,6 +134,17 @@ class SSLCertificateVerifier {
@@ -11036,7 +11012,7 @@ index 6c9f5c105c..e8020f9a12 100644
    // Default implementation verifies only the leaf certificate for backward
    // compatibility. New implementations should override VerifyChain() to perform
 diff --git a/rtc_base/task_queue_gcd.cc b/rtc_base/task_queue_gcd.cc
-index 92234f2d74..efe2137e1b 100644
+index 92234f2..efe2137 100644
 --- a/rtc_base/task_queue_gcd.cc
 +++ b/rtc_base/task_queue_gcd.cc
 @@ -34,6 +34,8 @@
@@ -11082,7 +11058,7 @@ index 92234f2d74..efe2137e1b 100644
  }
  
 diff --git a/rtc_base/task_queue_unittest.cc b/rtc_base/task_queue_unittest.cc
-index c8096e9965..6c31a735ea 100644
+index c8096e9..6c31a73 100644
 --- a/rtc_base/task_queue_unittest.cc
 +++ b/rtc_base/task_queue_unittest.cc
 @@ -9,7 +9,10 @@
@@ -11121,7 +11097,7 @@ index c8096e9965..6c31a735ea 100644
 +
  }  // namespace webrtc
 diff --git a/sdk/BUILD.gn b/sdk/BUILD.gn
-index 94542ac7e3..dcbb19cfea 100644
+index 62fb3d2..0cf6f32 100644
 --- a/sdk/BUILD.gn
 +++ b/sdk/BUILD.gn
 @@ -111,6 +111,7 @@ if (is_ios || is_mac) {
@@ -11431,7 +11407,7 @@ index 94542ac7e3..dcbb19cfea 100644
            if (rtc_ios_use_opengl_rendering) {
              deps += [ ":opengl_objc" ]
            }
-@@ -1349,6 +1466,7 @@ if (is_ios || is_mac) {
+@@ -1347,6 +1464,7 @@ if (is_ios || is_mac) {
            "objc/base/RTCVideoFrame.h",
            "objc/base/RTCVideoFrameBuffer.h",
            "objc/base/RTCVideoRenderer.h",
@@ -11439,7 +11415,7 @@ index 94542ac7e3..dcbb19cfea 100644
            "objc/base/RTCYUVPlanarBuffer.h",
            "objc/components/audio/RTCAudioDevice.h",
            "objc/components/audio/RTCAudioSession.h",
-@@ -1356,7 +1474,6 @@ if (is_ios || is_mac) {
+@@ -1354,7 +1472,6 @@ if (is_ios || is_mac) {
            "objc/components/capturer/RTCCameraVideoCapturer.h",
            "objc/components/capturer/RTCFileVideoCapturer.h",
            "objc/components/network/RTCNetworkMonitor.h",
@@ -11447,7 +11423,7 @@ index 94542ac7e3..dcbb19cfea 100644
            "objc/components/renderer/opengl/RTCEAGLVideoView.h",
            "objc/components/renderer/opengl/RTCVideoViewShading.h",
            "objc/components/video_codec/RTCCodecSpecificInfoH264.h",
-@@ -1368,11 +1485,14 @@ if (is_ios || is_mac) {
+@@ -1366,11 +1483,14 @@ if (is_ios || is_mac) {
            "objc/components/video_codec/RTCVideoEncoderFactoryH264.h",
            "objc/components/video_codec/RTCVideoEncoderH264.h",
            "objc/components/video_frame_buffer/RTCCVPixelBuffer.h",
@@ -11463,7 +11439,7 @@ index 94542ac7e3..dcbb19cfea 100644
            "objc/api/peerconnection/RTCConfiguration.h",
            "objc/api/peerconnection/RTCDataChannel.h",
            "objc/api/peerconnection/RTCDataChannelConfiguration.h",
-@@ -1421,8 +1541,23 @@ if (is_ios || is_mac) {
+@@ -1419,8 +1539,23 @@ if (is_ios || is_mac) {
            "objc/api/video_codec/RTCVideoEncoderAV1.h",
            "objc/api/video_frame_buffer/RTCNativeI420Buffer.h",
            "objc/api/video_frame_buffer/RTCNativeMutableI420Buffer.h",
@@ -11487,7 +11463,7 @@ index 94542ac7e3..dcbb19cfea 100644
          if (!build_with_chromium) {
            common_objc_headers += [
              "objc/api/logging/RTCCallbackLogger.h",
-@@ -1443,7 +1578,6 @@ if (is_ios || is_mac) {
+@@ -1441,7 +1576,6 @@ if (is_ios || is_mac) {
            ":audio_objc",
            ":base_objc",
            ":default_codec_factory_objc",
@@ -11495,7 +11471,7 @@ index 94542ac7e3..dcbb19cfea 100644
            ":native_api",
            ":native_video",
            ":peerconnectionfactory_base_objc",
-@@ -1451,6 +1585,9 @@ if (is_ios || is_mac) {
+@@ -1449,6 +1583,9 @@ if (is_ios || is_mac) {
            ":videocodec_objc",
            ":videotoolbox_objc",
          ]
@@ -11505,7 +11481,7 @@ index 94542ac7e3..dcbb19cfea 100644
          if (!build_with_chromium) {
            deps += [
              ":callback_logger_objc",
-@@ -1487,8 +1624,11 @@ if (is_ios || is_mac) {
+@@ -1485,8 +1622,11 @@ if (is_ios || is_mac) {
          output_name = "WebRTC"
  
          sources = [
@@ -11517,7 +11493,7 @@ index 94542ac7e3..dcbb19cfea 100644
            "objc/api/peerconnection/RTCCertificate.h",
            "objc/api/peerconnection/RTCConfiguration.h",
            "objc/api/peerconnection/RTCCryptoOptions.h",
-@@ -1528,6 +1668,7 @@ if (is_ios || is_mac) {
+@@ -1526,6 +1666,7 @@ if (is_ios || is_mac) {
            "objc/api/peerconnection/RTCTracing.h",
            "objc/api/peerconnection/RTCVideoSource.h",
            "objc/api/peerconnection/RTCVideoTrack.h",
@@ -11525,7 +11501,7 @@ index 94542ac7e3..dcbb19cfea 100644
            "objc/api/video_codec/RTCVideoDecoderAV1.h",
            "objc/api/video_codec/RTCVideoDecoderVP8.h",
            "objc/api/video_codec/RTCVideoDecoderVP9.h",
-@@ -1555,9 +1696,14 @@ if (is_ios || is_mac) {
+@@ -1553,9 +1694,14 @@ if (is_ios || is_mac) {
            "objc/base/RTCVideoFrame.h",
            "objc/base/RTCVideoFrameBuffer.h",
            "objc/base/RTCVideoRenderer.h",
@@ -11540,7 +11516,7 @@ index 94542ac7e3..dcbb19cfea 100644
            "objc/components/renderer/metal/RTCMTLNSVideoView.h",
            "objc/components/renderer/opengl/RTCVideoViewShading.h",
            "objc/components/video_codec/RTCCodecSpecificInfoH264.h",
-@@ -1570,6 +1716,16 @@ if (is_ios || is_mac) {
+@@ -1568,6 +1714,16 @@ if (is_ios || is_mac) {
            "objc/components/video_codec/RTCVideoEncoderH264.h",
            "objc/components/video_frame_buffer/RTCCVPixelBuffer.h",
            "objc/helpers/RTCDispatcher.h",
@@ -11557,7 +11533,7 @@ index 94542ac7e3..dcbb19cfea 100644
          ]
          if (!build_with_chromium) {
            sources += [
-@@ -1586,6 +1742,7 @@ if (is_ios || is_mac) {
+@@ -1584,6 +1740,7 @@ if (is_ios || is_mac) {
            ":native_video",
            ":peerconnectionfactory_base_objc",
            ":videocapture_objc",
@@ -11565,7 +11541,7 @@ index 94542ac7e3..dcbb19cfea 100644
            ":videocodec_objc",
            ":videotoolbox_objc",
          ]
-@@ -1828,6 +1985,7 @@ if (is_ios || is_mac) {
+@@ -1826,6 +1983,7 @@ if (is_ios || is_mac) {
          "CoreMedia.framework",
          "CoreVideo.framework",
          "VideoToolbox.framework",
@@ -11574,7 +11550,7 @@ index 94542ac7e3..dcbb19cfea 100644
      }
    }
 diff --git a/sdk/media_constraints.cc b/sdk/media_constraints.cc
-index 8b5f063200..aba1976aed 100644
+index 8b5f063..aba1976 100644
 --- a/sdk/media_constraints.cc
 +++ b/sdk/media_constraints.cc
 @@ -90,6 +90,34 @@ void ConstraintToOptional(const MediaConstraints* constraints,
@@ -11648,7 +11624,7 @@ index 8b5f063200..aba1976aed 100644
                               &options->stereo_swapping);
    ConstraintToOptional<std::string>(
 diff --git a/sdk/media_constraints.h b/sdk/media_constraints.h
-index 72b341d67d..3a69263ca1 100644
+index 72b341d..3a69263 100644
 --- a/sdk/media_constraints.h
 +++ b/sdk/media_constraints.h
 @@ -57,13 +57,18 @@ class MediaConstraints {
@@ -11678,7 +11654,7 @@ index 72b341d67d..3a69263ca1 100644
    static const char kInitAudioRecordingOnSend[];  // InitAudioRecordingOnSend;
 diff --git a/sdk/objc/api/RTCAudioRendererAdapter+Private.h b/sdk/objc/api/RTCAudioRendererAdapter+Private.h
 new file mode 100644
-index 0000000000..8a914138de
+index 0000000..8a91413
 --- /dev/null
 +++ b/sdk/objc/api/RTCAudioRendererAdapter+Private.h
 @@ -0,0 +1,36 @@
@@ -11720,7 +11696,7 @@ index 0000000000..8a914138de
 +NS_ASSUME_NONNULL_END
 diff --git a/sdk/objc/api/RTCAudioRendererAdapter.h b/sdk/objc/api/RTCAudioRendererAdapter.h
 new file mode 100644
-index 0000000000..5753257182
+index 0000000..5753257
 --- /dev/null
 +++ b/sdk/objc/api/RTCAudioRendererAdapter.h
 @@ -0,0 +1,29 @@
@@ -11755,7 +11731,7 @@ index 0000000000..5753257182
 +NS_ASSUME_NONNULL_END
 diff --git a/sdk/objc/api/RTCAudioRendererAdapter.mm b/sdk/objc/api/RTCAudioRendererAdapter.mm
 new file mode 100644
-index 0000000000..fca693c7bb
+index 0000000..fca693c
 --- /dev/null
 +++ b/sdk/objc/api/RTCAudioRendererAdapter.mm
 @@ -0,0 +1,84 @@
@@ -11844,7 +11820,7 @@ index 0000000000..fca693c7bb
 +
 +@end
 diff --git a/sdk/objc/api/RTCVideoRendererAdapter+Private.h b/sdk/objc/api/RTCVideoRendererAdapter+Private.h
-index 52553b62c7..2567bbf295 100644
+index 52553b6..2567bbf 100644
 --- a/sdk/objc/api/RTCVideoRendererAdapter+Private.h
 +++ b/sdk/objc/api/RTCVideoRendererAdapter+Private.h
 @@ -16,7 +16,7 @@
@@ -11857,7 +11833,7 @@ index 52553b62c7..2567bbf295 100644
  /**
   * The Objective-C video renderer passed to this adapter during construction.
 diff --git a/sdk/objc/api/RTCVideoRendererAdapter.h b/sdk/objc/api/RTCVideoRendererAdapter.h
-index 2aafb68dc6..cd2ded94e8 100644
+index 2aafb68..cd2ded9 100644
 --- a/sdk/objc/api/RTCVideoRendererAdapter.h
 +++ b/sdk/objc/api/RTCVideoRendererAdapter.h
 @@ -10,6 +10,8 @@
@@ -11879,7 +11855,7 @@ index 2aafb68dc6..cd2ded94e8 100644
  - (instancetype)init NS_UNAVAILABLE;
  
 diff --git a/sdk/objc/api/RTCVideoRendererAdapter.mm b/sdk/objc/api/RTCVideoRendererAdapter.mm
-index 269132c6a5..67a2649f8b 100644
+index 269132c..67a2649 100644
 --- a/sdk/objc/api/RTCVideoRendererAdapter.mm
 +++ b/sdk/objc/api/RTCVideoRendererAdapter.mm
 @@ -19,7 +19,7 @@
@@ -11907,7 +11883,7 @@ index 269132c6a5..67a2649f8b 100644
  }
  
 diff --git a/sdk/objc/api/logging/RTCCallbackLogger.h b/sdk/objc/api/logging/RTCCallbackLogger.h
-index 08bfbf0f91..ef8dad750a 100644
+index 08bfbf0..ef8dad7 100644
 --- a/sdk/objc/api/logging/RTCCallbackLogger.h
 +++ b/sdk/objc/api/logging/RTCCallbackLogger.h
 @@ -17,7 +17,7 @@ NS_ASSUME_NONNULL_BEGIN
@@ -11929,20 +11905,19 @@ index 08bfbf0f91..ef8dad750a 100644
  // The callback handler will be called on the same thread that does the
  // logging, so if the logging callback can be slow it may be a good idea
 diff --git a/sdk/objc/api/logging/RTCCallbackLogger.mm b/sdk/objc/api/logging/RTCCallbackLogger.mm
-index b479798bdf..32554e8986 100644
+index a37ea24..932ab23 100644
 --- a/sdk/objc/api/logging/RTCCallbackLogger.mm
 +++ b/sdk/objc/api/logging/RTCCallbackLogger.mm
-@@ -58,27 +58,24 @@ void OnLogMessage(const std::string& message,
-   void OnLogMessage(absl::string_view message,
-                     webrtc::LoggingSeverity severity) override {
+@@ -44,7 +44,7 @@ void OnLogMessage(const webrtc::LogLineRef& line) override {
+ 
+   void OnLogMessage(const webrtc::LogLineRef& line) override {
      if (callback_handler_) {
 -      RTCLoggingSeverity loggingSeverity =
--          NativeSeverityToObjcSeverity(severity);
--      callback_handler_([NSString stringForAbslStringView:message],
--                        loggingSeverity);
-+      RTC_OBJC_TYPE(RTCLoggingSeverity) loggingSeverity = NativeSeverityToObjcSeverity(severity);
-+      callback_handler_([NSString stringForAbslStringView:message], loggingSeverity);
-     }
++      RTC_OBJC_TYPE(RTCLoggingSeverity) loggingSeverity =
+           NativeSeverityToObjcSeverity(line.severity());
+       callback_handler_(
+           [NSString stringForAbslStringView:line.DefaultLogLine()],
+@@ -53,19 +53,18 @@ void OnLogMessage(const webrtc::LogLineRef& line) override {
    }
  
   private:
@@ -11968,7 +11943,7 @@ index b479798bdf..32554e8986 100644
      }
    }
  
-@@ -97,7 +94,7 @@ @implementation RTC_OBJC_TYPE (RTCCallbackLogger) {
+@@ -84,7 +83,7 @@ @implementation RTC_OBJC_TYPE (RTCCallbackLogger) {
  - (instancetype)init {
    self = [super init];
    if (self != nil) {
@@ -11977,7 +11952,7 @@ index b479798bdf..32554e8986 100644
    }
    return self;
  }
-@@ -143,15 +140,15 @@ - (void)stop {
+@@ -139,15 +138,15 @@ - (void)stop {
  
  - (webrtc::LoggingSeverity)rtcSeverity {
    switch (_severity) {
@@ -12000,7 +11975,7 @@ index b479798bdf..32554e8986 100644
  }
 diff --git a/sdk/objc/api/peerconnection/RTCAudioDeviceModule+Private.h b/sdk/objc/api/peerconnection/RTCAudioDeviceModule+Private.h
 new file mode 100644
-index 0000000000..d2d2f4049a
+index 0000000..d2d2f40
 --- /dev/null
 +++ b/sdk/objc/api/peerconnection/RTCAudioDeviceModule+Private.h
 @@ -0,0 +1,34 @@
@@ -12040,7 +12015,7 @@ index 0000000000..d2d2f4049a
 +NS_ASSUME_NONNULL_END
 diff --git a/sdk/objc/api/peerconnection/RTCAudioDeviceModule.h b/sdk/objc/api/peerconnection/RTCAudioDeviceModule.h
 new file mode 100644
-index 0000000000..a930e52617
+index 0000000..a930e52
 --- /dev/null
 +++ b/sdk/objc/api/peerconnection/RTCAudioDeviceModule.h
 @@ -0,0 +1,307 @@
@@ -12353,7 +12328,7 @@ index 0000000000..a930e52617
 +NS_ASSUME_NONNULL_END
 diff --git a/sdk/objc/api/peerconnection/RTCAudioDeviceModule.mm b/sdk/objc/api/peerconnection/RTCAudioDeviceModule.mm
 new file mode 100644
-index 0000000000..567310189e
+index 0000000..5673101
 --- /dev/null
 +++ b/sdk/objc/api/peerconnection/RTCAudioDeviceModule.mm
 @@ -0,0 +1,714 @@
@@ -13073,7 +13048,7 @@ index 0000000000..567310189e
 +@end
 diff --git a/sdk/objc/api/peerconnection/RTCAudioProcessingOptions+Private.h b/sdk/objc/api/peerconnection/RTCAudioProcessingOptions+Private.h
 new file mode 100644
-index 0000000000..9345b4390f
+index 0000000..9345b43
 --- /dev/null
 +++ b/sdk/objc/api/peerconnection/RTCAudioProcessingOptions+Private.h
 @@ -0,0 +1,54 @@
@@ -13133,7 +13108,7 @@ index 0000000000..9345b4390f
 +#endif  // SDK_OBJC_API_PEERCONNECTION_RTCAUDIOPROCESSINGOPTIONS_PRIVATE_H_
 diff --git a/sdk/objc/api/peerconnection/RTCAudioProcessingState+Private.h b/sdk/objc/api/peerconnection/RTCAudioProcessingState+Private.h
 new file mode 100644
-index 0000000000..3650a9bbaf
+index 0000000..3650a9b
 --- /dev/null
 +++ b/sdk/objc/api/peerconnection/RTCAudioProcessingState+Private.h
 @@ -0,0 +1,37 @@
@@ -13176,7 +13151,7 @@ index 0000000000..3650a9bbaf
 +#endif  // SDK_OBJC_API_PEERCONNECTION_RTCAUDIOPROCESSINGSTATE_PRIVATE_H_
 diff --git a/sdk/objc/api/peerconnection/RTCAudioProcessingState.h b/sdk/objc/api/peerconnection/RTCAudioProcessingState.h
 new file mode 100644
-index 0000000000..c9ceb1afd4
+index 0000000..c9ceb1a
 --- /dev/null
 +++ b/sdk/objc/api/peerconnection/RTCAudioProcessingState.h
 @@ -0,0 +1,137 @@
@@ -13319,7 +13294,7 @@ index 0000000000..c9ceb1afd4
 +#endif  // SDK_OBJC_API_PEERCONNECTION_RTCAUDIOPROCESSINGSTATE_H_
 diff --git a/sdk/objc/api/peerconnection/RTCAudioProcessingState.mm b/sdk/objc/api/peerconnection/RTCAudioProcessingState.mm
 new file mode 100644
-index 0000000000..a373e5f3c8
+index 0000000..a373e5f
 --- /dev/null
 +++ b/sdk/objc/api/peerconnection/RTCAudioProcessingState.mm
 @@ -0,0 +1,277 @@
@@ -13601,7 +13576,7 @@ index 0000000000..a373e5f3c8
 +}  // namespace objc
 +}  // namespace webrtc
 diff --git a/sdk/objc/api/peerconnection/RTCAudioSource+Private.h b/sdk/objc/api/peerconnection/RTCAudioSource+Private.h
-index fdf72ccf17..08832af4d2 100644
+index fdf72cc..08832af 100644
 --- a/sdk/objc/api/peerconnection/RTCAudioSource+Private.h
 +++ b/sdk/objc/api/peerconnection/RTCAudioSource+Private.h
 @@ -34,6 +34,6 @@
@@ -13613,7 +13588,7 @@ index fdf72ccf17..08832af4d2 100644
  
  @end
 diff --git a/sdk/objc/api/peerconnection/RTCAudioSource.mm b/sdk/objc/api/peerconnection/RTCAudioSource.mm
-index b1ac2ad1b0..e22d3cb22b 100644
+index b1ac2ad..e22d3cb 100644
 --- a/sdk/objc/api/peerconnection/RTCAudioSource.mm
 +++ b/sdk/objc/api/peerconnection/RTCAudioSource.mm
 @@ -9,13 +9,14 @@
@@ -13678,7 +13653,7 @@ index b1ac2ad1b0..e22d3cb22b 100644
  }
  
 diff --git a/sdk/objc/api/peerconnection/RTCAudioTrack+Private.h b/sdk/objc/api/peerconnection/RTCAudioTrack+Private.h
-index 17ac1db40a..5908d1ede2 100644
+index 17ac1db..5908d1e 100644
 --- a/sdk/objc/api/peerconnection/RTCAudioTrack+Private.h
 +++ b/sdk/objc/api/peerconnection/RTCAudioTrack+Private.h
 @@ -8,6 +8,7 @@
@@ -13700,7 +13675,7 @@ index 17ac1db40a..5908d1ede2 100644
      /** AudioTrackInterface created or passed in at construction. */
      @property(nonatomic, readonly)
 diff --git a/sdk/objc/api/peerconnection/RTCAudioTrack.h b/sdk/objc/api/peerconnection/RTCAudioTrack.h
-index db8afb50fc..2acf93d458 100644
+index db8afb5..2acf93d 100644
 --- a/sdk/objc/api/peerconnection/RTCAudioTrack.h
 +++ b/sdk/objc/api/peerconnection/RTCAudioTrack.h
 @@ -13,8 +13,103 @@
@@ -13842,7 +13817,7 @@ index db8afb50fc..2acf93d458 100644
  
  NS_ASSUME_NONNULL_END
 diff --git a/sdk/objc/api/peerconnection/RTCAudioTrack.mm b/sdk/objc/api/peerconnection/RTCAudioTrack.mm
-index 5ba53c84e9..0edc3e7f7e 100644
+index 5ba53c8..0edc3e7 100644
 --- a/sdk/objc/api/peerconnection/RTCAudioTrack.mm
 +++ b/sdk/objc/api/peerconnection/RTCAudioTrack.mm
 @@ -8,16 +8,201 @@
@@ -14182,7 +14157,7 @@ index 5ba53c84e9..0edc3e7f7e 100644
  
  - (webrtc::scoped_refptr<webrtc::AudioTrackInterface>)nativeAudioTrack {
 diff --git a/sdk/objc/api/peerconnection/RTCConfiguration+Private.h b/sdk/objc/api/peerconnection/RTCConfiguration+Private.h
-index 52bf3abc17..3a726c6676 100644
+index 52bf3ab..3a726c6 100644
 --- a/sdk/objc/api/peerconnection/RTCConfiguration+Private.h
 +++ b/sdk/objc/api/peerconnection/RTCConfiguration+Private.h
 @@ -17,57 +17,52 @@ NS_ASSUME_NONNULL_BEGIN
@@ -14266,7 +14241,7 @@ index 52bf3abc17..3a726c6676 100644
  /**
   * RTCConfiguration struct representation of this RTCConfiguration.
 diff --git a/sdk/objc/api/peerconnection/RTCConfiguration.h b/sdk/objc/api/peerconnection/RTCConfiguration.h
-index b75ac6cf9a..279e68cf6c 100644
+index b75ac6c..279e68c 100644
 --- a/sdk/objc/api/peerconnection/RTCConfiguration.h
 +++ b/sdk/objc/api/peerconnection/RTCConfiguration.h
 @@ -20,55 +20,55 @@
@@ -14422,7 +14397,7 @@ index b75ac6cf9a..279e68cf6c 100644
  
  @end
 diff --git a/sdk/objc/api/peerconnection/RTCConfiguration.mm b/sdk/objc/api/peerconnection/RTCConfiguration.mm
-index 12f5d24885..a3e7bc829e 100644
+index 12f5d24..a3e7bc8 100644
 --- a/sdk/objc/api/peerconnection/RTCConfiguration.mm
 +++ b/sdk/objc/api/peerconnection/RTCConfiguration.mm
 @@ -65,6 +65,8 @@ @implementation RTC_OBJC_TYPE (RTCConfiguration)
@@ -14776,7 +14751,7 @@ index 12f5d24885..a3e7bc829e 100644
    }
  }
 diff --git a/sdk/objc/api/peerconnection/RTCDataChannel+Private.h b/sdk/objc/api/peerconnection/RTCDataChannel+Private.h
-index 506e6a377a..0d2ab69c5b 100644
+index 506e6a3..0d2ab69 100644
 --- a/sdk/objc/api/peerconnection/RTCDataChannel+Private.h
 +++ b/sdk/objc/api/peerconnection/RTCDataChannel+Private.h
 @@ -17,7 +17,7 @@ NS_ASSUME_NONNULL_BEGIN
@@ -14814,7 +14789,7 @@ index 506e6a377a..0d2ab69c5b 100644
  @end
  
 diff --git a/sdk/objc/api/peerconnection/RTCDataChannel.h b/sdk/objc/api/peerconnection/RTCDataChannel.h
-index d08bd4903b..83c54c212e 100644
+index d08bd49..83c54c2 100644
 --- a/sdk/objc/api/peerconnection/RTCDataChannel.h
 +++ b/sdk/objc/api/peerconnection/RTCDataChannel.h
 @@ -55,11 +55,11 @@ RTC_OBJC_EXPORT
@@ -14844,7 +14819,7 @@ index d08bd4903b..83c54c212e 100644
  /**
   * The number of bytes of application data that have been queued using
 diff --git a/sdk/objc/api/peerconnection/RTCDataChannel.mm b/sdk/objc/api/peerconnection/RTCDataChannel.mm
-index 2cd2df4ef5..61dcdf4a98 100644
+index 2cd2df4..61dcdf4 100644
 --- a/sdk/objc/api/peerconnection/RTCDataChannel.mm
 +++ b/sdk/objc/api/peerconnection/RTCDataChannel.mm
 @@ -156,9 +156,9 @@ - (int)channelId {
@@ -14921,7 +14896,7 @@ index 2cd2df4ef5..61dcdf4a98 100644
    }
  }
 diff --git a/sdk/objc/api/peerconnection/RTCEncodedImage+Private.mm b/sdk/objc/api/peerconnection/RTCEncodedImage+Private.mm
-index 318f165b6e..7a8f6dd298 100644
+index 318f165..7a8f6dd 100644
 --- a/sdk/objc/api/peerconnection/RTCEncodedImage+Private.mm
 +++ b/sdk/objc/api/peerconnection/RTCEncodedImage+Private.mm
 @@ -35,15 +35,13 @@ explicit ObjCEncodedImageBuffer(NSData *data) : data_(data) {}
@@ -14990,7 +14965,7 @@ index 318f165b6e..7a8f6dd298 100644
        webrtc::VideoContentType::UNSPECIFIED;
  
 diff --git a/sdk/objc/api/peerconnection/RTCFieldTrials.h b/sdk/objc/api/peerconnection/RTCFieldTrials.h
-index 7982b80399..c5c1fd0a9b 100644
+index 7982b80..c5c1fd0 100644
 --- a/sdk/objc/api/peerconnection/RTCFieldTrials.h
 +++ b/sdk/objc/api/peerconnection/RTCFieldTrials.h
 @@ -12,16 +12,16 @@
@@ -15026,7 +15001,7 @@ index 7982b80399..c5c1fd0a9b 100644
 +RTC_EXTERN void RTC_OBJC_TYPE(RTCInitFieldTrialDictionary)(
      NSDictionary<NSString *, NSString *> *fieldTrials);
 diff --git a/sdk/objc/api/peerconnection/RTCFieldTrials.mm b/sdk/objc/api/peerconnection/RTCFieldTrials.mm
-index 9020c7c16c..aba9618072 100644
+index 9020c7c..aba9618 100644
 --- a/sdk/objc/api/peerconnection/RTCFieldTrials.mm
 +++ b/sdk/objc/api/peerconnection/RTCFieldTrials.mm
 @@ -10,33 +10,32 @@
@@ -15107,7 +15082,7 @@ index 9020c7c16c..aba9618072 100644
 +#pragma clang diagnostic pop
  }
 diff --git a/sdk/objc/api/peerconnection/RTCFileLogger.h b/sdk/objc/api/peerconnection/RTCFileLogger.h
-index 37fe366667..851422b2f7 100644
+index 37fe366..851422b 100644
 --- a/sdk/objc/api/peerconnection/RTCFileLogger.h
 +++ b/sdk/objc/api/peerconnection/RTCFileLogger.h
 @@ -12,16 +12,16 @@
@@ -15160,7 +15135,7 @@ index 37fe366667..851422b2f7 100644
  // Starts writing WebRTC logs to disk if not already started. Overwrites any
  // existing file(s).
 diff --git a/sdk/objc/api/peerconnection/RTCFileLogger.mm b/sdk/objc/api/peerconnection/RTCFileLogger.mm
-index dde3f8d6e5..8f28c4f0e8 100644
+index 2066b03..12bcd4e 100644
 --- a/sdk/objc/api/peerconnection/RTCFileLogger.mm
 +++ b/sdk/objc/api/peerconnection/RTCFileLogger.mm
 @@ -18,8 +18,8 @@
@@ -15223,7 +15198,7 @@ index dde3f8d6e5..8f28c4f0e8 100644
        break;
    }
    if (!_logSink->Init()) {
-@@ -131,16 +132,15 @@ - (nullable NSData *)logData {
+@@ -134,16 +135,15 @@ - (nullable NSData *)logData {
    if (_hasStarted) {
      return nil;
    }
@@ -15247,7 +15222,7 @@ index dde3f8d6e5..8f28c4f0e8 100644
        break;
    }
    size_t bufferSize = stream->GetSize();
-@@ -160,13 +160,13 @@ - (nullable NSData *)logData {
+@@ -163,13 +163,13 @@ - (nullable NSData *)logData {
  
  - (webrtc::LoggingSeverity)rtcSeverity {
    switch (_severity) {
@@ -15267,7 +15242,7 @@ index dde3f8d6e5..8f28c4f0e8 100644
  }
 diff --git a/sdk/objc/api/peerconnection/RTCIODevice+Private.h b/sdk/objc/api/peerconnection/RTCIODevice+Private.h
 new file mode 100644
-index 0000000000..54d19a4626
+index 0000000..54d19a4
 --- /dev/null
 +++ b/sdk/objc/api/peerconnection/RTCIODevice+Private.h
 @@ -0,0 +1,28 @@
@@ -15301,7 +15276,7 @@ index 0000000000..54d19a4626
 +NS_ASSUME_NONNULL_END
 diff --git a/sdk/objc/api/peerconnection/RTCIODevice.h b/sdk/objc/api/peerconnection/RTCIODevice.h
 new file mode 100644
-index 0000000000..e84e55d95e
+index 0000000..e84e55d
 --- /dev/null
 +++ b/sdk/objc/api/peerconnection/RTCIODevice.h
 @@ -0,0 +1,41 @@
@@ -15348,7 +15323,7 @@ index 0000000000..e84e55d95e
 +NS_ASSUME_NONNULL_END
 diff --git a/sdk/objc/api/peerconnection/RTCIODevice.mm b/sdk/objc/api/peerconnection/RTCIODevice.mm
 new file mode 100644
-index 0000000000..21e416317f
+index 0000000..21e4163
 --- /dev/null
 +++ b/sdk/objc/api/peerconnection/RTCIODevice.mm
 @@ -0,0 +1,72 @@
@@ -15425,7 +15400,7 @@ index 0000000000..21e416317f
 +
 +@end
 diff --git a/sdk/objc/api/peerconnection/RTCIceServer.h b/sdk/objc/api/peerconnection/RTCIceServer.h
-index 9d66aed936..c77d080a02 100644
+index 9d66aed..c77d080 100644
 --- a/sdk/objc/api/peerconnection/RTCIceServer.h
 +++ b/sdk/objc/api/peerconnection/RTCIceServer.h
 @@ -12,9 +12,9 @@
@@ -15500,7 +15475,7 @@ index 9d66aed936..c77d080a02 100644
  
  @end
 diff --git a/sdk/objc/api/peerconnection/RTCIceServer.mm b/sdk/objc/api/peerconnection/RTCIceServer.mm
-index 96961e33d0..290a99bfed 100644
+index 96961e3..290a99b 100644
 --- a/sdk/objc/api/peerconnection/RTCIceServer.mm
 +++ b/sdk/objc/api/peerconnection/RTCIceServer.mm
 @@ -12,7 +12,7 @@
@@ -15603,7 +15578,7 @@ index 96961e33d0..290a99bfed 100644
    }
  
 diff --git a/sdk/objc/api/peerconnection/RTCMediaConstraints.h b/sdk/objc/api/peerconnection/RTCMediaConstraints.h
-index 3a92d4d5b2..503f9cb2bf 100644
+index 3a92d4d..503f9cb 100644
 --- a/sdk/objc/api/peerconnection/RTCMediaConstraints.h
 +++ b/sdk/objc/api/peerconnection/RTCMediaConstraints.h
 @@ -18,17 +18,17 @@ NS_ASSUME_NONNULL_BEGIN
@@ -15632,7 +15607,7 @@ index 3a92d4d5b2..503f9cb2bf 100644
  RTC_OBJC_EXPORT
  @interface RTC_OBJC_TYPE (RTCMediaConstraints) : NSObject
 diff --git a/sdk/objc/api/peerconnection/RTCMediaConstraints.mm b/sdk/objc/api/peerconnection/RTCMediaConstraints.mm
-index 5158b5905b..76893abab1 100644
+index 5158b59..76893ab 100644
 --- a/sdk/objc/api/peerconnection/RTCMediaConstraints.mm
 +++ b/sdk/objc/api/peerconnection/RTCMediaConstraints.mm
 @@ -14,22 +14,19 @@
@@ -15678,7 +15653,7 @@ index 5158b5905b..76893abab1 100644
        NSData *charData = [[NSData alloc] initWithBase64EncodedString:value
                                                               options:0];
 diff --git a/sdk/objc/api/peerconnection/RTCMediaSource+Private.h b/sdk/objc/api/peerconnection/RTCMediaSource+Private.h
-index 66d5b836d8..ecf37ec92b 100644
+index 66d5b83..ecf37ec 100644
 --- a/sdk/objc/api/peerconnection/RTCMediaSource+Private.h
 +++ b/sdk/objc/api/peerconnection/RTCMediaSource+Private.h
 @@ -16,9 +16,9 @@ NS_ASSUME_NONNULL_BEGIN
@@ -15721,7 +15696,7 @@ index 66d5b836d8..ecf37ec92b 100644
  @end
  
 diff --git a/sdk/objc/api/peerconnection/RTCMediaSource.h b/sdk/objc/api/peerconnection/RTCMediaSource.h
-index 6ff36e6b9a..b32c27134a 100644
+index 6ff36e6..b32c271 100644
 --- a/sdk/objc/api/peerconnection/RTCMediaSource.h
 +++ b/sdk/objc/api/peerconnection/RTCMediaSource.h
 @@ -12,11 +12,11 @@
@@ -15751,7 +15726,7 @@ index 6ff36e6b9a..b32c27134a 100644
  - (instancetype)init NS_UNAVAILABLE;
  
 diff --git a/sdk/objc/api/peerconnection/RTCMediaSource.mm b/sdk/objc/api/peerconnection/RTCMediaSource.mm
-index 3fd9c6cc5f..f87697c74c 100644
+index 3fd9c6c..f87697c 100644
 --- a/sdk/objc/api/peerconnection/RTCMediaSource.mm
 +++ b/sdk/objc/api/peerconnection/RTCMediaSource.mm
 @@ -14,16 +14,14 @@
@@ -15842,7 +15817,7 @@ index 3fd9c6cc5f..f87697c74c 100644
    }
  }
 diff --git a/sdk/objc/api/peerconnection/RTCMediaStream.mm b/sdk/objc/api/peerconnection/RTCMediaStream.mm
-index 60c256cc94..1df225d759 100644
+index 60c256c..1df225d 100644
 --- a/sdk/objc/api/peerconnection/RTCMediaStream.mm
 +++ b/sdk/objc/api/peerconnection/RTCMediaStream.mm
 @@ -140,7 +140,7 @@ - (NSString *)description {
@@ -15864,7 +15839,7 @@ index 60c256cc94..1df225d759 100644
            [[RTC_OBJC_TYPE(RTCVideoTrack) alloc] initWithFactory:_factory
                                                      nativeTrack:track
 diff --git a/sdk/objc/api/peerconnection/RTCMediaStreamTrack+Private.h b/sdk/objc/api/peerconnection/RTCMediaStreamTrack+Private.h
-index a4f2d5e1e4..94165d139b 100644
+index a4f2d5e..94165d1 100644
 --- a/sdk/objc/api/peerconnection/RTCMediaStreamTrack+Private.h
 +++ b/sdk/objc/api/peerconnection/RTCMediaStreamTrack+Private.h
 @@ -12,9 +12,9 @@
@@ -15912,7 +15887,7 @@ index a4f2d5e1e4..94165d139b 100644
  + (RTC_OBJC_TYPE(RTCMediaStreamTrack) *)
      mediaTrackForNativeTrack:
 diff --git a/sdk/objc/api/peerconnection/RTCMediaStreamTrack.h b/sdk/objc/api/peerconnection/RTCMediaStreamTrack.h
-index 1a8d062417..1aa5731c0f 100644
+index 1a8d062..1aa5731 100644
 --- a/sdk/objc/api/peerconnection/RTCMediaStreamTrack.h
 +++ b/sdk/objc/api/peerconnection/RTCMediaStreamTrack.h
 @@ -15,15 +15,15 @@
@@ -15946,7 +15921,7 @@ index 1a8d062417..1aa5731c0f 100644
  - (instancetype)init NS_UNAVAILABLE;
  
 diff --git a/sdk/objc/api/peerconnection/RTCMediaStreamTrack.mm b/sdk/objc/api/peerconnection/RTCMediaStreamTrack.mm
-index 244b5e7207..75873140d8 100644
+index 244b5e7..7587314 100644
 --- a/sdk/objc/api/peerconnection/RTCMediaStreamTrack.mm
 +++ b/sdk/objc/api/peerconnection/RTCMediaStreamTrack.mm
 @@ -14,15 +14,15 @@
@@ -16076,7 +16051,7 @@ index 244b5e7207..75873140d8 100644
      return [[RTC_OBJC_TYPE(RTCMediaStreamTrack) alloc]
          initWithFactory:factory
 diff --git a/sdk/objc/api/peerconnection/RTCPeerConnection+Private.h b/sdk/objc/api/peerconnection/RTCPeerConnection+Private.h
-index 86991da690..ceece587dc 100644
+index 86991da..ceece58 100644
 --- a/sdk/objc/api/peerconnection/RTCPeerConnection+Private.h
 +++ b/sdk/objc/api/peerconnection/RTCPeerConnection+Private.h
 @@ -119,39 +119,39 @@ class PeerConnectionDelegateAdapter : public PeerConnectionObserver {
@@ -16137,7 +16112,7 @@ index 86991da690..ceece587dc 100644
  @end
  
 diff --git a/sdk/objc/api/peerconnection/RTCPeerConnection+Stats.mm b/sdk/objc/api/peerconnection/RTCPeerConnection+Stats.mm
-index c6818df401..4ae3a2404d 100644
+index c6818df..4ae3a24 100644
 --- a/sdk/objc/api/peerconnection/RTCPeerConnection+Stats.mm
 +++ b/sdk/objc/api/peerconnection/RTCPeerConnection+Stats.mm
 @@ -98,7 +98,7 @@ - (void)statisticsWithCompletionHandler:
@@ -16150,7 +16125,7 @@ index c6818df401..4ae3a2404d 100644
          (void (^)(NSArray<RTC_OBJC_TYPE(RTCLegacyStatsReport) *> *stats))
              completionHandler {
 diff --git a/sdk/objc/api/peerconnection/RTCPeerConnection.h b/sdk/objc/api/peerconnection/RTCPeerConnection.h
-index 24fcd3b5d4..044f3de2f0 100644
+index 24fcd3b..044f3de 100644
 --- a/sdk/objc/api/peerconnection/RTCPeerConnection.h
 +++ b/sdk/objc/api/peerconnection/RTCPeerConnection.h
 @@ -29,57 +29,57 @@
@@ -16337,7 +16312,7 @@ index 24fcd3b5d4..044f3de2f0 100644
  /** Gather statistic through the v2 statistics API. */
  - (void)statisticsWithCompletionHandler:
 diff --git a/sdk/objc/api/peerconnection/RTCPeerConnection.mm b/sdk/objc/api/peerconnection/RTCPeerConnection.mm
-index 093e95706e..d91684f0ed 100644
+index 5604409..58cf4cf 100644
 --- a/sdk/objc/api/peerconnection/RTCPeerConnection.mm
 +++ b/sdk/objc/api/peerconnection/RTCPeerConnection.mm
 @@ -27,6 +27,7 @@
@@ -16436,7 +16411,7 @@ index 093e95706e..d91684f0ed 100644
        iceGatheringStateForNativeState:new_state];
    [delegate peerConnection:peer_connection didChangeIceGatheringState:state];
  }
-@@ -567,24 +566,20 @@ @implementation RTC_OBJC_TYPE (RTCPeerConnection) {
+@@ -598,24 +597,20 @@ - (void)dealloc {
    });
  }
  
@@ -16469,7 +16444,7 @@ index 093e95706e..d91684f0ed 100644
  }
  
  - (BOOL)setConfiguration:(RTC_OBJC_TYPE(RTCConfiguration) *)configuration {
-@@ -622,10 +617,9 @@ - (void)addIceCandidate:(RTC_OBJC_TYPE(RTCIceCandidate) *)candidate
+@@ -653,10 +648,9 @@ - (void)addIceCandidate:(RTC_OBJC_TYPE(RTCIceCandidate) *)candidate
            completionHandler(nil);
          } else {
            NSString *str = [NSString stringForStdString:error.message()];
@@ -16483,7 +16458,7 @@ index 093e95706e..d91684f0ed 100644
            completionHandler(err);
          }
        });
-@@ -712,15 +706,12 @@ - (BOOL)removeTrack:(RTC_OBJC_TYPE(RTCRtpSender) *)sender {
+@@ -743,15 +737,12 @@ - (BOOL)removeTrack:(RTC_OBJC_TYPE(RTCRtpSender) *)sender {
        nativeRtpTransceiver:nativeTransceiverOrError.MoveValue()];
  }
  
@@ -16502,7 +16477,7 @@ index 093e95706e..d91684f0ed 100644
                      init:(RTC_OBJC_TYPE(RTCRtpTransceiverInit) *)init {
    webrtc::RTCErrorOr<webrtc::scoped_refptr<webrtc::RtpTransceiverInterface>>
        nativeTransceiverOrError = _peerConnection->AddTransceiver(
-@@ -900,218 +891,217 @@ - (void)stopRtcEventLog {
+@@ -931,218 +922,217 @@ - (void)stopRtcEventLog {
  #pragma mark - Private
  
  + (webrtc::PeerConnectionInterface::SignalingState)nativeSignalingStateForState:
@@ -16809,7 +16784,7 @@ index 093e95706e..d91684f0ed 100644
    }
  }
 diff --git a/sdk/objc/api/peerconnection/RTCPeerConnectionFactory+Native.h b/sdk/objc/api/peerconnection/RTCPeerConnectionFactory+Native.h
-index b11aadb586..58c9c7f644 100644
+index b11aadb..58c9c7f 100644
 --- a/sdk/objc/api/peerconnection/RTCPeerConnectionFactory+Native.h
 +++ b/sdk/objc/api/peerconnection/RTCPeerConnectionFactory+Native.h
 @@ -8,6 +8,7 @@
@@ -16904,7 +16879,7 @@ index b11aadb586..58c9c7f644 100644
  @end
  
 diff --git a/sdk/objc/api/peerconnection/RTCPeerConnectionFactory+Private.h b/sdk/objc/api/peerconnection/RTCPeerConnectionFactory+Private.h
-index 510ee32614..65d7ab0d19 100644
+index 468c0ad..59c5f99 100644
 --- a/sdk/objc/api/peerconnection/RTCPeerConnectionFactory+Private.h
 +++ b/sdk/objc/api/peerconnection/RTCPeerConnectionFactory+Private.h
 @@ -10,6 +10,7 @@
@@ -16925,7 +16900,7 @@ index 510ee32614..65d7ab0d19 100644
  @property(nonatomic, readonly) webrtc::Thread* workerThread;
  @property(nonatomic, readonly) webrtc::Thread* networkThread;
 diff --git a/sdk/objc/api/peerconnection/RTCPeerConnectionFactory.h b/sdk/objc/api/peerconnection/RTCPeerConnectionFactory.h
-index abfa679a1c..8deef17145 100644
+index abfa679..8deef17 100644
 --- a/sdk/objc/api/peerconnection/RTCPeerConnectionFactory.h
 +++ b/sdk/objc/api/peerconnection/RTCPeerConnectionFactory.h
 @@ -10,7 +10,9 @@
@@ -17101,7 +17076,7 @@ index abfa679a1c..8deef17145 100644
  /* Stop an active AecDump recording */
  - (void)stopAecDump;
 diff --git a/sdk/objc/api/peerconnection/RTCPeerConnectionFactory.mm b/sdk/objc/api/peerconnection/RTCPeerConnectionFactory.mm
-index 70f1a9ae51..5421994002 100644
+index aea24f5..9452e72 100644
 --- a/sdk/objc/api/peerconnection/RTCPeerConnectionFactory.mm
 +++ b/sdk/objc/api/peerconnection/RTCPeerConnectionFactory.mm
 @@ -16,13 +16,20 @@
@@ -17148,7 +17123,7 @@ index 70f1a9ae51..5421994002 100644
  
  #include "sdk/objc/native/api/objc_audio_device_module.h"
  #include "sdk/objc/native/api/video_decoder_factory.h"
-@@ -54,18 +65,36 @@
+@@ -54,6 +65,9 @@
  #include "sdk/objc/native/src/objc_video_encoder_factory.h"
  #include "sdk/objc/native/src/objc_video_track_source.h"
  
@@ -17158,6 +17133,9 @@ index 70f1a9ae51..5421994002 100644
  #if defined(WEBRTC_IOS)
  #import "sdk/objc/native/api/audio_device_module.h"
  #endif
+@@ -76,14 +90,29 @@ dispatch_group_t ThreadTeardownGroup() {
+ 
+ }  // namespace
  
 +static NSString *gFieldTrials = nil;
 +
@@ -17185,7 +17163,7 @@ index 70f1a9ae51..5421994002 100644
  
  - (instancetype)init {
    webrtc::PeerConnectionFactoryDependencies dependencies;
-@@ -77,7 +106,7 @@ - (instancetype)init {
+@@ -95,7 +124,7 @@ - (instancetype)init {
        [[RTC_OBJC_TYPE(RTCVideoEncoderFactoryH264) alloc] init]);
    dependencies.video_decoder_factory = webrtc::ObjCToNativeVideoDecoderFactory(
        [[RTC_OBJC_TYPE(RTCVideoDecoderFactoryH264) alloc] init]);
@@ -17194,7 +17172,7 @@ index 70f1a9ae51..5421994002 100644
  #ifdef WEBRTC_IOS
    dependencies.adm = webrtc::CreateAudioDeviceModule(*dependencies.env);
  #endif
-@@ -85,36 +114,31 @@ - (instancetype)init {
+@@ -103,36 +132,31 @@ - (instancetype)init {
  }
  
  - (instancetype)
@@ -17244,7 +17222,7 @@ index 70f1a9ae51..5421994002 100644
    if (audioDevice) {
      dependencies.adm =
          webrtc::CreateAudioDeviceModule(*dependencies.env, audioDevice);
-@@ -126,6 +150,44 @@ - (instancetype)init {
+@@ -144,6 +168,44 @@ - (instancetype)init {
    return [self initWithMediaAndDependencies:dependencies];
  }
  
@@ -17289,7 +17267,7 @@ index 70f1a9ae51..5421994002 100644
  - (instancetype)initWithNativeDependencies:
      (webrtc::PeerConnectionFactoryDependencies &)dependencies {
    self = [super init];
-@@ -142,18 +204,22 @@ - (instancetype)initWithNativeDependencies:
+@@ -160,18 +222,22 @@ - (instancetype)initWithNativeDependencies:
  
      // Set fields that are relevant both to 'no media' and 'with media'
      // scenarios.
@@ -17315,8 +17293,8 @@ index 70f1a9ae51..5421994002 100644
      _nativeFactory =
          webrtc::CreateModularPeerConnectionFactory(std::move(dependencies));
      NSAssert(_nativeFactory, @"Failed to initialize PeerConnectionFactory!");
-@@ -246,24 +312,112 @@ - (instancetype)initWithMediaAndDependencies:
-   return [self initWithNativeDependencies:dependencies];
+@@ -304,24 +370,112 @@ + (BOOL)waitForThreadTeardownForTesting:(NSTimeInterval)timeout {
+   return dispatch_group_wait(ThreadTeardownGroup(), deadline) == 0;
  }
  
 -- (RTC_OBJC_TYPE(RTCRtpCapabilities) *)rtpSenderCapabilitiesForKind:
@@ -17441,7 +17419,7 @@ index 70f1a9ae51..5421994002 100644
  }
  
  - (RTC_OBJC_TYPE(RTCAudioSource) *)audioSourceWithConstraints:
-@@ -277,22 +431,17 @@ - (instancetype)initWithMediaAndDependencies:
+@@ -335,22 +489,17 @@ + (BOOL)waitForThreadTeardownForTesting:(NSTimeInterval)timeout {
  
    webrtc::scoped_refptr<webrtc::AudioSourceInterface> source =
        _nativeFactory->CreateAudioSource(options);
@@ -17468,7 +17446,7 @@ index 70f1a9ae51..5421994002 100644
  }
  
  - (RTC_OBJC_TYPE(RTCVideoSource) *)videoSource {
-@@ -309,27 +458,20 @@ - (instancetype)initWithMediaAndDependencies:
+@@ -367,27 +516,20 @@ + (BOOL)waitForThreadTeardownForTesting:(NSTimeInterval)timeout {
                              *_env, forScreenCast)];
  }
  
@@ -17504,7 +17482,7 @@ index 70f1a9ae51..5421994002 100644
    return [[RTC_OBJC_TYPE(RTCPeerConnection) alloc] initWithFactory:self
                                                       configuration:configuration
                                                         constraints:constraints
-@@ -338,40 +480,29 @@ - (instancetype)initWithMediaAndDependencies:
+@@ -396,40 +538,29 @@ + (BOOL)waitForThreadTeardownForTesting:(NSTimeInterval)timeout {
  }
  
  - (nullable RTC_OBJC_TYPE(RTCPeerConnection) *)
@@ -17564,7 +17542,7 @@ index 70f1a9ae51..5421994002 100644
  }
  
  - (void)setOptions:
-@@ -391,8 +522,8 @@ - (BOOL)startAecDumpWithFilePath:(NSString *)filePath
+@@ -449,8 +580,8 @@ - (BOOL)startAecDumpWithFilePath:(NSString *)filePath
    }
    FILE *f = fopen(filePath.UTF8String, "wb");
    if (!f) {
@@ -17575,7 +17553,7 @@ index 70f1a9ae51..5421994002 100644
      return NO;
    }
    _hasStartedAecDump = _nativeFactory->StartAecDump(f, maxSizeInBytes);
-@@ -404,6 +535,10 @@ - (void)stopAecDump {
+@@ -462,6 +593,10 @@ - (void)stopAecDump {
    _hasStartedAecDump = NO;
  }
  
@@ -17586,7 +17564,7 @@ index 70f1a9ae51..5421994002 100644
  - (webrtc::Thread *)signalingThread {
    return _signalingThread.get();
  }
-@@ -421,9 +556,9 @@ - (void)stopAecDump {
+@@ -479,9 +614,9 @@ - (void)stopAecDump {
  #pragma mark - Private
  
  + (webrtc::MediaType)mediaTypeForKind:(NSString *)kind {
@@ -17599,7 +17577,7 @@ index 70f1a9ae51..5421994002 100644
    } else {
      RTC_DCHECK_NOTREACHED();
 diff --git a/sdk/objc/api/peerconnection/RTCPeerConnectionFactoryBuilder+DefaultComponents.h b/sdk/objc/api/peerconnection/RTCPeerConnectionFactoryBuilder+DefaultComponents.h
-index 070a0e74a5..4d7025bf93 100644
+index 070a0e7..4d7025b 100644
 --- a/sdk/objc/api/peerconnection/RTCPeerConnectionFactoryBuilder+DefaultComponents.h
 +++ b/sdk/objc/api/peerconnection/RTCPeerConnectionFactoryBuilder+DefaultComponents.h
 @@ -12,9 +12,9 @@
@@ -17615,7 +17593,7 @@ index 070a0e74a5..4d7025bf93 100644
  @end
  
 diff --git a/sdk/objc/api/peerconnection/RTCPeerConnectionFactoryBuilder+DefaultComponents.mm b/sdk/objc/api/peerconnection/RTCPeerConnectionFactoryBuilder+DefaultComponents.mm
-index 0bfad821df..1b7038bc20 100644
+index 0bfad82..1b7038b 100644
 --- a/sdk/objc/api/peerconnection/RTCPeerConnectionFactoryBuilder+DefaultComponents.mm
 +++ b/sdk/objc/api/peerconnection/RTCPeerConnectionFactoryBuilder+DefaultComponents.mm
 @@ -23,11 +23,10 @@
@@ -17634,7 +17612,7 @@ index 0bfad821df..1b7038bc20 100644
    [builder setAudioEncoderFactory:audioEncoderFactory];
  
 diff --git a/sdk/objc/api/peerconnection/RTCPeerConnectionFactoryBuilder.h b/sdk/objc/api/peerconnection/RTCPeerConnectionFactoryBuilder.h
-index 81d9a3f4fe..b3c50af83e 100644
+index 81d9a3f..b3c50af 100644
 --- a/sdk/objc/api/peerconnection/RTCPeerConnectionFactoryBuilder.h
 +++ b/sdk/objc/api/peerconnection/RTCPeerConnectionFactoryBuilder.h
 @@ -22,9 +22,9 @@
@@ -17650,7 +17628,7 @@ index 81d9a3f4fe..b3c50af83e 100644
  - (RTC_OBJC_TYPE(RTCPeerConnectionFactory) *)createPeerConnectionFactory;
  
 diff --git a/sdk/objc/api/peerconnection/RTCPeerConnectionFactoryBuilder.mm b/sdk/objc/api/peerconnection/RTCPeerConnectionFactoryBuilder.mm
-index 03007ac686..8bd13d72f7 100644
+index 03007ac..8bd13d7 100644
 --- a/sdk/objc/api/peerconnection/RTCPeerConnectionFactoryBuilder.mm
 +++ b/sdk/objc/api/peerconnection/RTCPeerConnectionFactoryBuilder.mm
 @@ -19,14 +19,14 @@
@@ -17672,7 +17650,7 @@ index 03007ac686..8bd13d72f7 100644
  
  - (RTC_OBJC_TYPE(RTCPeerConnectionFactory) *)createPeerConnectionFactory {
 diff --git a/sdk/objc/api/peerconnection/RTCRtpCodecCapability.mm b/sdk/objc/api/peerconnection/RTCRtpCodecCapability.mm
-index 0cfe53a677..5da4821dfa 100644
+index 0cfe53a..5da4821 100644
 --- a/sdk/objc/api/peerconnection/RTCRtpCodecCapability.mm
 +++ b/sdk/objc/api/peerconnection/RTCRtpCodecCapability.mm
 @@ -42,10 +42,10 @@ - (instancetype)initWithNativeRtpCodecCapability:
@@ -17701,7 +17679,7 @@ index 0cfe53a677..5da4821dfa 100644
    } else {
      RTC_DCHECK_NOTREACHED();
 diff --git a/sdk/objc/api/peerconnection/RTCRtpCodecParameters.h b/sdk/objc/api/peerconnection/RTCRtpCodecParameters.h
-index 9934f944c6..033ad700a1 100644
+index 9934f94..033ad70 100644
 --- a/sdk/objc/api/peerconnection/RTCRtpCodecParameters.h
 +++ b/sdk/objc/api/peerconnection/RTCRtpCodecParameters.h
 @@ -14,21 +14,23 @@
@@ -17744,7 +17722,7 @@ index 9934f944c6..033ad700a1 100644
  /** Defined in https://www.w3.org/TR/webrtc/#idl-def-rtcrtpcodecparameters */
  RTC_OBJC_EXPORT
 diff --git a/sdk/objc/api/peerconnection/RTCRtpCodecParameters.mm b/sdk/objc/api/peerconnection/RTCRtpCodecParameters.mm
-index deb4738f5b..a58705567c 100644
+index deb4738..a587055 100644
 --- a/sdk/objc/api/peerconnection/RTCRtpCodecParameters.mm
 +++ b/sdk/objc/api/peerconnection/RTCRtpCodecParameters.mm
 @@ -16,21 +16,22 @@
@@ -17810,7 +17788,7 @@ index deb4738f5b..a58705567c 100644
    } else {
      RTC_DCHECK_NOTREACHED();
 diff --git a/sdk/objc/api/peerconnection/RTCRtpEncodingParameters.h b/sdk/objc/api/peerconnection/RTCRtpEncodingParameters.h
-index 2aa1d0c7a5..2d064676eb 100644
+index 2aa1d0c..2d06467 100644
 --- a/sdk/objc/api/peerconnection/RTCRtpEncodingParameters.h
 +++ b/sdk/objc/api/peerconnection/RTCRtpEncodingParameters.h
 @@ -15,11 +15,11 @@
@@ -17840,7 +17818,7 @@ index 2aa1d0c7a5..2d064676eb 100644
  /** Allow dynamic frame length changes for audio:
   https://w3c.github.io/webrtc-extensions/#dom-rtcrtpencodingparameters-adaptiveptime
 diff --git a/sdk/objc/api/peerconnection/RTCRtpEncodingParameters.mm b/sdk/objc/api/peerconnection/RTCRtpEncodingParameters.mm
-index 6fda1a5160..160651c182 100644
+index 6fda1a5..160651c 100644
 --- a/sdk/objc/api/peerconnection/RTCRtpEncodingParameters.mm
 +++ b/sdk/objc/api/peerconnection/RTCRtpEncodingParameters.mm
 @@ -66,6 +66,9 @@ - (instancetype)initWithNativeParameters:
@@ -17904,7 +17882,7 @@ index 6fda1a5160..160651c182 100644
  }
  
 diff --git a/sdk/objc/api/peerconnection/RTCRtpHeaderExtensionCapability.h b/sdk/objc/api/peerconnection/RTCRtpHeaderExtensionCapability.h
-index 6282006c75..46e46694d4 100644
+index 6282006..46e4669 100644
 --- a/sdk/objc/api/peerconnection/RTCRtpHeaderExtensionCapability.h
 +++ b/sdk/objc/api/peerconnection/RTCRtpHeaderExtensionCapability.h
 @@ -12,7 +12,7 @@
@@ -17926,7 +17904,7 @@ index 6282006c75..46e46694d4 100644
  - (instancetype)init NS_UNAVAILABLE;
  
 diff --git a/sdk/objc/api/peerconnection/RTCRtpParameters.h b/sdk/objc/api/peerconnection/RTCRtpParameters.h
-index 3d029c1876..09a92bfb2e 100644
+index 3d029c1..09a92bf 100644
 --- a/sdk/objc/api/peerconnection/RTCRtpParameters.h
 +++ b/sdk/objc/api/peerconnection/RTCRtpParameters.h
 @@ -19,16 +19,14 @@
@@ -17952,7 +17930,7 @@ index 3d029c1876..09a92bfb2e 100644
  
  RTC_OBJC_EXPORT
 diff --git a/sdk/objc/api/peerconnection/RTCRtpParameters.mm b/sdk/objc/api/peerconnection/RTCRtpParameters.mm
-index 2d192abd1c..bfae7c859f 100644
+index 2d192ab..bfae7c8 100644
 --- a/sdk/objc/api/peerconnection/RTCRtpParameters.mm
 +++ b/sdk/objc/api/peerconnection/RTCRtpParameters.mm
 @@ -84,23 +84,22 @@ - (instancetype)initWithNativeParameters:
@@ -18006,7 +17984,7 @@ index 2d192abd1c..bfae7c859f 100644
  }
  
 diff --git a/sdk/objc/api/peerconnection/RTCRtpReceiver+Private.h b/sdk/objc/api/peerconnection/RTCRtpReceiver+Private.h
-index 1ded95b6dd..e7d7f5c532 100644
+index 1ded95b..e7d7f5c 100644
 --- a/sdk/objc/api/peerconnection/RTCRtpReceiver+Private.h
 +++ b/sdk/objc/api/peerconnection/RTCRtpReceiver+Private.h
 @@ -46,12 +46,10 @@ class RtpReceiverDelegateAdapter : public RtpReceiverObserverInterface {
@@ -18026,7 +18004,7 @@ index 1ded95b6dd..e7d7f5c532 100644
  @end
  
 diff --git a/sdk/objc/api/peerconnection/RTCRtpReceiver.h b/sdk/objc/api/peerconnection/RTCRtpReceiver.h
-index e2ae27bc28..767ce98a50 100644
+index e2ae27b..767ce98 100644
 --- a/sdk/objc/api/peerconnection/RTCRtpReceiver.h
 +++ b/sdk/objc/api/peerconnection/RTCRtpReceiver.h
 @@ -17,12 +17,12 @@
@@ -18067,7 +18045,7 @@ index e2ae27bc28..767ce98a50 100644
  @end
  
 diff --git a/sdk/objc/api/peerconnection/RTCRtpReceiver.mm b/sdk/objc/api/peerconnection/RTCRtpReceiver.mm
-index 19bae4b2f4..bdddd096c8 100644
+index 19bae4b..bdddd09 100644
 --- a/sdk/objc/api/peerconnection/RTCRtpReceiver.mm
 +++ b/sdk/objc/api/peerconnection/RTCRtpReceiver.mm
 @@ -29,7 +29,7 @@
@@ -18156,7 +18134,7 @@ index 19bae4b2f4..bdddd096c8 100644
    }
  }
 diff --git a/sdk/objc/api/peerconnection/RTCRtpTransceiver+Private.h b/sdk/objc/api/peerconnection/RTCRtpTransceiver+Private.h
-index 10f2fa8052..5b8681906a 100644
+index 10f2fa8..5b86819 100644
 --- a/sdk/objc/api/peerconnection/RTCRtpTransceiver+Private.h
 +++ b/sdk/objc/api/peerconnection/RTCRtpTransceiver+Private.h
 @@ -38,9 +38,9 @@ NS_ASSUME_NONNULL_BEGIN
@@ -18172,7 +18150,7 @@ index 10f2fa8052..5b8681906a 100644
  
  @end
 diff --git a/sdk/objc/api/peerconnection/RTCRtpTransceiver.h b/sdk/objc/api/peerconnection/RTCRtpTransceiver.h
-index 5a587cf658..9a9cd6f298 100644
+index 5a587cf..9a9cd6f 100644
 --- a/sdk/objc/api/peerconnection/RTCRtpTransceiver.h
 +++ b/sdk/objc/api/peerconnection/RTCRtpTransceiver.h
 @@ -14,17 +14,19 @@
@@ -18251,7 +18229,7 @@ index 5a587cf658..9a9cd6f298 100644
  @end
  
 diff --git a/sdk/objc/api/peerconnection/RTCRtpTransceiver.mm b/sdk/objc/api/peerconnection/RTCRtpTransceiver.mm
-index faa6b64dd4..49576b88fa 100644
+index faa6b64..49576b8 100644
 --- a/sdk/objc/api/peerconnection/RTCRtpTransceiver.mm
 +++ b/sdk/objc/api/peerconnection/RTCRtpTransceiver.mm
 @@ -16,12 +16,14 @@
@@ -18411,7 +18389,7 @@ index faa6b64dd4..49576b88fa 100644
  }
  
 diff --git a/sdk/objc/api/peerconnection/RTCSSLAdapter.h b/sdk/objc/api/peerconnection/RTCSSLAdapter.h
-index 1c8d920745..35b7577cf6 100644
+index 1c8d920..35b7577 100644
 --- a/sdk/objc/api/peerconnection/RTCSSLAdapter.h
 +++ b/sdk/objc/api/peerconnection/RTCSSLAdapter.h
 @@ -16,5 +16,5 @@
@@ -18423,7 +18401,7 @@ index 1c8d920745..35b7577cf6 100644
 +RTC_EXTERN BOOL RTC_OBJC_TYPE(RTCInitializeSSL)(void);
 +RTC_EXTERN BOOL RTC_OBJC_TYPE(RTCCleanupSSL)(void);
 diff --git a/sdk/objc/api/peerconnection/RTCSSLAdapter.mm b/sdk/objc/api/peerconnection/RTCSSLAdapter.mm
-index 0558a30dc7..0703cb968a 100644
+index 0558a30..0703cb9 100644
 --- a/sdk/objc/api/peerconnection/RTCSSLAdapter.mm
 +++ b/sdk/objc/api/peerconnection/RTCSSLAdapter.mm
 @@ -13,13 +13,13 @@
@@ -18443,7 +18421,7 @@ index 0558a30dc7..0703cb968a 100644
    RTC_DCHECK(cleanedUp);
    return cleanedUp;
 diff --git a/sdk/objc/api/peerconnection/RTCSessionDescription+Private.h b/sdk/objc/api/peerconnection/RTCSessionDescription+Private.h
-index 55a863673f..6b0d554689 100644
+index 55a8636..6b0d554 100644
 --- a/sdk/objc/api/peerconnection/RTCSessionDescription+Private.h
 +++ b/sdk/objc/api/peerconnection/RTCSessionDescription+Private.h
 @@ -33,11 +33,11 @@ NS_ASSUME_NONNULL_BEGIN
@@ -18462,7 +18440,7 @@ index 55a863673f..6b0d554689 100644
  @end
  
 diff --git a/sdk/objc/api/peerconnection/RTCSessionDescription.h b/sdk/objc/api/peerconnection/RTCSessionDescription.h
-index 01878d525a..d30cd4c46f 100644
+index 01878d5..d30cd4c 100644
 --- a/sdk/objc/api/peerconnection/RTCSessionDescription.h
 +++ b/sdk/objc/api/peerconnection/RTCSessionDescription.h
 @@ -16,11 +16,11 @@
@@ -18508,7 +18486,7 @@ index 01878d525a..d30cd4c46f 100644
  @end
  
 diff --git a/sdk/objc/api/peerconnection/RTCSessionDescription.mm b/sdk/objc/api/peerconnection/RTCSessionDescription.mm
-index b81946fe2a..b4b7b3e237 100644
+index b81946f..b4b7b3e 100644
 --- a/sdk/objc/api/peerconnection/RTCSessionDescription.mm
 +++ b/sdk/objc/api/peerconnection/RTCSessionDescription.mm
 @@ -21,17 +21,17 @@ @implementation RTC_OBJC_TYPE (RTCSessionDescription)
@@ -18620,7 +18598,7 @@ index b81946fe2a..b4b7b3e237 100644
    }
  }
 diff --git a/sdk/objc/api/peerconnection/RTCTracing.h b/sdk/objc/api/peerconnection/RTCTracing.h
-index cde11fe21d..13a5909a83 100644
+index cde11fe..13a5909 100644
 --- a/sdk/objc/api/peerconnection/RTCTracing.h
 +++ b/sdk/objc/api/peerconnection/RTCTracing.h
 @@ -12,10 +12,10 @@
@@ -18639,7 +18617,7 @@ index cde11fe21d..13a5909a83 100644
 +RTC_EXTERN void RTC_OBJC_TYPE(RTCStopInternalCapture)(void);
 +RTC_EXTERN void RTC_OBJC_TYPE(RTCShutdownInternalTracer)(void);
 diff --git a/sdk/objc/api/peerconnection/RTCTracing.mm b/sdk/objc/api/peerconnection/RTCTracing.mm
-index afef157779..fa2dba1fb5 100644
+index afef157..fa2dba1 100644
 --- a/sdk/objc/api/peerconnection/RTCTracing.mm
 +++ b/sdk/objc/api/peerconnection/RTCTracing.mm
 @@ -14,19 +14,19 @@
@@ -18667,7 +18645,7 @@ index afef157779..fa2dba1fb5 100644
    webrtc::tracing::ShutdownInternalTracer();
  }
 diff --git a/sdk/objc/api/peerconnection/RTCVideoCodecInfo+Private.mm b/sdk/objc/api/peerconnection/RTCVideoCodecInfo+Private.mm
-index 8a977a3447..c69bf10d47 100644
+index 8a977a3..c69bf10 100644
 --- a/sdk/objc/api/peerconnection/RTCVideoCodecInfo+Private.mm
 +++ b/sdk/objc/api/peerconnection/RTCVideoCodecInfo+Private.mm
 @@ -14,6 +14,11 @@
@@ -18683,7 +18661,7 @@ index 8a977a3447..c69bf10d47 100644
  (Private)
  
 diff --git a/sdk/objc/api/peerconnection/RTCVideoEncoderSettings+Private.mm b/sdk/objc/api/peerconnection/RTCVideoEncoderSettings+Private.mm
-index 44df191717..18e36f290f 100644
+index 44df191..18e36f2 100644
 --- a/sdk/objc/api/peerconnection/RTCVideoEncoderSettings+Private.mm
 +++ b/sdk/objc/api/peerconnection/RTCVideoEncoderSettings+Private.mm
 @@ -30,7 +30,7 @@ - (instancetype)initWithNativeVideoCodec
@@ -18696,7 +18674,7 @@ index 44df191717..18e36f290f 100644
    }
    return self;
 diff --git a/sdk/objc/api/peerconnection/RTCVideoSource+Private.h b/sdk/objc/api/peerconnection/RTCVideoSource+Private.h
-index f1c87bd343..ee8428fd47 100644
+index f1c87bd..ee8428f 100644
 --- a/sdk/objc/api/peerconnection/RTCVideoSource+Private.h
 +++ b/sdk/objc/api/peerconnection/RTCVideoSource+Private.h
 @@ -38,7 +38,7 @@ NS_ASSUME_NONNULL_BEGIN
@@ -18709,7 +18687,7 @@ index f1c87bd343..ee8428fd47 100644
  - (instancetype)
        initWithFactory:(RTC_OBJC_TYPE(RTCPeerConnectionFactory) *)factory
 diff --git a/sdk/objc/api/peerconnection/RTCVideoSource.mm b/sdk/objc/api/peerconnection/RTCVideoSource.mm
-index a4bba3325d..46251ff6e4 100644
+index a4bba33..46251ff 100644
 --- a/sdk/objc/api/peerconnection/RTCVideoSource.mm
 +++ b/sdk/objc/api/peerconnection/RTCVideoSource.mm
 @@ -36,19 +36,17 @@ @implementation RTC_OBJC_TYPE (RTCVideoSource) {
@@ -18738,7 +18716,7 @@ index a4bba3325d..46251ff6e4 100644
    return nil;
  }
 diff --git a/sdk/objc/api/peerconnection/RTCVideoTrack.h b/sdk/objc/api/peerconnection/RTCVideoTrack.h
-index 47e98d8fd6..0c78cfd8eb 100644
+index 47e98d8..0c78cfd 100644
 --- a/sdk/objc/api/peerconnection/RTCVideoTrack.h
 +++ b/sdk/objc/api/peerconnection/RTCVideoTrack.h
 @@ -25,6 +25,9 @@ RTC_OBJC_EXPORT
@@ -18752,7 +18730,7 @@ index 47e98d8fd6..0c78cfd8eb 100644
  
  /** Register a renderer that will render all frames received on this track. */
 diff --git a/sdk/objc/api/peerconnection/RTCVideoTrack.mm b/sdk/objc/api/peerconnection/RTCVideoTrack.mm
-index 5411a22dfd..2f04295d14 100644
+index 5411a22..2f04295 100644
 --- a/sdk/objc/api/peerconnection/RTCVideoTrack.mm
 +++ b/sdk/objc/api/peerconnection/RTCVideoTrack.mm
 @@ -32,25 +32,21 @@ - (instancetype)initWithFactory:
@@ -18855,7 +18833,7 @@ index 5411a22dfd..2f04295d14 100644
    [_adapters removeObjectAtIndex:indexToRemove];
  }
 diff --git a/sdk/objc/api/video_codec/RTCVideoCodecConstants.h b/sdk/objc/api/video_codec/RTCVideoCodecConstants.h
-index fd64ea5d81..090a9a1316 100644
+index fd64ea5..090a9a1 100644
 --- a/sdk/objc/api/video_codec/RTCVideoCodecConstants.h
 +++ b/sdk/objc/api/video_codec/RTCVideoCodecConstants.h
 @@ -12,6 +12,6 @@
@@ -18869,7 +18847,7 @@ index fd64ea5d81..090a9a1316 100644
 +RTC_EXTERN NSString* const RTC_CONSTANT_TYPE(RTCVideoCodecVp9Name);
 +RTC_EXTERN NSString* const RTC_CONSTANT_TYPE(RTCVideoCodecAv1Name);
 diff --git a/sdk/objc/api/video_codec/RTCVideoCodecConstants.mm b/sdk/objc/api/video_codec/RTCVideoCodecConstants.mm
-index 31bec3e178..605606b564 100644
+index 31bec3e..605606b 100644
 --- a/sdk/objc/api/video_codec/RTCVideoCodecConstants.mm
 +++ b/sdk/objc/api/video_codec/RTCVideoCodecConstants.mm
 @@ -13,6 +13,6 @@
@@ -18883,7 +18861,7 @@ index 31bec3e178..605606b564 100644
 +NSString *const RTC_CONSTANT_TYPE(RTCVideoCodecVp9Name) = @(webrtc::kVp9CodecName);
 +NSString *const RTC_CONSTANT_TYPE(RTCVideoCodecAv1Name) = @(webrtc::kAv1CodecName);
 diff --git a/sdk/objc/api/video_codec/RTCVideoEncoderAV1.h b/sdk/objc/api/video_codec/RTCVideoEncoderAV1.h
-index c4c511ab48..8ef20740a0 100644
+index c4c511a..8ef2074 100644
 --- a/sdk/objc/api/video_codec/RTCVideoEncoderAV1.h
 +++ b/sdk/objc/api/video_codec/RTCVideoEncoderAV1.h
 @@ -36,6 +36,8 @@ RTC_OBJC_EXPORT
@@ -18896,7 +18874,7 @@ index c4c511ab48..8ef20740a0 100644
  
  NS_ASSUME_NONNULL_END
 diff --git a/sdk/objc/api/video_codec/RTCVideoEncoderAV1.mm b/sdk/objc/api/video_codec/RTCVideoEncoderAV1.mm
-index 775fb0dbb8..770f6b27f9 100644
+index 775fb0d..770f6b2 100644
 --- a/sdk/objc/api/video_codec/RTCVideoEncoderAV1.mm
 +++ b/sdk/objc/api/video_codec/RTCVideoEncoderAV1.mm
 @@ -21,7 +21,10 @@
@@ -18927,7 +18905,7 @@ index 775fb0dbb8..770f6b27f9 100644
      @end
 diff --git a/sdk/objc/api/video_codec/RTCVideoEncoderSimulcast.h b/sdk/objc/api/video_codec/RTCVideoEncoderSimulcast.h
 new file mode 100644
-index 0000000000..4f1b55c713
+index 0000000..4f1b55c
 --- /dev/null
 +++ b/sdk/objc/api/video_codec/RTCVideoEncoderSimulcast.h
 @@ -0,0 +1,13 @@
@@ -18946,7 +18924,7 @@ index 0000000000..4f1b55c713
 +@end
 diff --git a/sdk/objc/api/video_codec/RTCVideoEncoderSimulcast.mm b/sdk/objc/api/video_codec/RTCVideoEncoderSimulcast.mm
 new file mode 100644
-index 0000000000..fe9ae52177
+index 0000000..fe9ae52
 --- /dev/null
 +++ b/sdk/objc/api/video_codec/RTCVideoEncoderSimulcast.mm
 @@ -0,0 +1,64 @@
@@ -19015,7 +18993,7 @@ index 0000000000..fe9ae52177
 +
 +@end
 diff --git a/sdk/objc/api/video_codec/RTCVideoEncoderVP9.h b/sdk/objc/api/video_codec/RTCVideoEncoderVP9.h
-index 2e03f96740..5b3a5143eb 100644
+index 2e03f96..5b3a514 100644
 --- a/sdk/objc/api/video_codec/RTCVideoEncoderVP9.h
 +++ b/sdk/objc/api/video_codec/RTCVideoEncoderVP9.h
 @@ -36,6 +36,8 @@ RTC_OBJC_EXPORT
@@ -19028,7 +19006,7 @@ index 2e03f96740..5b3a5143eb 100644
  
  NS_ASSUME_NONNULL_END
 diff --git a/sdk/objc/api/video_codec/RTCVideoEncoderVP9.mm b/sdk/objc/api/video_codec/RTCVideoEncoderVP9.mm
-index 8bf1806037..aa53684d0e 100644
+index 8bf1806..aa53684 100644
 --- a/sdk/objc/api/video_codec/RTCVideoEncoderVP9.mm
 +++ b/sdk/objc/api/video_codec/RTCVideoEncoderVP9.mm
 @@ -18,9 +18,13 @@
@@ -19062,7 +19040,7 @@ index 8bf1806037..aa53684d0e 100644
      @end
 diff --git a/sdk/objc/base/RTCAudioRenderer.h b/sdk/objc/base/RTCAudioRenderer.h
 new file mode 100644
-index 0000000000..73bad7d39c
+index 0000000..73bad7d
 --- /dev/null
 +++ b/sdk/objc/base/RTCAudioRenderer.h
 @@ -0,0 +1,35 @@
@@ -19102,7 +19080,7 @@ index 0000000000..73bad7d39c
 +
 +NS_ASSUME_NONNULL_END
 diff --git a/sdk/objc/base/RTCEncodedImage.h b/sdk/objc/base/RTCEncodedImage.h
-index d4dfd99f85..d61b529ee4 100644
+index d4dfd99..d61b529 100644
 --- a/sdk/objc/base/RTCEncodedImage.h
 +++ b/sdk/objc/base/RTCEncodedImage.h
 @@ -16,17 +16,17 @@
@@ -19147,7 +19125,7 @@ index d4dfd99f85..d61b529ee4 100644
  @end
  
 diff --git a/sdk/objc/base/RTCLogging.h b/sdk/objc/base/RTCLogging.h
-index 26a75fb284..0bf74c740a 100644
+index 26a75fb..0bf74c7 100644
 --- a/sdk/objc/base/RTCLogging.h
 +++ b/sdk/objc/base/RTCLogging.h
 @@ -13,51 +13,47 @@
@@ -19222,7 +19200,7 @@ index 26a75fb284..0bf74c740a 100644
  #if !defined(NDEBUG)
  #define RTCLogDebug(format, ...) RTCLogInfo(format, ##__VA_ARGS__)
 diff --git a/sdk/objc/base/RTCLogging.mm b/sdk/objc/base/RTCLogging.mm
-index 41f7f82b96..f451f01822 100644
+index 41f7f82..f451f01 100644
 --- a/sdk/objc/base/RTCLogging.mm
 +++ b/sdk/objc/base/RTCLogging.mm
 @@ -12,34 +12,33 @@
@@ -19272,7 +19250,7 @@ index 41f7f82b96..f451f01822 100644
        [[NSString alloc] initWithBytesNoCopy:const_cast<char*>(file_path)
                                       length:strlen(file_path)
 diff --git a/sdk/objc/base/RTCMacros.h b/sdk/objc/base/RTCMacros.h
-index cb943b4bee..09418b86ac 100644
+index cb943b4..09418b8 100644
 --- a/sdk/objc/base/RTCMacros.h
 +++ b/sdk/objc/base/RTCMacros.h
 @@ -44,6 +44,10 @@
@@ -19296,7 +19274,7 @@ index cb943b4bee..09418b86ac 100644
  #define RTC_EXTERN extern "C" RTC_OBJC_EXPORT
  #else
 diff --git a/sdk/objc/base/RTCVideoCodecInfo.h b/sdk/objc/base/RTCVideoCodecInfo.h
-index 0a9d4bf215..ad8e5acdfd 100644
+index 0a9d4bf..ad8e5ac 100644
 --- a/sdk/objc/base/RTCVideoCodecInfo.h
 +++ b/sdk/objc/base/RTCVideoCodecInfo.h
 @@ -28,8 +28,8 @@ RTC_OBJC_EXPORT
@@ -19311,7 +19289,7 @@ index 0a9d4bf215..ad8e5acdfd 100644
  
  - (BOOL)isEqualToCodecInfo:(RTC_OBJC_TYPE(RTCVideoCodecInfo) *)info;
 diff --git a/sdk/objc/base/RTCVideoCodecInfo.m b/sdk/objc/base/RTCVideoCodecInfo.m
-index f3c0673591..6935aabc86 100644
+index f3c0673..6935aab 100644
 --- a/sdk/objc/base/RTCVideoCodecInfo.m
 +++ b/sdk/objc/base/RTCVideoCodecInfo.m
 @@ -28,13 +28,13 @@ - (instancetype)initWithName:(NSString *)name
@@ -19333,7 +19311,7 @@ index f3c0673591..6935aabc86 100644
  
    return self;
 diff --git a/sdk/objc/base/RTCVideoEncoderSettings.h b/sdk/objc/base/RTCVideoEncoderSettings.h
-index d3552e78db..3482b9e31f 100644
+index d3552e7..3482b9e 100644
 --- a/sdk/objc/base/RTCVideoEncoderSettings.h
 +++ b/sdk/objc/base/RTCVideoEncoderSettings.h
 @@ -14,9 +14,9 @@
@@ -19359,7 +19337,7 @@ index d3552e78db..3482b9e31f 100644
  @end
  
 diff --git a/sdk/objc/base/RTCVideoFrame.h b/sdk/objc/base/RTCVideoFrame.h
-index 0f87dd8f6d..86ccb105f3 100644
+index 0f87dd8..86ccb10 100644
 --- a/sdk/objc/base/RTCVideoFrame.h
 +++ b/sdk/objc/base/RTCVideoFrame.h
 @@ -15,11 +15,11 @@
@@ -19426,7 +19404,7 @@ index 0f87dd8f6d..86ccb105f3 100644
  
  /** Return a frame that is guaranteed to be I420, i.e. it is possible to access
 diff --git a/sdk/objc/base/RTCVideoFrame.mm b/sdk/objc/base/RTCVideoFrame.mm
-index cf73ca5df8..23b9f3bcdd 100644
+index cf73ca5..23b9f3b 100644
 --- a/sdk/objc/base/RTCVideoFrame.mm
 +++ b/sdk/objc/base/RTCVideoFrame.mm
 @@ -14,7 +14,7 @@
@@ -19479,7 +19457,7 @@ index cf73ca5df8..23b9f3bcdd 100644
    if (self) {
 diff --git a/sdk/objc/components/audio/RTCAudioBuffer+Private.h b/sdk/objc/components/audio/RTCAudioBuffer+Private.h
 new file mode 100644
-index 0000000000..effd8bb429
+index 0000000..effd8bb
 --- /dev/null
 +++ b/sdk/objc/components/audio/RTCAudioBuffer+Private.h
 @@ -0,0 +1,29 @@
@@ -19514,7 +19492,7 @@ index 0000000000..effd8bb429
 +NS_ASSUME_NONNULL_END
 diff --git a/sdk/objc/components/audio/RTCAudioBuffer.h b/sdk/objc/components/audio/RTCAudioBuffer.h
 new file mode 100644
-index 0000000000..8bbd068657
+index 0000000..8bbd068
 --- /dev/null
 +++ b/sdk/objc/components/audio/RTCAudioBuffer.h
 @@ -0,0 +1,38 @@
@@ -19558,7 +19536,7 @@ index 0000000000..8bbd068657
 +NS_ASSUME_NONNULL_END
 diff --git a/sdk/objc/components/audio/RTCAudioBuffer.mm b/sdk/objc/components/audio/RTCAudioBuffer.mm
 new file mode 100644
-index 0000000000..2d98ee691e
+index 0000000..2d98ee6
 --- /dev/null
 +++ b/sdk/objc/components/audio/RTCAudioBuffer.mm
 @@ -0,0 +1,56 @@
@@ -19620,7 +19598,7 @@ index 0000000000..2d98ee691e
 +@end
 diff --git a/sdk/objc/components/audio/RTCAudioCustomProcessingAdapter+Private.h b/sdk/objc/components/audio/RTCAudioCustomProcessingAdapter+Private.h
 new file mode 100644
-index 0000000000..48104c37f4
+index 0000000..48104c3
 --- /dev/null
 +++ b/sdk/objc/components/audio/RTCAudioCustomProcessingAdapter+Private.h
 @@ -0,0 +1,37 @@
@@ -19663,7 +19641,7 @@ index 0000000000..48104c37f4
 +NS_ASSUME_NONNULL_END
 diff --git a/sdk/objc/components/audio/RTCAudioCustomProcessingAdapter.h b/sdk/objc/components/audio/RTCAudioCustomProcessingAdapter.h
 new file mode 100644
-index 0000000000..3230c19323
+index 0000000..3230c19
 --- /dev/null
 +++ b/sdk/objc/components/audio/RTCAudioCustomProcessingAdapter.h
 @@ -0,0 +1,28 @@
@@ -19697,7 +19675,7 @@ index 0000000000..3230c19323
 +NS_ASSUME_NONNULL_END
 diff --git a/sdk/objc/components/audio/RTCAudioCustomProcessingAdapter.mm b/sdk/objc/components/audio/RTCAudioCustomProcessingAdapter.mm
 new file mode 100644
-index 0000000000..f51706c056
+index 0000000..f51706c
 --- /dev/null
 +++ b/sdk/objc/components/audio/RTCAudioCustomProcessingAdapter.mm
 @@ -0,0 +1,139 @@
@@ -19842,7 +19820,7 @@ index 0000000000..f51706c056
 +@end
 diff --git a/sdk/objc/components/audio/RTCAudioCustomProcessingDelegate.h b/sdk/objc/components/audio/RTCAudioCustomProcessingDelegate.h
 new file mode 100644
-index 0000000000..a8e4981fbc
+index 0000000..a8e4981
 --- /dev/null
 +++ b/sdk/objc/components/audio/RTCAudioCustomProcessingDelegate.h
 @@ -0,0 +1,52 @@
@@ -19900,7 +19878,7 @@ index 0000000000..a8e4981fbc
 +NS_ASSUME_NONNULL_END
 diff --git a/sdk/objc/components/audio/RTCAudioProcessingConfig+Private.h b/sdk/objc/components/audio/RTCAudioProcessingConfig+Private.h
 new file mode 100644
-index 0000000000..3eacaa653d
+index 0000000..3eacaa6
 --- /dev/null
 +++ b/sdk/objc/components/audio/RTCAudioProcessingConfig+Private.h
 @@ -0,0 +1,31 @@
@@ -19937,7 +19915,7 @@ index 0000000000..3eacaa653d
 +NS_ASSUME_NONNULL_END
 diff --git a/sdk/objc/components/audio/RTCAudioProcessingConfig.h b/sdk/objc/components/audio/RTCAudioProcessingConfig.h
 new file mode 100644
-index 0000000000..0825f787bf
+index 0000000..0825f78
 --- /dev/null
 +++ b/sdk/objc/components/audio/RTCAudioProcessingConfig.h
 @@ -0,0 +1,37 @@
@@ -19980,7 +19958,7 @@ index 0000000000..0825f787bf
 +NS_ASSUME_NONNULL_END
 diff --git a/sdk/objc/components/audio/RTCAudioProcessingConfig.mm b/sdk/objc/components/audio/RTCAudioProcessingConfig.mm
 new file mode 100644
-index 0000000000..9d73b3cf36
+index 0000000..9d73b3c
 --- /dev/null
 +++ b/sdk/objc/components/audio/RTCAudioProcessingConfig.mm
 @@ -0,0 +1,103 @@
@@ -20089,7 +20067,7 @@ index 0000000000..9d73b3cf36
 +@end
 diff --git a/sdk/objc/components/audio/RTCAudioProcessingModule.h b/sdk/objc/components/audio/RTCAudioProcessingModule.h
 new file mode 100644
-index 0000000000..575e1a9790
+index 0000000..575e1a9
 --- /dev/null
 +++ b/sdk/objc/components/audio/RTCAudioProcessingModule.h
 @@ -0,0 +1,31 @@
@@ -20125,7 +20103,7 @@ index 0000000000..575e1a9790
 +
 +NS_ASSUME_NONNULL_END
 diff --git a/sdk/objc/components/audio/RTCAudioSession+Configuration.mm b/sdk/objc/components/audio/RTCAudioSession+Configuration.mm
-index fd9054ff89..f346981a30 100644
+index fd9054f..f346981 100644
 --- a/sdk/objc/components/audio/RTCAudioSession+Configuration.mm
 +++ b/sdk/objc/components/audio/RTCAudioSession+Configuration.mm
 @@ -70,6 +70,33 @@ - (BOOL)setConfiguration:
@@ -20163,7 +20141,7 @@ index fd9054ff89..f346981a30 100644
      NSError *sampleRateError = nil;
      if (![self setPreferredSampleRate:configuration.sampleRate
 diff --git a/sdk/objc/components/audio/RTCAudioSession+Private.h b/sdk/objc/components/audio/RTCAudioSession+Private.h
-index 7eb3bf4e38..4e7efee5d7 100644
+index 7eb3bf4..4e7efee 100644
 --- a/sdk/objc/components/audio/RTCAudioSession+Private.h
 +++ b/sdk/objc/components/audio/RTCAudioSession+Private.h
 @@ -14,18 +14,7 @@ NS_ASSUME_NONNULL_BEGIN
@@ -20187,7 +20165,7 @@ index 7eb3bf4e38..4e7efee5d7 100644
  /** Convenience BOOL that checks useManualAudio and isAudioEnebled. */
  @property(readonly) BOOL canPlayOrRecord;
 diff --git a/sdk/objc/components/audio/RTCAudioSession.h b/sdk/objc/components/audio/RTCAudioSession.h
-index 00a825f0a1..8a8c250a08 100644
+index 00a825f..8a8c250 100644
 --- a/sdk/objc/components/audio/RTCAudioSession.h
 +++ b/sdk/objc/components/audio/RTCAudioSession.h
 @@ -15,11 +15,11 @@
@@ -20223,7 +20201,7 @@ index 00a825f0a1..8a8c250a08 100644
  + (instancetype)sharedInstance;
  - (instancetype)init NS_UNAVAILABLE;
 diff --git a/sdk/objc/components/audio/RTCAudioSession.mm b/sdk/objc/components/audio/RTCAudioSession.mm
-index 7435d28d11..317d4c1f53 100644
+index 7435d28..317d4c1 100644
 --- a/sdk/objc/components/audio/RTCAudioSession.mm
 +++ b/sdk/objc/components/audio/RTCAudioSession.mm
 @@ -21,11 +21,14 @@
@@ -20356,7 +20334,7 @@ index 7435d28d11..317d4c1f53 100644
    }
  }
 diff --git a/sdk/objc/components/audio/RTCAudioSessionConfiguration.h b/sdk/objc/components/audio/RTCAudioSessionConfiguration.h
-index 622f6f006a..169e91a266 100644
+index 622f6f0..169e91a 100644
 --- a/sdk/objc/components/audio/RTCAudioSessionConfiguration.h
 +++ b/sdk/objc/components/audio/RTCAudioSessionConfiguration.h
 @@ -15,9 +15,9 @@
@@ -20373,7 +20351,7 @@ index 622f6f006a..169e91a266 100644
  // Struct to hold configuration values.
  RTC_OBJC_EXPORT
 diff --git a/sdk/objc/components/audio/RTCAudioSessionConfiguration.m b/sdk/objc/components/audio/RTCAudioSessionConfiguration.m
-index c583868291..42960e9bda 100644
+index c583868..42960e9 100644
 --- a/sdk/objc/components/audio/RTCAudioSessionConfiguration.m
 +++ b/sdk/objc/components/audio/RTCAudioSessionConfiguration.m
 @@ -22,13 +22,13 @@
@@ -20446,7 +20424,7 @@ index c583868291..42960e9bda 100644
  }
 diff --git a/sdk/objc/components/audio/RTCDefaultAudioProcessingModule+Private.h b/sdk/objc/components/audio/RTCDefaultAudioProcessingModule+Private.h
 new file mode 100644
-index 0000000000..9298db2986
+index 0000000..9298db2
 --- /dev/null
 +++ b/sdk/objc/components/audio/RTCDefaultAudioProcessingModule+Private.h
 @@ -0,0 +1,29 @@
@@ -20481,7 +20459,7 @@ index 0000000000..9298db2986
 +NS_ASSUME_NONNULL_END
 diff --git a/sdk/objc/components/audio/RTCDefaultAudioProcessingModule.h b/sdk/objc/components/audio/RTCDefaultAudioProcessingModule.h
 new file mode 100644
-index 0000000000..5d3ae116bc
+index 0000000..5d3ae11
 --- /dev/null
 +++ b/sdk/objc/components/audio/RTCDefaultAudioProcessingModule.h
 @@ -0,0 +1,47 @@
@@ -20534,7 +20512,7 @@ index 0000000000..5d3ae116bc
 +NS_ASSUME_NONNULL_END
 diff --git a/sdk/objc/components/audio/RTCDefaultAudioProcessingModule.mm b/sdk/objc/components/audio/RTCDefaultAudioProcessingModule.mm
 new file mode 100644
-index 0000000000..a085200599
+index 0000000..a085200
 --- /dev/null
 +++ b/sdk/objc/components/audio/RTCDefaultAudioProcessingModule.mm
 @@ -0,0 +1,115 @@
@@ -20654,7 +20632,7 @@ index 0000000000..a085200599
 +
 +@end
 diff --git a/sdk/objc/components/audio/RTCNativeAudioSessionDelegateAdapter.h b/sdk/objc/components/audio/RTCNativeAudioSessionDelegateAdapter.h
-index b296aedfdb..515d665dcf 100644
+index b296aed..515d665 100644
 --- a/sdk/objc/components/audio/RTCNativeAudioSessionDelegateAdapter.h
 +++ b/sdk/objc/components/audio/RTCNativeAudioSessionDelegateAdapter.h
 @@ -19,8 +19,7 @@ class AudioSessionObserver;
@@ -20668,7 +20646,7 @@ index b296aedfdb..515d665dcf 100644
  - (instancetype)init NS_UNAVAILABLE;
  
 diff --git a/sdk/objc/components/audio/RTCNativeAudioSessionDelegateAdapter.mm b/sdk/objc/components/audio/RTCNativeAudioSessionDelegateAdapter.mm
-index cf408f60d5..20e2fec860 100644
+index cf408f6..20e2fec 100644
 --- a/sdk/objc/components/audio/RTCNativeAudioSessionDelegateAdapter.mm
 +++ b/sdk/objc/components/audio/RTCNativeAudioSessionDelegateAdapter.mm
 @@ -14,7 +14,7 @@
@@ -20690,7 +20668,7 @@ index cf408f60d5..20e2fec860 100644
  
  - (void)audioSessionDidChangeRoute:(RTC_OBJC_TYPE(RTCAudioSession) *)session
 diff --git a/sdk/objc/components/capturer/RTCCameraVideoCapturer.h b/sdk/objc/components/capturer/RTCCameraVideoCapturer.h
-index 5185fa866e..c490d151e7 100644
+index 5185fa8..c490d15 100644
 --- a/sdk/objc/components/capturer/RTCCameraVideoCapturer.h
 +++ b/sdk/objc/components/capturer/RTCCameraVideoCapturer.h
 @@ -18,7 +18,6 @@ NS_ASSUME_NONNULL_BEGIN
@@ -20725,7 +20703,7 @@ index 5185fa866e..c490d151e7 100644
  - (FourCharCode)preferredOutputPixelFormat;
  
 diff --git a/sdk/objc/components/capturer/RTCCameraVideoCapturer.m b/sdk/objc/components/capturer/RTCCameraVideoCapturer.m
-index ff55bd7f19..ff1a7a1416 100644
+index ff55bd7..ff1a7a1 100644
 --- a/sdk/objc/components/capturer/RTCCameraVideoCapturer.m
 +++ b/sdk/objc/components/capturer/RTCCameraVideoCapturer.m
 @@ -9,13 +9,21 @@
@@ -21324,7 +21302,7 @@ index ff55bd7f19..ff1a7a1416 100644
  @end
 diff --git a/sdk/objc/components/capturer/RTCDesktopCapturer+Private.h b/sdk/objc/components/capturer/RTCDesktopCapturer+Private.h
 new file mode 100644
-index 0000000000..7118161d18
+index 0000000..7118161
 --- /dev/null
 +++ b/sdk/objc/components/capturer/RTCDesktopCapturer+Private.h
 @@ -0,0 +1,48 @@
@@ -21379,7 +21357,7 @@ index 0000000000..7118161d18
 \ No newline at end of file
 diff --git a/sdk/objc/components/capturer/RTCDesktopCapturer.h b/sdk/objc/components/capturer/RTCDesktopCapturer.h
 new file mode 100644
-index 0000000000..48c76310a4
+index 0000000..48c7631
 --- /dev/null
 +++ b/sdk/objc/components/capturer/RTCDesktopCapturer.h
 @@ -0,0 +1,60 @@
@@ -21445,7 +21423,7 @@ index 0000000000..48c76310a4
 +NS_ASSUME_NONNULL_END
 diff --git a/sdk/objc/components/capturer/RTCDesktopCapturer.mm b/sdk/objc/components/capturer/RTCDesktopCapturer.mm
 new file mode 100644
-index 0000000000..fc9244850e
+index 0000000..fc92448
 --- /dev/null
 +++ b/sdk/objc/components/capturer/RTCDesktopCapturer.mm
 @@ -0,0 +1,104 @@
@@ -21555,7 +21533,7 @@ index 0000000000..fc9244850e
 +@end
 diff --git a/sdk/objc/components/capturer/RTCDesktopMediaList+Private.h b/sdk/objc/components/capturer/RTCDesktopMediaList+Private.h
 new file mode 100644
-index 0000000000..eb1e76ddbb
+index 0000000..eb1e76d
 --- /dev/null
 +++ b/sdk/objc/components/capturer/RTCDesktopMediaList+Private.h
 @@ -0,0 +1,40 @@
@@ -21602,7 +21580,7 @@ index 0000000000..eb1e76ddbb
 \ No newline at end of file
 diff --git a/sdk/objc/components/capturer/RTCDesktopMediaList.h b/sdk/objc/components/capturer/RTCDesktopMediaList.h
 new file mode 100644
-index 0000000000..30360d2d24
+index 0000000..30360d2
 --- /dev/null
 +++ b/sdk/objc/components/capturer/RTCDesktopMediaList.h
 @@ -0,0 +1,51 @@
@@ -21659,7 +21637,7 @@ index 0000000000..30360d2d24
 +NS_ASSUME_NONNULL_END
 diff --git a/sdk/objc/components/capturer/RTCDesktopMediaList.mm b/sdk/objc/components/capturer/RTCDesktopMediaList.mm
 new file mode 100644
-index 0000000000..c274ad7825
+index 0000000..c274ad7
 --- /dev/null
 +++ b/sdk/objc/components/capturer/RTCDesktopMediaList.mm
 @@ -0,0 +1,99 @@
@@ -21765,7 +21743,7 @@ index 0000000000..c274ad7825
 \ No newline at end of file
 diff --git a/sdk/objc/components/capturer/RTCDesktopSource+Private.h b/sdk/objc/components/capturer/RTCDesktopSource+Private.h
 new file mode 100644
-index 0000000000..787ba8bb65
+index 0000000..787ba8b
 --- /dev/null
 +++ b/sdk/objc/components/capturer/RTCDesktopSource+Private.h
 @@ -0,0 +1,37 @@
@@ -21809,7 +21787,7 @@ index 0000000000..787ba8bb65
 \ No newline at end of file
 diff --git a/sdk/objc/components/capturer/RTCDesktopSource.h b/sdk/objc/components/capturer/RTCDesktopSource.h
 new file mode 100644
-index 0000000000..bad716e19d
+index 0000000..bad716e
 --- /dev/null
 +++ b/sdk/objc/components/capturer/RTCDesktopSource.h
 @@ -0,0 +1,40 @@
@@ -21856,7 +21834,7 @@ index 0000000000..bad716e19d
 \ No newline at end of file
 diff --git a/sdk/objc/components/capturer/RTCDesktopSource.mm b/sdk/objc/components/capturer/RTCDesktopSource.mm
 new file mode 100644
-index 0000000000..0b0c2a4021
+index 0000000..0b0c2a4
 --- /dev/null
 +++ b/sdk/objc/components/capturer/RTCDesktopSource.mm
 @@ -0,0 +1,68 @@
@@ -21929,7 +21907,7 @@ index 0000000000..0b0c2a4021
 +
 +@end
 diff --git a/sdk/objc/components/capturer/RTCFileVideoCapturer.m b/sdk/objc/components/capturer/RTCFileVideoCapturer.m
-index 913e54e715..950b3054fc 100644
+index 913e54e..950b305 100644
 --- a/sdk/objc/components/capturer/RTCFileVideoCapturer.m
 +++ b/sdk/objc/components/capturer/RTCFileVideoCapturer.m
 @@ -15,18 +15,18 @@
@@ -22037,7 +22015,7 @@ index 913e54e715..950b3054fc 100644
      _reader = nil;
      return;
 diff --git a/sdk/objc/components/network/RTCNetworkMonitor+Private.h b/sdk/objc/components/network/RTCNetworkMonitor+Private.h
-index b5c786be18..f3761f7ba3 100644
+index b5c786b..f3761f7 100644
 --- a/sdk/objc/components/network/RTCNetworkMonitor+Private.h
 +++ b/sdk/objc/components/network/RTCNetworkMonitor+Private.h
 @@ -9,16 +9,18 @@
@@ -22066,7 +22044,7 @@ index b5c786be18..f3761f7ba3 100644
  /** Stops the receiver from posting updates to `observer`. */
  - (void)stop;
 diff --git a/sdk/objc/components/network/RTCNetworkMonitor.h b/sdk/objc/components/network/RTCNetworkMonitor.h
-index 21d22f5463..4b0cb4baf0 100644
+index 21d22f5..4b0cb4b 100644
 --- a/sdk/objc/components/network/RTCNetworkMonitor.h
 +++ b/sdk/objc/components/network/RTCNetworkMonitor.h
 @@ -10,12 +10,14 @@
@@ -22086,7 +22064,7 @@ index 21d22f5463..4b0cb4baf0 100644
  - (instancetype)init NS_UNAVAILABLE;
  
 diff --git a/sdk/objc/components/network/RTCNetworkMonitor.mm b/sdk/objc/components/network/RTCNetworkMonitor.mm
-index df93636eca..b7ce57de99 100644
+index df93636..b7ce57d 100644
 --- a/sdk/objc/components/network/RTCNetworkMonitor.mm
 +++ b/sdk/objc/components/network/RTCNetworkMonitor.mm
 @@ -47,7 +47,7 @@
@@ -22122,7 +22100,7 @@ index df93636eca..b7ce57de99 100644
    }
 diff --git a/sdk/objc/components/renderer/metal/RTCMTLNSVideoView.m b/sdk/objc/components/renderer/metal/RTCMTLNSVideoView.m
 deleted file mode 100644
-index 0c5a21391f..0000000000
+index 0c5a213..0000000
 --- a/sdk/objc/components/renderer/metal/RTCMTLNSVideoView.m
 +++ /dev/null
 @@ -1,123 +0,0 @@
@@ -22250,7 +22228,7 @@ index 0c5a21391f..0000000000
 -
 -@end
 diff --git a/sdk/objc/components/renderer/metal/RTCMTLRGBRenderer.h b/sdk/objc/components/renderer/metal/RTCMTLRGBRenderer.h
-index 9acc75af1b..ace6aa18ac 100644
+index 9acc75a..ace6aa1 100644
 --- a/sdk/objc/components/renderer/metal/RTCMTLRGBRenderer.h
 +++ b/sdk/objc/components/renderer/metal/RTCMTLRGBRenderer.h
 @@ -11,6 +11,7 @@
@@ -22262,7 +22240,7 @@ index 9acc75af1b..ace6aa18ac 100644
  /** @abstract RGB/BGR renderer.
   *  @discussion This renderer handles both kCVPixelFormatType_32BGRA and
 diff --git a/sdk/objc/components/renderer/metal/RTCMTLRenderer.h b/sdk/objc/components/renderer/metal/RTCMTLRenderer.h
-index f513fccba1..ff33cb91d8 100644
+index f513fcc..ff33cb9 100644
 --- a/sdk/objc/components/renderer/metal/RTCMTLRenderer.h
 +++ b/sdk/objc/components/renderer/metal/RTCMTLRenderer.h
 @@ -39,7 +39,7 @@ NS_ASSUME_NONNULL_BEGIN
@@ -22275,7 +22253,7 @@ index f513fccba1..ff33cb91d8 100644
  #else
  - (BOOL)addRenderingDestination:(__kindof NSView *)view;
 diff --git a/sdk/objc/components/renderer/metal/RTCMTLRenderer.mm b/sdk/objc/components/renderer/metal/RTCMTLRenderer.mm
-index a8b00c9334..4a4a55a11c 100644
+index a8b00c9..4a4a55a 100644
 --- a/sdk/objc/components/renderer/metal/RTCMTLRenderer.mm
 +++ b/sdk/objc/components/renderer/metal/RTCMTLRenderer.mm
 @@ -36,7 +36,7 @@ static inline void getCubeVertexData(int cropX,
@@ -22407,7 +22385,7 @@ index a8b00c9334..4a4a55a11c 100644
    if (rotationOverride) {
  #if defined(__IPHONE_11_0) && defined(__IPHONE_OS_VERSION_MAX_ALLOWED) && \
 diff --git a/sdk/objc/components/renderer/metal/RTCMTLVideoView.h b/sdk/objc/components/renderer/metal/RTCMTLVideoView.h
-index b9c029f830..df45366472 100644
+index b9c029f..df45366 100644
 --- a/sdk/objc/components/renderer/metal/RTCMTLVideoView.h
 +++ b/sdk/objc/components/renderer/metal/RTCMTLVideoView.h
 @@ -10,6 +10,11 @@
@@ -22460,7 +22438,7 @@ index b9c029f830..df45366472 100644
  
  NS_ASSUME_NONNULL_END
 diff --git a/sdk/objc/components/renderer/metal/RTCMTLVideoView.m b/sdk/objc/components/renderer/metal/RTCMTLVideoView.m
-index cce13a1f8d..5769efbf56 100644
+index cce13a1..5769efb 100644
 --- a/sdk/objc/components/renderer/metal/RTCMTLVideoView.m
 +++ b/sdk/objc/components/renderer/metal/RTCMTLVideoView.m
 @@ -22,6 +22,8 @@
@@ -22707,7 +22685,7 @@ index cce13a1f8d..5769efbf56 100644
  
  @end
 diff --git a/sdk/objc/components/renderer/opengl/RTCDefaultShader.h b/sdk/objc/components/renderer/opengl/RTCDefaultShader.h
-index bd58cbbe4c..eca0c67338 100644
+index bd58cbb..eca0c67 100644
 --- a/sdk/objc/components/renderer/opengl/RTCDefaultShader.h
 +++ b/sdk/objc/components/renderer/opengl/RTCDefaultShader.h
 @@ -17,7 +17,7 @@ NS_ASSUME_NONNULL_BEGIN
@@ -22720,7 +22698,7 @@ index bd58cbbe4c..eca0c67338 100644
  @end
  
 diff --git a/sdk/objc/components/renderer/opengl/RTCDefaultShader.mm b/sdk/objc/components/renderer/opengl/RTCDefaultShader.mm
-index a6f5388b41..1a9c24dc6a 100644
+index a6f5388..1a9c24d 100644
 --- a/sdk/objc/components/renderer/opengl/RTCDefaultShader.mm
 +++ b/sdk/objc/components/renderer/opengl/RTCDefaultShader.mm
 @@ -58,7 +58,7 @@
@@ -22733,7 +22711,7 @@ index a6f5388b41..1a9c24dc6a 100644
    GLuint _vertexArray;
    // Store current rotation and only upload new vertex data when rotation
 diff --git a/sdk/objc/components/renderer/opengl/RTCDisplayLinkTimer.h b/sdk/objc/components/renderer/opengl/RTCDisplayLinkTimer.h
-index b78501e9e6..1c5b64fdfc 100644
+index b78501e..1c5b64f 100644
 --- a/sdk/objc/components/renderer/opengl/RTCDisplayLinkTimer.h
 +++ b/sdk/objc/components/renderer/opengl/RTCDisplayLinkTimer.h
 @@ -10,11 +10,13 @@
@@ -22752,7 +22730,7 @@ index b78501e9e6..1c5b64fdfc 100644
  @property(nonatomic) BOOL isPaused;
  
 diff --git a/sdk/objc/components/renderer/opengl/RTCDisplayLinkTimer.m b/sdk/objc/components/renderer/opengl/RTCDisplayLinkTimer.m
-index fe1ec904eb..0e784917dd 100644
+index fe1ec90..0e78491 100644
 --- a/sdk/objc/components/renderer/opengl/RTCDisplayLinkTimer.m
 +++ b/sdk/objc/components/renderer/opengl/RTCDisplayLinkTimer.m
 @@ -12,7 +12,7 @@
@@ -22786,7 +22764,7 @@ index fe1ec904eb..0e784917dd 100644
    return self;
  }
 diff --git a/sdk/objc/components/renderer/opengl/RTCEAGLVideoView.h b/sdk/objc/components/renderer/opengl/RTCEAGLVideoView.h
-index 10ff2e3b44..9273ae9f2c 100644
+index 10ff2e3..9273ae9 100644
 --- a/sdk/objc/components/renderer/opengl/RTCEAGLVideoView.h
 +++ b/sdk/objc/components/renderer/opengl/RTCEAGLVideoView.h
 @@ -23,7 +23,6 @@ NS_ASSUME_NONNULL_BEGIN
@@ -22798,7 +22776,7 @@ index 10ff2e3b44..9273ae9f2c 100644
  @interface RTC_OBJC_TYPE (RTCEAGLVideoView) : UIView <RTC_OBJC_TYPE(RTCVideoRenderer)>
  
 diff --git a/sdk/objc/components/renderer/opengl/RTCEAGLVideoView.m b/sdk/objc/components/renderer/opengl/RTCEAGLVideoView.m
-index b6044ecb87..9a934a8c20 100644
+index b6044ec..9a934a8 100644
 --- a/sdk/objc/components/renderer/opengl/RTCEAGLVideoView.m
 +++ b/sdk/objc/components/renderer/opengl/RTCEAGLVideoView.m
 @@ -42,14 +42,14 @@ @interface RTC_OBJC_TYPE (RTCEAGLVideoView)
@@ -22883,7 +22861,7 @@ index b6044ecb87..9a934a8c20 100644
      [_i420TextureCache uploadFrameToTextures:frame];
      [_shader applyShadingForFrameWithWidth:frame.width
 diff --git a/sdk/objc/components/renderer/opengl/RTCI420TextureCache.h b/sdk/objc/components/renderer/opengl/RTCI420TextureCache.h
-index 526308165f..7a9ba638ee 100644
+index 5263081..7a9ba63 100644
 --- a/sdk/objc/components/renderer/opengl/RTCI420TextureCache.h
 +++ b/sdk/objc/components/renderer/opengl/RTCI420TextureCache.h
 @@ -11,7 +11,7 @@
@@ -22896,7 +22874,7 @@ index 526308165f..7a9ba638ee 100644
  @property(nonatomic, readonly) GLuint yTexture;
  @property(nonatomic, readonly) GLuint uTexture;
 diff --git a/sdk/objc/components/renderer/opengl/RTCI420TextureCache.mm b/sdk/objc/components/renderer/opengl/RTCI420TextureCache.mm
-index c0d1bc647f..5de46ccbe7 100644
+index c0d1bc6..5de46cc 100644
 --- a/sdk/objc/components/renderer/opengl/RTCI420TextureCache.mm
 +++ b/sdk/objc/components/renderer/opengl/RTCI420TextureCache.mm
 @@ -24,7 +24,7 @@
@@ -22909,7 +22887,7 @@ index c0d1bc647f..5de46ccbe7 100644
    GLint _currentTextureSet;
    // Handles for OpenGL constructs.
 diff --git a/sdk/objc/components/renderer/opengl/RTCNV12TextureCache.h b/sdk/objc/components/renderer/opengl/RTCNV12TextureCache.h
-index 9dddb37b08..b1a48feddd 100644
+index 9dddb37..b1a48fe 100644
 --- a/sdk/objc/components/renderer/opengl/RTCNV12TextureCache.h
 +++ b/sdk/objc/components/renderer/opengl/RTCNV12TextureCache.h
 @@ -16,7 +16,7 @@
@@ -22922,7 +22900,7 @@ index 9dddb37b08..b1a48feddd 100644
  @property(nonatomic, readonly) GLuint yTexture;
  @property(nonatomic, readonly) GLuint uvTexture;
 diff --git a/sdk/objc/components/renderer/opengl/RTCNV12TextureCache.m b/sdk/objc/components/renderer/opengl/RTCNV12TextureCache.m
-index cd9c4d0c83..ffe52ab19a 100644
+index cd9c4d0..ffe52ab 100644
 --- a/sdk/objc/components/renderer/opengl/RTCNV12TextureCache.m
 +++ b/sdk/objc/components/renderer/opengl/RTCNV12TextureCache.m
 @@ -14,7 +14,7 @@
@@ -22935,7 +22913,7 @@ index cd9c4d0c83..ffe52ab19a 100644
    CVOpenGLESTextureRef _yTextureRef;
    CVOpenGLESTextureRef _uvTextureRef;
 diff --git a/sdk/objc/components/renderer/opengl/RTCShader.h b/sdk/objc/components/renderer/opengl/RTCShader.h
-index d1b91fb643..4f4fa3d9c5 100644
+index d1b91fb..4f4fa3d 100644
 --- a/sdk/objc/components/renderer/opengl/RTCShader.h
 +++ b/sdk/objc/components/renderer/opengl/RTCShader.h
 @@ -10,12 +10,12 @@
@@ -22958,7 +22936,7 @@ index d1b91fb643..4f4fa3d9c5 100644
 -RTC_EXTERN void RTCSetVertexData(RTCVideoRotation rotation);
 +RTC_EXTERN void RTC_OBJC_TYPE(RTCSetVertexData)(RTCVideoRotation rotation);
 diff --git a/sdk/objc/components/renderer/opengl/RTCShader.mm b/sdk/objc/components/renderer/opengl/RTCShader.mm
-index 4284ceee1c..cb0dcd0690 100644
+index 4284cee..cb0dcd0 100644
 --- a/sdk/objc/components/renderer/opengl/RTCShader.mm
 +++ b/sdk/objc/components/renderer/opengl/RTCShader.mm
 @@ -22,7 +22,7 @@
@@ -23040,7 +23018,7 @@ index 4284ceee1c..cb0dcd0690 100644
        break;
    }
 diff --git a/sdk/objc/components/renderer/opengl/RTCVideoViewShading.h b/sdk/objc/components/renderer/opengl/RTCVideoViewShading.h
-index 1499bec686..2251c4edff 100644
+index 1499bec..2251c4e 100644
 --- a/sdk/objc/components/renderer/opengl/RTCVideoViewShading.h
 +++ b/sdk/objc/components/renderer/opengl/RTCVideoViewShading.h
 @@ -23,14 +23,14 @@ RTC_OBJC_EXPORT
@@ -23063,7 +23041,7 @@ index 1499bec686..2251c4edff 100644
                                uvPlane:(GLuint)uvPlane;
  
 diff --git a/sdk/objc/components/video_codec/RTCCodecSpecificInfoH264.h b/sdk/objc/components/video_codec/RTCCodecSpecificInfoH264.h
-index 8f58667335..f1c1d03e6c 100644
+index 8f58667..f1c1d03 100644
 --- a/sdk/objc/components/video_codec/RTCCodecSpecificInfoH264.h
 +++ b/sdk/objc/components/video_codec/RTCCodecSpecificInfoH264.h
 @@ -14,15 +14,14 @@
@@ -23087,7 +23065,7 @@ index 8f58667335..f1c1d03e6c 100644
  
  @end
 diff --git a/sdk/objc/components/video_codec/RTCDefaultVideoDecoderFactory.m b/sdk/objc/components/video_codec/RTCDefaultVideoDecoderFactory.m
-index 78566b4636..0b6e625192 100644
+index 78566b4..0b6e625 100644
 --- a/sdk/objc/components/video_codec/RTCDefaultVideoDecoderFactory.m
 +++ b/sdk/objc/components/video_codec/RTCDefaultVideoDecoderFactory.m
 @@ -43,19 +43,18 @@ @implementation RTC_OBJC_TYPE (RTCDefaultVideoDecoderFactory)
@@ -23116,7 +23094,7 @@ index 78566b4636..0b6e625192 100644
    }
  #endif
 diff --git a/sdk/objc/components/video_codec/RTCDefaultVideoEncoderFactory.mm b/sdk/objc/components/video_codec/RTCDefaultVideoEncoderFactory.mm
-index 3cc2121804..056a887e9b 100644
+index 3cc2121..056a887 100644
 --- a/sdk/objc/components/video_codec/RTCDefaultVideoEncoderFactory.mm
 +++ b/sdk/objc/components/video_codec/RTCDefaultVideoEncoderFactory.mm
 @@ -50,19 +50,18 @@ @implementation RTC_OBJC_TYPE (RTCDefaultVideoEncoderFactory)
@@ -23145,7 +23123,7 @@ index 3cc2121804..056a887e9b 100644
    }
  #endif
 diff --git a/sdk/objc/components/video_codec/RTCH264ProfileLevelId.h b/sdk/objc/components/video_codec/RTCH264ProfileLevelId.h
-index 3817b246c7..de0ffc885b 100644
+index 3817b24..de0ffc8 100644
 --- a/sdk/objc/components/video_codec/RTCH264ProfileLevelId.h
 +++ b/sdk/objc/components/video_codec/RTCH264ProfileLevelId.h
 @@ -12,50 +12,54 @@
@@ -23237,7 +23215,7 @@ index 3817b246c7..de0ffc885b 100644
  
  @end
 diff --git a/sdk/objc/components/video_codec/RTCH264ProfileLevelId.mm b/sdk/objc/components/video_codec/RTCH264ProfileLevelId.mm
-index 2dc66d1514..e5d8907bf1 100644
+index 2dc66d1..e5d8907 100644
 --- a/sdk/objc/components/video_codec/RTCH264ProfileLevelId.mm
 +++ b/sdk/objc/components/video_codec/RTCH264ProfileLevelId.mm
 @@ -15,6 +15,10 @@
@@ -23664,7 +23642,7 @@ index 2dc66d1514..e5d8907bf1 100644
      self.profile = profile;
 diff --git a/sdk/objc/components/video_codec/RTCVideoEncoderFactorySimulcast.h b/sdk/objc/components/video_codec/RTCVideoEncoderFactorySimulcast.h
 new file mode 100644
-index 0000000000..4070af22e4
+index 0000000..4070af2
 --- /dev/null
 +++ b/sdk/objc/components/video_codec/RTCVideoEncoderFactorySimulcast.h
 @@ -0,0 +1,16 @@
@@ -23686,7 +23664,7 @@ index 0000000000..4070af22e4
 +NS_ASSUME_NONNULL_END
 diff --git a/sdk/objc/components/video_codec/RTCVideoEncoderFactorySimulcast.mm b/sdk/objc/components/video_codec/RTCVideoEncoderFactorySimulcast.mm
 new file mode 100644
-index 0000000000..023d0d2a65
+index 0000000..023d0d2
 --- /dev/null
 +++ b/sdk/objc/components/video_codec/RTCVideoEncoderFactorySimulcast.mm
 @@ -0,0 +1,67 @@
@@ -23758,7 +23736,7 @@ index 0000000000..023d0d2a65
 +
 +@end
 diff --git a/sdk/objc/helpers/RTCCameraPreviewView.m b/sdk/objc/helpers/RTCCameraPreviewView.m
-index 3314322b99..e52d498e4a 100644
+index 3314322..e52d498 100644
 --- a/sdk/objc/helpers/RTCCameraPreviewView.m
 +++ b/sdk/objc/helpers/RTCCameraPreviewView.m
 @@ -26,7 +26,9 @@ + (Class)layerClass {
@@ -23854,7 +23832,7 @@ index 3314322b99..e52d498e4a 100644
 +
 +@end
 diff --git a/sdk/objc/helpers/RTCDispatcher+Private.h b/sdk/objc/helpers/RTCDispatcher+Private.h
-index da286c6467..e587e11c0a 100644
+index da286c6..e587e11 100644
 --- a/sdk/objc/helpers/RTCDispatcher+Private.h
 +++ b/sdk/objc/helpers/RTCDispatcher+Private.h
 @@ -13,7 +13,6 @@
@@ -23867,7 +23845,7 @@ index da286c6467..e587e11c0a 100644
  
  @end
 diff --git a/sdk/objc/helpers/RTCDispatcher.h b/sdk/objc/helpers/RTCDispatcher.h
-index f6afe24243..ebffc54088 100644
+index f6afe24..ebffc54 100644
 --- a/sdk/objc/helpers/RTCDispatcher.h
 +++ b/sdk/objc/helpers/RTCDispatcher.h
 @@ -12,16 +12,16 @@
@@ -23908,7 +23886,7 @@ index f6afe24243..ebffc54088 100644
  
  @end
 diff --git a/sdk/objc/helpers/RTCDispatcher.m b/sdk/objc/helpers/RTCDispatcher.m
-index 00f292e869..6f52568cd7 100644
+index 00f292e..6f52568 100644
 --- a/sdk/objc/helpers/RTCDispatcher.m
 +++ b/sdk/objc/helpers/RTCDispatcher.m
 @@ -28,13 +28,13 @@ + (void)initialize {
@@ -23950,7 +23928,7 @@ index 00f292e869..6f52568cd7 100644
  }
 diff --git a/sdk/objc/helpers/RTCYUVHelper.h b/sdk/objc/helpers/RTCYUVHelper.h
 new file mode 100644
-index 0000000000..354be73729
+index 0000000..354be73
 --- /dev/null
 +++ b/sdk/objc/helpers/RTCYUVHelper.h
 @@ -0,0 +1,118 @@
@@ -24074,7 +24052,7 @@ index 0000000000..354be73729
 +@end
 diff --git a/sdk/objc/helpers/RTCYUVHelper.mm b/sdk/objc/helpers/RTCYUVHelper.mm
 new file mode 100644
-index 0000000000..8c52677c8f
+index 0000000..8c52677
 --- /dev/null
 +++ b/sdk/objc/helpers/RTCYUVHelper.mm
 @@ -0,0 +1,179 @@
@@ -24258,7 +24236,7 @@ index 0000000000..8c52677c8f
 +
 +@end
 diff --git a/sdk/objc/native/api/audio_device_module.h b/sdk/objc/native/api/audio_device_module.h
-index 34480918be..d046e84664 100644
+index 3448091..d046e84 100644
 --- a/sdk/objc/native/api/audio_device_module.h
 +++ b/sdk/objc/native/api/audio_device_module.h
 @@ -25,10 +25,17 @@ namespace webrtc {
@@ -24289,7 +24267,7 @@ index 34480918be..d046e84664 100644
  }  // namespace webrtc
  
 diff --git a/sdk/objc/native/api/audio_device_module.mm b/sdk/objc/native/api/audio_device_module.mm
-index 47fb20db17..79f3473708 100644
+index 47fb20d..79f3473 100644
 --- a/sdk/objc/native/api/audio_device_module.mm
 +++ b/sdk/objc/native/api/audio_device_module.mm
 @@ -13,7 +13,12 @@
@@ -24306,7 +24284,7 @@ index 47fb20db17..79f3473708 100644
  #ifndef WEBRTC_IOS
  #error This file shouldn't be compiled on platforms other than IOS.
 diff --git a/sdk/objc/native/api/video_capturer.mm b/sdk/objc/native/api/video_capturer.mm
-index b18a2276a1..3a31b637be 100644
+index b18a227..3a31b63 100644
 --- a/sdk/objc/native/api/video_capturer.mm
 +++ b/sdk/objc/native/api/video_capturer.mm
 @@ -18,16 +18,17 @@
@@ -24338,7 +24316,7 @@ index b18a2276a1..3a31b637be 100644
  
    objc_video_capturer.delegate = adapter;
 diff --git a/sdk/objc/native/src/audio/audio_device_ios.h b/sdk/objc/native/src/audio/audio_device_ios.h
-index d1788a33d7..f6e9e81adc 100644
+index d1788a3..f6e9e81 100644
 --- a/sdk/objc/native/src/audio/audio_device_ios.h
 +++ b/sdk/objc/native/src/audio/audio_device_ios.h
 @@ -26,7 +26,7 @@
@@ -24418,7 +24396,7 @@ index d1788a33d7..f6e9e81adc 100644
  }  // namespace ios_adm
  }  // namespace webrtc
 diff --git a/sdk/objc/native/src/audio/audio_device_ios.mm b/sdk/objc/native/src/audio/audio_device_ios.mm
-index c97a333642..b66c72a42b 100644
+index c97a333..b66c72a 100644
 --- a/sdk/objc/native/src/audio/audio_device_ios.mm
 +++ b/sdk/objc/native/src/audio/audio_device_ios.mm
 @@ -107,10 +107,11 @@ static void LogDeviceInfo() {
@@ -24707,7 +24685,7 @@ index c97a333642..b66c72a42b 100644
  
  void AudioDeviceIOS::PrepareForNewStart() {
 diff --git a/sdk/objc/native/src/audio/audio_device_module_ios.h b/sdk/objc/native/src/audio/audio_device_module_ios.h
-index 5ff50621b3..58d02a2fb1 100644
+index 5ff5062..58d02a2 100644
 --- a/sdk/objc/native/src/audio/audio_device_module_ios.h
 +++ b/sdk/objc/native/src/audio/audio_device_module_ios.h
 @@ -135,6 +135,9 @@ class AudioDeviceModuleIOS : public AudioDeviceModule {
@@ -24721,7 +24699,7 @@ index 5ff50621b3..58d02a2fb1 100644
    void ReportError(ADMError error) const;
  
 diff --git a/sdk/objc/native/src/audio/audio_device_module_ios.mm b/sdk/objc/native/src/audio/audio_device_module_ios.mm
-index e2ea360e2f..a0f4082578 100644
+index e2ea360..a0f4082 100644
 --- a/sdk/objc/native/src/audio/audio_device_module_ios.mm
 +++ b/sdk/objc/native/src/audio/audio_device_module_ios.mm
 @@ -783,5 +783,12 @@
@@ -24740,7 +24718,7 @@ index e2ea360e2f..a0f4082578 100644
 +}
 +}
 diff --git a/sdk/objc/native/src/audio/audio_session_observer.h b/sdk/objc/native/src/audio/audio_session_observer.h
-index f7c44c8184..aeddbf9bcc 100644
+index f7c44c8..aeddbf9 100644
 --- a/sdk/objc/native/src/audio/audio_session_observer.h
 +++ b/sdk/objc/native/src/audio/audio_session_observer.h
 @@ -22,7 +22,7 @@ class AudioSessionObserver {
@@ -24753,7 +24731,7 @@ index f7c44c8184..aeddbf9bcc 100644
    // Called when audio route changes.
    virtual void OnValidRouteChange() = 0;
 diff --git a/sdk/objc/native/src/audio/voice_processing_audio_unit.h b/sdk/objc/native/src/audio/voice_processing_audio_unit.h
-index 99586a94ed..fe3c87096e 100644
+index 99586a9..fe3c870 100644
 --- a/sdk/objc/native/src/audio/voice_processing_audio_unit.h
 +++ b/sdk/objc/native/src/audio/voice_processing_audio_unit.h
 @@ -81,7 +81,7 @@ class VoiceProcessingAudioUnit {
@@ -24766,7 +24744,7 @@ index 99586a94ed..fe3c87096e 100644
    // Starts the underlying audio unit.
    OSStatus Start();
 diff --git a/sdk/objc/native/src/audio/voice_processing_audio_unit.mm b/sdk/objc/native/src/audio/voice_processing_audio_unit.mm
-index 066f3b161c..238693de99 100644
+index 066f3b1..238693d 100644
 --- a/sdk/objc/native/src/audio/voice_processing_audio_unit.mm
 +++ b/sdk/objc/native/src/audio/voice_processing_audio_unit.mm
 @@ -212,7 +212,7 @@ static OSStatus GetAGCState(AudioUnit audio_unit, UInt32* enabled) {
@@ -24817,7 +24795,7 @@ index 066f3b161c..238693de99 100644
    return format;
  }
 diff --git a/sdk/objc/native/src/objc_audio_device.h b/sdk/objc/native/src/objc_audio_device.h
-index d8edde6f65..e0ed401f7b 100644
+index d8edde6..e0ed401 100644
 --- a/sdk/objc/native/src/objc_audio_device.h
 +++ b/sdk/objc/native/src/objc_audio_device.h
 @@ -20,7 +20,7 @@
@@ -24839,7 +24817,7 @@ index d8edde6f65..e0ed401f7b 100644
  
  }  // namespace objc_adm
 diff --git a/sdk/objc/native/src/objc_audio_device.mm b/sdk/objc/native/src/objc_audio_device.mm
-index 2daa50a554..de2a5bc7f3 100644
+index 2daa50a..de2a5bc 100644
 --- a/sdk/objc/native/src/objc_audio_device.mm
 +++ b/sdk/objc/native/src/objc_audio_device.mm
 @@ -87,9 +87,8 @@
@@ -24882,7 +24860,7 @@ index 2daa50a554..de2a5bc7f3 100644
  
  int32_t ObjCAudioDeviceModule::GetPlayoutUnderrunCount() const {
 diff --git a/sdk/objc/native/src/objc_audio_device_delegate.h b/sdk/objc/native/src/objc_audio_device_delegate.h
-index b823971e85..5a3a451fe3 100644
+index b823971..5a3a451 100644
 --- a/sdk/objc/native/src/objc_audio_device_delegate.h
 +++ b/sdk/objc/native/src/objc_audio_device_delegate.h
 @@ -22,8 +22,7 @@ class ObjCAudioDeviceModule;
@@ -24896,7 +24874,7 @@ index b823971e85..5a3a451fe3 100644
  - (instancetype)
      initWithAudioDeviceModule:
 diff --git a/sdk/objc/native/src/objc_audio_device_delegate.mm b/sdk/objc/native/src/objc_audio_device_delegate.mm
-index df8555a957..ef091eaf5d 100644
+index df8555a..ef091ea 100644
 --- a/sdk/objc/native/src/objc_audio_device_delegate.mm
 +++ b/sdk/objc/native/src/objc_audio_device_delegate.mm
 @@ -58,7 +58,7 @@
@@ -24910,7 +24888,7 @@ index df8555a957..ef091eaf5d 100644
  
 diff --git a/sdk/objc/native/src/objc_desktop_capture.h b/sdk/objc/native/src/objc_desktop_capture.h
 new file mode 100644
-index 0000000000..fee081d32c
+index 0000000..fee081d
 --- /dev/null
 +++ b/sdk/objc/native/src/objc_desktop_capture.h
 @@ -0,0 +1,70 @@
@@ -24986,7 +24964,7 @@ index 0000000000..fee081d32c
 +#endif  // SDK_OBJC_NATIVE_SRC_OBJC_DESKTOP_CAPTURE_H_
 diff --git a/sdk/objc/native/src/objc_desktop_capture.mm b/sdk/objc/native/src/objc_desktop_capture.mm
 new file mode 100644
-index 0000000000..1f3cf6ed30
+index 0000000..1f3cf6e
 --- /dev/null
 +++ b/sdk/objc/native/src/objc_desktop_capture.mm
 @@ -0,0 +1,205 @@
@@ -25197,7 +25175,7 @@ index 0000000000..1f3cf6ed30
 +}  // namespace webrtc
 diff --git a/sdk/objc/native/src/objc_desktop_media_list.h b/sdk/objc/native/src/objc_desktop_media_list.h
 new file mode 100644
-index 0000000000..a684c32af4
+index 0000000..a684c32
 --- /dev/null
 +++ b/sdk/objc/native/src/objc_desktop_media_list.h
 @@ -0,0 +1,111 @@
@@ -25314,7 +25292,7 @@ index 0000000000..a684c32af4
 +#endif  // SDK_OBJC_NATIVE_SRC_OBJC_DESKTOP_MEDIA_LIST_H_
 diff --git a/sdk/objc/native/src/objc_desktop_media_list.mm b/sdk/objc/native/src/objc_desktop_media_list.mm
 new file mode 100644
-index 0000000000..1fb6ad6bc7
+index 0000000..1fb6ad6
 --- /dev/null
 +++ b/sdk/objc/native/src/objc_desktop_media_list.mm
 @@ -0,0 +1,252 @@
@@ -25571,7 +25549,7 @@ index 0000000000..1fb6ad6bc7
 +
 +}  // namespace webrtc
 diff --git a/sdk/objc/native/src/objc_network_monitor.h b/sdk/objc/native/src/objc_network_monitor.h
-index 2ebccd41dd..a3b9fb411a 100644
+index 2ebccd4..a3b9fb4 100644
 --- a/sdk/objc/native/src/objc_network_monitor.h
 +++ b/sdk/objc/native/src/objc_network_monitor.h
 @@ -59,7 +59,7 @@ class ObjCNetworkMonitor : public webrtc::NetworkMonitorInterface,
@@ -25584,7 +25562,7 @@ index 2ebccd41dd..a3b9fb411a 100644
  
  }  // namespace webrtc
 diff --git a/sdk/objc/native/src/objc_network_monitor.mm b/sdk/objc/native/src/objc_network_monitor.mm
-index a7ac555ede..b48bfc6d93 100644
+index a7ac555..b48bfc6 100644
 --- a/sdk/objc/native/src/objc_network_monitor.mm
 +++ b/sdk/objc/native/src/objc_network_monitor.mm
 @@ -40,7 +40,7 @@
@@ -25597,7 +25575,7 @@ index a7ac555ede..b48bfc6d93 100644
      RTC_LOG(LS_WARNING)
          << "Failed to create RTCNetworkMonitor; not available on this OS?";
 diff --git a/sdk/objc/native/src/objc_video_decoder_factory.mm b/sdk/objc/native/src/objc_video_decoder_factory.mm
-index 8eceb4c4fc..d539d1c509 100644
+index 8eceb4c..d539d1c 100644
 --- a/sdk/objc/native/src/objc_video_decoder_factory.mm
 +++ b/sdk/objc/native/src/objc_video_decoder_factory.mm
 @@ -104,6 +104,14 @@ int32_t RegisterDecodeCompleteCallback(
@@ -25616,7 +25594,7 @@ index 8eceb4c4fc..d539d1c509 100644
                                            RTCNativeVideoDecoderBuilder))]) {
          id<RTC_OBJC_TYPE(RTCNativeVideoDecoderBuilder)> builder =
 diff --git a/sdk/objc/native/src/objc_video_encoder_factory.mm b/sdk/objc/native/src/objc_video_encoder_factory.mm
-index b3df67219b..51eb43f8ca 100644
+index b3df672..51eb43f 100644
 --- a/sdk/objc/native/src/objc_video_encoder_factory.mm
 +++ b/sdk/objc/native/src/objc_video_encoder_factory.mm
 @@ -86,7 +86,7 @@ int32_t Encode(const VideoFrame &frame,
@@ -25644,7 +25622,7 @@ index b3df67219b..51eb43f8ca 100644
                                        RTCNativeVideoEncoderBuilder))]) {
      id<RTC_OBJC_TYPE(RTCNativeVideoEncoderBuilder)> builder =
 diff --git a/sdk/objc/native/src/objc_video_frame.mm b/sdk/objc/native/src/objc_video_frame.mm
-index f982831bd8..94cf5a4c88 100644
+index f982831..94cf5a4 100644
 --- a/sdk/objc/native/src/objc_video_frame.mm
 +++ b/sdk/objc/native/src/objc_video_frame.mm
 @@ -19,7 +19,7 @@
@@ -25657,7 +25635,7 @@ index f982831bd8..94cf5a4c88 100644
    videoFrame.timeStamp = frame.rtp_timestamp();
  
 diff --git a/sdk/objc/native/src/objc_video_track_source.h b/sdk/objc/native/src/objc_video_track_source.h
-index 3ffe0d5d58..35d31909ae 100644
+index 3ffe0d5..35d3190 100644
 --- a/sdk/objc/native/src/objc_video_track_source.h
 +++ b/sdk/objc/native/src/objc_video_track_source.h
 @@ -20,8 +20,7 @@
@@ -25689,7 +25667,7 @@ index 3ffe0d5d58..35d31909ae 100644
  };
  
 diff --git a/sdk/objc/native/src/objc_video_track_source.mm b/sdk/objc/native/src/objc_video_track_source.mm
-index 012875af93..9586e31a4f 100644
+index 012875a..9586e31 100644
 --- a/sdk/objc/native/src/objc_video_track_source.mm
 +++ b/sdk/objc/native/src/objc_video_track_source.mm
 @@ -17,11 +17,11 @@
@@ -25716,7 +25694,7 @@ index 012875af93..9586e31a4f 100644
    adapter_.objCVideoTrackSource = this;
  }
 diff --git a/sdk/objc/unittests/RTCAudioSessionTest.mm b/sdk/objc/unittests/RTCAudioSessionTest.mm
-index a8c0679f8e..a81932f40f 100644
+index a8c0679..a81932f 100644
 --- a/sdk/objc/unittests/RTCAudioSessionTest.mm
 +++ b/sdk/objc/unittests/RTCAudioSessionTest.mm
 @@ -321,8 +321,8 @@ - (void)DISABLED_testConfigureWebRTCSessionWithoutLocking {
@@ -25731,7 +25709,7 @@ index a8c0679f8e..a81932f40f 100644
    thread->Stop();
  
 diff --git a/sdk/objc/unittests/RTCPeerConnectionFactoryBuilderTest.mm b/sdk/objc/unittests/RTCPeerConnectionFactoryBuilderTest.mm
-index 15eb6ca746..6a7519c446 100644
+index 15eb6ca..6a7519c 100644
 --- a/sdk/objc/unittests/RTCPeerConnectionFactoryBuilderTest.mm
 +++ b/sdk/objc/unittests/RTCPeerConnectionFactoryBuilderTest.mm
 @@ -44,8 +44,8 @@ - (void)testBuilder {
@@ -25768,7 +25746,7 @@ index 15eb6ca746..6a7519c446 100644
        [builder createPeerConnectionFactory];
    EXPECT_TRUE(peerConnectionFactory != nil);
 diff --git a/sdk/objc/unittests/RTCPeerConnectionFactory_xctest.m b/sdk/objc/unittests/RTCPeerConnectionFactory_xctest.m
-index 5c5d7c7fe3..16f83cdfab 100644
+index 5c5d7c7..16f83cd 100644
 --- a/sdk/objc/unittests/RTCPeerConnectionFactory_xctest.m
 +++ b/sdk/objc/unittests/RTCPeerConnectionFactory_xctest.m
 @@ -199,11 +199,9 @@ - (void)testRTCRtpSenderLifetime {
@@ -25863,7 +25841,7 @@ index 5c5d7c7fe3..16f83cdfab 100644
                            optionalConstraints:nil];
  
 diff --git a/tools_webrtc/libs/generate_licenses.py b/tools_webrtc/libs/generate_licenses.py
-index 5574c8db12..f083622593 100755
+index 5574c8d..f083622 100755
 --- a/tools_webrtc/libs/generate_licenses.py
 +++ b/tools_webrtc/libs/generate_licenses.py
 @@ -49,6 +49,7 @@ LIB_TO_LICENSES_DICT = {
@@ -25883,10 +25861,10 @@ index 5574c8db12..f083622593 100755
      'pffft': ['third_party/pffft/LICENSE'],
      'protobuf': ['third_party/protobuf/LICENSE'],
 diff --git a/video/video_stream_encoder.cc b/video/video_stream_encoder.cc
-index 0841b1e577..70b095431e 100644
+index 6b66303..862c3a9 100644
 --- a/video/video_stream_encoder.cc
 +++ b/video/video_stream_encoder.cc
-@@ -70,6 +70,7 @@
+@@ -71,6 +71,7 @@
  #include "modules/video_coding/codecs/interface/common_constants.h"
  #include "modules/video_coding/include/video_codec_initializer.h"
  #include "modules/video_coding/include/video_codec_interface.h"
@@ -25894,7 +25872,7 @@ index 0841b1e577..70b095431e 100644
  #include "modules/video_coding/svc/scalability_mode_util.h"
  #include "modules/video_coding/svc/svc_rate_allocator.h"
  #include "rtc_base/checks.h"
-@@ -2185,9 +2186,15 @@ void VideoStreamEncoder::EncodeVideoFrame(const VideoFrame& video_frame,
+@@ -2216,9 +2217,15 @@ void VideoStreamEncoder::EncodeVideoFrame(const VideoFrame& video_frame,
    was_encode_called_since_last_initialization_ = true;
  
    if (encode_status < 0) {
@@ -25914,10 +25892,10 @@ index 0841b1e577..70b095431e 100644
    }
  
 diff --git a/webrtc.gni b/webrtc.gni
-index 50b527d8d3..15d52925e5 100644
+index d2d3d03..0d5e771 100644
 --- a/webrtc.gni
 +++ b/webrtc.gni
-@@ -1140,12 +1140,11 @@ if (is_mac || is_ios) {
+@@ -1155,12 +1155,11 @@ if (is_mac || is_ios) {
      bundle_data("privacy_manifest_bundle_data_$this_target_name") {
        deps = [ ":create_privacy_manifest_$this_target_name" ]
        sources = get_target_outputs(":create_privacy_manifest_$this_target_name")
@@ -25935,7 +25913,7 @@ index 50b527d8d3..15d52925e5 100644
      }
  
      if (is_mac) {
-@@ -1175,6 +1174,7 @@ if (is_mac || is_ios) {
+@@ -1190,6 +1189,7 @@ if (is_mac || is_ios) {
            ":create_privacy_manifest_$this_target_name",
            ":modulemap_$this_target_name",
            ":privacy_manifest_bundle_data_$this_target_name",
@@ -25943,7 +25921,7 @@ index 50b527d8d3..15d52925e5 100644
          ]
        }
      }
-@@ -1267,6 +1267,13 @@ if (is_mac || is_ios) {
+@@ -1282,6 +1282,13 @@ if (is_mac || is_ios) {
          ]
          deps = [ ":umbrella_header_$this_target_name" ]
        }

@@ -141,10 +141,10 @@ index 9dfa35a..915feba 100644
    // Fogata: recording stopped while streams were received and played, and they
    // have been ever since: the same call, the same room (StartRecordingForCall).
 diff --git a/audio/audio_state_unittest.cc b/audio/audio_state_unittest.cc
-index 7b6f9f5..e88889a 100644
+index 08212b4..6220a14 100644
 --- a/audio/audio_state_unittest.cc
 +++ b/audio/audio_state_unittest.cc
-@@ -21,6 +21,7 @@
+@@ -22,6 +22,7 @@
  
  #include "absl/functional/any_invocable.h"
  #include "absl/strings/string_view.h"
@@ -152,7 +152,7 @@ index 7b6f9f5..e88889a 100644
  #include "api/audio/audio_frame.h"
  #include "api/audio/audio_frame_processor.h"
  #include "api/audio/audio_mixer.h"
-@@ -519,6 +520,276 @@ TEST_P(AudioStateTest, AlwaysCallInitPlayoutBeforeStartPlayout) {
+@@ -520,6 +521,276 @@ TEST_P(AudioStateTest, AlwaysCallInitPlayoutBeforeStartPlayout) {
    audio_state->RemoveReceivingStream(&stream);
  }
  
@@ -447,12 +447,12 @@ index 1609537..3fcae9f 100644
  
    virtual void RemoveReceivingStream(AudioReceiveStreamInterface* stream) = 0;
 diff --git a/media/engine/webrtc_voice_engine.cc b/media/engine/webrtc_voice_engine.cc
-index a0a2927..b384d9d 100644
+index 24f8743..c65f6d0 100644
 --- a/media/engine/webrtc_voice_engine.cc
 +++ b/media/engine/webrtc_voice_engine.cc
-@@ -858,6 +858,11 @@ void WebRtcVoiceEngine::SetSendStreamMuted(const void* channel,
-   if (ap) {
-     ap->set_output_will_be_muted(unmuted_send_streams_.empty());
+@@ -851,6 +851,11 @@ void WebRtcVoiceEngine::SetSendStreamMuted(const void* channel,
+   if (apm_) {
+     apm_->set_output_will_be_muted(unmuted_send_streams_.empty());
    }
 +  // Fogata, patch 0018: with no stream sending sound, recording pauses (the
 +  // device is let go: the system's microphone indicator goes off at the mute).
@@ -462,9 +462,9 @@ index a0a2927..b384d9d 100644
  }
  
  void WebRtcVoiceEngine::ForgetSendStream(const void* channel, uint32_t ssrc) {
-@@ -872,6 +877,9 @@ void WebRtcVoiceEngine::ForgetSendStream(const void* channel, uint32_t ssrc) {
-   if (ap) {
-     ap->set_output_will_be_muted(true);
+@@ -864,6 +869,9 @@ void WebRtcVoiceEngine::ForgetSendStream(const void* channel, uint32_t ssrc) {
+   if (apm_) {
+     apm_->set_output_will_be_muted(true);
    }
 +  if (audio_state_) {
 +    audio_state_->SetRecordingPaused(true);

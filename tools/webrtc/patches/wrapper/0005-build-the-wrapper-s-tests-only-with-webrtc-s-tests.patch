@@ -2,20 +2,24 @@ Build the wrapper's tests only where WebRTC builds its own: the macOS framework 
 without them and has no use of the wrapper.
 
 diff --git a/BUILD.gn b/BUILD.gn
-index 90a4423..c48523e 100644
+index 6b72292..459097c 100644
 --- a/BUILD.gn
 +++ b/BUILD.gn
-@@ -340,40 +340,44 @@ rtc_shared_library("libwebrtc") {
+@@ -340,46 +340,50 @@ rtc_shared_library("libwebrtc") {
    }
  }
  
--rtc_test("libwebrtc_cpp_api_unittests") {
+-# WebRTC builds a test binary from rtc_cc_test() targets gathered by an
+-# rtc_test_suite() since M159 (rtc_test() became private to webrtc.gni).
+-rtc_cc_test("libwebrtc_cpp_api_unittests_lib") {
 -  testonly = true
 -  include_dirs = [ "." ]
 +# Only where WebRTC builds its tests (not for the macOS framework, which has no use of
 +# this wrapper).
 +if (rtc_include_tests) {
-+  rtc_test("libwebrtc_cpp_api_unittests") {
++  # WebRTC builds a test binary from rtc_cc_test() targets gathered by an
++  # rtc_test_suite() since M159 (rtc_test() became private to webrtc.gni).
++  rtc_cc_test("libwebrtc_cpp_api_unittests_lib") {
 +    testonly = true
 +    include_dirs = [ "." ]
  
@@ -65,6 +69,7 @@ index 90a4423..c48523e 100644
 -    "//test:test_support",
 -    "//test:test_main",
 -  ]
+-}
 +     deps = [
 +      ":libwebrtc",
 +      "../api:make_ref_counted",
@@ -80,5 +85,11 @@ index 90a4423..c48523e 100644
 +      "//test:test_support",
 +      "//test:test_main",
 +    ]
++  }
+ 
+-rtc_test_suite("libwebrtc_cpp_api_unittests") {
+-  tests = [ ":libwebrtc_cpp_api_unittests_lib" ]
++  rtc_test_suite("libwebrtc_cpp_api_unittests") {
++    tests = [ ":libwebrtc_cpp_api_unittests_lib" ]
 +  }
  }

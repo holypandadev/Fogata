@@ -1,8 +1,13 @@
-Build against WebRTC M158 (branch-head 8127)
+Build against WebRTC M159 (branch-head 8154)
+
+On 8154 the wrapper's tests are an rtc_cc_test() gathered by an rtc_test_suite() of the
+same binary name, as rtc_test() is private to webrtc.gni, and the custom audio transport
+passes the 10-argument RecordedDataIsAvailable on with no capture time, as
+AudioTransportImpl now declares only the call with it.
 
 
 diff --git a/BUILD.gn b/BUILD.gn
-index 33a8a63..f1984a3 100644
+index 33a8a63..a9e285d 100644
 --- a/BUILD.gn
 +++ b/BUILD.gn
 @@ -263,10 +263,12 @@ rtc_shared_library("libwebrtc") {
@@ -33,14 +38,45 @@ index 33a8a63..f1984a3 100644
      "../rtc_base:threading",
      "../sdk:media_constraints",
      "//third_party/abseil-cpp/absl/memory",
-@@ -327,6 +328,7 @@ rtc_shared_library("libwebrtc") {
+@@ -325,8 +326,11 @@ rtc_shared_library("libwebrtc") {
+   }
+ }
  
- rtc_test("libwebrtc_cpp_api_unittests") {
+-rtc_test("libwebrtc_cpp_api_unittests") {
++# WebRTC builds a test binary from rtc_cc_test() targets gathered by an
++# rtc_test_suite() since M159 (rtc_test() became private to webrtc.gni).
++rtc_cc_test("libwebrtc_cpp_api_unittests_lib") {
    testonly = true
 +  include_dirs = [ "." ]
  
    sources = [
       "test/field_trials.test.cc",
+@@ -347,3 +351,7 @@ rtc_test("libwebrtc_cpp_api_unittests") {
+     "//test:test_main",
+   ]
+ }
++
++rtc_test_suite("libwebrtc_cpp_api_unittests") {
++  tests = [ ":libwebrtc_cpp_api_unittests_lib" ]
++}
+diff --git a/src/internal/custom_audio_transport_impl.cc b/src/internal/custom_audio_transport_impl.cc
+index b14d136..a1238f1 100644
+--- a/src/internal/custom_audio_transport_impl.cc
++++ b/src/internal/custom_audio_transport_impl.cc
+@@ -15,9 +15,12 @@ int32_t CustomAudioTransportImpl::RecordedDataIsAvailable(
+     size_t nChannels, uint32_t samplesPerSec, uint32_t totalDelayMS,
+     int32_t clockDrift, uint32_t currentMicLevel, bool keyPressed,
+     uint32_t& newMicLevel) {
++  // AudioTransportImpl declares only the call with the capture time since
++  // M159, which hides the older one.
+   return audio_transport_impl_->RecordedDataIsAvailable(
+       audioSamples, nSamples, nBytesPerSample, nChannels, samplesPerSec,
+-      totalDelayMS, clockDrift, currentMicLevel, keyPressed, newMicLevel);
++      totalDelayMS, clockDrift, currentMicLevel, keyPressed, newMicLevel,
++      std::nullopt);
+ }
+ 
+ int32_t CustomAudioTransportImpl::RecordedDataIsAvailable(
 diff --git a/src/internal/desktop_capturer.h b/src/internal/desktop_capturer.h
 index be024c8..5506153 100644
 --- a/src/internal/desktop_capturer.h

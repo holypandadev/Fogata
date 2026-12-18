@@ -6,36 +6,40 @@ reached it, the echo canceller's among them (Fogata's WebRTC-Aec3TransparentMode
 takes the same environment as the factory, made from them; they must be given before the
 module is made.
 
+diff --git a/sdk/objc/api/peerconnection/RTCPeerConnectionFactory.mm b/sdk/objc/api/peerconnection/RTCPeerConnectionFactory.mm
+index f85c60f..8a69d77 100644
 --- a/sdk/objc/api/peerconnection/RTCPeerConnectionFactory.mm
 +++ b/sdk/objc/api/peerconnection/RTCPeerConnectionFactory.mm
-@@ -83,6 +83,13 @@
-         std::make_unique<webrtc::FieldTrials>(gFieldTrials.stdString));
-   }
+@@ -103,6 +103,13 @@ dispatch_group_t ThreadTeardownGroup() {
    return webrtc::CreateEnvironment();
-+}
-+
+ }
+ 
 +// Fogata: the same environment, with the field trials given to +configureFieldTrials:, for
 +// the default audio processing module (RTCDefaultAudioProcessingModule.mm), which is made
 +// apart from any factory and would otherwise read no field trial.
 +webrtc::Environment RTCCreateEnvironmentWithConfiguredFieldTrials() {
 +  return CreateDefaultEnvironment();
- }
- 
++}
++
  @implementation RTC_OBJC_TYPE (RTCPeerConnectionFactory) {
+   std::optional<webrtc::Environment> _env;
+   std::unique_ptr<webrtc::Thread> _networkThread;
+diff --git a/sdk/objc/components/audio/RTCDefaultAudioProcessingModule.mm b/sdk/objc/components/audio/RTCDefaultAudioProcessingModule.mm
+index a085200..1c56215 100644
 --- a/sdk/objc/components/audio/RTCDefaultAudioProcessingModule.mm
 +++ b/sdk/objc/components/audio/RTCDefaultAudioProcessingModule.mm
-@@ -22,6 +22,10 @@
- #include "api/scoped_refptr.h"
+@@ -23,6 +23,10 @@
  #include "api/audio/builtin_audio_processing_builder.h"
  #include "modules/audio_processing/include/audio_processing.h"
-+
+ 
 +// Fogata: defined in RTCPeerConnectionFactory.mm: an environment with the field trials
 +// given to +configureFieldTrials: (none when none were given).
 +webrtc::Environment RTCCreateEnvironmentWithConfiguredFieldTrials();
- 
++
  @implementation RTC_OBJC_TYPE (RTCDefaultAudioProcessingModule) {
    webrtc::scoped_refptr<webrtc::AudioProcessing> _nativeAudioProcessingModule;
-@@ -61,7 +65,7 @@
+   // Custom processing adapters...
+@@ -61,7 +65,7 @@ - (instancetype)initWithConfig:(nullable RTC_OBJC_TYPE(RTCAudioProcessingConfig)
      builder.SetRenderPreProcessing(std::unique_ptr<webrtc::CustomProcessing>(
          _renderPreProcessingAdapter.nativeAudioCustomProcessingModule));
  
