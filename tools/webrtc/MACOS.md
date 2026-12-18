@@ -17,7 +17,11 @@ device module, desktop capture, audio processing...), not the C++ wrapper.
    the plugin's renderer reads.
 3. `0003-m156-build-fixes`: what 0001 needed to build on a Mac: M156's media targets, no
    `HAVE_NO_MEDIA`, and the network thread in place of webrtc-sdk's separate worker thread,
-   which M158 no longer has.
+   which M158 no longer has. The audio device module (`RTCAudioDeviceModule`, the audio
+   engine's) is made and driven there too: wrapper patch 32, which gives the C++
+   wrapper's module a thread of its own on Linux and Windows, is not part of the Mac
+   framework, so a Core Audio start or stop that hangs still holds ICE, DTLS and RTP on
+   the Mac (README.md, "On the network thread").
 4. `0004-opus-and-vp8-only`: the codecs calls use and nothing else, as in the Linux and
    Windows library. The audio codec factories make Opus alone (no G.711, G.722, iLBC, L16
    or multichannel Opus); the default video codec factories, which the plugin's own
@@ -95,7 +99,7 @@ x64 (`args/common.gn`, `args/mac.gn`, macOS 12 and later), joins them with `lipo
 that the framework exports no class of a codec other than Opus and VP8 and names no source
 file of one (nor of the frame cryptor), makes
 `WebRTC.xcframework` with WebRTC's `LICENSE` and the licences of everything built in
-(`NOTICE.md`), and writes `~/webrtc-work/dist/fogata-libwebrtc.m159.8154.1/WebRTC.xcframework.zip`
+(`NOTICE.md`), and writes `~/webrtc-work/dist/fogata-libwebrtc.m159.8154.2/WebRTC.xcframework.zip`
 with its SHA-256.
 
 To change the port, fix it in `~/webrtc-work/webrtc/src`, build again with `--no-prepare`,

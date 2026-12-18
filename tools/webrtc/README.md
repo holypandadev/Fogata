@@ -86,7 +86,7 @@ muted state, of the echo controller made anew, of the arrays it hands across, of
 shared screen encoder and of a connection closed while another thread calls it, and writes
 into `<work>/dist`:
 
-    fogata-libwebrtc.m159.8154.1/libwebrtc-linux-x64-release.zip   (+ .sha256)
+    fogata-libwebrtc.m159.8154.2/libwebrtc-linux-x64-release.zip   (+ .sha256)
 
 laid out like webrtc-sdk's archives (`linux-x64-release/{lib,include,LICENSE,NOTICE.md}`),
 with `PATCHES.txt` beside them (below).
@@ -202,8 +202,9 @@ On a Mac, with the Objective-C SDK of webrtc-sdk moved to M159 (`patches/apple`)
    them, listed once their formats are known, with the V4L2 bus of those PipeWire reaches
    through V4L2; without PipeWire's library the session stops instead of using it.
 6. `0006-pulseaudio-connect-again-to-a-sound-server-that-went-away` (Linux only): the
-   PulseAudio device connects again, from WebRTC's worker thread (the network thread
-   since M158, see "On the network thread" below), to a sound server that
+   PulseAudio device connects again, from the thread it was made on (WebRTC's worker
+   thread before M158, the audio device's own thread since wrapper patch 32, see "On the
+   network thread" below), to a sound server that
    went away (0.5 s after, then after 1, 2 and 4 s, then every 5 s; a server that does not
    answer within 5 s is tried again), lists no device at all meanwhile, takes the chosen
    output and input again by the server's names for them where they are still listed (else
@@ -543,7 +544,7 @@ On a Mac, with the Objective-C SDK of webrtc-sdk moved to M159 (`patches/apple`)
 22. the audio device module is made, asked and driven on the network thread, which is
     WebRTC's worker thread since M158 (the factory made a worker thread of its own and
     handed it to WebRTC), and cameras start and stop on a thread of their own
-    (`capture_thread`).
+    (`capture_thread`). Patch 32 moves the audio device module to a thread of its own.
 23. a connection's calls from more than one thread (the plugin adds transceivers and
     tracks on threads of its own on Windows): `Close()` takes WebRTC's connection out
     under a lock before it lets it go, and every call holds it to its end or finds it
@@ -589,6 +590,10 @@ On a Mac, with the Objective-C SDK of webrtc-sdk moved to M159 (`patches/apple`)
     way, held that thread and the audio thread for good, and every statistics read and
     the unmute's `getUserMedia` after them. With its test in
     `test/custom_audio_transport.test.cc`.
+32. the audio device module runs on a thread of its own, `audio_device_thread`
+    (`ThreadedAudioDeviceModule`, audit item V7(a)), which the network thread never waits
+    for in a call: see "On the network thread" below. With its tests in
+    `test/audio_device_thread.test.cc`.
 
 webrtc-sdk/webrtc's m150 branch carries much more (Apple audio engine, Android, H.265,
 per-track audio processing options, the frame cryptor for end-to-end encryption of
@@ -597,27 +602,43 @@ calls never use is left out everywhere.
 
 ## On the network thread
 
-Since M158 WebRTC has no worker thread apart from the network thread: the voice engine and
-the audio device module run where ICE, DTLS and RTP do, and anything that waits there
-holds them all (wrapper patch 22). What waits there, beside what WebRTC itself does:
+Since M158 WebRTC has no worker thread apart from the network thread: the voice engine
+runs where ICE, DTLS and RTP do, and anything that waits there holds them all (wrapper
+patch 22). Since `fogata-libwebrtc.m159.8154.2` the audio device module runs on a thread
+of its own, `audio_device_thread` (wrapper patch 32, `ThreadedAudioDeviceModule`): it is
+made, initialized, driven, connected again to a sound server and let go of there only,
+and what the voice engine asks of it in a call does not wait for it:
 
-- starting and stopping playout and recording, at a call's start and end and when the
-  microphone goes on or off: on Windows up to 1 s to start and 2 s to stop each
-  (WASAPI's own limits), on Linux up to 12 s for a PulseAudio stream that does not start;
-- a choice of output or input during a call (the wrapper's `SetPlayoutDevice` and
-  `SetRecordingDevice` stop, choose, initialize and start again in one task): the sum of
-  the above;
-- the audio device's lists and volumes, asked from the plugin's platform thread by a
-  blocking call: milliseconds, up to 5 s for each question to a PulseAudio server that
-  does not answer. Each device's name is one more question: a list of N devices is N+1
-  questions (its count, then each name), each a blocking call of its own from the
-  application's thread onto the network thread;
-- PulseAudio connecting again (patch 0006): connecting does not wait, but once the
-  server is back the device lists its devices and starts playout and recording again in
-  one task, which may add up to more than 30 s with a server that answers its connection
-  and then nothing else, longer than ICE's consent to send lasts (30 s);
-- on Linux without PulseAudio, ALSA's playout and recording try a busy device again
-  every second, five times.
+- starting, stopping and initializing playout and recording (a call's start and end, the
+  microphone on or off) and the device's own echo canceller, gain control and noise
+  suppression are posted there and told done at once; whether it plays and records is
+  told as asked until it is done, then as the module says (read again after each thing
+  done, after a change of devices or a restart the module marks, and every 5 s);
+- the playout delay, the underrun count and the statistics are read there every 100 ms
+  and told from that copy; a transport WebRTC gives or takes away reaches the module's
+  audio threads through a lock of the wrapper's, not through the module.
+
+What still waits for the audio device thread, and therefore for a sound server that does
+not answer (on the plugin's platform thread, never on the network thread):
+
+- the audio device's lists, names and volumes, asked from the plugin's platform thread by
+  a blocking call: milliseconds, up to 5 s for each question to a PulseAudio server that
+  does not answer, and as long as whatever the audio device thread is doing (a stream that
+  does not start, up to 12 s; PulseAudio connecting again, which may add up to more than
+  30 s). Each device's name is one more question: a list of N devices is N+1 questions;
+- the wrapper's `SetPlayoutDevice` and `SetRecordingDevice` are posted there (they stop,
+  choose, initialize and start again in one task) and do not wait.
+
+What the audio device thread itself waits for, holding only the audio device, its lists
+and whatever is posted after: starting and stopping playout and recording, on Windows up
+to 1 s to start and 2 s to stop each (WASAPI's own limits), on Linux up to 12 s for a
+PulseAudio stream that does not start; PulseAudio connecting again (patch 0006), whose
+listing of devices and restart of playout and recording may add up to more than 30 s with
+a server that answers its connection and then nothing else; on Linux without PulseAudio,
+ALSA's playout and recording trying a busy device again every second, five times. None of
+these holds ICE (whose consent to send lasts 30 s), DTLS or RTP any more. The voice engine
+still asks the module for its lists, stereo and the like on the network thread once, as
+the factory is made, before any call.
 
 With a sound server that answers and devices that start, each takes milliseconds.
 
@@ -636,8 +657,9 @@ for about 6.5 s (3 runs of 3) and came back when the server did. The call surviv
 time. A wait of more than about 30 s was not measured: with 8127 it would probably end
 the connection (ICE's consent to send runs out), where 8078 keeps it. The media stall is
 the same with both because in M156 the worker thread, where the audio device module
-waited, carried the call's RTP too. The audio device module keeps no thread of its own:
-one is a possible later improvement, not a condition of M158.
+waited, carried the call's RTP too. These measures are from before wrapper patch 32,
+which gives the audio device module a thread of its own; it was not measured in the call
+lab yet.
 
 What the application does meanwhile (`app/lib/src/call.dart`): the other side sees the
 connection disconnected after a few seconds. Its `onConnectionState` makes
