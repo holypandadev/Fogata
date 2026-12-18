@@ -40,7 +40,7 @@ jobs:
       - name: Build, test and pack
         run: |
           df -h / /mnt
-          JOBS=$(nproc) FOGATA_LIBWEBRTC_DIR=/mnt/store tools/webrtc/build-linux.sh /mnt/work
+          JOBS=$(nproc) FOGATA_LIBWEBRTC_DIR=/mnt/work/store tools/webrtc/build-linux.sh /mnt/work
           df -h / /mnt
       - name: Against the ini
         run: |
