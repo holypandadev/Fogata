@@ -104,7 +104,7 @@ jobs:
         if: always()
         with:
           name: libwebrtc-win-x64
-          path: /d/w/dist/
+          path: D:\w\dist\
           if-no-files-found: ignore
           retention-days: 30
 
