@@ -90,3 +90,28 @@ jobs:
           path: /d/w/dist/
           if-no-files-found: ignore
           retention-days: 30
+
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Room on the disk
+        run: |
+          df -h /
+          sudo rm -rf /Users/runner/Library/Android /usr/local/share/dotnet ~/.dotnet \
+            /Applications/Xcode_1[0-5]*.app || true
+          df -h /
+      - name: Fetch
+        run: tools/webrtc/fetch.sh "$RUNNER_TEMP/w" mac
+      - name: Build and pack
+        run: |
+          JOBS=$(sysctl -n hw.ncpu) tools/webrtc/build-macos.sh "$RUNNER_TEMP/w"
+          df -h /
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: libwebrtc-macos
+          path: ${{ runner.temp }}/w/dist/
+          retention-days: 30
