@@ -101,6 +101,12 @@ pub(crate) const REPLY_HOLDS: usize = DIAL_HOLDS;
 /// completes gives its room back at once); one that finds it full is left unanswered and
 /// tries again a second later, and the device's own dial to it does not wait for this.
 pub(crate) const REPLIES_IN_ALL: usize = 2 * REPLY_HOLDS;
+/// What the replies to handshakes from one address may hold at once: one handshake. An
+/// address whose handshakes are slow to complete (a host far away behind a link of the
+/// device's own network, or a forged source) holds one place at most, and the other is
+/// left for the next peer: with both its own, one slow host kept real peers unanswered
+/// until its handshakes were given up.
+pub(crate) const REPLIES_PER_ADDRESS: usize = REPLY_HOLDS;
 /// What the dials to one address may hold at once in each part of the room: two dials, or
 /// one punch.
 pub(crate) const PER_ADDRESS: usize = 32 * 1024;
@@ -393,7 +399,7 @@ impl DialRoom {
 
     /// Room for the replies to an incoming handshake from `ip`, an address on one of the
     /// device's links that has not answered lately, now or not at all: in the replies' own
-    /// share ([`REPLIES_IN_ALL`], [`PER_ADDRESS`] for one address), which no dial takes or
+    /// share ([`REPLIES_IN_ALL`], [`REPLIES_PER_ADDRESS`] for one address), which no dial takes or
     /// waits in, so dials never hold it up. Without room, the handshake is left unanswered,
     /// and a real peer tries again. The room is held while the handshake runs and given back
     /// as a dial's is: at once when it completed, else once its packets can no longer wait.
@@ -403,7 +409,7 @@ impl DialRoom {
         room.expire(Instant::now());
         let share = room.share(part);
         let at = share.by_address.get(&ip).copied().unwrap_or(0);
-        if share.held + REPLY_HOLDS > part.room() || at + REPLY_HOLDS > PER_ADDRESS {
+        if share.held + REPLY_HOLDS > part.room() || at + REPLY_HOLDS > REPLIES_PER_ADDRESS {
             return None;
         }
         share.held += REPLY_HOLDS;
@@ -749,7 +755,8 @@ mod tests {
     fn replies_to_handshakes_take_room_at_once_or_none() {
         let room = DialRoom::default();
         let first = room.take_reply(ip(40)).expect("room for one");
-        let second = room.take_reply(ip(40)).expect("an address holds two");
+        assert!(room.take_reply(ip(40)).is_none(), "an address held two places");
+        let second = room.take_reply(ip(43)).expect("another address found no room");
         assert!(room.take_reply(ip(41)).is_none(), "the share held three");
         assert_eq!(room.held_in(Part::Replies), (REPLIES_IN_ALL, 0));
         // A handshake that did not complete: its replies may still wait for a while.
@@ -759,7 +766,7 @@ mod tests {
         linger_over(&room);
         let third = room.take_reply(ip(41)).expect("the room did not come back");
         // A handshake that completed: its address answers, and the room comes back at once.
-        let open = room.answered(ip(40));
+        let open = room.answered(ip(43));
         drop(second);
         assert_eq!(room.held_in(Part::Replies), (REPLY_HOLDS, 0));
         assert!(room.take_reply(ip(42)).is_some());
