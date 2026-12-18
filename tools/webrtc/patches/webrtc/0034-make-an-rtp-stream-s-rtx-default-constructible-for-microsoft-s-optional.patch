@@ -1,0 +1,28 @@
+diff --git a/call/rtp_config.cc b/call/rtp_config.cc
+index e86a5a6..4c26aa1 100644
+--- a/call/rtp_config.cc
++++ b/call/rtp_config.cc
+@@ -77,6 +77,8 @@ std::string RtpStreamConfig::ToString() const {
+   return ss.Release();
+ }
+ 
++RtpStreamConfig::Rtx::Rtx() = default;
++
+ std::string RtpStreamConfig::Rtx::ToString() const {
+   StringBuilder ss;
+   ss << "{ssrc: " << ssrc;
+diff --git a/call/rtp_config.h b/call/rtp_config.h
+index 04506e4..fb67031 100644
+--- a/call/rtp_config.h
++++ b/call/rtp_config.h
+@@ -71,6 +71,10 @@ struct RtpStreamConfig {
+   int payload_type = -1;
+   bool raw_payload = false;
+   struct Rtx {
++    // Declared here and defined in the source file: Microsoft's std::optional<Rtx> below
++    // would otherwise judge Rtx not default-constructible while its default member
++    // initializers are not yet parsed, and its emplace() would not compile.
++    Rtx();
+     std::string ToString() const;
+     // SSRC to use for the RTX stream.
+     uint32_t ssrc = 0;

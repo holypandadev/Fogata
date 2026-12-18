@@ -439,6 +439,11 @@ On a Mac, with the Objective-C SDK of webrtc-sdk moved to M159 (`patches/apple`)
    24b): the gain control's level analysis (the analog controller's and the legacy digital
    one's) runs on AEC3's output with the comfort noise as it was before 0032, so its gain
    follows the call as before; its gains still apply to the output with 0032's noise.
+34. `0034-make-an-rtp-stream-s-rtx-default-constructible-for-microsoft-s-optional`
+   (Windows, M159): `RtpStreamConfig::Rtx` gets a constructor defined in the source
+   file. With Microsoft's C++ library (the Windows build, `use_custom_libcxx = false`)
+   `std::optional<Rtx>` inside the struct judged `Rtx` not default-constructible while its
+   default member initializers were not yet parsed, and `emplace()` did not compile.
 
 `patches/apple` (macOS only, after `patches/webrtc`): see `MACOS.md`.
 
