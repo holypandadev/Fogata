@@ -34,7 +34,11 @@ at_commit "$work/depot_tools" "$DEPOT_TOOLS_URL" "$DEPOT_TOOLS_COMMIT"
 export DEPOT_TOOLS_UPDATE=0 DEPOT_TOOLS_METRICS=0 PATH="$work/depot_tools:$PATH"
 # gn's launcher needs the Python depot_tools bootstraps; its failure to find luci-auth
 # (only for Google's own builds) is harmless.
-(cd "$work/depot_tools" && ./ensure_bootstrap >/dev/null 2>&1) || true
+# On Windows (Git's bash) depot_tools bootstraps with its own batch file.
+case $(uname -s) in
+    MINGW* | MSYS*) (cd "$work/depot_tools" && cmd //c 'bootstrap\win_tools.bat') || true ;;
+    *) (cd "$work/depot_tools" && ./ensure_bootstrap >/dev/null 2>&1) || true ;;
+esac
 [[ -f $work/depot_tools/python3_bin_reldir.txt ]] ||
     { echo "depot_tools did not bootstrap" >&2; exit 1; }
 
