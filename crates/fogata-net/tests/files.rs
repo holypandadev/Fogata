@@ -194,16 +194,19 @@ async fn sealed_files_are_served_and_fetched_sealed() {
     w.write_all(&bytes[..1 << 20]).unwrap();
     w.flush().unwrap();
     drop(w);
-    let mut first = None;
+    let mut told = Vec::new();
     files::fetch_sealed(&node_b, group, peer_a, id, size, &dest, &key_b, |got| {
-        first.get_or_insert(got);
+        told.push(got);
     })
     .await
     .unwrap();
     // The first 15 chunks were kept; the 16th was still waiting to know whether it was the
-    // last, so it came again.
-    let first = first.unwrap();
-    assert!(15 << 16 < first && first <= 16 << 16, "{first}");
+    // last, so it came again. Taking them up seals them again under a new prefix, which on
+    // a slow disk is told every second as it goes: what was kept is the most told before
+    // the download's own chunks, and the counts only grow.
+    assert!(told.windows(2).all(|w| w[0] <= w[1]), "{told:?}");
+    let kept = told.iter().copied().filter(|&got| got <= 16 << 16).max();
+    assert!(kept.is_some_and(|kept| 15 << 16 < kept), "{told:?}");
     let on_disk = std::fs::read(&dest).unwrap();
     assert!(sealed_form(&on_disk).is_some());
     let mut back = Vec::new();
