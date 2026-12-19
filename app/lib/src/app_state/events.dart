@@ -279,6 +279,11 @@ extension _Events on AppState {
       default:
         break;
     }
+    // A message that came while the window is hidden is news for the tray icon, in any
+    // voice room of the group.
+    if (change.kind == UiRoomChangeKind.chat) {
+      _noteRoomLineWhileHidden(group, e.voice, change);
+    }
     // Another voice room of the group than the one shown or this device is in: its people
     // show in the lists, nothing else.
     final mine = group == roomState.roomGroup
