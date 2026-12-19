@@ -582,7 +582,8 @@ fn write_beside(
         .open(&tmp)
         .with_context(|| format!("cannot write {}", tmp.display()))?;
     let written = write_copy(file, dir, items, manifest, recovery, key).and_then(|bytes| {
-        fs::rename(&tmp, to).with_context(|| format!("cannot write {}", to.display()))?;
+        crate::store::rename_retrying(&tmp, to)
+            .with_context(|| format!("cannot write {}", to.display()))?;
         sync_folder(parent);
         Ok(bytes)
     });

@@ -121,7 +121,8 @@ pub(crate) fn write_new(path: &Path, bytes: &[u8]) -> Result<()> {
     file.write_all(bytes)?;
     file.sync_all()?;
     drop(file);
-    fs::rename(&tmp, path).with_context(|| format!("cannot write {}", path.display()))?;
+    crate::store::rename_retrying(&tmp, path)
+        .with_context(|| format!("cannot write {}", path.display()))?;
     Ok(())
 }
 

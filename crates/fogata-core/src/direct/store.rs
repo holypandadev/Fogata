@@ -1180,7 +1180,7 @@ impl DirectStore {
             if hasher.finalize().as_bytes() != &file.id {
                 bail!("it changed while it was being sent; send it again");
             }
-            fs::rename(&tmp, &dest)?;
+            crate::store::rename_retrying(&tmp, &dest)?;
             Ok(())
         })();
         if kept.is_err() {
@@ -1212,7 +1212,7 @@ impl DirectStore {
                     out.sync_all()?;
                 }
             }
-            fs::rename(&tmp, &dest)
+            crate::store::rename_retrying(&tmp, &dest)
         })();
         if kept.is_err() {
             let _ = fs::remove_file(&tmp);
@@ -1463,7 +1463,7 @@ impl DirectStore {
             let mut out = new_private(&tmp)?;
             io::copy(&mut fs::File::open(&from)?, &mut out)?;
             out.sync_all()?;
-            fs::rename(&tmp, &to)
+            crate::store::rename_retrying(&tmp, &to)
         })();
         if copied.is_err() {
             let _ = fs::remove_file(&tmp);

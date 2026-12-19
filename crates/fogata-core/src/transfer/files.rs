@@ -543,21 +543,21 @@ impl Sink {
             Sink::Plain { tmp, path, file } => {
                 file.sync_all()?;
                 drop(file);
-                fs::rename(&tmp, &path)?;
+                crate::store::rename_retrying(&tmp, &path)?;
                 Ok(())
             }
             Sink::Sealed { tmp, path, writer } => {
                 let file = writer.finish()?;
                 file.sync_all()?;
                 drop(file);
-                fs::rename(&tmp, &path)?;
+                crate::store::rename_retrying(&tmp, &path)?;
                 Ok(())
             }
             Sink::Chain { tmp, path, writer } => {
                 let file = writer.finish()?.into_inner().map_err(|e| e.into_error())?;
                 file.sync_all()?;
                 drop(file);
-                fs::rename(&tmp, &path)?;
+                crate::store::rename_retrying(&tmp, &path)?;
                 Ok(())
             }
         }
