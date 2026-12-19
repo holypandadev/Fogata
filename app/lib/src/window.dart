@@ -502,8 +502,8 @@ Future<void> _setUpTray(Future<void> Function() quit) async {
   } catch (_) {}
 }
 
-/// How many new things (messages, missed calls, requests: the bell's news) came while the
-/// window was hidden or minimized; 0 while it shows. The application keeps it (AppState),
+/// How many new things (the bell's news: messages, missed calls, requests; and the others'
+/// messages in group rooms) came while the window was hidden or minimized; 0 while it shows. The application keeps it (AppState),
 /// and the tray icon shows it ([markTray]), or the window itself with no icon
 /// ([askAttention]).
 final newWhileHidden = ValueNotifier<int>(0);

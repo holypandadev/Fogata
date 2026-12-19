@@ -1,11 +1,12 @@
-// What came while the window was hidden is counted for the tray icon, and Linux's icon
-// takes a red dot for it.
+// What came while the window was hidden is counted for the tray icon, the others'
+// messages in group rooms too, and Linux's icon takes a red dot for it.
 
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fogata/src/app_state.dart';
 import 'package:fogata/src/rust/api/types.dart';
+import 'package:fogata/src/shown.dart';
 import 'package:fogata/src/window.dart';
 
 const marta = UiPerson(
@@ -15,7 +16,62 @@ const marta = UiPerson(
   avatar: UiAvatar(preset: 1),
 );
 
+UiEvent _line(String id, {String voice = 'v1', bool mine = false}) => UiEvent(
+  kind: UiEventKind.room,
+  group: 'g',
+  voice: voice,
+  room: UiRoomChange(
+    kind: UiRoomChangeKind.chat,
+    device: mine ? 'me' : 'ana',
+    onPurpose: false,
+    chat: UiChatLine(
+      id: id,
+      sender: mine ? 'me' : 'ana',
+      nick: mine ? 'Me' : 'Ana',
+      text: 'hola',
+      timestampMs: 1000,
+      mine: mine,
+    ),
+    fileSize: 0,
+    startedMs: 0,
+  ),
+  received: 0,
+  total: 0,
+);
+
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('the others\' room messages while hidden count, once each', () {
+    final state = AppState('/nonexistent/fogata-hidden-room-test')
+      ..followNewWhileHidden();
+    addTearDown(() => windowShown.value = true);
+    expect(newWhileHidden.value, 0);
+    // Seen while the window shows: nothing to count.
+    state.onEvent(_line('a'));
+    expect(newWhileHidden.value, 0);
+
+    windowShown.value = false;
+    state.onEvent(_line('b'));
+    expect(newWhileHidden.value, 1);
+    // The same message again (the room read again) counts once.
+    state.onEvent(_line('b'));
+    expect(newWhileHidden.value, 1);
+    // This device's own does not count; another voice room's does.
+    state.onEvent(_line('c', mine: true));
+    expect(newWhileHidden.value, 1);
+    state.onEvent(_line('d', voice: 'v2'));
+    expect(newWhileHidden.value, 2);
+
+    // Shown again: the count goes, and the next time starts from nothing.
+    windowShown.value = true;
+    expect(newWhileHidden.value, 0);
+    windowShown.value = false;
+    expect(newWhileHidden.value, 0);
+    state.onEvent(_line('e'));
+    expect(newWhileHidden.value, 1);
+  });
+
   test('only the news that came after a moment counts', () {
     final state = AppState('/nonexistent/fogata-hidden-test')
       ..contacts.friends = [

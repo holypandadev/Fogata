@@ -1780,6 +1780,10 @@ class AppState extends ChangeNotifier {
   @visibleForTesting
   void onEvent(UiEvent e) => _onEvent(e);
 
+  /// Counts what comes while the window is hidden, as start() has it do.
+  @visibleForTesting
+  void followNewWhileHidden() => _followNewWhileHidden();
+
   /// A notice of the core in words for people: the core says its known ones in English,
   /// found here by their words; others are shown as they come.
   static String coreNotice(String text) {
@@ -2361,35 +2365,63 @@ class AppState extends ChangeNotifier {
   /// Whether [_followNewWhileHidden] follows already.
   var _followingNewWhileHidden = false;
 
-  /// Counts the bell's news that came while the window was hidden or minimized
-  /// ([newWhileHidden]), which the tray icon shows; nothing once the window shows again.
-  /// Followed once, though start() runs again after a move or a restore; a later start
-  /// only counts again.
-  void _followNewWhileHidden() {
-    void count() {
-      if (windowShown.value) {
-        _hiddenSinceMs = null;
-        newWhileHidden.value = 0;
-        return;
-      }
-      final since = _hiddenSinceMs ??= DateTime.now().millisecondsSinceEpoch;
-      newWhileHidden.value = notices.cameAfter(since);
-    }
+  /// The others' messages in group rooms that came while the window was hidden or
+  /// minimized, by group, voice room and message id: news for the tray icon as the bell's
+  /// are ([_countNewWhileHidden]), though not in the bell, since a room's chat is read in
+  /// the room. Emptied once the window shows.
+  final Set<String> _roomLinesWhileHidden = {};
 
+  /// Counts the bell's news and the rooms' messages that came while the window was hidden
+  /// or minimized ([newWhileHidden]), which the tray icon shows; nothing once the window
+  /// shows again.
+  void _countNewWhileHidden() {
+    if (windowShown.value) {
+      _hiddenSinceMs = null;
+      _roomLinesWhileHidden.clear();
+      newWhileHidden.value = 0;
+      return;
+    }
+    final since = _hiddenSinceMs ??= DateTime.now().millisecondsSinceEpoch;
+    newWhileHidden.value =
+        notices.cameAfter(since) + _roomLinesWhileHidden.length;
+  }
+
+  /// Notes [change], a message in voice room [voice] of [group], should it be someone
+  /// else's that came while the window is hidden or minimized; not one this device had
+  /// already (the room read again, as after a reconnection).
+  void _noteRoomLineWhileHidden(
+    String group,
+    String? voice,
+    UiRoomChange change,
+  ) {
+    final line = change.chat;
+    if (windowShown.value || !_followingNewWhileHidden || line == null) return;
+    if (line.mine || change.device == contacts.profile?.person.id) return;
+    if (roomState.memories[group]?.seenAt(line) != null) return;
+    if (_roomLinesWhileHidden.add(
+      '$group:${voice ?? AppState.firstRoom}:${line.id}',
+    )) {
+      _countNewWhileHidden();
+    }
+  }
+
+  /// Follows what [_countNewWhileHidden] counts, once, though start() runs again after a
+  /// move or a restore; a later start only counts again.
+  void _followNewWhileHidden() {
     if (_followingNewWhileHidden) {
-      count();
+      _countNewWhileHidden();
       return;
     }
     _followingNewWhileHidden = true;
-    windowShown.addListener(count);
-    notices.addListener(count);
-    direct.addListener(count);
-    addListener(count);
+    windowShown.addListener(_countNewWhileHidden);
+    notices.addListener(_countNewWhileHidden);
+    direct.addListener(_countNewWhileHidden);
+    addListener(_countNewWhileHidden);
     newWhileHidden.addListener(() {
       markTray(newWhileHidden.value);
       askAttention(newWhileHidden.value);
     });
-    count();
+    _countNewWhileHidden();
   }
 
   /// Whether recovery copies are on, as the core said at start or the recovery settings
