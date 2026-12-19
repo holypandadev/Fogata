@@ -37,6 +37,8 @@ class FlutterMediaStream {
                     std::string* error);
 
   void GetSources(std::unique_ptr<MethodResultProxy> result);
+  // Fogata: the audio inputs and outputs getSources lists, read off the platform thread.
+  static EncodableList AudioSources(FlutterWebRTCBase* base);
 
   void SelectAudioOutput(const std::string& device_id,
                          std::unique_ptr<MethodResultProxy> result);

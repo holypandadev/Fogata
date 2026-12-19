@@ -707,7 +707,7 @@ bool FlutterMediaStream::GetUserVideo(const EncodableMap& constraints,
 // Fogata: the audio inputs and outputs as getSources lists them, the system's default
 // first. Each name read waits for the audio device thread (wrapper patch 32): off the
 // platform thread only.
-static EncodableList AudioSources(FlutterWebRTCBase* base) {
+EncodableList FlutterMediaStream::AudioSources(FlutterWebRTCBase* base) {
   EncodableList sources;
   // Fogata: the system's default input and output listed first, as the application
   // takes the first listed for the default (fogata_default_device.h). A device is still
