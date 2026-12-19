@@ -17,6 +17,27 @@ import 'piece.dart';
 /// How many emoji the picker keeps as recently used.
 const maxRecentEmoji = 32;
 
+/// The language to say things in before the settings load (a start that cannot go on):
+/// the one chosen in Settings, read from `app.json` in [dataDir] without changing anything
+/// there, or else the system's ([system] stands in for its languages in tests).
+Future<String> startLanguage(String? dataDir, {List<Locale>? system}) async {
+  if (dataDir != null) {
+    try {
+      final file = File('$dataDir/app.json');
+      if (await file.length() <= Prefs.maxSettingsBytes) {
+        final prefs = jsonDecode(await file.readAsString());
+        if (prefs case {'uiLanguage': final String code}
+            when languages.containsKey(code)) {
+          return code;
+        }
+      }
+    } catch (_) {
+      // None kept, or none that can be read: the system's.
+    }
+  }
+  return systemLanguage(system);
+}
+
 /// What the person chose on this computer, kept in `app.json` in the data folder, with
 /// their banner's picture and their animations kept beside it.
 class Prefs extends Piece {

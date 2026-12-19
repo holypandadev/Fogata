@@ -47,7 +47,7 @@ Future<void> main([List<String> args = const []]) async {
     dataDir = Platform.environment['FOGATA_DATA_DIR'] ?? api.defaultDataDir();
   } catch (e) {
     // Nowhere to keep its data: the window says why, and nothing starts.
-    await _cannotStart(explain(e));
+    await _cannotStart(() => explain(e));
     return;
   }
   _noteErrors(dataDir);
@@ -69,9 +69,10 @@ Future<void> main([List<String> args = const []]) async {
     // one): the window says so. Left uncaught, this ended the start with the application
     // running and no window at all.
     await _cannotStart(
-      '$e'.contains('No space left on device')
+      () => '$e'.contains('No space left on device')
           ? l10n.errDiskFull
           : l10n.errDataFolder(dataDir),
+      dataDir: dataDir,
     );
     return;
   }
@@ -79,7 +80,7 @@ Future<void> main([List<String> args = const []]) async {
     // The copy already running shows its window. One that does not answer is stuck, and
     // quitting now would leave nothing seen at all: this one says so instead.
     if (await otherCopyAnswered(dataDir)) exit(0);
-    await _cannotStart(l10n.windowOtherCopyStuck);
+    await _cannotStart(() => l10n.windowOtherCopyStuck, dataDir: dataDir);
     return;
   }
   final state = AppState(dataDir);
@@ -112,9 +113,12 @@ Future<void> main([List<String> args = const []]) async {
 }
 
 /// Fogata cannot start, and never will as things are: the window says [why], and nothing
-/// else starts.
-Future<void> _cannotStart(String why) async {
-  final state = AppState('')..startError = why;
+/// else starts. Said in the language chosen in Settings, kept in [dataDir] when it can be
+/// read, or else the system's: the settings have not loaded yet.
+Future<void> _cannotStart(String Function() why, {String? dataDir}) async {
+  final state = AppState('');
+  state.prefs.language = await startLanguage(dataDir);
+  state.startError = why();
   state.splash.showing = false;
   await becomeMainWindow();
   runApp(FogataApp(state: state));
