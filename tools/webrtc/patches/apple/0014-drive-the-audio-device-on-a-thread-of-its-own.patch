@@ -26,16 +26,21 @@ once what it plays and records. The observer is told on that thread, where the m
 tells it. The audio engine module's own questions that the voice engine's audio
 processing controller asks of the module it was given (its platform voice processing
 path: topology, availability, turning it on, state; whether recording stops on mute) are
-passed on to the module on that thread, and the built-in effects' availability is read
-with the rest of its state, since it follows whether the application allows Apple's
-voice processing: without them, in 8154.3, the controller had AudioDeviceModule's
-defaults and the Mac sent silence in the macOS call test (mac-call.yml run 50434425026:
-nothing heard from the Mac, against "heard speaking" on 8154.2).
+answered from what was read with the rest of its state on that thread, as the built-in
+effects' availability is, since they follow whether the application allows Apple's voice
+processing; the path is turned on or off there, reported done and read again: without
+them, in 8154.3, the controller had AudioDeviceModule's defaults and the Mac sent silence
+in the macOS call test (mac-call.yml run 50434425026: nothing heard from the Mac, against
+"heard speaking" on 8154.2). In 8154.4 they waited for that thread, and the voice engine
+asks them on the network thread at each mute, unmute and negotiation (patch 0001's
+MuteStream and ApplyAudioProcessingOptions), as it does SetMicrophoneMute, now done there
+and reported done too (audit 19-Dec MC1).
 
 Tested by fogata_audio_device_thread_unittests (build-macos.sh builds it and runs it on
 the Mac that builds the framework): the wrapper's tests, what the module itself is
-asked on its thread read again at once, and the audio engine module's own questions
-reaching it on its thread.
+asked on its thread read again at once, the audio engine module's own questions
+reaching it on its thread, and those and the microphone's mute answered and done while
+that thread is held.
 
 diff --git a/sdk/BUILD.gn b/sdk/BUILD.gn
 index 27a3f4b..e990806 100644
@@ -533,10 +538,10 @@ index 8a69d77..e30a86e 100644
      dependencies.audio_decoder_factory = std::move(audioDecoderFactory);
 diff --git a/sdk/objc/native/src/audio/threaded_audio_device_module.cc b/sdk/objc/native/src/audio/threaded_audio_device_module.cc
 new file mode 100644
-index 0000000..b999cab
+index 0000000..5ce301d
 --- /dev/null
 +++ b/sdk/objc/native/src/audio/threaded_audio_device_module.cc
-@@ -0,0 +1,777 @@
+@@ -0,0 +1,809 @@
 +#include "sdk/objc/native/src/audio/threaded_audio_device_module.h"
 +
 +#include <cstring>
@@ -757,10 +762,20 @@ index 0000000..b999cab
 +  const bool aec = module_->BuiltInAECIsAvailable();
 +  const bool agc = module_->BuiltInAGCIsAvailable();
 +  const bool ns = module_->BuiltInNSIsAvailable();
++  const PlatformAudioProcessingTopology topology =
++      module_->GetPlatformAudioProcessingTopology();
++  const bool path_available = module_->PlatformVoiceProcessingPathIsAvailable();
++  PlatformAudioProcessingState platform_state =
++      module_->GetPlatformAudioProcessingState();
++  const bool stop_on_mute = module_->IsStopOnMuteModeEnabled();
 +  webrtc::MutexLock lock(&mutex_);
 +  aec_ = aec;
 +  agc_ = agc;
 +  ns_ = ns;
++  topology_ = topology;
++  path_available_ = path_available;
++  platform_state_ = std::move(platform_state);
++  stop_on_mute_ = stop_on_mute;
 +  if (playout) {
 +    playout_.running = playing;
 +    playout_.initialized = play_initialized;
@@ -1116,9 +1131,13 @@ index 0000000..b999cab
 +}
 +
 +int32_t ThreadedAudioDeviceModule::SetMicrophoneMute(bool enable) {
-+  return Blocking([&](webrtc::AudioDeviceModule* m) {
-+    return m->SetMicrophoneMute(enable);
-+  });
++  // Asked at each mute and unmute on the network thread (apple patch 0001's
++  // MuteStream): done on the audio device thread, reported done.
++  if (thread_->IsCurrent()) {
++    return module_->SetMicrophoneMute(enable);
++  }
++  Post([enable](webrtc::AudioDeviceModule* m) { m->SetMicrophoneMute(enable); });
++  return 0;
 +}
 +
 +int32_t ThreadedAudioDeviceModule::MicrophoneMute(bool* enabled) const {
@@ -1264,37 +1283,55 @@ index 0000000..b999cab
 +
 +webrtc::AudioDeviceModule::PlatformAudioProcessingTopology
 +ThreadedAudioDeviceModule::GetPlatformAudioProcessingTopology() const {
-+  return Blocking([](webrtc::AudioDeviceModule* m) {
-+    return m->GetPlatformAudioProcessingTopology();
-+  });
++  if (thread_->IsCurrent()) {
++    return module_->GetPlatformAudioProcessingTopology();
++  }
++  webrtc::MutexLock lock(&mutex_);
++  return topology_;
 +}
 +
 +bool ThreadedAudioDeviceModule::PlatformVoiceProcessingPathIsAvailable() const {
-+  return Blocking([](webrtc::AudioDeviceModule* m) {
-+    return m->PlatformVoiceProcessingPathIsAvailable();
-+  });
++  if (thread_->IsCurrent()) {
++    return module_->PlatformVoiceProcessingPathIsAvailable();
++  }
++  webrtc::MutexLock lock(&mutex_);
++  return path_available_;
 +}
 +
 +int32_t ThreadedAudioDeviceModule::EnablePlatformVoiceProcessingPath(
 +    bool enable) {
++  if (thread_->IsCurrent()) {
++    return module_->EnablePlatformVoiceProcessingPath(enable);
++  }
++  if (!PlatformVoiceProcessingPathIsAvailable()) {
++    return -1;
++  }
 +  // It may stop and start the audio engine: its state read again at once.
-+  return Blocking([&](webrtc::AudioDeviceModule* m) {
-+    const int32_t result = m->EnablePlatformVoiceProcessingPath(enable);
++  Post([this, enable](webrtc::AudioDeviceModule* m) {
++    if (m->EnablePlatformVoiceProcessingPath(enable) != 0) {
++      RTC_LOG(LS_WARNING) << "The voice processing path could not be turned "
++                          << (enable ? "on" : "off");
++    }
 +    Read(std::nullopt, false);
-+    return result;
 +  });
++  return 0;
 +}
 +
 +webrtc::AudioDeviceModule::PlatformAudioProcessingState
 +ThreadedAudioDeviceModule::GetPlatformAudioProcessingState() const {
-+  return Blocking([](webrtc::AudioDeviceModule* m) {
-+    return m->GetPlatformAudioProcessingState();
-+  });
++  if (thread_->IsCurrent()) {
++    return module_->GetPlatformAudioProcessingState();
++  }
++  webrtc::MutexLock lock(&mutex_);
++  return platform_state_;
 +}
 +
 +bool ThreadedAudioDeviceModule::IsStopOnMuteModeEnabled() const {
-+  return Blocking(
-+      [](webrtc::AudioDeviceModule* m) { return m->IsStopOnMuteModeEnabled(); });
++  if (thread_->IsCurrent()) {
++    return module_->IsStopOnMuteModeEnabled();
++  }
++  webrtc::MutexLock lock(&mutex_);
++  return stop_on_mute_;
 +}
 +
 +#if defined(WEBRTC_IOS)
@@ -1316,10 +1353,10 @@ index 0000000..b999cab
 +}  // namespace webrtc
 diff --git a/sdk/objc/native/src/audio/threaded_audio_device_module.h b/sdk/objc/native/src/audio/threaded_audio_device_module.h
 new file mode 100644
-index 0000000..2eb210b
+index 0000000..b503255
 --- /dev/null
 +++ b/sdk/objc/native/src/audio/threaded_audio_device_module.h
-@@ -0,0 +1,290 @@
+@@ -0,0 +1,302 @@
 +#ifndef SDK_OBJC_NATIVE_SRC_AUDIO_THREADED_AUDIO_DEVICE_MODULE_H_
 +#define SDK_OBJC_NATIVE_SRC_AUDIO_THREADED_AUDIO_DEVICE_MODULE_H_
 +
@@ -1361,7 +1398,12 @@ index 0000000..2eb210b
 +// - the playout delay, the underrun count and the statistics are read on the
 +//   audio device thread every 100 ms and told from there;
 +// - whether it has an echo canceller, gain control or noise suppression of its
-+//   own is read once, as the module is initialized;
++//   own, and the audio engine module's own answers (its voice processing path,
++//   its state, whether it stops recording on mute), are read with the rest; the
++//   voice engine asks them on the network thread at each mute, unmute and
++//   negotiation;
++// - its voice processing path is turned on or off, and its microphone muted, on
++//   the audio device thread, reported done, and read again there;
 +// - the audio transport is not handed to the module: the module is given a
 +//   transport of this object's, which hands what it records and asks for to the
 +//   transport WebRTC gives, or to none. A transport taken away
@@ -1478,6 +1520,8 @@ index 0000000..2eb210b
 +  // the module it was given, this one. Not passed on, they had
 +  // AudioDeviceModule's answers (no platform voice processing path, recording
 +  // stopped on mute): the macOS call test then heard nothing from the Mac.
++  // Answered from what was read last; the voice processing path is turned on or
++  // off on the audio device thread.
 +  PlatformAudioProcessingTopology GetPlatformAudioProcessingTopology()
 +      const override;
 +  bool PlatformVoiceProcessingPathIsAvailable() const override;
@@ -1605,6 +1649,11 @@ index 0000000..2eb210b
 +  bool aec_ RTC_GUARDED_BY(mutex_) = false;
 +  bool agc_ RTC_GUARDED_BY(mutex_) = false;
 +  bool ns_ RTC_GUARDED_BY(mutex_) = false;
++  PlatformAudioProcessingTopology topology_ RTC_GUARDED_BY(mutex_) =
++      PlatformAudioProcessingTopology::kIndependent;
++  bool path_available_ RTC_GUARDED_BY(mutex_) = false;
++  PlatformAudioProcessingState platform_state_ RTC_GUARDED_BY(mutex_);
++  bool stop_on_mute_ RTC_GUARDED_BY(mutex_) = false;
 +};
 +
 +}  // namespace webrtc
@@ -1612,10 +1661,10 @@ index 0000000..2eb210b
 +#endif  // SDK_OBJC_NATIVE_SRC_AUDIO_THREADED_AUDIO_DEVICE_MODULE_H_
 diff --git a/sdk/objc/native/src/audio/threaded_audio_device_module_unittest.cc b/sdk/objc/native/src/audio/threaded_audio_device_module_unittest.cc
 new file mode 100644
-index 0000000..83d0826
+index 0000000..717917c
 --- /dev/null
 +++ b/sdk/objc/native/src/audio/threaded_audio_device_module_unittest.cc
-@@ -0,0 +1,461 @@
+@@ -0,0 +1,498 @@
 +// The audio device module on a thread of its own (threaded_audio_device_module.h,
 +// the macOS framework's copy of the C++ wrapper's): a start of recording that
 +// hangs does not hold WebRTC's network thread, where ICE, DTLS and RTP run and the
@@ -2064,16 +2113,53 @@ index 0000000..83d0826
 +  EXPECT_TRUE(module->PlatformVoiceProcessingPathIsAvailable());
 +  EXPECT_FALSE(module->IsStopOnMuteModeEnabled());
 +  EXPECT_EQ(module->EnablePlatformVoiceProcessingPath(true), 0);
++  module->thread()->BlockingCall([] {});
 +  EXPECT_TRUE(adm->path);
 +  EXPECT_EQ(module->GetPlatformAudioProcessingState()
 +                .is_voice_processing_enabled_active,
-+            std::optional<bool>(true));
++            std::optional<bool>(true))
++      << "read again once turned on";
 +  EXPECT_FALSE(adm->elsewhere) << "asked on the audio device thread only";
 +
 +  EXPECT_FALSE(module->BuiltInAECIsAvailable());
 +  adm->aec = true;
 +  module->thread()->BlockingCall([&module] { module->ReadState(); });
 +  EXPECT_TRUE(module->BuiltInAECIsAvailable()) << "read again";
++}
++
++// What the voice engine asks at each mute, unmute and negotiation, on the
++// network thread, is answered and done without waiting for the audio device
++// thread, which may be held by an engine start that hangs (apple patch 0001's
++// MuteStream and ApplyAudioProcessingOptions). Before, each waited for it.
++TEST(AudioDeviceThread, MutingAndTheVoiceProcessingPathWaitNotForTheAudioThread) {
++  const auto adm = webrtc::make_ref_counted<NiceMock<Engine>>();
++  auto module = webrtc::ThreadedAudioDeviceModule::Create(
++      [adm]() -> webrtc::scoped_refptr<webrtc::AudioDeviceModule> {
++        adm->thread = webrtc::Thread::Current();
++        return adm;
++      });
++  ASSERT_TRUE(module);
++  webrtc::Event held, release;
++  module->thread()->PostTask([&] {
++    held.Set();
++    release.Wait(kHang);
++  });
++  ASSERT_TRUE(held.Wait(kHang));
++  const int64_t asked = webrtc::TimeMillis();
++  EXPECT_EQ(module->GetPlatformAudioProcessingTopology(),
++            webrtc::AudioDeviceModule::PlatformAudioProcessingTopology::
++                kEchoCancellationAndNoiseSuppressionCoupled);
++  EXPECT_TRUE(module->PlatformVoiceProcessingPathIsAvailable());
++  EXPECT_FALSE(module->IsStopOnMuteModeEnabled());
++  module->GetPlatformAudioProcessingState();
++  EXPECT_EQ(module->EnablePlatformVoiceProcessingPath(true), 0);
++  EXPECT_EQ(module->SetMicrophoneMute(true), 0);
++  EXPECT_LT(webrtc::TimeMillis() - asked, 500);
++  EXPECT_FALSE(adm->path) << "not done while the thread is held";
++  release.Set();
++  module->thread()->BlockingCall([] {});
++  EXPECT_TRUE(adm->path) << "done once it is free";
++  EXPECT_FALSE(adm->elsewhere) << "asked on the audio device thread only";
 +}
 +
 +}  // namespace

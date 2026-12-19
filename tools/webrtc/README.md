@@ -86,7 +86,7 @@ muted state, of the echo controller made anew, of the arrays it hands across, of
 shared screen encoder and of a connection closed while another thread calls it, and writes
 into `<work>/dist`:
 
-    fogata-libwebrtc.m159.8154.4/libwebrtc-linux-x64-release.zip   (+ .sha256)
+    fogata-libwebrtc.m159.8154.5/libwebrtc-linux-x64-release.zip   (+ .sha256)
 
 laid out like webrtc-sdk's archives (`linux-x64-release/{lib,include,LICENSE,NOTICE.md}`),
 with `PATCHES.txt` beside them (below).
@@ -616,7 +616,8 @@ Since M158 WebRTC has no worker thread apart from the network thread: the voice 
 runs where ICE, DTLS and RTP do, and anything that waits there holds them all (wrapper
 patch 22). Since `fogata-libwebrtc.m159.8154.2` the audio device module runs on a thread
 of its own, `audio_device_thread` (wrapper patch 32, `ThreadedAudioDeviceModule`; on
-macOS since `fogata-libwebrtc.m159.8154.4`, apple patch 14, MACOS.md): it is
+macOS since `fogata-libwebrtc.m159.8154.4`, and its voice processing path and mute
+since 8154.5, apple patch 14, MACOS.md): it is
 made, initialized, driven, connected again to a sound server and let go of there only,
 and what the voice engine asks of it in a call does not wait for it:
 
