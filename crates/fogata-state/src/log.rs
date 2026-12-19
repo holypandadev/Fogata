@@ -1815,7 +1815,8 @@ impl GroupLog {
     }
 
     /// Every epoch secret this device was given, checked against the log's commitments.
-    pub fn secrets(&self, identity: &DeviceIdentity) -> BTreeMap<EpochId, GroupSecret> {
+    /// Each is the copy opened once and kept by the log, shared, not copied again.
+    pub fn secrets(&self, identity: &DeviceIdentity) -> BTreeMap<EpochId, Arc<GroupSecret>> {
         self.secrets_in(identity, &self.state())
     }
 
@@ -1824,7 +1825,7 @@ impl GroupLog {
         &self,
         identity: &DeviceIdentity,
         state: &GroupState,
-    ) -> BTreeMap<EpochId, GroupSecret> {
+    ) -> BTreeMap<EpochId, Arc<GroupSecret>> {
         let me = identity.public_key();
         let mut out = BTreeMap::new();
         let pq_boxes = self.pq_boxes_in(state);
@@ -1833,9 +1834,7 @@ impl GroupLog {
                 let (Some(valid), Some(secret)) = (state.epoch(epoch), secret) else {
                     return false;
                 };
-                if commitment(epoch, &secret) == valid.commitment
-                    && let Ok(secret) = GroupSecret::from_bytes(secret.as_bytes())
-                {
+                if commitment(epoch, &secret) == valid.commitment {
                     out.insert(*epoch, secret);
                     return true;
                 }
@@ -2337,7 +2336,7 @@ impl GroupLog {
     fn current_secret(
         &self,
         identity: &DeviceIdentity,
-    ) -> Result<(EpochId, GroupSecret), StateError> {
+    ) -> Result<(EpochId, Arc<GroupSecret>), StateError> {
         let state = self.state();
         let current = state.current_epoch().ok_or(StateError::NoSecret)?.id;
         let secret = self
@@ -3019,6 +3018,25 @@ mod tests {
         assert_eq!(log.state_and_keys(&bea.id).1.len(), 3);
         assert_eq!(log.state_and_keys(&leo.id).1.len(), 2);
         assert!(log.state_and_keys(&leo.id).2.is_none());
+    }
+
+    /// A secret opened from its box is kept once, in wiped memory, and handed out as that
+    /// one copy: asking again does not leave plain copies of it about.
+    #[test]
+    fn an_opened_secret_is_handed_out_as_the_one_kept_copy() {
+        let ana = Device::new();
+        let bea = Device::new();
+        let mut log = GroupLog::create(&ana.id, "friends", 1).unwrap();
+        log.add(&ana.id, bea.key(), "Bea", 2).unwrap();
+        log.rotate(&ana.id, 3).unwrap();
+        for device in [&ana, &bea] {
+            let first = log.secrets(&device.id);
+            let again = log.secrets(&device.id);
+            assert_eq!(first.len(), 2);
+            for (epoch, secret) in &first {
+                assert!(Arc::ptr_eq(secret, &again[epoch]));
+            }
+        }
     }
 
     /// A copy of a log, as the node hands one over at every change, shares its entries and

@@ -31,9 +31,15 @@ impl GroupSecret {
         Ok(Self(bytes))
     }
 
+    /// The secret held in `bytes`, copied straight into wiped memory: no plain copy of it is
+    /// left on the stack.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, CryptoError> {
-        let bytes: [u8; GROUP_SECRET_LEN] = bytes.try_into().map_err(|_| CryptoError::Malformed)?;
-        Ok(Self(Zeroizing::new(bytes)))
+        if bytes.len() != GROUP_SECRET_LEN {
+            return Err(CryptoError::Malformed);
+        }
+        let mut secret = Zeroizing::new([0u8; GROUP_SECRET_LEN]);
+        secret.copy_from_slice(bytes);
+        Ok(Self(secret))
     }
 
     pub fn as_bytes(&self) -> &[u8; GROUP_SECRET_LEN] {
