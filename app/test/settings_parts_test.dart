@@ -407,6 +407,25 @@ void main() {
     },
   );
 
+  test('the warning about a key from before hybrid copies keeps its time, '
+      'and is not news again (audit 19-Dec BA5)', () async {
+    final dir = await Directory.systemTemp.createTemp('fogata-prefs');
+    addTearDown(() => dir.delete(recursive: true));
+    final state = AppState(dir.path);
+    await state.prefs.load();
+    state.noteRecovery(true, classicOnly: true);
+    final first = state.notices.list.single.atMs;
+    // The person has seen the bell.
+    state.prefs.noticesSeenMs = first;
+    expect(state.notices.unseen, 0);
+    await Future<void>.delayed(const Duration(milliseconds: 5));
+    // Settings, Storage, opened again: the recovery panel notes the same state.
+    state.noteRecovery(true, classicOnly: true);
+    state.warnAtStart();
+    expect(state.notices.list.single.atMs, first);
+    expect(state.notices.unseen, 0);
+  });
+
   test('app.json that is not a settings file is put aside', () async {
     final dir = await Directory.systemTemp.createTemp('fogata-prefs');
     addTearDown(() => dir.delete(recursive: true));
