@@ -91,8 +91,10 @@ device module, desktop capture, audio processing...), not the C++ wrapper.
    module's own questions the voice engine asks on the network thread at each mute,
    unmute and negotiation (its platform voice processing path, whether recording stops on
    mute) are answered from what was read there, and the path turned on or off and the
-   microphone muted there, told done at once (since 8154.5). A module the
-   application gives the factory stays on the network thread. Tested by
+   microphone muted there, told done at once (since 8154.5). As the wrapper's, it tells
+   WebRTC's patch 0035 whether recording runs as the device last said and when a start
+   has run there, so that the audio state restarts the echo controller only then (since
+   8154.6). A module the application gives the factory stays on the network thread. Tested by
    `fogata_audio_device_thread_unittests`, which `build-macos.sh` builds and runs.
 
 The macOS framework is all these patches are for: the iOS framework and WebRTC's own
@@ -109,7 +111,7 @@ x64 (`args/common.gn`, `args/mac.gn`, macOS 12 and later), joins them with `lipo
 that the framework exports no class of a codec other than Opus and VP8 and names no source
 file of one (nor of the frame cryptor), makes
 `WebRTC.xcframework` with WebRTC's `LICENSE` and the licences of everything built in
-(`NOTICE.md`), and writes `~/webrtc-work/dist/fogata-libwebrtc.m159.8154.5/WebRTC.xcframework.zip`
+(`NOTICE.md`), and writes `~/webrtc-work/dist/fogata-libwebrtc.m159.8154.6/WebRTC.xcframework.zip`
 with its SHA-256.
 
 To change the port, fix it in `~/webrtc-work/webrtc/src`, build again with `--no-prepare`,

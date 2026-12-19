@@ -86,7 +86,7 @@ muted state, of the echo controller made anew, of the arrays it hands across, of
 shared screen encoder and of a connection closed while another thread calls it, and writes
 into `<work>/dist`:
 
-    fogata-libwebrtc.m159.8154.5/libwebrtc-linux-x64-release.zip   (+ .sha256)
+    fogata-libwebrtc.m159.8154.6/libwebrtc-linux-x64-release.zip   (+ .sha256)
 
 laid out like webrtc-sdk's archives (`linux-x64-release/{lib,include,LICENSE,NOTICE.md}`),
 with `PATCHES.txt` beside them (below).
@@ -455,6 +455,19 @@ On a Mac, with the Objective-C SDK of webrtc-sdk moved to M159 (`patches/apple`)
    file. With Microsoft's C++ library (the Windows build, `use_custom_libcxx = false`)
    `std::optional<Rtx>` inside the struct judged `Rtx` not default-constructible while its
    default member initializers were not yet parsed, and `emplace()` did not compile.
+35. `0035-restart-the-echo-controller-once-the-audio-device-s-start-of-recording-has-run`
+   (audit 19-Dec MC2 and MC3): with the audio device module on a thread of its own
+   (wrapper patch 32, apple patch 14) a start of recording is told done at once and
+   `Recording()` tells what was asked until it has run. The audio device module has two
+   optional methods, `RecordingRuns()` (whether recording runs as the device last said)
+   and `StartRecordingThen()` (a start that tells its result once it has run), whose
+   defaults keep every other module as before. The audio state makes or restarts the
+   echo controller (0009, 0010, 0011, 0016) only once the device's start has run, back on
+   its own thread, never for a start that failed, and not for one overtaken by a later
+   stop or start; a microphone turned off counts as stopped in the call (0018, 0024) only
+   if a recording ran. Before, a microphone turned on and off while a sound server was
+   slow to start a stream kept the echo controller's state at the next unmute, and the
+   restart came before the device had stopped the old recording and started the new one.
 
 `patches/apple` (macOS only, after `patches/webrtc`): see `MACOS.md`.
 
@@ -602,8 +615,9 @@ On a Mac, with the Objective-C SDK of webrtc-sdk moved to M159 (`patches/apple`)
     `test/custom_audio_transport.test.cc`.
 32. the audio device module runs on a thread of its own, `audio_device_thread`
     (`ThreadedAudioDeviceModule`, audit item V7(a)), which the network thread never waits
-    for in a call: see "On the network thread" below. With its tests in
-    `test/audio_device_thread.test.cc`.
+    for in a call: see "On the network thread" below. It tells WebRTC's patch 0035
+    whether recording runs as the device last said and when a start has run there, with
+    its result. With its tests in `test/audio_device_thread.test.cc`.
 
 webrtc-sdk/webrtc's m150 branch carries much more (Apple audio engine, Android, H.265,
 per-track audio processing options, the frame cryptor for end-to-end encryption of
@@ -625,7 +639,10 @@ and what the voice engine asks of it in a call does not wait for it:
   microphone on or off) and the device's own echo canceller, gain control and noise
   suppression are posted there and told done at once; whether it plays and records is
   told as asked until it is done, then as the module says (read again after each thing
-  done, after a change of devices or a restart the module marks, and every 5 s);
+  done, after a change of devices or a restart the module marks, and every 5 s); the
+  audio state reads whether a recording ran as the module last said, and makes or
+  restarts the echo controller once the device's start has run there (WebRTC patch
+  0035, since 8154.6);
 - the playout delay, the underrun count and the statistics are read there every 100 ms
   and told from that copy; a transport WebRTC gives or takes away reaches the module's
   audio threads through a lock of the wrapper's, not through the module.

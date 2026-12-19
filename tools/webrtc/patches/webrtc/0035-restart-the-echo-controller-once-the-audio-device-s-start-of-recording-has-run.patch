@@ -1,0 +1,489 @@
+Restart the echo controller once the audio device's start of recording has run
+
+Since wrapper patch 0032 and apple patch 0014 the audio device module runs on a thread
+of its own (ThreadedAudioDeviceModule): StartRecording and StopRecording are posted there
+and told done (0) at once, and Recording() tells what was asked while it is not done
+yet. Patches 0010, 0018 and 0024 were written when those calls were synchronous, and
+read them as what the device did (audit 19-Dec MC2 and MC3):
+
+- a start not run yet (a PulseAudio stream takes up to 12 s to start) read as a
+  recording that ran: a microphone turned on and off again meanwhile was counted as
+  stopped in the call (stopped_in_call_), and the next unmute restarted the echo
+  controller for recording, keeping a state from before, where it should have been made
+  anew; a start that failed later restarted the echo controller too;
+- the echo controller was restarted as soon as the start was asked, before the device
+  had run the stop asked before it and the start: the last blocks of the recording that
+  was stopping reached the restarted controller as the new recording's first.
+
+The audio device module has two optional methods (api/audio/audio_device.h), with
+defaults that keep every other module as it was: RecordingRuns(), whether recording runs
+on the device as last seen there, not as asked (by default Recording()); and
+StartRecordingThen(started), which starts recording and tells `started` the start's
+result once it has run on the device, before anything asked after it (by default at
+once). The threaded modules tell the real state and call `started` on their own thread
+after the start has run.
+
+AudioState asks with StartRecordingThen and does what followed StartRecording (patches
+0009, 0010, 0011 and 0016: making the echo controller anew, restarting it for recording
+or for other devices) only once the outcome is told, handed back to its own thread
+(PostTask with a safety flag, dropped once AudioState is gone; at once when told on that
+thread, as by every module that starts recording where it is asked). A start that
+failed touches nothing, as before 0032. Every start and stop it asks is counted
+(recording_asks_): a start whose outcome comes after a later stop or start was asked
+changes nothing, as that one decides; the counts of devices (patch 0016) are still read
+before the start is asked. RemoveSendingStream and SetRecordingPaused (patches 0024 and
+0018) read RecordingRuns() instead of Recording(): only a recording that ran counts as
+stopped in the call. Whether to start or stop at all (AddSendingStream, SetRecording,
+the pause's end) still reads Recording(), as asked, so that a start or a stop is not
+asked twice.
+
+Not changed: as the microphone turns off, the stop is still posted before the audio
+transport hears that nothing sends; a block recorded meanwhile is processed in the
+format the last streams had (patch 0010), which makes no new echo controller.
+
+Tests: AudioStateTest.AStartNotRunYetIsNoRecordingStoppedInTheCall (fails without the
+change: the next start restarted for recording), .AStartThatFailsLaterRestartsNothing,
+.TheEchoControllerRestartsOnceTheStartRan,
+.AStartOvertakenByAStopLeavesTheCallAsItWas, with a module whose start runs when the
+test says. Wrapper patch 0032 and apple patch 0014 test the threaded modules with the
+audio state.
+
+diff --git a/api/audio/audio_device.h b/api/audio/audio_device.h
+index 3e8aa7c..8e720f5 100644
+--- a/api/audio/audio_device.h
++++ b/api/audio/audio_device.h
+@@ -13,6 +13,7 @@
+ 
+ #include <atomic>
+ #include <cstdint>
++#include <functional>
+ #include <optional>
+ 
+ #include "api/audio/audio_device_defines.h"
+@@ -195,6 +196,24 @@ class AudioDeviceModule : public RefCountInterface {
+   virtual int32_t StartRecording() = 0;
+   virtual int32_t StopRecording() = 0;
+   virtual bool Recording() const = 0;
++  // Fogata, patch 0035: whether recording runs on the device itself, as last
++  // seen there. A module that starts and stops recording on a thread of its own
++  // (the C++ wrapper's and the macOS framework's ThreadedAudioDeviceModule) tells
++  // Recording() as asked until that is done; this tells a start only once it has
++  // run and recorded, and a stop once it has run. AudioState counts a recording
++  // as stopped in the call only if one ran (patches 0018 and 0024).
++  virtual bool RecordingRuns() const { return Recording(); }
++  // Fogata, patch 0035: StartRecording(), then `started` with its result once
++  // the start has run on the device, before anything asked after it. By default
++  // at once, here; a module on a thread of its own calls it there (never, if the
++  // module goes first). AudioState restarts the echo controller only then, so
++  // that it starts from the new recording and not from the end of the last one
++  // (patch 0010), and not at all for a start that failed.
++  virtual int32_t StartRecordingThen(std::function<void(int32_t)> started) {
++    const int32_t result = StartRecording();
++    started(result);
++    return result;
++  }
+ 
+   // Audio mixer initialization
+   virtual int32_t InitSpeaker() = 0;
+diff --git a/audio/audio_state.cc b/audio/audio_state.cc
+index 0ee0055..8547979 100644
+--- a/audio/audio_state.cc
++++ b/audio/audio_state.cc
+@@ -22,6 +22,7 @@
+ #include "api/make_ref_counted.h"
+ #include "api/scoped_refptr.h"
+ #include "api/sequence_checker.h"
++#include "api/task_queue/pending_task_safety_flag.h"
+ #include "api/task_queue/task_queue_base.h"
+ #include "api/units/time_delta.h"
+ #include "audio/audio_send_stream.h"
+@@ -139,7 +140,7 @@ void AudioState::SetRecording(bool enabled) {
+     }
+   } else {
+     // Disable recording.
+-    adm->StopRecording();
++    StopRecordingForCall();
+     stopped_in_call_ = false;
+   }
+   recording_enabled_ = enabled;
+@@ -178,13 +179,15 @@ void AudioState::RemoveSendingStream(webrtc::AudioSendStream* stream) {
+     // processed as before, and not in the format the transport takes with no
+     // stream (UpdateAudioTransportWithSendingStreams), which would make the audio
+     // processing initialize itself again, and another echo controller with it.
+-    const bool recording = config_.audio_device_module->Recording();
+-    config_.audio_device_module->StopRecording();
++    // Fogata, patch 0035: as the device last saw it, not as asked (a start told
++    // done and not run yet on the module's own thread is no recording).
++    const bool recording = config_.audio_device_module->RecordingRuns();
++    StopRecordingForCall();
+     // Fogata: the microphone turned off in a call that goes on playing (the voice
+     // channel only receiving): its next start is in the same call (patch 0010).
+     // Only a recording that ran: with none (a start kept for later, patch 0012,
+-    // or one that failed), the next start is a first one, as after a mute
+-    // (patch 0018).
++    // one that failed, or one not run yet, patch 0035), the next start is a
++    // first one, as after a mute (patch 0018).
+     if (recording) {
+       stopped_in_call_ = !receiving_streams_.empty() && playout_enabled_;
+     }
+@@ -215,11 +218,12 @@ void AudioState::SetRecordingPaused(bool paused) {
+     // (RemoveSendingStream), or recording would start, muted, as the server
+     // comes back.
+     if (!sending_streams_.empty()) {
+-      const bool recording = adm->Recording();
++      // Fogata, patch 0035: as the device last saw it, not as asked.
++      const bool recording = adm->RecordingRuns();
+       RTC_LOG(LS_INFO) << "AudioState: every stream that sends is muted: "
+                        << (recording ? "recording stops"
+                                      : "no recording to start later");
+-      adm->StopRecording();
++      StopRecordingForCall();
+       // Only a recording that ran is stopped in the call: with none, the next
+       // start is a first one (a fresh echo controller) as before.
+       if (recording) {
+@@ -306,7 +310,48 @@ void AudioState::StartRecordingForCall() {
+   // realign; if it comes first, it takes the counts as seen.
+   const uint64_t devices = AudioDevicesChangedCount().load();
+   const uint64_t handled = AudioDevicesHandledCount().load();
+-  if (config_.audio_device_module->StartRecording() != 0) {
++  // Fogata, patch 0035: the echo controller is restarted once the device's start
++  // has run (StartRecordingThen), not as soon as it is asked. A module on a
++  // thread of its own (ThreadedAudioDeviceModule) tells a start done at once and
++  // runs it there, after a stop asked before it: restarted at once, the echo
++  // controller took the last blocks of the recording that was stopping as the
++  // new one's, and a start that failed restarted it too. The outcome comes back
++  // to this thread; a stop or another start asked meanwhile makes it count for
++  // nothing (RecordingStarted).
++  const uint64_t ask = ++recording_asks_;
++  TaskQueueBase* const queue = TaskQueueBase::Current();
++  config_.audio_device_module->StartRecordingThen(
++      [this, ask, devices, handled, queue,
++       safety = task_safety_.flag()](int32_t result) {
++        if (queue == nullptr || queue->IsCurrent()) {
++          // Told here and now (a module that starts recording where it is
++          // asked).
++          RTC_DCHECK_RUN_ON(&worker_thread_checker_);
++          RecordingStarted(ask, result, devices, handled);
++          return;
++        }
++        queue->PostTask(
++            SafeTask(safety, [this, ask, result, devices, handled] {
++              RTC_DCHECK_RUN_ON(&worker_thread_checker_);
++              RecordingStarted(ask, result, devices, handled);
++            }));
++      });
++}
++
++void AudioState::RecordingStarted(uint64_t ask,
++                                  int32_t result,
++                                  uint64_t devices,
++                                  uint64_t handled) {
++  // Fogata, patch 0035: with a stop or another start asked since, that one
++  // decides: the recording this start made stops (or has stopped), and counts at
++  // that stop as one that ran or not (RecordingRuns, patches 0018 and 0024).
++  if (ask != recording_asks_) {
++    RTC_LOG(LS_INFO) << "AudioState: recording started after a later stop or "
++                        "start was asked: left to that one";
++    return;
++  }
++  if (result != 0) {
++    RTC_LOG(LS_WARNING) << "AudioState: recording did not start";
+     return;
+   }
+   const bool same_call = stopped_in_call_;
+@@ -334,6 +379,11 @@ void AudioState::StartRecordingForCall() {
+   }
+ }
+ 
++void AudioState::StopRecordingForCall() {
++  ++recording_asks_;
++  config_.audio_device_module->StopRecording();
++}
++
+ void AudioState::UpdateNullAudioPollerState() {
+   // Run NullAudioPoller when there are receiving streams and playout is
+   // disabled.
+diff --git a/audio/audio_state.h b/audio/audio_state.h
+index 915feba..613a908 100644
+--- a/audio/audio_state.h
++++ b/audio/audio_state.h
+@@ -12,10 +12,12 @@
+ #define AUDIO_AUDIO_STATE_H_
+ 
+ #include <cstddef>
++#include <cstdint>
+ 
+ #include "api/audio/audio_device.h"
+ #include "api/audio/audio_processing.h"
+ #include "api/sequence_checker.h"
++#include "api/task_queue/pending_task_safety_flag.h"
+ #include "audio/audio_transport_impl.h"
+ #include "call/audio_state.h"
+ #include "rtc_base/checks.h"
+@@ -71,6 +73,16 @@ class AudioState : public webrtc::AudioState {
+   // Fogata: starts the audio device's recording, and once it records makes the
+   // echo controller anew, or restarts it in the call it stopped in (patch 0010).
+   void StartRecordingForCall() RTC_RUN_ON(&worker_thread_checker_);
++  // Fogata, patch 0035: what StartRecordingForCall does once the device's start
++  // has run, with its result: `ask` is the start it was (recording_asks_ then),
++  // `devices` and `handled` the counts read before it (patch 0016).
++  void RecordingStarted(uint64_t ask,
++                        int32_t result,
++                        uint64_t devices,
++                        uint64_t handled) RTC_RUN_ON(&worker_thread_checker_);
++  // Fogata, patch 0035: asks the device to stop recording. A start asked before
++  // it and not run yet changes nothing here once it runs (RecordingStarted).
++  void StopRecordingForCall() RTC_RUN_ON(&worker_thread_checker_);
+ 
+   RTC_NO_UNIQUE_ADDRESS SequenceChecker worker_thread_checker_{
+       SequenceChecker::kDetached};
+@@ -84,6 +96,9 @@ class AudioState : public webrtc::AudioState {
+   bool stopped_in_call_ RTC_GUARDED_BY(&worker_thread_checker_) = false;
+   // Fogata: AudioDevicesChangedCount() when recording last started (patch 0011).
+   uint64_t devices_seen_ RTC_GUARDED_BY(&worker_thread_checker_) = 0;
++  // Fogata, patch 0035: how many starts and stops of recording were asked of the
++  // device: a start's outcome counts only if nothing was asked after it.
++  uint64_t recording_asks_ RTC_GUARDED_BY(&worker_thread_checker_) = 0;
+ 
+   // Transports mixed audio from the mixer to the audio device and
+   // recorded audio to the sending streams.
+@@ -107,6 +122,9 @@ class AudioState : public webrtc::AudioState {
+   // keeps with none (patch 0010, UpdateAudioTransportWithSendingStreams).
+   int last_send_sample_rate_hz_ RTC_GUARDED_BY(&worker_thread_checker_) = 8000;
+   size_t last_send_num_channels_ RTC_GUARDED_BY(&worker_thread_checker_) = 1;
++  // Fogata, patch 0035: a start's outcome, told on the device's own thread, is
++  // handed to this object's thread, and dropped once this object is gone.
++  ScopedTaskSafetyDetached task_safety_;
+ };
+ }  // namespace internal
+ }  // namespace webrtc
+diff --git a/audio/audio_state_unittest.cc b/audio/audio_state_unittest.cc
+index eb31265..0b8b18d 100644
+--- a/audio/audio_state_unittest.cc
++++ b/audio/audio_state_unittest.cc
+@@ -14,6 +14,7 @@
+ #include <cstddef>
+ #include <cstdint>
+ #include <cstdlib>
++#include <functional>
+ #include <memory>
+ #include <numbers>
+ #include <optional>
+@@ -867,6 +868,217 @@ TEST_P(AudioStateTest, StreamEndWithNoRecordingKeepsTheNextStartAFirstOne) {
+   audio_state->RemoveReceivingStream(&heard);
+ }
+ 
++namespace {
++// Fogata, patch 0035: a module that runs a start of recording later than it is
++// asked, as ThreadedAudioDeviceModule does on its own thread: Recording() tells
++// what was asked, RecordingRuns() what ran, and a start is told done at once and
++// runs, with its outcome told, when the test says (RunStart).
++class StartedLater : public MockAudioDeviceModule {
++ public:
++  StartedLater() {
++    ON_CALL(*this, Recording()).WillByDefault([this] { return asked; });
++    ON_CALL(*this, StartRecording()).WillByDefault([this] {
++      asked = true;
++      return 0;
++    });
++    ON_CALL(*this, StopRecording()).WillByDefault([this] {
++      asked = false;
++      runs = false;
++      return 0;
++    });
++  }
++
++  bool RecordingRuns() const override { return runs; }
++  int32_t StartRecordingThen(std::function<void(int32_t)> started) override {
++    StartRecording();
++    pending_.push_back(std::move(started));
++    return 0;
++  }
++
++  // Runs the first start asked and not run yet, which gives `result`; a stop
++  // asked after it runs after it.
++  void RunStart(int32_t result) {
++    ASSERT_FALSE(pending_.empty());
++    std::function<void(int32_t)> started = std::move(pending_.front());
++    pending_.erase(pending_.begin());
++    if (result != 0) {
++      asked = false;
++    }
++    runs = result == 0 && asked;
++    started(result);
++  }
++
++  bool asked = false;
++  bool runs = false;
++
++ private:
++  std::vector<std::function<void(int32_t)>> pending_;
++};
++}  // namespace
++
++// Fogata, patch 0035: a microphone turned on and off again before the device's
++// start ran (a sound server slow to start a stream) recorded nothing: it is no
++// recording stopped in the call, and the next start makes the echo controller
++// anew, once that start has run.
++TEST_P(AudioStateTest, AStartNotRunYetIsNoRecordingStoppedInTheCall) {
++  ConfigHelper helper(GetParam());
++  auto adm = make_ref_counted<NiceMock<StartedLater>>();
++  helper.config().audio_device_module = adm;
++  scoped_refptr<internal::AudioState> audio_state(
++      make_ref_counted<internal::AudioState>(helper.config()));
++  auto* ap = static_cast<MockAudioProcessing*>(audio_state->audio_processing());
++  if (!ap) {
++    GTEST_SKIP() << "no audio processing";
++  }
++
++  MockAudioReceiveStream heard;
++  audio_state->AddReceivingStream(&heard);
++  MockAudioSendStream sent;
++  EXPECT_CALL(*ap, RestartEchoController()).Times(0);
++  EXPECT_CALL(*ap, RestartEchoControllerForRecording()).Times(0);
++  EXPECT_CALL(*ap, RestartEchoControllerForOtherDevices()).Times(0);
++  audio_state->AddSendingStream(&sent, kSampleRate, kNumberOfChannels);
++  EXPECT_TRUE(adm->Recording()) << "asked";
++  EXPECT_FALSE(adm->RecordingRuns());
++  audio_state->SetRecordingPaused(true);
++  // The start runs after all, and the stop after it: nothing to restart.
++  adm->RunStart(0);
++  EXPECT_FALSE(adm->RecordingRuns());
++  testing::Mock::VerifyAndClearExpectations(ap);
++
++  EXPECT_CALL(*ap, RestartEchoController()).Times(0);
++  EXPECT_CALL(*ap, RestartEchoControllerForRecording()).Times(0);
++  EXPECT_CALL(*ap, RestartEchoControllerForOtherDevices()).Times(0);
++  audio_state->SetRecordingPaused(false);
++  testing::Mock::VerifyAndClearExpectations(ap);
++  EXPECT_CALL(*ap, RestartEchoController());
++  EXPECT_CALL(*ap, RestartEchoControllerForRecording()).Times(0);
++  EXPECT_CALL(*ap, RestartEchoControllerForOtherDevices()).Times(0);
++  adm->RunStart(0);
++  EXPECT_TRUE(adm->RecordingRuns());
++  testing::Mock::VerifyAndClearExpectations(ap);
++
++  audio_state->RemoveSendingStream(&sent);
++  audio_state->RemoveReceivingStream(&heard);
++}
++
++// Fogata, patch 0035: a start that fails on the device restarts no echo
++// controller and leaves no recording stopped in the call; the next start that
++// runs makes it anew.
++TEST_P(AudioStateTest, AStartThatFailsLaterRestartsNothing) {
++  ConfigHelper helper(GetParam());
++  auto adm = make_ref_counted<NiceMock<StartedLater>>();
++  helper.config().audio_device_module = adm;
++  scoped_refptr<internal::AudioState> audio_state(
++      make_ref_counted<internal::AudioState>(helper.config()));
++  auto* ap = static_cast<MockAudioProcessing*>(audio_state->audio_processing());
++  if (!ap) {
++    GTEST_SKIP() << "no audio processing";
++  }
++
++  MockAudioReceiveStream heard;
++  audio_state->AddReceivingStream(&heard);
++  MockAudioSendStream sent;
++  EXPECT_CALL(*ap, RestartEchoController()).Times(0);
++  EXPECT_CALL(*ap, RestartEchoControllerForRecording()).Times(0);
++  EXPECT_CALL(*ap, RestartEchoControllerForOtherDevices()).Times(0);
++  audio_state->AddSendingStream(&sent, kSampleRate, kNumberOfChannels);
++  adm->RunStart(-1);
++  EXPECT_FALSE(adm->Recording());
++  audio_state->SetRecordingPaused(true);
++  testing::Mock::VerifyAndClearExpectations(ap);
++
++  EXPECT_CALL(*ap, RestartEchoController());
++  EXPECT_CALL(*ap, RestartEchoControllerForRecording()).Times(0);
++  EXPECT_CALL(*ap, RestartEchoControllerForOtherDevices()).Times(0);
++  audio_state->SetRecordingPaused(false);
++  adm->RunStart(0);
++  testing::Mock::VerifyAndClearExpectations(ap);
++
++  audio_state->RemoveSendingStream(&sent);
++  audio_state->RemoveReceivingStream(&heard);
++}
++
++// Fogata, patch 0035: a microphone turned on again in the call restarts the echo
++// controller for recording only once the device's start has run (after the stop
++// asked before it), not as soon as it is asked.
++TEST_P(AudioStateTest, TheEchoControllerRestartsOnceTheStartRan) {
++  ConfigHelper helper(GetParam());
++  auto adm = make_ref_counted<NiceMock<StartedLater>>();
++  helper.config().audio_device_module = adm;
++  scoped_refptr<internal::AudioState> audio_state(
++      make_ref_counted<internal::AudioState>(helper.config()));
++  auto* ap = static_cast<MockAudioProcessing*>(audio_state->audio_processing());
++  if (!ap) {
++    GTEST_SKIP() << "no audio processing";
++  }
++
++  MockAudioReceiveStream heard;
++  audio_state->AddReceivingStream(&heard);
++  MockAudioSendStream sent;
++  audio_state->AddSendingStream(&sent, kSampleRate, kNumberOfChannels);
++  EXPECT_CALL(*ap, RestartEchoController());
++  adm->RunStart(0);
++  testing::Mock::VerifyAndClearExpectations(ap);
++  audio_state->SetRecordingPaused(true);
++
++  EXPECT_CALL(*ap, RestartEchoController()).Times(0);
++  EXPECT_CALL(*ap, RestartEchoControllerForRecording()).Times(0);
++  EXPECT_CALL(*ap, RestartEchoControllerForOtherDevices()).Times(0);
++  audio_state->SetRecordingPaused(false);
++  testing::Mock::VerifyAndClearExpectations(ap);
++  EXPECT_CALL(*ap, RestartEchoController()).Times(0);
++  EXPECT_CALL(*ap, RestartEchoControllerForRecording());
++  EXPECT_CALL(*ap, RestartEchoControllerForOtherDevices()).Times(0);
++  adm->RunStart(0);
++  testing::Mock::VerifyAndClearExpectations(ap);
++
++  audio_state->RemoveSendingStream(&sent);
++  audio_state->RemoveReceivingStream(&heard);
++}
++
++// Fogata, patch 0035: a start overtaken by a stop (a quick unmute and mute in
++// the call) changes nothing when it runs: the recording stopped in the call
++// before it still makes the next start a restart for recording.
++TEST_P(AudioStateTest, AStartOvertakenByAStopLeavesTheCallAsItWas) {
++  ConfigHelper helper(GetParam());
++  auto adm = make_ref_counted<NiceMock<StartedLater>>();
++  helper.config().audio_device_module = adm;
++  scoped_refptr<internal::AudioState> audio_state(
++      make_ref_counted<internal::AudioState>(helper.config()));
++  auto* ap = static_cast<MockAudioProcessing*>(audio_state->audio_processing());
++  if (!ap) {
++    GTEST_SKIP() << "no audio processing";
++  }
++
++  MockAudioReceiveStream heard;
++  audio_state->AddReceivingStream(&heard);
++  MockAudioSendStream sent;
++  audio_state->AddSendingStream(&sent, kSampleRate, kNumberOfChannels);
++  EXPECT_CALL(*ap, RestartEchoController());
++  adm->RunStart(0);
++  testing::Mock::VerifyAndClearExpectations(ap);
++  audio_state->SetRecordingPaused(true);
++
++  EXPECT_CALL(*ap, RestartEchoController()).Times(0);
++  EXPECT_CALL(*ap, RestartEchoControllerForRecording()).Times(0);
++  EXPECT_CALL(*ap, RestartEchoControllerForOtherDevices()).Times(0);
++  audio_state->SetRecordingPaused(false);
++  audio_state->SetRecordingPaused(true);
++  adm->RunStart(0);
++  testing::Mock::VerifyAndClearExpectations(ap);
++
++  EXPECT_CALL(*ap, RestartEchoController()).Times(0);
++  EXPECT_CALL(*ap, RestartEchoControllerForRecording());
++  EXPECT_CALL(*ap, RestartEchoControllerForOtherDevices()).Times(0);
++  audio_state->SetRecordingPaused(false);
++  adm->RunStart(0);
++  testing::Mock::VerifyAndClearExpectations(ap);
++
++  audio_state->RemoveSendingStream(&sent);
++  audio_state->RemoveReceivingStream(&heard);
++}
++
+ TEST_P(AudioStateTest, CallStopPlayoutIfPlayoutIsInitialized) {
+   ConfigHelper helper(GetParam());
+   scoped_refptr<internal::AudioState> audio_state(
