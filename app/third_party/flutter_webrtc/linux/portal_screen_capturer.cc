@@ -292,6 +292,9 @@ void Fail(const StatePtr& s, const std::string& error) {
 // One portal call that answers through a Request object's Response signal.
 struct Pending {
   StatePtr state;
+  // The portal's method asked, named in a failure: once (issue 54) a call had no
+  // reply within D-Bus's 25 s and the error did not say which.
+  std::string method;
   std::function<void(const StatePtr&, uint32_t, GVariant*)> then;
   guint subscription = 0;
   bool done = false;
@@ -332,7 +335,8 @@ void OnCalled(GObject* source, GAsyncResult* result, gpointer data) {
     g_variant_unref(reply);
     return;
   }
-  std::string message = error != nullptr ? error->message : "the portal failed";
+  std::string message = pending->method + ": " +
+                        (error != nullptr ? error->message : "the portal failed");
   if (error != nullptr) g_error_free(error);
   Forget(pending);
   if (pending->done) return;
@@ -349,6 +353,7 @@ void Ask(const StatePtr& s,
          std::function<void(const StatePtr&, uint32_t, GVariant*)> then) {
   auto pending = std::make_shared<Pending>();
   pending->state = s;
+  pending->method = method;
   pending->then = std::move(then);
   // Listening before calling: the answer may come before the call's reply.
   s->request = RequestPath(s->bus, token);
@@ -549,7 +554,8 @@ void OnRemote(GObject* source, GAsyncResult* result, gpointer data) {
     return;
   }
   if (reply == nullptr) {
-    std::string message = error != nullptr ? error->message : "no PipeWire";
+    std::string message = std::string("OpenPipeWireRemote: ") +
+                          (error != nullptr ? error->message : "no PipeWire");
     if (error != nullptr) g_error_free(error);
     Fail(s, message);
     return;

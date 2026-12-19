@@ -91,6 +91,10 @@ something on it moved. WebRTC itself asks a source for a frame again only for a 
 its "zero-hertz" mode, which these sources are not in (see "One thread for each video
 encoder").
 
+- `linux/portal_screen_capturer.{h,cc}`: a failed call to the portal names its method
+  (`CreateSession`, `SelectSources`, `Start`, `OpenPipeWireRemote`) before D-Bus's error:
+  once in 90 shares (issue 54, Wayland) a call had no reply within D-Bus's 25 s and the
+  error read only "Timeout was reached".
 - `linux/portal_screen_capturer.{h,cc}`: keeps the last frame it converted (its I420
   buffer was kept already) and `Refresh` gives it again, under PipeWire's loop lock. With
   `FOGATA_WEBRTC_LOG` set (any level), each buffer PipeWire gives and each frame given
