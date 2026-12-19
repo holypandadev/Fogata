@@ -6,7 +6,7 @@ published crate does not carry) from crates.io, put in place of the published cr
 (`tests/`), its dev-dependencies and its changelog are left out. The unit tests of its codecs
 stay in `src/cbor.rs` and `src/json.rs` as published, but are not run: they need the
 dev-dependencies left out, and Fogata uses neither codec but in its tests.
-Only this change:
+These changes:
 
 1. `src/lib.rs`: `Behaviour::send_request_on` sends a request on a given connection to the
    peer, while the behaviour still counts it open; otherwise on the one `send_request` takes,
@@ -37,3 +37,12 @@ Only this change:
    `a_large_slow_request_does_not_make_the_best_connection_suspect` and
    `signals_go_on_the_best_connection_when_every_one_is_suspect`
    (crates/fogata-net/tests/signals.rs).
+
+2. `src/codec.rs` and `src/lib.rs`: `Codec::for_connection` gives the codec each connection
+   to a peer uses; by default a clone, as upstream. Fogata's codec (crates/fogata-net/src/codec.rs)
+   reads the requests of peers that are neither members nor friends here from a budget of
+   their own, and counts what one connection of theirs holds: one stranger that stalls
+   many streams can no longer fill the budget every member's and friend's requests are read
+   from. Nothing changes on the wire.
+
+   Test: `a_strangers_stalled_requests_leave_members_room` (crates/fogata-net/src/codec.rs).

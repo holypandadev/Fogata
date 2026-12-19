@@ -147,6 +147,7 @@ impl Node {
             f.last_lookup = None;
             self.emit(NodeEvent::FriendOffline { device });
         }
+        self.reknow(&peer);
     }
 
     /// Sends a connected peer what it is due: a hello or an acceptance to a friend, a friend
@@ -472,7 +473,9 @@ impl Node {
             f.book.set_delivered(&device);
             self.changed();
         }
+        self.reknow(&peer);
         for gone in let_go {
+            self.reknow(&gone);
             tracing::debug!(peer = %gone, "letting go of a friend's oldest session");
             let _ = self.swarm.disconnect_peer_id(gone);
         }

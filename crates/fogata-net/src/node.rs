@@ -174,6 +174,7 @@ pub(crate) fn start_with(
     let waits_for_yes: crate::WaitsCheck = Default::default();
     let wanted = Wanted::default();
     let shown: ShownPeers = Default::default();
+    let known = crate::codec::Known::default();
     let lan_keys = LanKeys::default();
     let options = Options {
         use_dht: config.use_dht,
@@ -183,6 +184,7 @@ pub(crate) fn start_with(
         relay_peers: relay_peers.clone(),
         wanted: wanted.clone(),
         shown: shown.clone(),
+        known: known.clone(),
     };
 
     let dns = crate::dns::system_settings();
@@ -374,6 +376,7 @@ pub(crate) fn start_with(
         waits_for_yes: waits_for_yes.clone(),
         wanted,
         shown,
+        known,
         push_again: HashMap::new(),
         bridge: config.bridge,
         hidden: config.hidden,
@@ -1223,6 +1226,8 @@ struct Node {
     wanted: Wanted,
     /// Peers identify lists Fogata's protocols to besides the wanted ones (see behaviour.rs).
     shown: ShownPeers,
+    /// Members and friends here, told to the codecs (see codec.rs and `reknow`).
+    known: crate::codec::Known,
     /// Peers shown them lately, told again (see `show_protocols`).
     push_again: HashMap<PeerId, Instant>,
     bridge: bool,

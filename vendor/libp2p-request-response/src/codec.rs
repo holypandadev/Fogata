@@ -33,6 +33,15 @@ pub trait Codec {
     /// The type of inbound and outbound responses.
     type Response: Send;
 
+    /// The codec the connections to `peer` use (Fogata: a change of this copy). A clone,
+    /// unless the codec counts something per connection.
+    fn for_connection(&self, _peer: &libp2p_identity::PeerId) -> Self
+    where
+        Self: Sized + Clone,
+    {
+        self.clone()
+    }
+
     /// Reads a request from the given I/O stream according to the
     /// negotiated protocol.
     fn read_request<T>(
