@@ -64,7 +64,11 @@ script.stop(dbus_interface="org.kde.kwin.Script")' "$out" "$1"
   report() {
     kwin 'for (const w of workspace.windowList()) {
   if (!w.normalWindow) continue;
-  if (w.desktopFileName.indexOf("fogata") < 0 && w.resourceClass.indexOf("fogata") < 0) continue;
+  if (w.desktopFileName.indexOf("fogata") < 0 && w.resourceClass.indexOf("fogata") < 0) {
+    callDBus("dev.holypanda.AttentionProbe", "/", "dev.holypanda.AttentionProbe", "Report",
+      "'"$1"'-other active=" + (workspace.activeWindow === w) + " caption=" + w.caption);
+    continue;
+  }
   callDBus("dev.holypanda.AttentionProbe", "/", "dev.holypanda.AttentionProbe", "Report",
     "'"$1"' attention=" + w.demandsAttention + " minimized=" + w.minimized +
     " active=" + (workspace.activeWindow === w) + " class=" + w.resourceClass);
@@ -117,6 +121,7 @@ for (const w of workspace.windowList()) {
   say "before: ${before:-nothing reported}"
   say "minimized: ${minimized:-nothing reported}"
   say "asked: ${asked:-nothing reported}"
+  say "others: $(grep -- "-other " "$out/kwin-said.txt" | tr '\n' ';')"
   [[ $minimized == *"attention=false minimized=true active=false"* ]] ||
     { say "WRONG: the window was not minimized, or wanted attention before it asked"; failed=1; }
   [[ $asked == *"attention=true minimized=true active=false"* ]] ||
@@ -150,9 +155,10 @@ fi
 cc -O1 -Wall -o "$out/other_window" "$here/other_window.c" $(pkg-config --cflags --libs gtk+-3.0) ||
   exit 1
 # As drop.sh: Qt's KDE theme crashes KWin at its start in a home folder with no Plasma
-# settings.
+# settings. KWin keeps its permission checks: without them every client is privileged,
+# and its activations go through as a person's would (the second run).
 QT_QPA_PLATFORMTHEME=${QT_QPA_PLATFORMTHEME:-generic} \
-SMOKE_SESSION_CHECK=0 SMOKE_NO_PERMISSION_CHECKS=1 "$here/session.sh" "$out/session" \
+SMOKE_SESSION_CHECK=0 SMOKE_NO_PERMISSION_CHECKS=0 "$here/session.sh" "$out/session" \
   env ATTENTION_INSIDE=1 ATTENTION_OUT="$out" ATTENTION_BUNDLE="$bundle" "$here/attention.sh"
 status=$?
 case $status in
