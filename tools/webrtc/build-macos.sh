@@ -34,6 +34,18 @@ for cpu in arm64 x64; do
     (cd "$src" && nice -n 10 ninja -C "$out" -j "${JOBS:-8}" mac_framework_bundle)
 done
 
+# The audio device module's own thread (patches/apple 0014): its tests, built for this Mac
+# in a folder of their own (the framework's builds leave tests out) and run here.
+case $(uname -m) in arm64) host_cpu=arm64 ;; *) host_cpu=x64 ;; esac
+test_out=$work/out/mac-tests
+mkdir -p "$test_out"
+same_layout "$test_out"
+{ cat "$here/args/common.gn"; grep -v '^rtc_include_tests' "$here/args/mac.gn"
+  echo "target_cpu = \"$host_cpu\""; } > "$test_out/args.gn"
+(cd "$src" && gn gen "$test_out")
+(cd "$src" && nice -n 10 ninja -C "$test_out" -j "${JOBS:-8}" fogata_audio_device_thread_unittests)
+"$test_out/fogata_audio_device_thread_unittests"
+
 joined=$work/out/mac-universal
 rm -rf "${joined:?}"
 mkdir -p "$joined"
