@@ -743,7 +743,14 @@ histories raised to seven given to fresh copies in any order, and copies of six 
 given the same histories; and a manager moving a full log (not before it is full, not by a
 member that does not manage, not at six), two managers moving at once, the step down only at
 the start of a log, what was written apart written again by the manager that moved, and a
-removal in a full log written hybrid at seven and classic at six. Verdicts written before
+removal in a full log written hybrid at seven and classic at six. What level seven keeps and
+applies is pinned as for the levels before (`level-seven.bin` and `level-seven.txt`, made by
+the version that brought it, before any later level): worlds raised to seven with keys,
+rotations and their boxes, a removal and its boxes racing a flood, keys and boxes written
+again, MLS Commits and Resyncs, and a manager that is not first moving the full log; and
+each one's new log, with the step down it starts with, a step down written later, and a
+member writing past its share. `JUDGING` is pinned with a digest of what the corpora of
+every level judge, so that a corpus made again comes with a new `JUDGING`. Verdicts written before
 any manager could move (`JUDGING` 2), before what seven counts as nothing was held to what
 was written after the raise (3), and before a member's share (4) count for nothing.
 
