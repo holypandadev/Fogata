@@ -115,6 +115,19 @@ pub fn note_started() {
     windows::note_started();
 }
 
+/// Says that this copy is up as its core starts in the data folder `dir`, before anything
+/// changes the folder ([`note_started`]): an install that put this version in place puts the
+/// one it replaced back only when this one ended before that, as the version put back may
+/// refuse a folder this one marked as its own or changed, or read it otherwise. A version
+/// that crashes later in its first start stays in place.
+pub(crate) fn note_starting(dir: &Path) {
+    #[cfg(test)]
+    tests::seen(dir);
+    #[cfg(not(test))]
+    let _ = dir;
+    note_started();
+}
+
 /// Writes the mark that the new version is up in `parent`, the install folder's, when an
 /// install holds the folder (its lock is there); whether it did.
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -1069,7 +1082,49 @@ mod macos {
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
+    use std::{fs, path::Path, sync::Mutex};
+
+    /// The data folder a test watches, and whether its layout was marked when its start said
+    /// it was up (`None` until then).
+    static WATCHED: Mutex<Option<(std::path::PathBuf, Option<bool>)>> = Mutex::new(None);
+
+    /// Called by [`super::note_starting`].
+    pub(super) fn seen(dir: &Path) {
+        if let Some((watched, seen)) = WATCHED.lock().unwrap().as_mut()
+            && watched == dir
+        {
+            *seen = Some(dir.join(crate::store::LAYOUT_FILE).exists());
+        }
+    }
+
+    /// A core starting says it is up before it marks the folder as its build's or changes
+    /// anything in it: an install whose new version crashes after that never puts back the
+    /// version it replaced, which may refuse the folder, and one that quits on an ordinary
+    /// early screen once its core started is not undone. Said again at each start.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_start_says_it_is_up_before_it_changes_the_folder() {
+        let dir = std::env::temp_dir().join(format!("fogata-up-first-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        crate::Core::create_profile(&dir, "Ana", None).unwrap();
+        let _ = fs::remove_file(dir.join(crate::store::LAYOUT_FILE));
+        *WATCHED.lock().unwrap() = Some((dir.clone(), None));
+        let options = crate::NetOptions {
+            listen_port: 0,
+            use_dht: false,
+            use_mdns: false,
+            ..Default::default()
+        };
+        let (core, _events) = crate::Core::start(dir.clone(), options).unwrap();
+        let seen = WATCHED.lock().unwrap().take().and_then(|(_, seen)| seen);
+        assert_eq!(
+            seen,
+            Some(false),
+            "not said, or said after the layout was marked"
+        );
+        assert!(dir.join(crate::store::LAYOUT_FILE).exists());
+        core.shutdown().await.unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn the_started_mark_is_written_only_while_an_install_holds_the_folder() {
