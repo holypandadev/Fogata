@@ -140,8 +140,11 @@ QUIC in 4.2 and the bounds of incoming connections in 3.2, says why):
    peer's handshakes filled (3 tries), and a retry for every such handshake, 3 of 60 runs
    past 30 s against 0 of 60 for main run beside it. Tests:
    `only_a_crowded_send_queue_retries_unproven_addresses_of_the_link`,
+   `only_crowded_unproven_handshakes_of_the_link_get_a_retry` (the decision, `link_turn`),
    `the_send_queue_is_read`,
-   `retries_to_unproven_addresses_of_the_link_are_bounded_and_come_back`.
+   `retries_to_unproven_addresses_of_the_link_are_bounded_and_come_back`. A send queue that
+   cannot be read (a system policy that refuses `SIOCOUTQ` on UDP sockets) counts as
+   crowded, and is said once in the log.
 
 To move to a new upstream version: download it, apply these changes again, keep this list
 true, and run `tools/vendor_diff.py libp2p-quic` to see that nothing else differs.
