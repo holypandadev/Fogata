@@ -577,3 +577,55 @@ fn what_was_written_before_the_raise_to_seven_counts_as_at_six() {
     assert_eq!(fresh.fill(), log.fill());
     assert_eq!(fresh.state().applied, log.state().applied);
 }
+
+/// At seven, one member alone no longer fills a log: what Bea writes after the raise stops
+/// at her share, three quarters of the ceiling, and Ana still writes in what is left, up to
+/// the ceiling; a removal still goes past both. At six, Bea alone fills the log. Every copy
+/// keeps and applies the same.
+#[test]
+fn one_member_alone_fills_no_more_than_its_share_at_seven() {
+    for level in [Level::Six, Level::Seven] {
+        let (mut log, ana, bea, carlos) = with_keys(level);
+        let ceiling = log.fill().entries + 100;
+        log.set_ceiling(ceiling, CEILING.bytes);
+        let mut bea_wrote = 0;
+        let why = loop {
+            match rename_by(&mut log, &bea, 1_000 + bea_wrote) {
+                Ok(_) => bea_wrote += 1,
+                Err(StateError::NotAllowed(why)) => break why,
+                Err(e) => panic!("{e:?}"),
+            }
+        };
+        let fill = log.fill();
+        if level >= Level::Seven {
+            assert_eq!(why, crate::budget::PAST_SHARE);
+            // Her post-quantum key, published after the raise, is in her share too.
+            assert_eq!(bea_wrote + 1, u64::from(ceiling / 4 * 3));
+            assert!(!fill.full(), "{fill:?}");
+            let mut ana_wrote = 0;
+            let why = loop {
+                match rename_by(&mut log, &ana, 5_000 + ana_wrote) {
+                    Ok(_) => ana_wrote += 1,
+                    Err(StateError::NotAllowed(why)) => break why,
+                    Err(e) => panic!("{e:?}"),
+                }
+            };
+            assert_eq!(why, PAST_CEILING);
+            assert!(ana_wrote > 0);
+        } else {
+            assert_eq!(why, PAST_CEILING);
+        }
+        assert_eq!(log.fill().entries, ceiling, "{level:?}");
+        // A removal goes past both.
+        log.remove(&bea.id, carlos.key(), 9_000).unwrap();
+        assert!(!log.state().is_member(&carlos.key()));
+        // Every copy, whatever came first.
+        let mut fresh = GroupLog::empty(log.group_id());
+        fresh.set_ceiling(ceiling, CEILING.bytes);
+        let mut all: Vec<Entry> = log.entries().cloned().collect();
+        all.sort_by_key(Entry::hash);
+        fresh.insert_all(all);
+        assert_eq!(fresh.fill(), log.fill());
+        assert_eq!(fresh.state().applied, log.state().applied);
+    }
+}

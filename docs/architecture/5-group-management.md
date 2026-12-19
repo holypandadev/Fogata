@@ -553,7 +553,9 @@ of their run); a device that writes past its run on purpose costs each copy one 
 per entry: 10 ms for a log of 4,000 entries, 50 ms for 12,000.
 
 *The new log.* The first member writes it with entries every release knows
-(`GroupLog::new_log_for_move`): `Create`, a raise to this level, who manages, the icon,
+(`GroupLog::new_log_for_move`): `Create`, a raise to the level the old log is ordered at (no
+higher: releases up to beta 14 raised it to their own latest level, which left members still
+on the level before at a raise they could not judge; such a log is still followed), who manages, the icon,
 picture and rooms, an `Add` for every other member in ladder order with its name (which gives
 each the new key), the limits, and the room rules in force (who may enter each room, and the
 time outs not run out), all as the group is on the heads `Moved` will be signed on. Open
@@ -676,6 +678,18 @@ lets any manager move a full log, in a log ordered at seven, and nothing else:
   Commits and Resyncs are part of no run: they fill nothing, and are spare like any entry
   of a kind that never applies here (an entry signed on them brings them in and counts
   them, as before).
+- *one member alone fills no more than its share* (`SHARE_QUARTERS`): of the entries a
+  device writes after the raise, those that count make the log hold at most three quarters
+  of its ceiling, entries and bytes, with what they bring in; one that would pass it is
+  past the ceiling (`PAST_SHARE`). Removals, leaves, the boxes of a rotation that counts, a
+  raise and a move go past the ceiling, and so past a share. What is left is for the
+  other members, and the first member, offered to move once the log holds three quarters
+  of its ceiling, moves it.
+
+These rules, and the boxes in the slack, hold only for entries signed on the raise to seven,
+directly or through others (`Budget::after_seven`, as six's keys and boxes count only where
+signed on the raise to six): what was written before the raise counts as it did at six, so
+the raise changes nothing of what was kept and applied before it.
 
 The rooms of a run stay as they were (4,096 entries, 4 MiB): a group where one manager
 writes and the others only read writes a rotation and its boxes a week (about 28 KB with 20
@@ -730,7 +744,8 @@ given the same histories; and a manager moving a full log (not before it is full
 member that does not manage, not at six), two managers moving at once, the step down only at
 the start of a log, what was written apart written again by the manager that moved, and a
 removal in a full log written hybrid at seven and classic at six. Verdicts written before
-any manager could move (`JUDGING` 2) count for nothing.
+any manager could move (`JUDGING` 2), before what seven counts as nothing was held to what
+was written after the raise (3), and before a member's share (4) count for nothing.
 
 The order of the entries, the shortcut that judges an entry signed on every head on the
 group as the log has it, and the limits judging reads (members, rooms, names, picture,
