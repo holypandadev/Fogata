@@ -20,7 +20,7 @@ use zeroize::Zeroizing;
 use crate::{
     direct::store::{
         CHAT_CHAINS, CHAT_OPEN, CHAT_PROFILE, CHAT_SUMMARY, CHAT_TAILS, PlainRecords,
-        SealingRecords, plain_records,
+        SealingRecords, salvaged_records,
     },
     store::{DAMAGED, SEALING_FILE, SET_ASIDE_FILE, is_temp_name, put_aside_once, write_private},
     vault::SEALED_FILE,
@@ -377,8 +377,11 @@ pub(crate) fn open(dir: &Path, item: &Item, key: Option<&DataKey>) -> Result<Sou
 
 /// What a copy of a damaged file (`of`) holds, plain, from `bytes` as it is kept here: as it
 /// is when plain, else opened as what its form says it can only be sealed for (one box: for
-/// [`DAMAGED`], or for `friends`; a chain: the chat's, up to where it is damaged). An error
-/// when it opens as none of those.
+/// [`DAMAGED`], or for `friends`; a chain: the chat's records that still open, before the
+/// damage and after it, see [`salvaged_records`]). An error when it opens as none of those.
+///
+/// A sealed copy cannot move as it is: the new computer seals what arrives with its own key
+/// and never gets this folder's, so it could not open it. What opens here moves instead.
 fn open_damaged(key: Option<&DataKey>, of: &Damaged, bytes: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
     let Some(form) = sealed_form(bytes) else {
         return Ok(Zeroizing::new(bytes.to_vec()));
@@ -395,7 +398,7 @@ fn open_damaged(key: Option<&DataKey>, of: &Damaged, bytes: &[u8]) -> Result<Zer
             .open_whole(DAMAGED, bytes)
             .map_err(|_| anyhow::anyhow!("its box does not open")),
         (Form::Records | Form::Chain, Damaged::Chain { file, chat }) => {
-            Ok(Zeroizing::new(plain_records(Some(key), file, chat, bytes)?))
+            Ok(Zeroizing::new(salvaged_records(key, file, chat, bytes)?))
         }
         _ => bail!("not sealed as such a file is"),
     }
@@ -655,6 +658,7 @@ fn new_private(path: &Path) -> io::Result<fs::File> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::direct::store::plain_records;
 
     const CHAT: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
 
@@ -779,9 +783,112 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// A copy of a sealed journal damaged in the middle keeps the records that still open
+    /// after the damage: past a record whose box was changed, the next one is bound to that
+    /// box's tag, still as written; past a changed tag, the record bound to it is lost and the
+    /// one after it is found again.
+    #[test]
+    fn a_damaged_sealed_journal_keeps_what_opens_past_the_damage() {
+        use crate::direct::{
+            model::{Body, Chat, Item as ChatItem},
+            store::{DirectStore, Record},
+        };
+        let dir = std::env::temp_dir().join(format!("fogata-salvage-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let key = DataKey::generate().unwrap();
+        let friend = fogata_crypto::DeviceIdentity::generate()
+            .unwrap()
+            .public_key();
+        let chat = hex::encode(friend.as_bytes());
+        let records: Vec<Record> = (1..=4u8)
+            .map(|id| Record::Item {
+                item: ChatItem {
+                    id: [id; 16],
+                    mine: true,
+                    sent_ms: u64::from(id),
+                    got_ms: u64::from(id),
+                    seq: u64::from(id),
+                    at_ms: u64::from(id),
+                    body: Body::Message {
+                        text: format!("message {id}"),
+                        files: Vec::new(),
+                    },
+                    ttl_ms: 0,
+                    delivered: true,
+                },
+            })
+            .collect();
+        let mut whole = Chat::default();
+        for r in &records {
+            r.apply(&mut whole, &mut None);
+        }
+        DirectStore::open_sealed(&dir, Some(key.clone()))
+            .append(&friend, &records, &whole)
+            .unwrap();
+        let journal = fs::read(dir.join("direct").join(&chat).join("journal")).unwrap();
+        // Where each record's box is.
+        let mut boxes = Vec::new();
+        let mut at = fogata_crypto::at_rest::HEADER_LEN;
+        while at < journal.len() {
+            let len = u32::from_be_bytes(journal[at..at + 4].try_into().unwrap()) as usize;
+            boxes.push(at + 4..at + 4 + len);
+            at += 4 + len;
+        }
+        assert_eq!(boxes.len(), 4);
+        let plain_of = |ids: &[usize]| {
+            let mut out = Vec::new();
+            for &i in ids {
+                let json = serde_json::to_vec(&records[i]).unwrap();
+                out.extend_from_slice(&(json.len() as u32).to_be_bytes());
+                out.extend_from_slice(&json);
+            }
+            out
+        };
+        let damaged = |at: usize| {
+            let mut file = journal.clone();
+            file[at] ^= 0x40;
+            file
+        };
+        let cases = [
+            // The second record's body: the third is bound to its tag, as kept.
+            (damaged(boxes[1].start + 30), vec![0, 2, 3]),
+            // The second record's tag: the third is bound to what it was, lost.
+            (damaged(boxes[1].end - 1), vec![0, 3]),
+            // The third record's length.
+            (damaged(boxes[2].start - 2), vec![0, 1, 3]),
+        ];
+        for (i, (file, kept)) in cases.iter().enumerate() {
+            // Read as the chat reads it, it stops at the damage.
+            let before = plain_records(Some(&key), "journal", &chat, file).unwrap();
+            assert_eq!(
+                before,
+                plain_of(&kept[..1 + usize::from(i == 2)]),
+                "case {i}"
+            );
+            let salvaged = salvaged_records(&key, "journal", &chat, file).unwrap();
+            assert_eq!(salvaged, plain_of(kept), "case {i}");
+            let copy = Damaged::Chain {
+                file: "journal",
+                chat: chat.clone(),
+            };
+            assert_eq!(
+                &open_damaged(Some(&key), &copy, file).unwrap()[..],
+                &plain_of(kept)[..],
+                "case {i}"
+            );
+        }
+        // Whole, it reads as it does as the chat reads it.
+        assert_eq!(
+            salvaged_records(&key, "journal", &chat, &journal).unwrap(),
+            plain_records(Some(&key), "journal", &chat, &journal).unwrap()
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// A journal damaged after the chat was last read (no load saw it, so no copy of it was
-    /// put aside) moves with a copy of it, as one a load saw does: in a plain folder the copy
-    /// holds the records after the damage, which the journal read as it goes stops before. A
+    /// put aside) moves with a copy of it, as one a load saw does. The copy holds the records
+    /// after the damage, which the journal read as it goes stops before: in a plain folder
+    /// as they are, in a sealed one opened past the damage. A
     /// journal that only ends cut short, as a crash leaves it, gets one too, as a load gives
     /// it; one that reads whole gets none.
     #[test]
@@ -833,12 +940,22 @@ mod tests {
                     .any(|i| i.rel.contains(".damaged")),
                 "a copy of a journal that reads whole"
             );
-            // Damage, then a record written after it.
-            let mut damaged = fs::read(&path).unwrap();
+            // Damage, then a record written after it, as the chat writes it: in a sealed
+            // folder bound to the last record before the damage, which it remembers.
+            let journal = fs::read(&path).unwrap();
+            let mut damaged = journal.clone();
             damaged.extend_from_slice(&[0, 0, 0, 3, 0xff, 0xfe, 0xfd]);
             let after = serde_json::to_vec(&record(3)).unwrap();
-            damaged.extend_from_slice(&(after.len() as u32).to_be_bytes());
-            damaged.extend_from_slice(&after);
+            let written = match &key {
+                Some(key) => {
+                    let tag = journal[journal.len() - 16..].try_into().unwrap();
+                    key.seal_link(&format!("journal/{chat}"), &tag, &after)
+                        .unwrap()
+                }
+                None => after.clone(),
+            };
+            damaged.extend_from_slice(&(written.len() as u32).to_be_bytes());
+            damaged.extend_from_slice(&written);
             fs::write(&path, &damaged).unwrap();
 
             let items = to_move(&dir, key.as_ref()).unwrap();
@@ -851,9 +968,31 @@ mod tests {
             let Source::Whole(got) = open(&dir, item, key.as_ref()).unwrap() else {
                 panic!("a copy is read whole");
             };
-            if key.is_none() {
-                assert_eq!(&got[..], &damaged[..], "the records after the damage");
-            }
+            // The records after the damage go too: in a plain folder as the file holds them;
+            // in a sealed one opened here, for the new computer to seal with its own key.
+            let want = match &key {
+                Some(key) => {
+                    let mut want = plain_records(Some(key), "journal", &chat, &journal).unwrap();
+                    want.extend_from_slice(&(after.len() as u32).to_be_bytes());
+                    want.extend_from_slice(&after);
+                    want
+                }
+                None => damaged.clone(),
+            };
+            assert_eq!(&got[..], &want[..], "the records after the damage");
+            let new_key = key.as_ref().map(|_| DataKey::generate().unwrap());
+            let stage = dir.join("stage");
+            fs::create_dir_all(&stage).unwrap();
+            let mut sink = create(&stage, &item.rel, item.kind.clone(), new_key.as_ref()).unwrap();
+            sink.write(&got).unwrap();
+            sink.finish(new_key.as_ref(), |_, _| None).unwrap();
+            let arrived = fs::read(stage.join(&item.rel)).unwrap();
+            let arrived = match &new_key {
+                Some(new_key) => new_key.open_whole(DAMAGED, &arrived).unwrap().to_vec(),
+                None => arrived,
+            };
+            assert_eq!(arrived, want, "what arrives on the new computer");
+            fs::remove_dir_all(&stage).unwrap();
             // Listed again (a move tried again): no second copy.
             let again = to_move(&dir, key.as_ref()).unwrap();
             assert!(!again.iter().any(|i| i.rel == rel("journal.damaged.2")));

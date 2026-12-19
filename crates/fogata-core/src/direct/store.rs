@@ -2106,7 +2106,9 @@ fn chain_context(file: &str, chat: &str) -> String {
 
 /// A chat's journal or pins (`file`) as they are on the disk (`bytes`, sealed with `key` or
 /// plain), in the form a folder without a key keeps them: each record after its length.
-/// Records past damage are left out, as loading leaves them.
+/// Records past damage are left out, as loading leaves them. Only tests read files so now,
+/// to check the readers that go a record at a time or past damage against it.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn plain_records(
     key: Option<&DataKey>,
     file: &str,
@@ -2117,6 +2119,74 @@ pub(crate) fn plain_records(
     let mut plain = Records::whole(None, chain_context(file, chat));
     for record in &records {
         plain.push(record)?;
+    }
+    Ok(plain.bytes)
+}
+
+/// [`plain_records`] for a copy of a damaged sealed journal or pins (`file`): past damage,
+/// what follows is searched a byte at a time for the next record that opens in its place, and
+/// reading goes on from there, so the records written after the damage are kept with those
+/// before it. This folder's key opens them only here: a copy that moves must carry them
+/// plain, as the new computer seals it with its own key.
+///
+/// A record of a chain is tried bound to the last record read (damage put in before it, as
+/// a write cut short leaves) and, past damage, to the bytes just before its length (the tag
+/// of the record before it, when the damage is in that record's body). One whose own box is
+/// damaged, or the tag it is bound to, cannot be told from damage and is lost. Past damage
+/// the chain no longer holds the records to their order: what is read there is each a record
+/// sealed for this file of this chat, but one could be repeated or out of place, which a copy
+/// of a damaged file, kept aside, may hold.
+pub(crate) fn salvaged_records(
+    key: &DataKey,
+    file: &str,
+    chat: &str,
+    bytes: &[u8],
+) -> Result<Vec<u8>> {
+    let form = match sealed_form(bytes) {
+        Some(form @ (Form::Records | Form::Chain)) => form,
+        _ => bail!("sealed as no {file} is"),
+    };
+    let context = chain_context(file, chat);
+    let max = MAX_RECORD_BYTES + BOX_OVERHEAD;
+    let mut plain = Records::whole(None, context.clone());
+    let mut before = CHAIN_START;
+    let mut at = HEADER_LEN;
+    let mut lost = false;
+    while let Some(len) = bytes.get(at..at + 4) {
+        let len = u32::from_be_bytes(len.try_into().expect("4 bytes")) as usize;
+        let start = at + 4;
+        let sealed = (BOX_OVERHEAD..=max)
+            .contains(&len)
+            .then(|| bytes.get(start..start + len))
+            .flatten();
+        let opened = sealed.and_then(|sealed| {
+            let opened = match form {
+                Form::Chain => {
+                    let stored = at
+                        .checked_sub(TAG_LEN)
+                        .filter(|from| lost && *from >= HEADER_LEN)
+                        .map(|from| <[u8; TAG_LEN]>::try_from(&bytes[from..at]).expect("a tag"));
+                    std::iter::once(before)
+                        .chain(stored)
+                        .find_map(|tag| key.open_link(&context, &tag, sealed).ok())?
+                }
+                _ => key.open(Form::Records, file, sealed).ok()?,
+            };
+            let record = serde_json::from_slice::<Record>(&opened).ok()?;
+            Some((record, chain_link(sealed).expect("a box ends with its tag")))
+        });
+        match opened {
+            Some((record, tag)) => {
+                plain.push(&record)?;
+                before = tag;
+                at = start + len;
+                lost = false;
+            }
+            None => {
+                lost = true;
+                at += 1;
+            }
+        }
     }
     Ok(plain.bytes)
 }
