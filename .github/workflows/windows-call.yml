@@ -109,30 +109,45 @@ jobs:
           $policy = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\AppPrivacy'
           "policy: $((Get-ItemProperty $policy -ErrorAction SilentlyContinue | Out-String).Trim())"
 
-      # The windows-2025 image of mid-December 2026 has no unzip on its path, which
-      # flutter-action's setup needs. Git for Windows, part of the image, ships one in usr\bin:
-      # that one goes at the end of the path (Windows' own find, sort and link stay first),
-      # and nothing is installed from a package feed.
+      # The windows-2025 image of mid-December 2026 has no unzip, which flutter-action's setup
+      # calls once, as `unzip -q -o <archive> -d <folder>`, from Git for Windows' bash. Nothing
+      # is installed from a package feed for it: a small unzip, put on the path, gives that
+      # call to Windows' own tar (bsdtar, which reads zip archives).
       - name: Put unzip on the path
         shell: pwsh
         run: |
-          $found = Get-Command unzip -CommandType Application -ErrorAction SilentlyContinue
-          if (-not $found) {
-            $git = @(Get-Command git -CommandType Application -ErrorAction Stop)[0].Source
-            $usr = Join-Path (Split-Path (Split-Path $git)) 'usr\bin'
-            if (-not (Test-Path (Join-Path $usr 'unzip.exe'))) {
-              Write-Output "::error::no unzip.exe in Git for Windows' $usr"
+          if (-not (Get-Command unzip -ErrorAction SilentlyContinue)) {
+            $tar = Join-Path $env:SystemRoot 'System32\tar.exe'
+            if (-not (Test-Path $tar)) {
+              Write-Output "::error::no tar.exe in $(Split-Path $tar)"
               exit 1
             }
-            $env:PATH = "$env:PATH;$usr"
-            "PATH=$env:PATH" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-            $exe = Join-Path $usr 'unzip.exe'
+            $dir = Join-Path $env:RUNNER_TEMP 'unzip'
+            New-Item -ItemType Directory -Force -Path $dir | Out-Null
+            $shim = @'
+          #!/bin/bash
+          # unzip -q -o ARCHIVE -d FOLDER, as flutter-action calls it, by Windows' own tar.
+          set -euo pipefail
+          archive='' folder=.
+          while [ $# -gt 0 ]; do
+            case "$1" in
+              -q | -o) shift ;;
+              -d) folder=$2; shift 2 ;;
+              -*) echo "unzip: $1 is not supported here" >&2; exit 2 ;;
+              *) archive=$1; shift ;;
+            esac
+          done
+          [ -n "$archive" ] || { echo 'unzip: no archive' >&2; exit 2; }
+          mkdir -p "$folder"
+          exec "$(cygpath -u "$SYSTEMROOT")/System32/tar.exe" -xf "$(cygpath -w "$archive")" -C "$(cygpath -w "$folder")"
+          '@
+            $lines = $shim -split "`n" | ForEach-Object { $_ -replace '^          ', '' }
+            [IO.File]::WriteAllText((Join-Path $dir 'unzip'), (($lines -join "`n").TrimEnd() + "`n"))
+            Add-Content -Path $env:GITHUB_PATH -Value $dir
+            "unzip: $dir\unzip, by $tar"
           } else {
-            $exe = @($found)[0].Source
+            "unzip: $((Get-Command unzip).Source)"
           }
-          $version = & $exe -v
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          "unzip: $exe ($(@($version)[0]))"
 
       - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
         with:
