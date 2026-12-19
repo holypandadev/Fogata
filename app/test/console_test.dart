@@ -92,8 +92,14 @@ void main() {
       expect(log, contains('ERROR app: Bad state'));
       expect(log, contains('INFO app: microphone test'));
       expect(log, contains('files.dart:120:7'));
+      // Each line's time is left out: its digits can hold the port by chance
+      // (14:57:23.814001Z).
+      final untimed = log.replaceAll(
+        RegExp(r'^\d{4}-\d\d-\d\dT[\d:.]+Z ', multiLine: true),
+        '',
+      );
       for (final gone in ['marta', 'beach', '203.0.113.7', '4001']) {
-        expect(log, isNot(contains(gone)), reason: log);
+        expect(untimed, isNot(contains(gone)), reason: log);
       }
     },
   );
