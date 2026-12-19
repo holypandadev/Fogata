@@ -124,6 +124,16 @@ is the one whose patches were applied unless a build ran again with `--no-prepar
 patch changed (never for a published library). The libraries published before the list
 (8127.3 to 8127.5) are known by a table in the script. `test-check-own-library.py` tests it.
 
+From 8154.5 on, the list also records the `pins.sh` the archive was built from, as lines
+`# pins.sh: <NAME>=<value>` (`LIBWEBRTC_VERSION`, `WEBRTC_BRANCH`, `WEBRTC_COMMIT`,
+`WRAPPER_COMMIT`, `SDK_COMMIT`; `check-own-library.py pins` prints them). The check fails
+unless the ini's `binary_version` is `pins.sh`'s `LIBWEBRTC_VERSION`, on `pins.sh`'s
+branch-head, and unless every archive that records the pins records this tree's: a branch
+that moves `WEBRTC_COMMIT` (as a new Chrome Stable asks, `check_stable.py`) fails until a
+library built from it is published and named. Libraries published before the record (8154.4
+and older) are checked by their name only, and the check says so; 8154.4 still builds to the
+bytes published, since its list gets no pins lines.
+
 ## Checking an archive
 
 Anyone can check that an archive comes from these sources and patches: build it again

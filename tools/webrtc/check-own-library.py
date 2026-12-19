@@ -15,6 +15,14 @@ exactly the patches each list names, and, for macOS, patches/apple too. A branch
 or changes a patch must first have a library built and published with it (README.md,
 "Building on Linux"), or its CI would test the app on a library without it.
 
+The list also records the pins.sh the library was built from (from 8154.5 on), as lines
+`# pins.sh: <NAME>=<value>` that the patch list's reader skips: the version, WebRTC's
+branch and commit, and the wrapper and webrtc-sdk commits. The script fails unless the ini's
+`binary_version` is pins.sh's LIBWEBRTC_VERSION, and unless every archive that records the
+pins records this tree's. Libraries published before the record (8154.4 and older) are
+checked by their name instead: the version pins.sh names, on pins.sh's branch-head
+(`.m<milestone>.<branch-head>.<n>`); the output says so.
+
 The list is written by the packing step from the checkout that packs (package.py,
 build-macos.sh), which is the checkout whose patches prepare.sh applied unless a build was
 run again with --no-prepare after the patches changed by hand: this check cannot see that
@@ -34,11 +42,15 @@ actions/cache, keyed by the ini and the podspec): what is read is checked agains
 SHA-256 the app names either way, so a kept file changes nothing the check can tell.
     check-own-library.py manifest [--apple]    the list of this tree's patches (package.py,
                                                build-macos.sh with --apple)
+    check-own-library.py pins                  the pins.sh lines of the list (package.py,
+                                               build-macos.sh); none for a version
+                                               published before the record
 """
 
 import argparse
 import hashlib
 import io
+import re
 import sys
 import time
 import urllib.request
@@ -49,8 +61,16 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
 INI = REPO / "app/third_party/flutter_webrtc/third_party/libwebrtc_version.ini"
 PODSPEC = REPO / "app/macos/WebRTC-SDK.podspec"
+PINS = HERE / "pins.sh"
 CHECKED = ("webrtc", "wrapper")
 LIST_NAME = "PATCHES.txt"
+# The pins.sh names a list records, and the first library that records them: those
+# published before (8154.4 and older) have none, and are checked by their name instead.
+RECORDED = ("LIBWEBRTC_VERSION", "WEBRTC_BRANCH", "WEBRTC_COMMIT", "WRAPPER_COMMIT",
+            "SDK_COMMIT")
+RECORDED_FROM = (159, 8154, 5)
+PIN_PREFIX = "# pins.sh: "
+VERSION_NAME = re.compile(r"fogata-libwebrtc\.m(\d+)\.(\d+)\.(\d+)")
 
 # The patches of the libraries published without PATCHES.txt (webrtc and wrapper sets),
 # as the list would have given them.
@@ -135,6 +155,60 @@ def parse(text: str, sets=CHECKED) -> dict:
     return entries
 
 
+def pins_values() -> dict:
+    values = {}
+    for line in PINS.read_text().splitlines():
+        line = line.strip()
+        if line and not line.startswith("#") and "=" in line:
+            key, value = line.split("=", 1)
+            values[key.strip()] = value.strip()
+    return values
+
+
+def version_numbers(version: str):
+    """(milestone, branch-head, n) of fogata-libwebrtc.m<milestone>.<branch-head>.<n>."""
+    match = VERSION_NAME.fullmatch(version)
+    return tuple(int(n) for n in match.groups()) if match else None
+
+
+def records_pins(version: str) -> bool:
+    numbers = version_numbers(version)
+    return numbers is None or numbers >= RECORDED_FROM
+
+
+def pin_lines() -> str:
+    """The pins.sh lines of the list package.py and build-macos.sh write; none for a
+    version published before the record, so that it still builds to the same bytes."""
+    values = pins_values()
+    if not records_pins(values["LIBWEBRTC_VERSION"]):
+        return ""
+    return "".join(f"{PIN_PREFIX}{key}={values[key]}\n" for key in RECORDED)
+
+
+def recorded_pins(text: str) -> dict:
+    values = {}
+    for line in text.splitlines():
+        line = line.strip()
+        if line.startswith(PIN_PREFIX) and "=" in line:
+            key, value = line[len(PIN_PREFIX):].split("=", 1)
+            values[key.strip()] = value.strip()
+    return values
+
+
+def check_pins(system, version, recorded: dict) -> list:
+    """What is wrong with the pins.sh an archive records: an empty list when it records
+    every one of this tree's."""
+    pins = pins_values()
+    wrong = []
+    for key in RECORDED:
+        if key not in recorded:
+            wrong.append(f"{system}: {version} records no {key} in its {LIST_NAME}")
+        elif recorded[key] != pins.get(key):
+            wrong.append(f"{system}: {version} was built with {key}={recorded[key]}, "
+                         f"pins.sh names {pins.get(key)}")
+    return wrong
+
+
 def ini_values() -> dict:
     values = {}
     for line in INI.read_text().splitlines():
@@ -171,10 +245,13 @@ def check_archive(system, version, source, data, named, member, sets) -> list:
     got = hashlib.sha256(data).hexdigest()
     if got != named:
         return [f"{system}: {source} has SHA-256 {got}, not the {named} the app names"]
+    pinned = None
     with zipfile.ZipFile(io.BytesIO(data)) as zf:
         if member in zf.namelist():
-            theirs = parse(zf.read(member).decode(), sets)
+            text = zf.read(member).decode()
+            theirs = parse(text, sets)
             how = f"its {LIST_NAME}"
+            pinned = recorded_pins(text)
         elif version in KNOWN:
             sets = CHECKED
             theirs = parse(KNOWN[version], sets)
@@ -191,9 +268,40 @@ def check_archive(system, version, source, data, named, member, sets) -> list:
             wrong.append(f"{system}: in {version} but not in this branch: {name}")
         elif ours[name] != theirs[name]:
             wrong.append(f"{system}: changed since {version} was built: {name}")
+    if pinned:
+        pin_wrong = check_pins(system, version, pinned)
+        if not pin_wrong:
+            print(f"{system}: {version} was built from this commit's pins.sh "
+                  f"(WebRTC {pinned['WEBRTC_COMMIT'][:12]} on {pinned['WEBRTC_BRANCH']}, "
+                  f"wrapper {pinned['WRAPPER_COMMIT'][:12]}, sdk {pinned['SDK_COMMIT'][:12]})")
+        wrong += pin_wrong
+    elif records_pins(version):
+        wrong.append(f"{system}: {version} records no pins.sh in its {LIST_NAME}: take a "
+                     "library packed by this commit's package.py or build-macos.sh")
+    else:
+        print(f"{system}: {version} was published before its {LIST_NAME} recorded pins.sh: "
+              "checked by its name only (version and branch-head), not its WebRTC commit")
     if not wrong:
         print(f"{system}: {version} holds this commit's {len(ours)} "
               f"{', '.join(sets[:-1])} and {sets[-1]} patches ({how})")
+    return wrong
+
+
+def check_name(version: str) -> list:
+    """What is wrong with the library's name against pins.sh: an empty list when the ini
+    names the version pins.sh builds, on pins.sh's branch-head."""
+    pins = pins_values()
+    wrong = []
+    if version != pins.get("LIBWEBRTC_VERSION"):
+        wrong.append(f"libwebrtc_version.ini takes {version}, tools/webrtc/pins.sh builds "
+                     f"{pins.get('LIBWEBRTC_VERSION')}")
+    branch = pins.get("WEBRTC_BRANCH", "").rsplit("/", 1)[-1]
+    numbers = version_numbers(version)
+    if numbers is None or str(numbers[1]) != branch:
+        wrong.append(f"{version} is not a library of branch-head {branch}, the "
+                     f"WEBRTC_BRANCH of tools/webrtc/pins.sh")
+    if not wrong:
+        print(f"{version} is the version tools/webrtc/pins.sh builds, on branch-head {branch}")
     return wrong
 
 
@@ -202,6 +310,10 @@ def check(given: dict, cache=None) -> int:
     version = values["binary_version"]
     pod = podspec_values()
     failed = False
+
+    for line in check_name(version):
+        print(line)
+        failed = True
 
     # macOS takes the same version from its podspec (158.8127.N for fogata-libwebrtc.m158.8127.N).
     pod_version = pod.get("s.version", "")
@@ -238,7 +350,8 @@ def check(given: dict, cache=None) -> int:
 
     if failed:
         print(f"The library this commit builds with ({version}) is not built from this "
-              "commit's tools/webrtc/patches on every system: build and publish one that is "
+              "commit's tools/webrtc/pins.sh and patches on every system: build and publish "
+              "one that is "
               "(tools/webrtc/README.md) and name it in libwebrtc_version.ini and the macOS "
               "podspec.")
         return 1
@@ -247,7 +360,8 @@ def check(given: dict, cache=None) -> int:
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("what", nargs="?", default="check", choices=["check", "manifest"])
+    parser.add_argument("what", nargs="?", default="check",
+                        choices=["check", "manifest", "pins"])
     parser.add_argument("--linux", "--archive", dest="linux")
     parser.add_argument("--windows")
     parser.add_argument("--macos")
@@ -257,6 +371,9 @@ def main() -> int:
     if args.what == "manifest":
         sets = CHECKED + (("apple",) if args.apple else ())
         sys.stdout.write(manifest(HERE / "patches", sets))
+        return 0
+    if args.what == "pins":
+        sys.stdout.write(pin_lines())
         return 0
     return check({"Linux": args.linux, "Windows": args.windows, "macOS": args.macos}, args.cache)
 
