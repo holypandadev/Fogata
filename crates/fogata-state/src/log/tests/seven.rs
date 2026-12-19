@@ -397,6 +397,57 @@ fn the_manager_that_moved_writes_again_what_was_written_apart() {
     assert!(!new.state().is_member(&carlos.key()));
 }
 
+/// A removal written apart from a manager's move, of a member above that manager, is
+/// written again in the new log by its first member, as the manager cannot: here Carlos,
+/// third and managing too, moves the full log while Ana takes Bea out. Before, nobody wrote
+/// it, and Bea stayed in the new log and got its keys.
+#[test]
+fn the_first_member_writes_again_a_removal_the_manager_that_moved_cannot() {
+    let (mut log, ana, bea, carlos) = two_managers();
+    log.append(&ana.id, Body::SetManagers { first: Some(3) }, 4)
+        .unwrap();
+    for (level, t) in [(Level::Five, 5), (Level::Six, 6), (Level::Seven, 7)] {
+        log.raise_level(&ana.id, level, t).unwrap();
+    }
+    for (d, t) in [(&ana, 10), (&bea, 11), (&carlos, 12)] {
+        log.publish_pq_key(&d.id, t).unwrap().unwrap();
+    }
+    let fill = log.fill().entries;
+    log.set_ceiling(fill + 10, CEILING.bytes);
+    assert!(log.may_move(&carlos.key()));
+    let (mut anas, mut carloss) = (log.clone(), log.clone());
+    let mut new = carloss.new_log_for_move(&carlos.id, 60).unwrap();
+    let moved = carloss.move_to(&carlos.id, &new, 61).unwrap();
+    anas.remove(&ana.id, bea.key(), 60).unwrap();
+    carloss.insert_all(anas.entries_in_order().into_iter().cloned());
+    assert_eq!(carloss.moved().map(|(h, _)| h), Some(moved.hash()));
+    assert!(carloss.apart_from_move().removed.contains(&bea.key()));
+    // Carlos, who moved it, is below Bea: he cannot take her out.
+    assert!(
+        new.clone()
+            .again_after_move(&carlos.id, &carloss, 62)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(new.state().is_member(&bea.key()));
+    // Ana, first in the new log, does; once.
+    let written = new.again_after_move(&ana.id, &carloss, 62).unwrap();
+    assert_eq!(written.len(), 1);
+    assert_eq!(written[0].author, ana.key());
+    assert!(!new.state().is_member(&bea.key()));
+    assert!(
+        new.again_after_move(&ana.id, &carloss, 63)
+            .unwrap()
+            .is_empty()
+    );
+    // Bea herself, not first, writes nothing.
+    assert!(
+        new.again_after_move(&bea.id, &carloss, 64)
+            .unwrap()
+            .is_empty()
+    );
+}
+
 /// A member that fills the log to its ceiling does not make its own removal fall back to a
 /// rotation sealed with X25519 alone at seven: the removal and its hybrid boxes fit in the
 /// slack past the ceiling, as both go there. At six the removal is written classic.

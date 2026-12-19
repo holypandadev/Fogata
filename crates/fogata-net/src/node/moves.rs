@@ -20,7 +20,8 @@
 //!   after a while.
 //! - The member that moved it writes again in the new log who entries written apart from the move
 //!   took out or brought in ([`fogata_state::GroupLog::again_after_move`]), each time the
-//!   old log changes.
+//!   old log changes; the first member of the new log, a removal of a member above the
+//!   manager that moved it.
 
 use std::{
     collections::HashSet,
