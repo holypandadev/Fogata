@@ -52,7 +52,7 @@ it case-insensitively with ciopfs, which needs FUSE and libfuse 2: on Ubuntu the
 `libfuse2t64`, or its two libraries unpacked anywhere and named with `LD_LIBRARY_PATH`), applies the patches, builds with
 `args/common.gn` and `args/win-x64.gn`, and writes
 
-    <work>/dist/fogata-libwebrtc.m159.8154.2/libwebrtc-win-x64-release.zip   (+ .sha256)
+    <work>/dist/fogata-libwebrtc.m159.8154.4/libwebrtc-win-x64-release.zip   (+ .sha256)
 
 with `win-x64-release/{lib/libwebrtc.dll, lib/libwebrtc.dll.lib, include, LICENSE,
 NOTICE.md}`, as webrtc-sdk's Windows archives are laid out. Put its SHA-256 into
@@ -63,7 +63,7 @@ NOTICE.md}`, as webrtc-sdk's Windows archives are laid out. Put its SHA-256 into
 
 1. The wrapper's tests: copy `<work>/out/win-x64/libwebrtc_cpp_api_unittests.exe` and
    `libwebrtc.dll` into one folder on Windows and run
-   `libwebrtc_cpp_api_unittests.exe --gtest_filter=Vp8SizeGate.*:CustomAudioTransport.*:VoiceEngineMuted.*:EchoRestart.*:EchoRoom.*:EchoCall*:PortableVector.*:SharedEncoder*:SharedEncodeSlots.*:ClosedConnection.*:CaptureConversion.*`
+   `libwebrtc_cpp_api_unittests.exe --gtest_filter=Vp8SizeGate.*:CustomAudioTransport.*:VoiceEngineMuted.*:EchoRestart.*:EchoRoom.*:EchoCall*:PortableVector.*:SharedEncoder*:SharedEncodeSlots.*:ClosedConnection.*:AudioDeviceThread.*:CaptureConversion.*`
    (all of them pass).
 2. Build the app with that archive: copy it from the Linux store
    (`~/fogata-libwebrtc/<version>/`) into the same folder under `%USERPROFILE%` on Windows,
