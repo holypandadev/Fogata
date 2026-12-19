@@ -1306,7 +1306,30 @@ pub async fn fetch_to_memory(
     id: [u8; 32],
     size: u64,
 ) -> Result<Vec<u8>, FileError> {
-    fetch_to_memory_within(node, group, peer, id, size, preview_time(size)).await
+    let pace = PreviewPace {
+        start: PREVIEW_START,
+        rate: PREVIEW_LEAST_RATE,
+    };
+    fetch_to_memory_within(node, group, peer, id, size, preview_time(size), pace).await
+}
+
+/// The least pace a preview keeps as it comes: past `start`, `rate` bytes a second on
+/// average since it was asked. A holder that sends a byte now and then, each within
+/// [`IDLE`], held the previews' memory and every preview's turn after it for the whole
+/// [`preview_time`], 12 minutes for 10 MiB declared (audit 19-Dec NW4); now one that
+/// falls behind this pace is given up then.
+#[derive(Clone, Copy)]
+struct PreviewPace {
+    start: Duration,
+    rate: u64,
+}
+
+impl PreviewPace {
+    /// By when more than `got` bytes must have come, for a preview asked at `asked`.
+    fn due(self, asked: tokio::time::Instant, got: u64) -> tokio::time::Instant {
+        let behind = Duration::from_secs_f64(got as f64 / self.rate.max(1) as f64);
+        asked + self.start.saturating_add(behind)
+    }
 }
 
 /// The least rate a preview comes at, past [`PREVIEW_START`]: 128 kbit/s, a slow phone
@@ -1328,15 +1351,19 @@ async fn fetch_to_memory_within(
     id: [u8; 32],
     size: u64,
     limit: Duration,
+    pace: PreviewPace,
 ) -> Result<Vec<u8>, FileError> {
-    tokio::time::timeout(limit, fetch_to_memory_now(node, group, peer, id, size))
-        .await
-        .unwrap_or_else(|_| {
-            Err(FileError::Io(io::Error::new(
-                io::ErrorKind::TimedOut,
-                "the preview came too slowly",
-            )))
-        })
+    tokio::time::timeout(
+        limit,
+        fetch_to_memory_now(node, group, peer, id, size, pace),
+    )
+    .await
+    .unwrap_or_else(|_| {
+        Err(FileError::Io(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "the preview came too slowly",
+        )))
+    })
 }
 
 async fn fetch_to_memory_now(
@@ -1345,7 +1372,9 @@ async fn fetch_to_memory_now(
     peer: PeerId,
     id: [u8; 32],
     size: u64,
+    pace: PreviewPace,
 ) -> Result<Vec<u8>, FileError> {
+    let asked = tokio::time::Instant::now();
     let mut stream = ask(node, group, peer, id, 0).await?;
     let mut their_size = [0u8; 8];
     idle(stream.read_exact(&mut their_size)).await?;
@@ -1355,7 +1384,15 @@ async fn fetch_to_memory_now(
     let mut out = Vec::with_capacity(size as usize);
     let mut buf = vec![0u8; CHUNK];
     while (out.len() as u64) < size {
-        let n = idle(stream.read(&mut buf)).await?;
+        let due = pace.due(asked, out.len() as u64);
+        let n = tokio::time::timeout_at(due, idle(stream.read(&mut buf)))
+            .await
+            .map_err(|_| {
+                FileError::Io(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "the preview came too slowly",
+                ))
+            })??;
         if n == 0 {
             break;
         }
@@ -2944,7 +2981,7 @@ mod tests {
     }
 
     /// A preview that comes a byte at a time, each well within the idle time, is given up
-    /// once its whole time is over.
+    /// once its whole time is over, or once it falls behind the least pace.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_preview_that_trickles_in_is_given_up() {
         let (node_a, node_b, peer_a, log, _ana, _bea) = two_members().await;
@@ -2965,6 +3002,10 @@ mod tests {
             }
         });
         let began = std::time::Instant::now();
+        let slow = PreviewPace {
+            start: Duration::from_secs(600),
+            rate: 1,
+        };
         let got = fetch_to_memory_within(
             &node_b,
             group,
@@ -2972,6 +3013,7 @@ mod tests {
             [7; 32],
             1000,
             Duration::from_secs(3),
+            slow,
         )
         .await;
         assert!(
@@ -2981,6 +3023,28 @@ mod tests {
         assert!(began.elapsed() < Duration::from_secs(10));
         // A 10 MiB picture at the least rate, and what comes before.
         assert_eq!(preview_time(10 << 20), Duration::from_secs(60 + 640));
+        // Within its whole time, one that falls behind the least pace is given up then:
+        // here 5 bytes a second, against 1000 after the first second.
+        let began = std::time::Instant::now();
+        let pace = PreviewPace {
+            start: Duration::from_secs(1),
+            rate: 1000,
+        };
+        let got = fetch_to_memory_within(
+            &node_b,
+            group,
+            peer_a,
+            [7; 32],
+            1000,
+            Duration::from_secs(600),
+            pace,
+        )
+        .await;
+        assert!(
+            matches!(&got, Err(FileError::Io(e)) if e.kind() == io::ErrorKind::TimedOut),
+            "{got:?}"
+        );
+        assert!(began.elapsed() < Duration::from_secs(10));
     }
 
     /// A path made a pipe between the check and the open is refused at once, rather than
