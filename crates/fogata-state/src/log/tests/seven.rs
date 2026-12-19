@@ -448,6 +448,32 @@ fn the_first_member_writes_again_a_removal_the_manager_that_moved_cannot() {
     );
 }
 
+/// A rotation's hybrid boxes are signed on the rotation itself, however many heads the log
+/// has: at seven, boxes not signed on their rotation count for nothing, and members that
+/// sync later could not read the epoch. Here 200 changes side by side leave more heads than
+/// an entry names.
+#[test]
+fn the_boxes_of_a_rotation_name_it_among_many_heads() {
+    let (mut log, ana, bea, carlos) = with_keys(Level::Seven);
+    let base = log.heads();
+    let sides: Vec<Entry> = (0..200)
+        .map(|i| {
+            let body = Body::Rename {
+                name: format!("side {i}"),
+            };
+            Entry::sign(&bea.id, log.group_id(), base.clone(), 1000 + i, body)
+        })
+        .collect();
+    log.insert_all(sides);
+    assert_eq!(log.heads().len(), MAX_PARENTS);
+    let removal = log.remove(&ana.id, carlos.key(), 2000).unwrap();
+    let boxes = log.pq_boxes_of(&removal.hash());
+    assert_eq!(boxes.len(), 1, "the removal's boxes count");
+    let entry = log.get(&boxes[0]).unwrap();
+    assert!(entry.parents.contains(&removal.hash()));
+    assert!(entry.parents.len() <= MAX_PARENTS);
+}
+
 /// A member that fills the log to its ceiling does not make its own removal fall back to a
 /// rotation sealed with X25519 alone at seven: the removal and its hybrid boxes fit in the
 /// slack past the ceiling, as both go there. At six the removal is written classic.
