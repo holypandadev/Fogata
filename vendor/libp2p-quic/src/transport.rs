@@ -321,13 +321,45 @@ fn queued(socket: &UdpSocket) -> Option<usize> {
     // through the pointer, which points at `bytes`; the descriptor is the socket's own, open
     // while `socket` is borrowed.
     let result = unsafe { libc::ioctl(socket.as_raw_fd(), libc::TIOCOUTQ, &mut bytes) };
-    (result == 0).then(|| usize::try_from(bytes).unwrap_or(0))
+    if result != 0 {
+        // Then every unproven handshake on the link gets a retry: said once, for a system
+        // that refuses the call (a policy that denies it on UDP sockets).
+        static SAID: std::sync::Once = std::sync::Once::new();
+        SAID.call_once(|| {
+            tracing::warn!(
+                "the send queue of a QUIC socket cannot be read ({}): handshakes from the \
+                 local network get a retry first",
+                std::io::Error::last_os_error()
+            );
+        });
+        return None;
+    }
+    Some(usize::try_from(bytes).unwrap_or(0))
 }
 
 /// Fogata: elsewhere no handshake gets this retry ([`TURNS`] is false there).
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
 fn queued(_socket: &UdpSocket) -> Option<usize> {
     Some(0)
+}
+
+/// Fogata: what is done with a handshake from an address of whether it is `validated` (came
+/// back with a retry's proof), `on_link` (of the device's own networks), one this device
+/// `answers` lately, with `queued` bytes in the socket's send queue (see `poll_next`):
+/// `None`, answered as upstream does; `Some(true)`, a retry packet; `Some(false)`, left
+/// unanswered, past [`LINK_RETRIES`].
+fn link_turn(
+    validated: bool,
+    on_link: bool,
+    answers: bool,
+    queued: Option<usize>,
+    retries: &mut LinkRetries,
+    now: Instant,
+) -> Option<bool> {
+    if !TURNS || validated || !on_link || answers || !crowded(queued) {
+        return None;
+    }
+    Some(retries.take(now))
 }
 
 /// Fogata: the retry packets sent to unproven addresses of the device's own networks within
@@ -867,13 +899,21 @@ impl<P: Provider> Stream for Listener<P> {
                     // answered as upstream does: a retry for every one slowed the network
                     // lab's `dht-liars` (FOGATA.md, change 8).
                     let ip = incoming.remote_address().ip();
-                    if TURNS
-                        && !incoming.remote_address_validated()
-                        && on_link_in(self.networks.iter(), &ip)
-                        && !self.room.answers(&ip)
-                        && crowded(queued(&self.socket))
-                    {
-                        if !self.link_retries.take(Instant::now()) {
+                    let on_link = TURNS && on_link_in(self.networks.iter(), &ip);
+                    let turn = link_turn(
+                        incoming.remote_address_validated(),
+                        on_link,
+                        on_link && self.room.answers(&ip),
+                        if on_link {
+                            queued(&self.socket)
+                        } else {
+                            Some(0)
+                        },
+                        &mut self.link_retries,
+                        Instant::now(),
+                    );
+                    if let Some(retry) = turn {
+                        if !retry {
                             incoming.ignore();
                             continue;
                         }
@@ -1425,12 +1465,60 @@ mod tests {
         assert!(crowded(None));
     }
 
-    /// The send queue of a socket is read, and grows with what waits in it.
+    /// The send queue of an idle socket is read, and empty.
     #[cfg(any(target_os = "linux", target_os = "android"))]
     #[test]
     fn the_send_queue_is_read() {
         let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
         assert_eq!(queued(&socket), Some(0));
+    }
+
+    /// A handshake gets a retry only from an unproven sender of the device's own networks
+    /// that is not answered lately, while the send queue is crowded or cannot be read; past
+    /// the bound, none; every other is answered as upstream.
+    #[test]
+    fn only_crowded_unproven_handshakes_of_the_link_get_a_retry() {
+        let now = Instant::now();
+        let crowded_queue = Some(CROWDED_ABOVE + 1);
+        let turn = |validated, on_link, answers, queued| {
+            link_turn(
+                validated,
+                on_link,
+                answers,
+                queued,
+                &mut LinkRetries::default(),
+                now,
+            )
+        };
+        let expected = if TURNS { Some(true) } else { None };
+        assert_eq!(turn(false, true, false, crowded_queue), expected);
+        assert_eq!(
+            turn(false, true, false, None),
+            expected,
+            "unread counts as crowded"
+        );
+        assert_eq!(turn(false, true, false, Some(CROWDED_ABOVE)), None);
+        assert_eq!(turn(true, true, false, crowded_queue), None, "proven");
+        assert_eq!(
+            turn(false, false, false, crowded_queue),
+            None,
+            "not of the link"
+        );
+        assert_eq!(
+            turn(false, true, true, crowded_queue),
+            None,
+            "answered lately"
+        );
+        let mut retries = LinkRetries::default();
+        for _ in 0..LINK_RETRIES {
+            let _ = link_turn(false, true, false, crowded_queue, &mut retries, now);
+        }
+        let past = link_turn(false, true, false, crowded_queue, &mut retries, now);
+        assert_eq!(
+            past,
+            if TURNS { Some(false) } else { None },
+            "past the bound"
+        );
     }
 
     /// Retry packets to unproven addresses of the device's own networks are bounded within
