@@ -200,8 +200,10 @@ it was not tried for real.
 
 1. In `crates/fogata-update/src/lib.rs` raise `THIS_BUILD` by one and set `THIS_VERSION`
    (`0.1.0-beta.2`) and the number in `BUILD_MARKER`; in `app/pubspec.yaml` set `version` to
-   the version without its `-beta...` part, `+`, and the build (`0.1.0+2`). Tests check that
-   they all agree. Commit, run the checks of "Checks before a release" above on that
+   the version without its `-beta...` part, `+`, and the build (`0.1.0+2`); in
+   `app/lib/src/version.dart` set `appVersion`; at the top of `<releases>` in
+   `app/linux/dev.holypanda.fogata.metainfo.xml` add the version with the day you tag it.
+   Tests check that they all agree. Commit, run the checks of "Checks before a release" above on that
    commit, and `tools/ci.sh` (docs/ci.md): it must say
    `result: pass`, with the macOS and Windows legs run, or checked by hand on those systems
    at that very commit (the same commit the builds below come from: copy it there with

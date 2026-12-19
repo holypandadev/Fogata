@@ -92,6 +92,21 @@ class Metainfo(unittest.TestCase):
         for image in self.root.iterfind("screenshots/screenshot/image"):
             self.assertTrue(image.text.startswith("https://"))
 
+    def test_its_latest_release_is_this_version(self):
+        # Software centres show the first release as the version installed: it must be the
+        # one the window says it is, so a new version needs its line here.
+        version = re.search(
+            r"const appVersion = '([^']+)';",
+            (ROOT / "app/lib/src/version.dart").read_text(),
+        ).group(1)
+        releases = self.root.findall("releases/release")
+        self.assertTrue(releases, "no <releases>")
+        self.assertEqual(releases[0].get("version"), version)
+        dates = [r.get("date") or "" for r in releases]
+        for date in dates:
+            self.assertRegex(date, r"^\d{4}-\d{2}-\d{2}$")
+        self.assertEqual(dates, sorted(dates, reverse=True), "newest first")
+
     def test_the_flatpak_installs_it(self):
         script = (ROOT / "tools/beta/flatpak.sh").read_text()
         self.assertIn(
