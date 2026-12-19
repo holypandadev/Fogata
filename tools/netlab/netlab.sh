@@ -24,6 +24,11 @@
 # Updates: update-chain (a release spreads from friend to friend, a stranger gets nothing)
 # and update-refusals (what a modified copy offers is refused).
 #
+# A friend link between strangers with no member to go through (not run by default):
+#   friends-link-symmetric-cone  A, behind a router that gives it a new port for every
+#                    destination, shows a link and B, behind a cone NAT, uses it: no contact
+#                    (known limit), as friends-link-symmetric (B public) connects
+#
 # Long history (not run by default):
 #   group-join-long  as group-join, with a log of about LONG_KB kilobytes (3072 when not
 #                    set) made of members added and removed; with NETEM="rate 1mbit" it
@@ -49,6 +54,7 @@ SCENARIOS=(selftest cone-cone cone-cone-member cone-symmetric cone-symmetric-mem
     symmetric-symmetric-member member-lost-direct home-two-routers home-two-routers-firewall
     home-two-routers-closed group-join group-behind group-move friends-link friends-code friends-link-two-routers
     friends-link-two-routers-back friends-code-two-routers friends-code-two-routers-back
+    friends-link-symmetric friends-link-symmetric-back
     friends-later friends-later-code
     friends-remove friends-ex-mutual room-files network-check network-check-negative fake-observed inbound-flood
     silent-flood tcp-known tcp-slow mdns-flood mdns-stale dht-liars media-silent lan-first-contact lan-first-contact-quiet lan-sealed direct-apart transfer-cone-cone transfer-lan transfer-cone-symmetric
@@ -1004,7 +1010,7 @@ print(" ".join(g["group_id"] for g in groups if g.get("moved_from") == sys.argv[
         echo "result: $([[ $pass == 1 ]] && echo PASS || echo FAIL)   logs: $WORK"
         [[ $pass == 1 ]]
         exit ;;
-    friends-link|friends-code|friends-link-two-routers*|friends-code-two-routers*)
+    friends-link|friends-code|friends-link-two-routers*|friends-code-two-routers*|friends-link-symmetric*)
         # A and B, behind different NATs, become friends with a link (or a short code, which
         # carries no address and is found only through the DHT). Then both come back later
         # and find each other as friends. -two-routers: both at one home, A on the main
@@ -1012,13 +1018,30 @@ print(" ".join(g["group_id"] for g in groups if g.get("moved_from") == sys.argv[
         # and B reaches A only at its local address, sealed for it under the link's or
         # code's secret, and they must meet at it. With a link B shows it and A uses it, with
         # a code A shows it and B types it; -back, the other way round.
-        inviter=A adder=B
+        # -symmetric: A behind a router that gives it a new port for every destination,
+        # which nobody can dial, and B public, with no member to go through: A shows the
+        # link and must dial B itself, found announced under the link; -back, B shows it
+        # and A dials the address in it. -symmetric-cone (not run by default): B behind a
+        # cone NAT, which lets in only what comes from where it sent: no contact (known
+        # limit), and neither may take the other for a friend.
+        inviter=A adder=B wait=200 expect=friends
         case $SCENARIO in
             *-two-routers*)
                 home_two_routers 203.0.113.30 A B
                 case $SCENARIO in
                     friends-link-two-routers | friends-code-two-routers-back) inviter=B adder=A ;;
                 esac ;;
+            friends-link-symmetric*)
+                nat_host A 203.0.113.21 symmetric
+                case $SCENARIO in
+                    friends-link-symmetric | friends-link-symmetric-back)
+                        public_host B 203.0.113.22 ;;
+                    friends-link-symmetric-cone)
+                        nat_host B 203.0.113.22 cone
+                        wait=150 expect=no-contact ;;
+                    *) echo "unknown scenario $SCENARIO" >&2; exit 2 ;;
+                esac
+                [[ $SCENARIO == friends-link-symmetric-back ]] && inviter=B adder=A ;;
             *)
                 nat_host A 203.0.113.21 cone
                 nat_host B 203.0.113.22 cone ;;
@@ -1031,7 +1054,7 @@ print(" ".join(g["group_id"] for g in groups if g.get("moved_from") == sys.argv[
         fi
         bin=$BIN_A
         [[ $inviter == B ]] && bin=$BIN_B
-        ip netns exec "$inviter" timeout 200 "$bin" --data-dir "$WORK/data-$inviter" friends invite "${flag[@]}" \
+        ip netns exec "$inviter" timeout "$wait" "$bin" --data-dir "$WORK/data-$inviter" friends invite "${flag[@]}" \
             --accept-first --no-mdns $BOOT > "$WORK/$inviter-invite.out" 2>&1 &
         PIDS+=($!)
         for _ in $(seq 300); do
@@ -1042,13 +1065,27 @@ print(" ".join(g["group_id"] for g in groups if g.get("moved_from") == sys.argv[
         echo "$what" > "$WORK/shown"
         bin=$BIN_B
         [[ $adder == A ]] && bin=$BIN_A
-        in_ns "$adder" timeout 200 "$bin" --data-dir "$WORK/data-$adder" friends add "$what" --no-mdns $BOOT \
+        in_ns "$adder" timeout "$wait" "$bin" --data-dir "$WORK/data-$adder" friends add "$what" --no-mdns $BOOT \
             > "$WORK/$adder-add.out" 2>&1 || true
         if refused_newer_code; then
             kill "${PIDS[-1]}" 2>/dev/null || true
             exit 0
         fi
         wait "${PIDS[-1]}" 2>/dev/null || true
+        if [[ $expect == no-contact ]]; then
+            echo "=== $SCENARIO"
+            for file in $inviter-invite $adder-add; do
+                echo "--- $file"
+                grep -E '^[0-9:]{8} [-+?·]' "$WORK/$file.out" | grep -v 'waiting for a friend' || true
+            done
+            echo "(expected: no contact; the request never arrives and nobody is a friend)"
+            if grep -q -E 'friends now|accepting' "$WORK/$adder-add.out" "$WORK/$inviter-invite.out"; then
+                echo "result: FAIL   logs: $WORK"
+                exit 1
+            fi
+            echo "result: PASS   logs: $WORK"
+            exit 0
+        fi
         for device in A B; do
             bin=$BIN_A
             [[ $device == B ]] && bin=$BIN_B
