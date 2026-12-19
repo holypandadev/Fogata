@@ -2,7 +2,8 @@
 """Packs a WebRTC build into the archive the plugin's CMake unpacks, laid out like
 webrtc-sdk's releases (<os>-<arch>-release/ with lib/, include/ and LICENSE), plus
 NOTICE.md: the licence of every library inside, as WebRTC's own licence script lists them
-for the target, and PATCHES.txt: the patches it was built with (check-own-library.py). The
+for the target, and PATCHES.txt: the pins.sh and patches it was built with
+(check-own-library.py). The
 archive's files have fixed dates and order, so the same build gives
 the same SHA-256.
 
@@ -53,20 +54,25 @@ def licences(src: Path, out: Path) -> str:
         return html.unescape((Path(tmp) / "LICENSE.md").read_text())
 
 
-def patch_list(version: str) -> bytes:
-    """The patches of tools/webrtc/patches this archive was built with, as
-    check-own-library.py lists them; CI compares a branch's patches with it."""
-    listed = subprocess.run(
-        [sys.executable, "-I", "-B", str(HERE / "check-own-library.py"), "manifest"],
+def own_library(what: str) -> str:
+    return subprocess.run(
+        [sys.executable, "-I", "-B", str(HERE / "check-own-library.py"), what],
         check=True,
         capture_output=True,
         text=True,
     ).stdout
+
+
+def patch_list(version: str) -> bytes:
+    """The patches of tools/webrtc/patches this archive was built with, as
+    check-own-library.py lists them, after the pins.sh it was built from (WebRTC's branch
+    and commit, the wrapper and webrtc-sdk commits; from 8154.5 on): CI compares a
+    branch's patches and pins.sh with it."""
     head = (
         f"# The patches {version} was built with (tools/webrtc/patches in Fogata): the\n"
         "# SHA-256 of each from its first `diff --git` line, then its set and file.\n"
     )
-    return (head + listed).encode()
+    return (head + own_library("pins") + own_library("manifest")).encode()
 
 
 def main():
