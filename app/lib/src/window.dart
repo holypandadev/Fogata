@@ -791,6 +791,7 @@ Future<bool> onlyCopy(String dataDir, {Duration wait = Duration.zero}) async {
     return false;
   }
   _running = running;
+  await sayAnswers(folder);
   watchForShow(
     folder,
     () {
@@ -801,6 +802,19 @@ Future<bool> onlyCopy(String dataDir, {Duration wait = Duration.zero}) async {
         noteAppError(dataDir, 'watching for another copy failed: $error', null),
   );
   return true;
+}
+
+/// Says, in [folder], that the copy running there answers when asked to show its window
+/// ([answerShow]): copies from before that never do, and one started after them must not
+/// take their silence for being stuck. Written by every copy that runs, before it watches.
+@visibleForTesting
+Future<void> sayAnswers(Directory folder) async {
+  try {
+    await File('${folder.path}/answers').writeAsString('shown');
+  } on Exception {
+    // A copy that cannot say so is taken for one from before: the other quits quietly,
+    // as all did then.
+  }
 }
 
 /// Tells the copy that asked this one to show its window that it did: what it wrote in
@@ -827,6 +841,13 @@ Future<bool> otherCopyAnswered(
 }) async {
   final token = asked ?? _showAsked;
   if (token == null) return true;
+  // A copy from before answers were asked for ([sayAnswers]) shows its window and says
+  // nothing: it answered all it could (an update installed under a copy that runs).
+  try {
+    if (!await File('$dataDir/window/answers').exists()) return true;
+  } on Exception {
+    return true;
+  }
   final shown = File('$dataDir/window/shown');
   final until = DateTime.now().add(within);
   while (true) {

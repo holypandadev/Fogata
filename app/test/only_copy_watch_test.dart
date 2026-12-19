@@ -180,6 +180,7 @@ void main() {
   });
 
   test('a second copy knows whether the running one answered', () async {
+    await sayAnswers(folder);
     File('${folder.path}/show').writeAsStringSync('42');
     // Not answered: said after the wait.
     expect(
@@ -210,4 +211,27 @@ void main() {
       isFalse,
     );
   });
+
+  test(
+    'a running copy from before answers were asked for is not said to be stuck '
+    '(audit 19-Dec BA7)',
+    () async {
+      // It shows its window and writes nothing: a copy installed under it starts again.
+      File('${folder.path}/show').writeAsStringSync('42');
+      final asked = DateTime.now();
+      expect(
+        await otherCopyAnswered(
+          root.path,
+          asked: '42',
+          within: const Duration(seconds: 2),
+        ),
+        isTrue,
+      );
+      // At once, not after the wait.
+      expect(
+        DateTime.now().difference(asked),
+        lessThan(const Duration(seconds: 1)),
+      );
+    },
+  );
 }
