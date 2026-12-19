@@ -572,11 +572,7 @@ impl Store {
                 id,
                 entries,
             ),
-            None => {
-                let mut log = GroupLog::empty(id);
-                log.insert_all(entries);
-                log
-            }
+            None => GroupLog::read_stored(id, entries),
         };
         // Room rules an earlier version kept apart, if any; a damaged end of that file loses
         // only rules.

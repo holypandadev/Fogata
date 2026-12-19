@@ -360,7 +360,13 @@ anything showing that its members could follow it when it was written (a raise t
 none of them knew yet). So after a restart the person is told again once a member hands the
 raise on (the entries signed after it wait for it, and are asked for at the next sync).
 Copies up to beta 14 stored it after the log's entries: read back, it is refused again and
-told of, and left out when the log is next written whole. Only a manager's entry counts, as only a manager's `Level` entry is refused
+told of, and left out when the log is next written whole. One naming a level this version
+judges at (a raise to seven that a copy of beta 14 refused) is left out as it is read: read
+without this version's own record of what it judged of the file, a `Level` entry that no
+other entry names and that raises the group above the level the rest leave it at is taken
+for such a one (`GroupLog::read_stored`). A raise this version took and stored before any
+entry was signed on it is left out the same way when that record is missing; it comes back
+from the members that have it, or the manager raises the group again. Only a manager's entry counts, as only a manager's `Level` entry is refused
 for its level rather than for its author. The group then says, in its room page and its
 settings, that it needs a newer Fogata, with the way to get it (updates come from friends and
 members, 5f; a button restarts into one once it is ready), and the bell holds a notice of it
