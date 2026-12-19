@@ -2167,7 +2167,14 @@ impl GroupLog {
                 boxes,
             }
             .body();
-            match self.append_on(identity, self.heads(), body, now_ms) {
+            // Signed on the rotation itself, however many heads: at seven, boxes that are
+            // not count for nothing (see `budget`), and nobody could read the epoch.
+            let mut parents = self.heads();
+            if !parents.contains(&entry.hash()) {
+                parents.truncate(MAX_PARENTS - 1);
+                parents.push(entry.hash());
+            }
+            match self.append_on(identity, parents, body, now_ms) {
                 Ok(_) => return Ok(entry),
                 Err(_) => self.forget(&entry.hash()),
             }
