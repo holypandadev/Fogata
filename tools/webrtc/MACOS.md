@@ -18,10 +18,7 @@ device module, desktop capture, audio processing...), not the C++ wrapper.
 3. `0003-m156-build-fixes`: what 0001 needed to build on a Mac: M156's media targets, no
    `HAVE_NO_MEDIA`, and the network thread in place of webrtc-sdk's separate worker thread,
    which M158 no longer has. The audio device module (`RTCAudioDeviceModule`, the audio
-   engine's) is made and driven there too: wrapper patch 32, which gives the C++
-   wrapper's module a thread of its own on Linux and Windows, is not part of the Mac
-   framework, so a Core Audio start or stop that hangs still holds ICE, DTLS and RTP on
-   the Mac (README.md, "On the network thread").
+   engine's) was made and driven there too, until 0014.
 4. `0004-opus-and-vp8-only`: the codecs calls use and nothing else, as in the Linux and
    Windows library. The audio codec factories make Opus alone (no G.711, G.722, iLBC, L16
    or multichannel Opus); the default video codec factories, which the plugin's own
@@ -84,6 +81,15 @@ device module, desktop capture, audio processing...), not the C++ wrapper.
    `flushJitterBuffer` reaches `RtpReceiverInterface::FlushJitterBuffer` (WebRTC patch
    0030), so the plugin's `rtpReceiverFlushJitterBuffer` drops a voice held up by the
    network on macOS too, with nothing signalled, as the wrapper does on Linux and Windows.
+14. `0014-drive-the-audio-device-on-a-thread-of-its-own` (V7(a)): the audio device module
+   the factory makes (the audio engine's or the platform's) runs on a thread of its own,
+   `audio_device_thread`, inside `ThreadedAudioDeviceModule`, the macOS framework's copy
+   of wrapper patch 32's (README.md, "On the network thread"): a start or stop of the
+   audio engine or of Core Audio that hangs no longer holds ICE, DTLS and RTP.
+   `RTCAudioDeviceModule` asks the module on that thread, the audio engine's own methods
+   of the module itself, after which its state is read again at once. A module the
+   application gives the factory stays on the network thread. Tested by
+   `fogata_audio_device_thread_unittests`, which `build-macos.sh` builds and runs.
 
 The macOS framework is all these patches are for: the iOS framework and WebRTC's own
 Objective-C tests, which still name the VideoToolbox codecs, are not built from them.
