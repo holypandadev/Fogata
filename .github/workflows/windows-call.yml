@@ -126,13 +126,10 @@ jobs:
             }
             $env:PATH = "$env:PATH;$usr"
             "PATH=$env:PATH" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-            $found = Get-Command unzip -CommandType Application -ErrorAction SilentlyContinue
-            if (-not $found) {
-              Write-Output '::error::unzip is still not on the path'
-              exit 1
-            }
+            $exe = Join-Path $usr 'unzip.exe'
+          } else {
+            $exe = @($found)[0].Source
           }
-          $exe = @($found)[0].Source
           $version = & $exe -v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           "unzip: $exe ($(@($version)[0]))"
