@@ -36,14 +36,21 @@ asks them on the network thread at each mute, unmute and negotiation (patch 0001
 MuteStream and ApplyAudioProcessingOptions), as it does SetMicrophoneMute, now done there
 and reported done too (audit 19-Dec MC1).
 
+As the wrapper's, it tells whether recording runs as the module last said, not as asked
+(RecordingRuns), and tells a start asked with StartRecordingThen once it has run on its
+thread, with its result (WebRTC patch 0035, audit 19-Dec MC2 and MC3): AudioState
+counts only a recording that ran as stopped in the call, and makes or restarts the echo
+controller only after the device's start has run, never for one that failed.
+
 Tested by fogata_audio_device_thread_unittests (build-macos.sh builds it and runs it on
 the Mac that builds the framework): the wrapper's tests, what the module itself is
 asked on its thread read again at once, the audio engine module's own questions
 reaching it on its thread, and those and the microphone's mute answered and done while
-that thread is held.
+that thread is held; whether recording runs told only for a start that ran, a start
+told once it has run, and the audio state's echo controller made anew only then.
 
 diff --git a/sdk/BUILD.gn b/sdk/BUILD.gn
-index 27a3f4b..e990806 100644
+index 27a3f4b..d9d2680 100644
 --- a/sdk/BUILD.gn
 +++ b/sdk/BUILD.gn
 @@ -1111,6 +1111,31 @@ if (is_ios || is_mac) {
@@ -86,7 +93,7 @@ index 27a3f4b..e990806 100644
          ":audio_device_api_objc",
          ":base_native_additions_objc",
          ":base_objc",
-@@ -1354,6 +1380,34 @@ if (is_ios || is_mac) {
+@@ -1354,6 +1380,35 @@ if (is_ios || is_mac) {
      }
  
      if (rtc_include_tests) {
@@ -104,6 +111,7 @@ index 27a3f4b..e990806 100644
 +            "../call:mock_call_interfaces",
 +            "../modules/audio_device:mock_audio_device",
 +            "../modules/audio_mixer:audio_mixer_impl",
++            "../modules/audio_processing:mocks",
 +            "../rtc_base:rtc_event",
 +            "../rtc_base:threading",
 +            "../rtc_base:timeutils",
@@ -538,10 +546,10 @@ index 8a69d77..e30a86e 100644
      dependencies.audio_decoder_factory = std::move(audioDecoderFactory);
 diff --git a/sdk/objc/native/src/audio/threaded_audio_device_module.cc b/sdk/objc/native/src/audio/threaded_audio_device_module.cc
 new file mode 100644
-index 0000000..5ce301d
+index 0000000..fbc6efb
 --- /dev/null
 +++ b/sdk/objc/native/src/audio/threaded_audio_device_module.cc
-@@ -0,0 +1,809 @@
+@@ -0,0 +1,840 @@
 +#include "sdk/objc/native/src/audio/threaded_audio_device_module.h"
 +
 +#include <cstring>
@@ -1026,6 +1034,37 @@ index 0000000..5ce301d
 +  return recording_.Running();
 +}
 +
++bool ThreadedAudioDeviceModule::RecordingRuns() const {
++  if (thread_->IsCurrent()) {
++    return module_->Recording();
++  }
++  // As the module last said, not as asked (WebRTC patch 0035): a start not run
++  // yet, or kept for later, is no recording.
++  webrtc::MutexLock lock(&mutex_);
++  return recording_.running;
++}
++
++int32_t ThreadedAudioDeviceModule::StartRecordingThen(
++    std::function<void(int32_t)> started) {
++  if (thread_->IsCurrent()) {
++    const int32_t result = module_->StartRecording();
++    Read(Which::kRecording, false);
++    started(result);
++    return result;
++  }
++  // Told on the audio device thread once the start has run there, after what
++  // was asked before it (a stop) and before what is asked after it, with the
++  // state read again first (WebRTC patch 0035). Dropped with the rest if the
++  // module goes first.
++  Ask(Which::kRecording, true, true,
++      [this, started = std::move(started)](webrtc::AudioDeviceModule* m) {
++        const int32_t result = m->StartRecording();
++        Read(Which::kRecording, false);
++        started(result);
++      });
++  return 0;
++}
++
 +int32_t ThreadedAudioDeviceModule::InitSpeaker() {
 +  return Blocking([](webrtc::AudioDeviceModule* m) { return m->InitSpeaker(); });
 +}
@@ -1353,14 +1392,15 @@ index 0000000..5ce301d
 +}  // namespace webrtc
 diff --git a/sdk/objc/native/src/audio/threaded_audio_device_module.h b/sdk/objc/native/src/audio/threaded_audio_device_module.h
 new file mode 100644
-index 0000000..b503255
+index 0000000..289beba
 --- /dev/null
 +++ b/sdk/objc/native/src/audio/threaded_audio_device_module.h
-@@ -0,0 +1,302 @@
+@@ -0,0 +1,311 @@
 +#ifndef SDK_OBJC_NATIVE_SRC_AUDIO_THREADED_AUDIO_DEVICE_MODULE_H_
 +#define SDK_OBJC_NATIVE_SRC_AUDIO_THREADED_AUDIO_DEVICE_MODULE_H_
 +
 +#include <cstdint>
++#include <functional>
 +#include <memory>
 +#include <optional>
 +#include <shared_mutex>
@@ -1395,6 +1435,12 @@ index 0000000..b503255
 +//   yet done, as the module last said (read after each thing done, after any
 +//   change of devices or restart the module marks, MarkAudioDevicesChanged and
 +//   MarkAudioDeviceRestarted, and every 5 s);
++// - whether recording runs is also told as the module last said, not as asked
++//   (RecordingRuns), and a start can tell when it has run there, with its
++//   result, after the state is read again (StartRecordingThen, on the audio
++//   device thread): WebRTC's AudioState counts a recording stopped in the call,
++//   and restarts the echo controller, only for a start that ran (WebRTC patch
++//   0035);
 +// - the playout delay, the underrun count and the statistics are read on the
 +//   audio device thread every 100 ms and told from there;
 +// - whether it has an echo canceller, gain control or noise suppression of its
@@ -1475,6 +1521,8 @@ index 0000000..b503255
 +  int32_t StartRecording() override;
 +  int32_t StopRecording() override;
 +  bool Recording() const override;
++  bool RecordingRuns() const override;
++  int32_t StartRecordingThen(std::function<void(int32_t)> started) override;
 +  int32_t InitSpeaker() override;
 +  bool SpeakerIsInitialized() const override;
 +  int32_t InitMicrophone() override;
@@ -1661,10 +1709,10 @@ index 0000000..b503255
 +#endif  // SDK_OBJC_NATIVE_SRC_AUDIO_THREADED_AUDIO_DEVICE_MODULE_H_
 diff --git a/sdk/objc/native/src/audio/threaded_audio_device_module_unittest.cc b/sdk/objc/native/src/audio/threaded_audio_device_module_unittest.cc
 new file mode 100644
-index 0000000..717917c
+index 0000000..fd25668
 --- /dev/null
 +++ b/sdk/objc/native/src/audio/threaded_audio_device_module_unittest.cc
-@@ -0,0 +1,498 @@
+@@ -0,0 +1,630 @@
 +// The audio device module on a thread of its own (threaded_audio_device_module.h,
 +// the macOS framework's copy of the C++ wrapper's): a start of recording that
 +// hangs does not hold WebRTC's network thread, where ICE, DTLS and RTP run and the
@@ -1678,6 +1726,7 @@ index 0000000..717917c
 +#include <atomic>
 +#include <cstdint>
 +#include <cstring>
++#include <functional>
 +#include <memory>
 +#include <optional>
 +#include <vector>
@@ -1691,6 +1740,7 @@ index 0000000..717917c
 +#include "call/test/mock_audio_send_stream.h"
 +#include "modules/audio_device/include/mock_audio_device.h"
 +#include "modules/audio_mixer/audio_mixer_impl.h"
++#include "modules/audio_processing/include/mock_audio_processing.h"
 +#include "rtc_base/event.h"
 +#include "rtc_base/synchronization/mutex.h"
 +#include "rtc_base/thread.h"
@@ -1720,6 +1770,9 @@ index 0000000..717917c
 +      if (keep) {
 +        return 0;  // Kept for later (no sound server, WebRTC patch 0012).
 +      }
++      if (fail) {
++        return -1;
++      }
 +      entered.Set();
 +      release.Wait(kHang);
 +      recording = true;
@@ -1737,6 +1790,7 @@ index 0000000..717917c
 +  webrtc::Event release;
 +  std::atomic<bool> recording{false};
 +  std::atomic<bool> keep{false};
++  std::atomic<bool> fail{false};
 +};
 +
 +webrtc::scoped_refptr<webrtc::ThreadedAudioDeviceModule> OnItsThread(
@@ -2160,6 +2214,132 @@ index 0000000..717917c
 +  module->thread()->BlockingCall([] {});
 +  EXPECT_TRUE(adm->path) << "done once it is free";
 +  EXPECT_FALSE(adm->elsewhere) << "asked on the audio device thread only";
++}
++
++// Whether recording runs is told as the module last said, not as asked (WebRTC
++// patch 0035): a start not run yet, kept for later or failed is no recording.
++TEST(AudioDeviceThread, RecordingRunsTellsOnlyAStartThatRan) {
++  Hanging device;
++  auto module = OnItsThread(device.adm);
++  ASSERT_TRUE(module);
++  EXPECT_EQ(module->InitRecording(), 0);
++  EXPECT_EQ(module->StartRecording(), 0);
++  EXPECT_TRUE(device.entered.Wait(kHang));
++  EXPECT_TRUE(module->Recording()) << "asked";
++  EXPECT_FALSE(module->RecordingRuns()) << "not run yet";
++  device.release.Set();
++  module->thread()->BlockingCall([] {});
++  EXPECT_TRUE(module->RecordingRuns());
++  EXPECT_EQ(module->StopRecording(), 0);
++  module->thread()->BlockingCall([] {});
++  EXPECT_FALSE(module->RecordingRuns());
++
++  device.keep = true;
++  EXPECT_EQ(module->StartRecording(), 0);
++  module->thread()->BlockingCall([] {});
++  EXPECT_FALSE(module->RecordingRuns()) << "a start kept for later";
++  EXPECT_EQ(module->StopRecording(), 0);
++
++  device.keep = false;
++  device.fail = true;
++  EXPECT_EQ(module->StartRecording(), 0);
++  EXPECT_TRUE(module->Recording()) << "asked";
++  module->thread()->BlockingCall([] {});
++  EXPECT_FALSE(module->RecordingRuns()) << "a start that failed";
++  EXPECT_FALSE(module->Recording()) << "a start that failed";
++}
++
++// A start asked with StartRecordingThen is told, with its result, on the audio
++// device thread once it has run there, and not before (WebRTC patch 0035).
++TEST(AudioDeviceThread, AStartIsToldOnceItRan) {
++  Hanging device;
++  auto module = OnItsThread(device.adm);
++  ASSERT_TRUE(module);
++  webrtc::Thread* const thread = module->thread();
++  std::atomic<int> told{0};
++  std::atomic<int32_t> outcome{1};
++  std::atomic<bool> on_its_thread{false};
++  std::atomic<bool> recorded{false};
++  webrtc::Event done;
++  EXPECT_EQ(module->StartRecordingThen([&, thread](int32_t result) {
++    on_its_thread = thread->IsCurrent();
++    recorded = device.recording.load();
++    outcome = result;
++    ++told;
++    done.Set();
++  }), 0);
++  EXPECT_TRUE(device.entered.Wait(kHang));
++  webrtc::Thread::SleepMs(100);
++  EXPECT_EQ(told, 0) << "told before the start ran";
++  device.release.Set();
++  EXPECT_TRUE(done.Wait(kHang));
++  EXPECT_EQ(told, 1);
++  EXPECT_EQ(outcome, 0);
++  EXPECT_TRUE(on_its_thread);
++  EXPECT_TRUE(recorded);
++  EXPECT_EQ(module->StopRecording(), 0);
++
++  device.fail = true;
++  EXPECT_EQ(module->StartRecordingThen([&](int32_t result) {
++    outcome = result;
++    done.Set();
++  }), 0);
++  EXPECT_TRUE(done.Wait(kHang));
++  EXPECT_EQ(outcome, -1);
++}
++
++// WebRTC's audio state, on the network thread, makes the echo controller anew
++// for a call's start only once the device's start has run on the audio device
++// thread, and not at all for a start that failed there (WebRTC patch 0035).
++TEST(AudioDeviceThread, TheEchoControllerRestartsOnceTheStartRan) {
++  Hanging device;
++  auto module = OnItsThread(device.adm);
++  ASSERT_TRUE(module);
++  auto apm =
++      webrtc::make_ref_counted<NiceMock<webrtc::test::MockAudioProcessing>>();
++  std::atomic<int> restarts{0};
++  std::atomic<bool> recorded{false};
++  ON_CALL(*apm, RestartEchoController()).WillByDefault([&] {
++    recorded = device.recording.load();
++    ++restarts;
++  });
++  auto network = webrtc::Thread::Create();
++  network->SetName("network_thread", nullptr);
++  network->Start();
++  NiceMock<webrtc::test::MockAudioSendStream> voice;
++  webrtc::scoped_refptr<webrtc::internal::AudioState> state;
++  network->BlockingCall([&] {
++    webrtc::AudioState::Config config;
++    config.audio_mixer = webrtc::AudioMixerImpl::Create();
++    config.audio_processing = apm;
++    config.audio_device_module = module;
++    state = webrtc::make_ref_counted<webrtc::internal::AudioState>(config);
++    state->AddSendingStream(&voice, 48000, 1);
++  });
++  EXPECT_TRUE(device.entered.Wait(kHang));
++  network->BlockingCall([] {});
++  EXPECT_EQ(restarts, 0) << "restarted before the start ran";
++  device.release.Set();
++  for (int i = 0; i < 40 && restarts == 0; ++i) {
++    webrtc::Thread::SleepMs(50);
++  }
++  EXPECT_EQ(restarts, 1);
++  EXPECT_TRUE(recorded) << "restarted before the device recorded";
++
++  device.fail = true;
++  network->BlockingCall([&] {
++    state->RemoveSendingStream(&voice);
++    state->AddSendingStream(&voice, 48000, 1);
++  });
++  module->thread()->BlockingCall([] {});
++  network->BlockingCall([] {});
++  EXPECT_EQ(restarts, 1) << "restarted for a start that failed";
++
++  network->BlockingCall([&] {
++    state->RemoveSendingStream(&voice);
++    state = nullptr;
++  });
++  network->Stop();
 +}
 +
 +}  // namespace
