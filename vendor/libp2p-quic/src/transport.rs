@@ -20,7 +20,7 @@
 
 use std::{
     collections::{
-        HashMap, HashSet,
+        HashMap, HashSet, VecDeque,
         hash_map::{DefaultHasher, Entry},
     },
     fmt,
@@ -288,6 +288,37 @@ const MIN_LEFT: Duration = Duration::from_secs(1);
 /// `networks`: a link-local address, or one of those networks; never its loopback.
 fn on_link_in<'a>(mut networks: impl Iterator<Item = &'a IpNet>, ip: &IpAddr) -> bool {
     !ip.is_loopback() && (is_link_local(ip) || networks.any(|net| net.contains(ip)))
+}
+
+/// Fogata: how many retry packets may go to unproven addresses of the device's own networks
+/// within [`on_link::LINGER`], on Linux and Android, where they may wait in the kernel as
+/// long for a neighbour (see `on_link`). The kernel counts a retry packet (about 150 bytes)
+/// as 1280 bytes at most: 64 KiB in all, which with the dials' [`on_link::IN_ALL`] and
+/// [`on_link::VOUCHED_IN_ALL`] is 58% of what it gives the socket with `net.core.wmem_max` at
+/// its default. Far more than the hosts of a home network start handshakes in seconds.
+const LINK_RETRIES: usize = 64 * 1024 / 1280;
+
+/// Fogata: the retry packets sent to unproven addresses of the device's own networks within
+/// the last [`on_link::LINGER`], [`LINK_RETRIES`] at most.
+#[derive(Debug, Default)]
+struct LinkRetries(VecDeque<Instant>);
+
+impl LinkRetries {
+    /// Takes a place for a retry packet sent `now`, if one is free.
+    fn take(&mut self, now: Instant) -> bool {
+        while self
+            .0
+            .front()
+            .is_some_and(|sent| now.saturating_duration_since(*sent) >= on_link::LINGER)
+        {
+            self.0.pop_front();
+        }
+        if self.0.len() >= LINK_RETRIES {
+            return false;
+        }
+        self.0.push_back(now);
+        true
+    }
 }
 
 /// Fogata: IPv4 169.254.0.0/16 and IPv6 fe80::/10, on the link whatever the interfaces'
@@ -632,6 +663,9 @@ struct Listener<P: Provider> {
     /// dials to them (see `on_link`).
     networks: HashSet<IpNet>,
     room: DialRoom,
+    /// Fogata: when the retry packets to unproven addresses of those networks went, within
+    /// the last [`on_link::LINGER`] (see [`LinkRetries`]).
+    link_retries: LinkRetries,
 }
 
 impl<P: Provider> Listener<P> {
@@ -681,6 +715,7 @@ impl<P: Provider> Listener<P> {
             listening_addresses,
             networks: HashSet::new(),
             room,
+            link_retries: LinkRetries::default(),
         })
     }
 
@@ -786,6 +821,35 @@ impl<P: Provider> Stream for Listener<P> {
                 Poll::Ready(Some(incoming)) => {
                     let endpoint = self.endpoint.clone();
                     self.accept = async move { endpoint.accept().await }.boxed();
+
+                    // Fogata: a sender at an address of the device's own networks that has
+                    // not answered lately and has not proven it is sent a retry packet, a
+                    // small one, and never the handshake's replies: on Linux they would wait
+                    // in the kernel for a neighbour that may not be there (its first packet
+                    // may be forged) and fill the socket's send buffer, which dials to such
+                    // addresses take turns not to (see `on_link`). A host that is there comes
+                    // back with the proof, its neighbour found, one round trip later. Past
+                    // [`LINK_RETRIES`] such retries within [`on_link::LINGER`], the sender
+                    // is not answered and tries again.
+                    let ip = incoming.remote_address().ip();
+                    if TURNS
+                        && !incoming.remote_address_validated()
+                        && on_link_in(self.networks.iter(), &ip)
+                        && !self.room.answers(&ip)
+                    {
+                        if !self.link_retries.take(Instant::now()) {
+                            incoming.ignore();
+                            continue;
+                        }
+                        match incoming.retry() {
+                            Ok(()) => self.retries.fetch_add(1, Ordering::SeqCst),
+                            Err(e) => {
+                                e.into_incoming().ignore();
+                                0
+                            }
+                        };
+                        continue;
+                    }
 
                     // Fogata: past the limit, a sender that has not proven its address
                     // is sent a retry packet and comes back with the proof, or never does.
@@ -1313,5 +1377,32 @@ mod tests {
         // CI the dialer was once sent two.
         assert!(retries.load(Ordering::SeqCst) >= 1);
         assert_eq!(pending.load(Ordering::SeqCst), 0);
+    }
+
+    /// Retry packets to unproven addresses of the device's own networks are bounded within
+    /// `LINGER`, and their places come back after it.
+    #[test]
+    fn retries_to_unproven_addresses_of_the_link_are_bounded_and_come_back() {
+        assert_eq!(LINK_RETRIES, 51);
+        let mut retries = LinkRetries::default();
+        let start = Instant::now();
+        for _ in 0..LINK_RETRIES {
+            assert!(retries.take(start));
+        }
+        assert!(
+            !retries.take(start + Duration::from_secs(1)),
+            "past the bound"
+        );
+        assert!(
+            retries.take(start + on_link::LINGER),
+            "a place back after LINGER"
+        );
+        for _ in 1..LINK_RETRIES {
+            assert!(retries.take(start + on_link::LINGER), "every place back");
+        }
+        assert!(
+            !retries.take(start + on_link::LINGER),
+            "and no more than the bound"
+        );
     }
 }

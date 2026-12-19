@@ -13,9 +13,10 @@
 //! and for [`LINGER`] after, unless a reply came from its address, and the others wait for
 //! room. An address that answered lately (see [`ANSWERED_FOR`]) needs no turn, nor does the
 //! loopback or any address off those networks: a router answers for those. Only the
-//! transport's dials take turns: its replies to incoming handshakes do not. The transport
-//! uses the turns on Linux and Android only, whose figures these are (see `TURNS` in
-//! `transport.rs`); elsewhere every dial goes at once.
+//! transport's dials take turns: an incoming handshake from such an address that has not
+//! proven it gets a small retry packet instead of replies (`LINK_RETRIES` in
+//! `transport.rs`). The transport uses the turns on Linux and Android only, whose figures
+//! these are (see `TURNS` in `transport.rs`); elsewhere every dial goes at once.
 //!
 //! The room is in two parts. The node vouches ([`vouch`]) for an address, with the peer it
 //! expects there, just before it dials it, when it has seen that a host is there now (mDNS
@@ -47,10 +48,10 @@
 //!   The dials that take turns leave [`IN_ALL`] + [`VOUCHED_IN_ALL`] = 114688 + 65536 =
 //!   180224 bytes waiting at most, 42% of that (85% of the default buffer itself, where the
 //!   larger one is not given). Packets to addresses that answered lately are not counted:
-//!   they go to hosts that are there. Nor are replies to incoming handshakes, though the
-//!   first packet of one can come from a forged source on the device's own network, which
-//!   leaves the reply waiting for a neighbour that is not there; an incoming handshake that
-//!   does not complete never counts as an answer.
+//!   they go to hosts that are there. Nor are the retry packets that answer incoming
+//!   handshakes from such addresses, bounded apart (`LINK_RETRIES`); the handshake's
+//!   replies go only to a sender that came back with the retry's proof, whose neighbour was
+//!   found. An incoming handshake that does not complete never counts as an answer.
 //! - A neighbour that answered stays known (reachable, then stale) and packets to it leave at
 //!   once. Once the host has gone, the next packet starts the kernel's checks: 5 s before it
 //!   asks, then three asks a second apart, and only then does it forget the neighbour and
