@@ -130,6 +130,17 @@ pub(super) enum Source {
 }
 
 impl Source {
+    /// The same place, an IPv6 address as its /56: what one home or office is routed whole,
+    /// for budgets one household must not split into many.
+    pub(super) fn by_56(self) -> Self {
+        match self {
+            Source::Address(std::net::IpAddr::V6(ip)) => Source::Address(
+                std::net::Ipv6Addr::from(u128::from(ip) & !((1u128 << 72) - 1)).into(),
+            ),
+            other => other,
+        }
+    }
+
     /// The same place, an IPv6 address as its /64.
     pub(super) fn by_64(self) -> Self {
         match self {
@@ -934,6 +945,19 @@ mod tests {
     use fogata_crypto::DeviceIdentity;
 
     use super::*;
+
+    /// An IPv6 address counts by its /56 for budgets of a household, by its /64 for those
+    /// of a machine; an IPv4 address and a relay are as they are.
+    #[test]
+    fn places_count_ipv6_by_their_prefix() {
+        let at = |s: &str| Source::Address(s.parse().unwrap());
+        assert_eq!(at("2001:db8:1:ff12::1").by_56(), at("2001:db8:1:ff00::"));
+        assert_eq!(at("2001:db8:1:ff34::9").by_56(), at("2001:db8:1:ff00::"));
+        assert_ne!(at("2001:db8:1:fe00::1").by_56(), at("2001:db8:1:ff00::"));
+        assert_eq!(at("2001:db8:1:ff12::1").by_64(), at("2001:db8:1:ff12::"));
+        assert_eq!(at("198.51.100.7").by_56(), at("198.51.100.7"));
+        assert_eq!(Source::SomeRelay.by_56(), Source::SomeRelay);
+    }
 
     /// A member handing over banners again and again has them looked at up to its budget
     /// in bytes, then a few each second; another member still has its own.

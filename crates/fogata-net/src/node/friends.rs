@@ -1368,7 +1368,7 @@ impl Node {
     ) -> FriendResponse {
         let source = self
             .peer_source(&peer)
-            .map_or(GateSource::Peer(peer), |s| GateSource::Place(s.by_64()));
+            .map_or(GateSource::Peer(peer), |s| GateSource::Place(s.by_56()));
         // Kept, as checked above.
         let Some(f) = self.friends.as_mut() else {
             return FriendResponse::Refused;
@@ -1378,15 +1378,18 @@ impl Node {
         let Some(code) = f.code.as_mut().filter(|c| now <= c.expires_ms) else {
             return FriendResponse::Refused;
         };
-        // A place that made up too many gates is answered no more.
-        if code.wrong_from.get(&source) >= Some(&MAX_WRONG_GATES) {
-            return FriendResponse::Refused;
-        }
         // A wrong gate is a guess of the code: counted, on a budget of its own, since anyone
         // who reached this device can make one up, by place first (`MAX_WRONG_GATES`), so
         // that one stranger does not end the code, and all together, which ends it
-        // (`MAX_WRONG_GATES_IN_ALL`).
+        // (`MAX_WRONG_GATES_IN_ALL`). Past its place's budget, a wrong gate is refused and
+        // counted no more; a right one is still let through, so that a guesser behind the
+        // person's own address (a shared IPv4, one household) does not lock them out. That
+        // leaves such a place guessing at the pace strangers' requests are answered (see
+        // limits.rs), a few hundred thousand tries in a code's hour of 2^49.
         if !fogata_friends::code_gate_ok(&code.secrets, &local, &remote, &gate) {
+            if code.wrong_from.get(&source) >= Some(&MAX_WRONG_GATES) {
+                return FriendResponse::Refused;
+            }
             code.wrong_gates += 1;
             *code.wrong_from.entry(source).or_default() += 1;
             if code.wrong_gates >= MAX_WRONG_GATES_IN_ALL {
@@ -2990,11 +2993,12 @@ mod tests {
                 .map(|_| replied(n, bea, false))
                 .collect();
             let ended = !shown(n);
-            // A code shown again: ten wrong gates from one place stop the answers there,
-            // even to the right one, and not elsewhere.
+            // A code shown again: past ten wrong gates from one place, its wrong gates count
+            // no more, so they do not end the code, and the right one from there is still
+            // answered (a guesser beside the person does not lock them out).
             n.friends.as_mut().unwrap().code = Some(ShownCode::lasting(secrets.clone()));
             let cleo = PeerId::random();
-            for _ in 0..MAX_WRONG_GATES {
+            for _ in 0..MAX_WRONG_GATES + MAX_WRONG_GATES_IN_ALL {
                 replied(n, cleo, true);
             }
             let one_place = (shown(n), replied(n, cleo, false));
@@ -3012,7 +3016,7 @@ mod tests {
                 true,
                 vec![true, true, true, false],
                 true,
-                (true, false),
+                (true, true),
                 true,
                 false
             )
