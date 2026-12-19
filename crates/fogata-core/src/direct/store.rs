@@ -2267,7 +2267,10 @@ impl<W: Write> SealingRecords<W> {
             context: chain_context(file, chat),
             before: CHAIN_START,
             started: false,
-            pending: zeroize::Zeroizing::new(Vec::new()),
+            // Room for the longest record from the start: taken in a record at a time, it
+            // never grows, so no copy of what it held is left behind unwiped where a vector
+            // would move it.
+            pending: zeroize::Zeroizing::new(Vec::with_capacity(4 + MAX_RECORD_BYTES)),
         }
     }
 
@@ -2278,26 +2281,41 @@ impl<W: Write> SealingRecords<W> {
                 self.to.write_all(&chain_header())?;
             }
         }
-        self.pending.extend_from_slice(data);
-        let mut used = 0;
+        let mut data = data;
         let mut records = Records::after(self.key.as_ref(), self.context.clone(), self.before);
-        while let Some((len, rest)) = self.pending[used..].split_at_checked(4) {
-            let len = u32::from_be_bytes(len.try_into().expect("4 bytes")) as usize;
-            if len > MAX_RECORD_BYTES {
-                bail!("a record does not read");
-            }
-            let Some((record, _)) = rest.split_at_checked(len) else {
-                break;
+        while !data.is_empty() {
+            // Its length, then the record: no more than one record is held at a time.
+            let len = self.pending_len()?;
+            let wanted = len.map_or(4, |len| 4 + len) - self.pending.len();
+            let (taken, rest) = data.split_at(wanted.min(data.len()));
+            self.pending.extend_from_slice(taken);
+            data = rest;
+            let Some(len) = self.pending_len()? else {
+                continue;
             };
-            let record: Record = serde_json::from_slice(record)
-                .map_err(|_| anyhow::anyhow!("a record does not read"))?;
-            records.push(&record)?;
-            used += 4 + len;
+            if self.pending.len() == 4 + len {
+                let record: Record = serde_json::from_slice(&self.pending[4..])
+                    .map_err(|_| anyhow::anyhow!("a record does not read"))?;
+                records.push(&record)?;
+                self.pending.clear();
+            }
         }
         self.before = records.before;
         self.to.write_all(&records.bytes)?;
-        self.pending.drain(..used);
         Ok(())
+    }
+
+    /// The length of the record being taken in, once its four bytes came; one longer than
+    /// any record is refused.
+    fn pending_len(&self) -> Result<Option<usize>> {
+        let Some(len) = self.pending.get(..4) else {
+            return Ok(None);
+        };
+        let len = u32::from_be_bytes(len.try_into().expect("4 bytes")) as usize;
+        if len > MAX_RECORD_BYTES {
+            bail!("a record does not read");
+        }
+        Ok(Some(len))
     }
 
     /// What was written to, once every record came whole.
@@ -3723,6 +3741,46 @@ mod tests {
             assert!(read_plain(&path).unwrap().is_none(), "taken for plain");
         }
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Records sealed as they come in pieces of any size are held, until whole, in one
+    /// buffer that never moves: a vector grown as it goes would leave freed copies of what
+    /// the chat says, not wiped. What is written reads back as the records.
+    #[test]
+    fn records_sealed_as_they_come_leave_no_copy_behind() {
+        let key = DataKey::generate().unwrap();
+        let chat = "chat";
+        let mut records: Vec<Record> = (1..6)
+            .map(|id| Record::Item {
+                item: item(id, false, vec![]),
+            })
+            .collect();
+        let mut long = item(9, true, vec![]);
+        long.body = Body::Message {
+            text: "a".repeat(300_000),
+            files: vec![],
+        };
+        records.insert(2, Record::Item { item: long });
+        let mut plain = Records::whole(None, chain_context(JOURNAL, chat));
+        for record in &records {
+            plain.push(record).unwrap();
+        }
+        for piece in [1, 5, 4096, plain.bytes.len()] {
+            let mut sealing = SealingRecords::new(Vec::new(), Some(&key), JOURNAL, chat);
+            let held = sealing.pending.as_ptr();
+            for part in plain.bytes.chunks(piece) {
+                sealing.write(part).unwrap();
+                assert_eq!(
+                    sealing.pending.as_ptr(),
+                    held,
+                    "moved, in pieces of {piece}"
+                );
+            }
+            let sealed = sealing.finish().unwrap();
+            let (back, damaged) = decode_records(Some(&key), JOURNAL, chat, &sealed).unwrap();
+            assert!(!damaged);
+            assert_eq!(back, records, "in pieces of {piece}");
+        }
     }
 
     /// A first sealed write cut off by a power cut right after the magic leaves a journal
