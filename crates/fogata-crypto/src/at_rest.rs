@@ -9,9 +9,9 @@
 //!   (`sealed.json`) finds it again in a keychain that cannot list what it holds;
 //! - [`Form::Chain`]: a list of boxes, each after its length, for a file that grows at its
 //!   end (a chat's journal), each record sealed on its own and bound to the one before it;
-//! - [`Form::Resumable`]: a large file in chunks of [`CHUNK`] bytes (an attachment), so it
-//!   is sealed and read as it goes and any part can be read without the rest; [`Form::Stream`]
-//!   is the earlier form of such files, still read.
+//! - [`Form::Segmented`]: a large file in chunks of [`CHUNK`] bytes (an attachment), so it
+//!   is sealed and read as it goes and any part can be read without the rest;
+//!   [`Form::Stream`] and [`Form::Resumable`] are earlier forms of such files, still read.
 //!
 //! A box is XChaCha20-Poly1305 under the data key with a random 24-byte nonce. Its
 //! associated data is the form and a context naming what the file is, so a box cannot be
@@ -20,14 +20,18 @@
 //! middle, repeated or put in another order without the rest failing to open; dropping
 //! records from the end, or putting back an older copy of the whole file, is not noticed.
 //! [`Form::Records`] is the earlier form of such files, each record on its own: it is still
-//! read, and written again as a chain. A stream's chunk nonces are a random prefix of the
-//! file, the generation of the writer that sealed the chunk and the chunk's number: a stream
-//! cut short is taken up by a writer that seals the chunks there again under a new prefix
-//! in a new file that takes the old one's place (see [`SealWriter::resume`] for why no
-//! nonce ever seals twice); streams written by earlier copies hold chunks of several
-//! generations of one prefix, still read. The last chunk
+//! read, and written again as a chain.
+//!
+//! A chunk's nonce is a random prefix and the chunk's number. Every writer of a stream, the
+//! first one and each that takes up a stream cut short, draws a prefix of its own at random;
+//! the header of a [`Form::Segmented`] stream lists them, each with the number of the first
+//! chunk it sealed (its segment), so a stream taken up keeps the chunks already written as
+//! they are (see [`SealWriter::resume`] for why no nonce ever seals twice). The last chunk
 //! says it is the last, so a stream cut short at a chunk's end does not read as whole. A
-//! [`Form::Stream`] has no generation: its nonces are its prefix and the chunk's number.
+//! [`Form::Stream`] has one prefix for all its chunks; a [`Form::Resumable`] one whose last
+//! bytes are the generation of the writer that sealed the chunk (beta 14 and earlier took
+//! streams up in place as the next generation, later copies moved the stream whole to a new
+//! prefix of generation 0).
 //!
 //! [`MAGIC`] starts with byte 32, which copies of Fogata from before sealing read in the
 //! friends file as a version written by a later Fogata: they refuse the folder with that
@@ -56,15 +60,29 @@ pub const TAG_LEN: usize = 16;
 pub const CHAIN_START: [u8; TAG_LEN] = [0; TAG_LEN];
 /// What a box adds to its plaintext: the nonce and the tag.
 pub const BOX_OVERHEAD: usize = NONCE_LEN + TAG_LEN;
-/// The bytes after a stream's form byte: the nonce prefix, whose last [`GENERATION_LEN`]
-/// bytes are the generation in a [`Form::Resumable`].
+/// The bytes of a nonce prefix: a [`Form::Segmented`]'s are all random; in a
+/// [`Form::Resumable`] the last [`GENERATION_LEN`] are the generation.
 const PREFIX_LEN: usize = 16;
 const GENERATION_LEN: usize = 4;
-/// The header of a stream: [`HEADER_LEN`] and the nonce prefix.
-pub const STREAM_HEADER_LEN: usize = HEADER_LEN + PREFIX_LEN;
+/// The header of a [`Form::Stream`] or a [`Form::Resumable`]: [`HEADER_LEN`] and the nonce
+/// prefix.
+const LEGACY_HEADER_LEN: usize = HEADER_LEN + PREFIX_LEN;
+/// Segments a [`Form::Segmented`] stream's header has room for: a stream taken up when they
+/// are all used moves whole to a new file, with one.
+const SEGMENTS: usize = 32;
+/// A segment in the header: the number of its first chunk (8 bytes, big-endian) and its
+/// prefix.
+const SEGMENT_LEN: usize = 8 + PREFIX_LEN;
+/// Where a [`Form::Segmented`]'s header holds its number of segments: a byte, then seven
+/// that are 0, then the segments.
+const COUNT_AT: usize = HEADER_LEN;
+const TABLE_AT: usize = HEADER_LEN + 8;
+/// The header of a stream as written now ([`Form::Segmented`]): [`HEADER_LEN`], the number of
+/// segments and room for [`SEGMENTS`] of them, used or not.
+pub const STREAM_HEADER_LEN: usize = TABLE_AT + SEGMENTS * SEGMENT_LEN;
 /// Generations of writers one random prefix of a [`Form::Resumable`] served when streams
-/// were taken up in place (beta 14 and earlier); writers now always write generation 0. It
-/// bounds what a reader tries to open a chunk with.
+/// were taken up in place (beta 14 and earlier). It bounds what a reader tries to open a
+/// chunk with.
 const GENERATIONS: u32 = 32;
 const SEALED_CHUNK: usize = CHUNK + TAG_LEN;
 const LABEL: &[u8] = b"fogata/v1/at-rest/";
@@ -79,9 +97,13 @@ pub enum Form {
     Chain = 4,
     /// [`Form::Whole`] after the name of its key: a byte for its length, then the name.
     Named = 5,
-    /// A stream whose nonce prefix ends with a generation: 0 as written now, up to
-    /// [`GENERATIONS`] - 1 in streams that earlier copies took up in place.
+    /// A stream whose nonce prefix ends with a generation: 0 as the last copies before
+    /// segments wrote it, up to [`GENERATIONS`] - 1 in streams that earlier ones took up in
+    /// place.
     Resumable = 6,
+    /// A stream whose header lists the prefix of each writer that sealed some of it, with
+    /// the first chunk it sealed.
+    Segmented = 7,
 }
 
 impl Form {
@@ -105,6 +127,7 @@ pub fn sealed_form(bytes: &[u8]) -> Option<Form> {
         4 => Some(Form::Chain),
         5 => Some(Form::Named),
         6 => Some(Form::Resumable),
+        7 => Some(Form::Segmented),
         _ => None,
     }
 }
@@ -390,10 +413,10 @@ fn with_generation(prefix: &[u8; PREFIX_LEN], g: u32) -> [u8; PREFIX_LEN] {
     out
 }
 
-/// A new random prefix of generation 0.
-fn fresh_prefix() -> io::Result<[u8; PREFIX_LEN]> {
+/// A new prefix for a writer, all random.
+fn random_prefix() -> io::Result<[u8; PREFIX_LEN]> {
     let mut prefix = [0u8; PREFIX_LEN];
-    random_bytes(&mut prefix[..PREFIX_LEN - GENERATION_LEN]).map_err(io::Error::other)?;
+    random_bytes(&mut prefix).map_err(io::Error::other)?;
     Ok(prefix)
 }
 
@@ -425,14 +448,160 @@ fn prefixes(
     })
 }
 
-/// The form of the stream that `header` starts, if it starts one any writer could have
-/// written.
-fn stream_form(header: &[u8; STREAM_HEADER_LEN]) -> Option<Form> {
-    let prefix: &[u8; PREFIX_LEN] = header[HEADER_LEN..].try_into().expect("16 bytes");
-    match sealed_form(header)? {
-        Form::Resumable if generation(prefix) < GENERATIONS => Some(Form::Resumable),
-        Form::Stream => Some(Form::Stream),
-        _ => None,
+/// What one writer sealed of a [`Form::Segmented`] stream: the chunks from number `start`
+/// up to the next segment's start, under `prefix`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Segment {
+    start: u64,
+    prefix: [u8; PREFIX_LEN],
+}
+
+impl Segment {
+    fn to_bytes(self) -> [u8; SEGMENT_LEN] {
+        let mut out = [0u8; SEGMENT_LEN];
+        out[..8].copy_from_slice(&self.start.to_be_bytes());
+        out[8..].copy_from_slice(&self.prefix);
+        out
+    }
+
+    fn from_bytes(bytes: &[u8; SEGMENT_LEN]) -> Self {
+        Self {
+            start: u64::from_be_bytes(bytes[..8].try_into().expect("8 bytes")),
+            prefix: bytes[8..].try_into().expect("16 bytes"),
+        }
+    }
+}
+
+/// The header of a [`Form::Segmented`] stream of `segments` (at most [`SEGMENTS`]).
+fn segmented_header(segments: &[Segment]) -> Vec<u8> {
+    let mut header = vec![0u8; STREAM_HEADER_LEN];
+    header[..HEADER_LEN].copy_from_slice(&Form::Segmented.header());
+    header[COUNT_AT] = u8::try_from(segments.len()).expect("at most SEGMENTS");
+    for (i, segment) in segments.iter().enumerate() {
+        header[segment_at(i)..segment_at(i + 1)].copy_from_slice(&segment.to_bytes());
+    }
+    header
+}
+
+/// Where segment `i` is in a [`Form::Segmented`]'s header.
+fn segment_at(i: usize) -> usize {
+    TABLE_AT + i * SEGMENT_LEN
+}
+
+/// How the chunks of a stream are sealed, as its header says.
+#[derive(Clone, Debug)]
+enum Layout {
+    /// [`Form::Stream`] or [`Form::Resumable`]: one prefix, of some generation.
+    Legacy {
+        form: Form,
+        prefix: [u8; PREFIX_LEN],
+    },
+    /// [`Form::Segmented`]: each chunk under the prefix of the last segment that starts at or
+    /// before it.
+    Segments(Vec<Segment>),
+}
+
+impl Layout {
+    /// The layout of the stream at the start of `file`, or `None` when no stream that any
+    /// writer could have written starts there. With `strict`, as a reader takes a stream,
+    /// segments must be as writers leave them (the first from chunk 0, each after the one
+    /// before) or the stream is refused; without it, as a stream is taken up, those before
+    /// the first that is not are taken, as the computer stopping in the middle of a change to
+    /// the header could leave it.
+    fn read(file: &mut (impl Read + Seek), strict: bool) -> io::Result<Option<Self>> {
+        let mut header = vec![0u8; STREAM_HEADER_LEN];
+        file.seek(SeekFrom::Start(0))?;
+        let read = read_full(file, &mut header)?;
+        header.truncate(read);
+        Ok(Self::parse(&header, strict))
+    }
+
+    fn parse(header: &[u8], strict: bool) -> Option<Self> {
+        match sealed_form(header)? {
+            form @ (Form::Stream | Form::Resumable) => {
+                let prefix: [u8; PREFIX_LEN] =
+                    header.get(HEADER_LEN..LEGACY_HEADER_LEN)?.try_into().ok()?;
+                if form == Form::Resumable && generation(&prefix) >= GENERATIONS {
+                    return None;
+                }
+                Some(Self::Legacy { form, prefix })
+            }
+            Form::Segmented => {
+                if header.len() < STREAM_HEADER_LEN
+                    || header[COUNT_AT + 1..TABLE_AT].iter().any(|&b| b != 0)
+                {
+                    return None;
+                }
+                let count = usize::from(header[COUNT_AT]);
+                if strict && !(1..=SEGMENTS).contains(&count) {
+                    return None;
+                }
+                let mut segments: Vec<Segment> = Vec::with_capacity(count.min(SEGMENTS));
+                for i in 0..count.min(SEGMENTS) {
+                    let bytes = header[segment_at(i)..segment_at(i + 1)]
+                        .try_into()
+                        .expect("a segment");
+                    let segment = Segment::from_bytes(bytes);
+                    let in_order = match segments.last() {
+                        None => segment.start == 0,
+                        Some(before) => segment.start > before.start,
+                    };
+                    if !in_order {
+                        if strict {
+                            return None;
+                        }
+                        break;
+                    }
+                    segments.push(segment);
+                }
+                (!segments.is_empty()).then_some(Self::Segments(segments))
+            }
+            _ => None,
+        }
+    }
+
+    /// Where the first chunk starts.
+    fn data_start(&self) -> u64 {
+        match self {
+            Self::Legacy { .. } => LEGACY_HEADER_LEN as u64,
+            Self::Segments(_) => STREAM_HEADER_LEN as u64,
+        }
+    }
+
+    /// Opens chunk `index` in place (see [`DataKey::open_chunk`]). `near` is the number and
+    /// generation of the chunk opened last, for a [`Form::Resumable`]: the next one most
+    /// likely has the same generation, and it is tried first.
+    fn open_chunk(
+        &self,
+        key: &DataKey,
+        context: &str,
+        index: u64,
+        last: bool,
+        near: &mut (u64, u32),
+        chunk: &mut Vec<u8>,
+    ) -> Result<(), CryptoError> {
+        match self {
+            Self::Segments(segments) => {
+                let segment = segments
+                    .iter()
+                    .rev()
+                    .find(|s| s.start <= index)
+                    .ok_or(CryptoError::Decrypt)?;
+                key.open_chunk(context, &segment.prefix, index, last, chunk)
+            }
+            Self::Legacy { form, prefix } => {
+                // Each generation that may have sealed it, at most [`GENERATIONS`] tries;
+                // reading in order, nearly always the first.
+                let (before, generation_near) = *near;
+                let opened = prefixes(*form, prefix, generation_near, index >= before)
+                    .find(|p| key.open_chunk(context, p, index, last, chunk).is_ok())
+                    .ok_or(CryptoError::Decrypt)?;
+                if *form == Form::Resumable {
+                    *near = (index, generation(&opened));
+                }
+                Ok(())
+            }
+        }
     }
 }
 
@@ -558,16 +727,26 @@ impl Durable for StreamFile {
     }
 }
 
-/// The size of a stream that holds `plain` bytes.
+/// The size of a stream that holds `plain` bytes, as written now.
 pub fn stream_len(plain: u64) -> u64 {
-    let chunks = plain.div_ceil(CHUNK as u64).max(1);
-    STREAM_HEADER_LEN as u64 + plain + chunks * TAG_LEN as u64
+    sealed_len(STREAM_HEADER_LEN as u64, plain)
 }
 
-/// The plaintext size of a stream of `sealed` bytes, and its number of chunks; `None` when
-/// no stream has that size.
-fn stream_plain_len(sealed: u64) -> Option<(u64, u64)> {
-    let body = sealed.checked_sub(STREAM_HEADER_LEN as u64)?;
+/// Whether `sealed` bytes are the size of a stream that holds `plain` bytes, as written now
+/// or by an earlier copy ([`Form::Stream`], [`Form::Resumable`]).
+pub fn is_stream_len(sealed: u64, plain: u64) -> bool {
+    sealed == stream_len(plain) || sealed == sealed_len(LEGACY_HEADER_LEN as u64, plain)
+}
+
+fn sealed_len(header: u64, plain: u64) -> u64 {
+    let chunks = plain.div_ceil(CHUNK as u64).max(1);
+    header + plain + chunks * TAG_LEN as u64
+}
+
+/// The plaintext size of a stream of `sealed` bytes whose chunks start at `data`, and its
+/// number of chunks; `None` when no stream has that size.
+fn stream_plain_len(sealed: u64, data: u64) -> Option<(u64, u64)> {
+    let body = sealed.checked_sub(data)?;
     let chunks = body.div_ceil(SEALED_CHUNK as u64);
     let last = body.checked_sub(chunks.checked_sub(1)? * SEALED_CHUNK as u64)?;
     if last < TAG_LEN as u64 {
@@ -583,8 +762,8 @@ pub struct SealWriter<W: Write> {
     inner: W,
     key: DataKey,
     context: String,
-    /// What the nonces of the chunks this writer seals start with: the stream's random
-    /// prefix and this writer's generation.
+    /// What the nonces of the chunks this writer seals start with: its own random prefix,
+    /// its segment's in the header.
     prefix: [u8; PREFIX_LEN],
     index: u64,
     /// The chunk being filled. A full one waits for the next byte, to know whether it is
@@ -603,11 +782,11 @@ impl<W: Write> std::fmt::Debug for SealWriter<W> {
 }
 
 impl<W: Write> SealWriter<W> {
-    /// Starts a stream at the start of `inner`, under a new random prefix, generation 0.
+    /// Starts a stream at the start of `inner`, under a new random prefix: one segment, from
+    /// chunk 0.
     pub fn new(key: &DataKey, context: &str, mut inner: W) -> io::Result<Self> {
-        let prefix = fresh_prefix()?;
-        inner.write_all(&Form::Resumable.header())?;
-        inner.write_all(&prefix)?;
+        let prefix = random_prefix()?;
+        inner.write_all(&segmented_header(&[Segment { start: 0, prefix }]))?;
         Ok(Self::at(key, context, inner, prefix, 0))
     }
 
@@ -660,77 +839,145 @@ impl<W: Write> SealWriter<W> {
 
 impl<W: Durable> SealWriter<W> {
     /// Takes up a stream that a writer left unfinished in `file`: its chunks that read as
-    /// complete are kept, handed to `kept` in order, and sealed again under a new random
-    /// prefix of generation 0 in a new file ([`Durable::beside`]), which takes the old
-    /// one's place in one step ([`Durable::replace`]) once it reached the disk; writing goes
-    /// on after them. A file that holds no stream's start begins a new one.
+    /// complete, in order from the first, are kept, handed to `kept` in order, and writing
+    /// goes on after them under a new random prefix. A file that holds no stream's start
+    /// begins a new one.
     ///
-    /// No nonce seals twice under the key, because the nonce of a chunk is the stream's
-    /// random prefix (96 bits), the generation of its writer and the chunk's number:
+    /// A [`Form::Segmented`] stream is taken up in place: what follows the kept chunks is
+    /// cut off, segments that start past them go, and a new segment from the next chunk
+    /// on is added to the header, which reaches the disk before anything is sealed under
+    /// it. The kept chunks stay as they are: nothing is sealed or written again, and no room
+    /// is needed for a copy. A stream whose header has no room for another segment, or one
+    /// written by an earlier copy ([`Form::Stream`], [`Form::Resumable`], which have no
+    /// segments), moves instead: its kept chunks are sealed again under the new prefix in a
+    /// new file ([`Durable::beside`]) with one segment, which takes the old one's place in one
+    /// step ([`Durable::replace`]) once it reached the disk; until then the old file stays as
+    /// it was, so a stop in the middle loses nothing that was kept. A stream taken up again
+    /// and again thus moves at most once in [`SEGMENTS`] take-ups.
+    ///
+    /// No nonce seals twice under the key, because the nonce of a chunk is the random prefix
+    /// of the writer that sealed it (128 bits) and the chunk's number:
     /// - each writer seals each number once (a chunk sealed and not written stops it);
-    /// - every writer, the first one and each that takes a stream up, draws a new prefix at
-    ///   random: two writers share one with a chance of about 2^-33 after 2^32 of them under
-    ///   one key. Nothing a writer seals depends on what the file says about the writers
-    ///   before it, so an older copy of the file put back (a backup, a synced folder) and
-    ///   taken up does not seal again what a later writer sealed under a prefix the old copy
-    ///   names. Writers of streams written before this (beta 14 and earlier) took a stream up
-    ///   in place as the next generation of the same prefix, which such an older copy would
-    ///   have repeated; their chunks are still read, every generation tried
-    ///   ([`GENERATIONS`]), and sealed again here like any other;
-    /// - until the new file takes the old one's place the old file stays as it was, so a
-    ///   crash in the middle loses nothing that was kept, and the next writer moves it again
-    ///   under another new prefix.
+    /// - every writer, the first one and each that takes a stream up, draws its prefix at
+    ///   random, so two share one with a chance of about 2^-65 after 2^32 of them under one
+    ///   key. Nothing a writer seals depends on what the file says about the writers before
+    ///   it, so an older copy of the file put back (a backup, a synced folder) and taken up
+    ///   does not seal again what a later writer sealed. Writers of streams written before
+    ///   segments (beta 14 and earlier) took a stream up in place as the next generation of
+    ///   the same prefix, which such an older copy would have repeated; their chunks are
+    ///   still read, every generation tried ([`GENERATIONS`]), and moved like any other.
     ///
-    /// Taking a stream up costs sealing and writing again what is kept, on top of reading
-    /// it, and room on the disk for a second copy until the move ends.
+    /// Taking a stream up still reads what is kept, for `kept`.
     pub fn resume(
         key: &DataKey,
         context: &str,
         mut file: W,
         mut kept: impl FnMut(&[u8]),
     ) -> io::Result<Self> {
-        let mut header = [0u8; STREAM_HEADER_LEN];
-        file.seek(SeekFrom::Start(0))?;
-        let read = read_full(&mut file, &mut header)?;
-        let prefix: [u8; PREFIX_LEN] = header[HEADER_LEN..].try_into().expect("16 bytes");
-        let Some(form) = stream_form(&header).filter(|_| read == STREAM_HEADER_LEN) else {
+        let Some(layout) = Layout::read(&mut file, false)? else {
             file.cut(0)?;
             file.seek(SeekFrom::Start(0))?;
             return Self::new(key, context, file);
         };
-        let next = fresh_prefix()?;
-        let mut new = file.beside()?;
-        new.write_all(&Form::Resumable.header())?;
-        new.write_all(&next)?;
-        let mut index = 0u64;
-        let mut near = 0u32;
-        let mut chunk = Zeroizing::new(vec![0u8; SEALED_CHUNK]);
-        loop {
-            let at = STREAM_HEADER_LEN as u64 + index * SEALED_CHUNK as u64;
-            chunk.resize(SEALED_CHUNK, 0);
-            file.seek(SeekFrom::Start(at))?;
-            if read_full(&mut file, &mut chunk)? < SEALED_CHUNK {
-                break;
+        match layout {
+            Layout::Segments(segments) if segments.len() < SEGMENTS => {
+                Self::resume_in_place(key, context, file, segments, kept)
             }
-            let Some(opened) = prefixes(form, &prefix, near, true)
-                .find(|p| key.open_chunk(context, p, index, false, &mut chunk).is_ok())
-            else {
-                break;
-            };
-            if form == Form::Resumable {
-                near = generation(&opened);
+            layout => {
+                let next = random_prefix()?;
+                let mut new = file.beside()?;
+                new.write_all(&segmented_header(&[Segment {
+                    start: 0,
+                    prefix: next,
+                }]))?;
+                let index = kept_chunks(key, context, &mut file, &layout, |index, chunk| {
+                    kept(chunk);
+                    key.seal_chunk(context, &next, index, false, chunk)
+                        .map_err(io::Error::other)?;
+                    new.write_all(chunk)
+                })?;
+                let end = STREAM_HEADER_LEN as u64 + index * SEALED_CHUNK as u64;
+                // Written whole and on the disk before it takes the old one's place.
+                let mut file = file.replace(new)?;
+                file.seek(SeekFrom::Start(end))?;
+                Ok(Self::at(key, context, file, next, index))
             }
-            kept(&chunk);
-            key.seal_chunk(context, &next, index, false, &mut chunk)
-                .map_err(io::Error::other)?;
-            new.write_all(&chunk)?;
-            index += 1;
         }
+    }
+
+    /// [`Self::resume`] for a [`Form::Segmented`] stream with room for another segment.
+    fn resume_in_place(
+        key: &DataKey,
+        context: &str,
+        mut file: W,
+        segments: Vec<Segment>,
+        mut kept: impl FnMut(&[u8]),
+    ) -> io::Result<Self> {
+        let layout = Layout::Segments(segments);
+        let index = kept_chunks(key, context, &mut file, &layout, |_, chunk| {
+            kept(chunk);
+            Ok(())
+        })?;
+        let Layout::Segments(mut segments) = layout else {
+            unreachable!("segments")
+        };
+        segments.retain(|s| s.start < index);
         let end = STREAM_HEADER_LEN as u64 + index * SEALED_CHUNK as u64;
-        // Written whole and on the disk before it takes the old one's place.
-        let mut file = file.replace(new)?;
+        // What follows the kept chunks goes: part of a chunk, or chunks that do not open in
+        // their place.
+        file.cut(end)?;
+        // The header first forgets the segments that start past the kept chunks, then holds
+        // the new one, and only then counts it: at every step it names only segments as they
+        // were written, so a stop anywhere keeps what was kept.
+        let prefix = random_prefix()?;
+        let count = segments.len();
+        write_at(&mut file, COUNT_AT as u64, &[count as u8])?;
+        file.settle()?;
+        let segment = Segment {
+            start: index,
+            prefix,
+        };
+        write_at(&mut file, segment_at(count) as u64, &segment.to_bytes())?;
+        file.settle()?;
+        write_at(&mut file, COUNT_AT as u64, &[count as u8 + 1])?;
+        file.settle()?;
         file.seek(SeekFrom::Start(end))?;
-        Ok(Self::at(key, context, file, next, index))
+        Ok(Self::at(key, context, file, prefix, index))
+    }
+}
+
+/// Writes `bytes` at `at` in `file`.
+fn write_at(file: &mut (impl Write + Seek), at: u64, bytes: &[u8]) -> io::Result<()> {
+    file.seek(SeekFrom::Start(at))?;
+    file.write_all(bytes)
+}
+
+/// Opens the chunks of the stream laid out as `layout` in `file`, from the first, as long as
+/// they are complete and open in their place, each handed to `each` with its number; how
+/// many there were.
+fn kept_chunks<F: Read + Seek>(
+    key: &DataKey,
+    context: &str,
+    file: &mut F,
+    layout: &Layout,
+    mut each: impl FnMut(u64, &mut Vec<u8>) -> io::Result<()>,
+) -> io::Result<u64> {
+    let data = layout.data_start();
+    let mut index = 0u64;
+    let mut near = (0, 0);
+    let mut chunk = Zeroizing::new(vec![0u8; SEALED_CHUNK]);
+    loop {
+        chunk.resize(SEALED_CHUNK, 0);
+        file.seek(SeekFrom::Start(data + index * SEALED_CHUNK as u64))?;
+        if read_full(file, &mut chunk)? < SEALED_CHUNK
+            || layout
+                .open_chunk(key, context, index, false, &mut near, &mut chunk)
+                .is_err()
+        {
+            return Ok(index);
+        }
+        each(index, &mut chunk)?;
+        index += 1;
     }
 }
 
@@ -761,10 +1008,8 @@ pub struct SealReader<R: Read + Seek> {
     inner: R,
     key: DataKey,
     context: String,
-    form: Form,
-    prefix: [u8; PREFIX_LEN],
-    /// The number and generation of the chunk opened last: the next one most likely has
-    /// the same generation.
+    layout: Layout,
+    /// The number and generation of the chunk opened last, for a [`Form::Resumable`].
     near: (u64, u32),
     len: u64,
     chunks: u64,
@@ -789,17 +1034,21 @@ impl<R: Read + Seek> SealReader<R> {
     /// so a file that is not a stream sealed with this key and context is refused here.
     pub fn new(key: &DataKey, context: &str, mut inner: R, sealed_len: u64) -> io::Result<Self> {
         let refused = || io::Error::new(io::ErrorKind::InvalidData, "not sealed with this key");
-        let (len, chunks) = stream_plain_len(sealed_len).ok_or_else(refused)?;
-        let mut header = [0u8; STREAM_HEADER_LEN];
-        inner.seek(SeekFrom::Start(0))?;
-        inner.read_exact(&mut header)?;
-        let form = stream_form(&header).ok_or_else(refused)?;
+        let layout = Layout::read(&mut inner, true)?.ok_or_else(refused)?;
+        let (len, chunks) =
+            stream_plain_len(sealed_len, layout.data_start()).ok_or_else(refused)?;
+        // A writer's segment holds at least the chunk it starts with once the stream is
+        // finished.
+        if let Layout::Segments(segments) = &layout
+            && segments.last().is_some_and(|s| s.start >= chunks)
+        {
+            return Err(refused());
+        }
         let mut reader = Self {
             inner,
             key: key.clone(),
             context: context.to_string(),
-            form,
-            prefix: header[HEADER_LEN..].try_into().expect("16 bytes"),
+            layout,
             near: (0, 0),
             len,
             chunks,
@@ -826,7 +1075,7 @@ impl<R: Read + Seek> SealReader<R> {
         }
         self.chunk_index = None;
         let last = index + 1 == self.chunks;
-        let start = STREAM_HEADER_LEN as u64 + index * SEALED_CHUNK as u64;
+        let start = self.layout.data_start() + index * SEALED_CHUNK as u64;
         let size = if last {
             self.len - index * CHUNK as u64 + TAG_LEN as u64
         } else {
@@ -835,18 +1084,16 @@ impl<R: Read + Seek> SealReader<R> {
         self.chunk.resize(size as usize, 0);
         self.inner.seek(SeekFrom::Start(start))?;
         self.inner.read_exact(&mut self.chunk)?;
-        // Each generation that may have sealed it, at most [`GENERATIONS`] tries; reading
-        // in order, nearly always the first.
-        let (before, near) = self.near;
-        let (key, context, chunk) = (&self.key, &self.context, &mut self.chunk);
-        let opened = prefixes(self.form, &self.prefix, near, index >= before)
-            .find(|p| key.open_chunk(context, p, index, last, chunk).is_ok())
-            .ok_or_else(|| {
-                io::Error::new(io::ErrorKind::InvalidData, "a sealed file is damaged")
-            })?;
-        if self.form == Form::Resumable {
-            self.near = (index, generation(&opened));
-        }
+        self.layout
+            .open_chunk(
+                &self.key,
+                &self.context,
+                index,
+                last,
+                &mut self.near,
+                &mut self.chunk,
+            )
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "a sealed file is damaged"))?;
         self.chunk_index = Some(index);
         Ok(())
     }
@@ -1062,7 +1309,7 @@ mod tests {
             SealReader::new(&other, "file", Cursor::new(&sealed), sealed.len() as u64).is_err()
         );
         assert!(SealReader::new(&key, "x", Cursor::new(&sealed), sealed.len() as u64).is_err());
-        for form in [Form::Stream, Form::Resumable] {
+        for form in [Form::Stream, Form::Resumable, Form::Segmented] {
             let mut look_alike = form.header().to_vec();
             look_alike.extend_from_slice(&[0; 100]);
             assert!(
@@ -1083,13 +1330,22 @@ mod tests {
             const { std::cell::RefCell::new(Vec::new()) };
     }
 
+    /// The generation the header of a [`Form::Resumable`] names.
     fn generation_of(file: &[u8]) -> u32 {
-        generation(file[HEADER_LEN..STREAM_HEADER_LEN].try_into().unwrap())
+        generation(file[HEADER_LEN..LEGACY_HEADER_LEN].try_into().unwrap())
     }
 
-    /// The random part of a stream's nonce prefix.
-    fn random_of(file: &[u8]) -> Vec<u8> {
-        file[HEADER_LEN..STREAM_HEADER_LEN - GENERATION_LEN].to_vec()
+    /// The segments of a [`Form::Segmented`] stream.
+    fn segments_of(file: &[u8]) -> Vec<Segment> {
+        match Layout::parse(file, true) {
+            Some(Layout::Segments(segments)) => segments,
+            other => panic!("no segments: {other:?}"),
+        }
+    }
+
+    /// The prefix of the last writer of a [`Form::Segmented`] stream.
+    fn last_prefix(file: &[u8]) -> [u8; PREFIX_LEN] {
+        segments_of(file).last().unwrap().prefix
     }
 
     #[test]
@@ -1101,8 +1357,10 @@ mod tests {
         let mut w = SealWriter::new(&key, "file", Cursor::new(Vec::new())).unwrap();
         w.write_all(&plain[..2 * CHUNK + CHUNK / 2]).unwrap();
         let mut file = w.inner.into_inner();
-        assert_eq!(sealed_form(&file), Some(Form::Resumable));
-        assert_eq!(generation_of(&file), 0);
+        assert_eq!(sealed_form(&file), Some(Form::Segmented));
+        let first = segments_of(&file);
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].start, 0);
         let chunks = file[STREAM_HEADER_LEN..].to_vec();
         file.extend_from_slice(&[1, 2, 3]);
         let mut kept = Vec::new();
@@ -1110,18 +1368,23 @@ mod tests {
             kept.extend_from_slice(c)
         })
         .unwrap();
-        // The two complete chunks are kept, sealed again under a new prefix; the half one
-        // was still being filled. The crash may have left part of the third chunk sealed
-        // under the old prefix, with other bytes than come now.
+        // The two complete chunks are kept as they are; the half one was still being filled.
+        // The crash may have left part of the third chunk sealed under the first writer's
+        // prefix, with other bytes than come now: the next writer seals from there under a
+        // prefix of its own.
         assert_eq!(kept, plain[..2 * CHUNK]);
         assert_eq!(w.written(), 2 * CHUNK as u64);
         let taken = w.inner.get_ref();
         assert_eq!(taken.len(), STREAM_HEADER_LEN + chunks.len());
-        assert_ne!(taken[STREAM_HEADER_LEN..], chunks[..]);
-        assert_ne!(random_of(taken), random_of(&file));
-        assert_eq!(generation_of(taken), 0);
+        assert_eq!(taken[STREAM_HEADER_LEN..], chunks[..]);
+        let segments = segments_of(taken);
+        assert_eq!(segments.len(), 2);
+        assert_eq!(segments[0], first[0]);
+        assert_eq!(segments[1].start, 2);
+        assert_ne!(segments[1].prefix, first[0].prefix);
         w.write_all(&plain[2 * CHUNK..]).unwrap();
         let sealed = w.finish().unwrap().into_inner();
+        assert_eq!(sealed.len() as u64, stream_len(plain.len() as u64));
         assert_eq!(read_all(&key, &sealed).unwrap(), plain);
         // A finished stream taken up again keeps all but its last chunk, whose number seals
         // other bytes now: under another new prefix too.
@@ -1134,8 +1397,10 @@ mod tests {
         assert_eq!(w.written(), 3 * CHUNK as u64);
         let taken = w.inner.get_ref();
         assert_eq!(taken.len(), STREAM_HEADER_LEN + 3 * SEALED_CHUNK);
-        assert_ne!(random_of(taken), random_of(&sealed));
-        assert_eq!(generation_of(taken), 0);
+        let three = segments_of(taken);
+        assert_eq!(three[..2], segments[..]);
+        assert_eq!(three[2].start, 3);
+        assert!(segments.iter().all(|s| s.prefix != three[2].prefix));
         w.write_all(b"more").unwrap();
         let sealed = w.finish().unwrap().into_inner();
         assert_eq!(
@@ -1168,6 +1433,8 @@ mod tests {
         /// The file at the stream's path.
         at_path: usize,
         steps: Option<u32>,
+        /// Bytes written to any file.
+        written: u64,
     }
 
     #[derive(Clone)]
@@ -1230,6 +1497,21 @@ mod tests {
             self.fs.borrow().files.len()
         }
 
+        fn written(&self) -> u64 {
+            self.fs.borrow().written
+        }
+
+        /// A disk holding `file`, on it for good.
+        fn holding(file: &[u8]) -> Disk {
+            let disk = Disk::default();
+            disk.fs.borrow_mut().files[0] = File {
+                now: file.to_vec(),
+                durable: file.to_vec(),
+                since: Vec::new(),
+            };
+            disk
+        }
+
         /// The computer stopped and starts again: the file at the stream's path, as the
         /// disk kept it.
         fn crash(&self, rng: &mut Rng) -> Disk {
@@ -1289,6 +1571,7 @@ mod tests {
             }
             file.now[at..at + buf.len()].copy_from_slice(buf);
             file.since.push((self.pos, Some(buf.to_vec())));
+            fs.written += buf.len() as u64;
             self.pos += buf.len() as u64;
             Ok(buf.len())
         }
@@ -1391,11 +1674,11 @@ mod tests {
             assert_eq!(kept, plain[..kept.len()]);
             assert_eq!(w.written(), kept.len() as u64);
             let after = &w.inner.now();
-            if before.len() >= STREAM_HEADER_LEN && sealed_form(&before).is_some() {
-                // Every writer under a prefix of its own, of generation 0.
+            if let Some(Layout::Segments(earlier)) = Layout::parse(&before, false) {
+                // Every writer under a prefix of its own, which the header holds on the disk
+                // before it seals anything.
                 takes += 1;
-                assert_ne!(random_of(after), random_of(&before));
-                assert_eq!(generation_of(after), 0);
+                assert!(earlier.iter().all(|s| s.prefix != last_prefix(after)));
                 assert_eq!(
                     w.inner.durable()[..STREAM_HEADER_LEN],
                     after[..STREAM_HEADER_LEN]
@@ -1454,11 +1737,9 @@ mod tests {
         let old_plain: Vec<u8> = (0..CHUNK + 10).map(|i| (i * 31 % 251) as u8).collect();
         let key = DataKey::generate().unwrap();
         let plain: Vec<u8> = (0..2 * CHUNK + 77).map(|i| (i % 241) as u8).collect();
-        let mut last = SealWriter::new(&key, "file", Cursor::new(Vec::new())).unwrap();
-        last.write_all(&plain[..2 * CHUNK + 1]).unwrap();
-        let mut last = last.inner.into_inner();
-        last.truncate(STREAM_HEADER_LEN + 2 * SEALED_CHUNK);
-        last[STREAM_HEADER_LEN - GENERATION_LEN..STREAM_HEADER_LEN]
+        let mut last = of_generations(&key, &plain, &[0, 0, 0]);
+        last.truncate(LEGACY_HEADER_LEN + 2 * SEALED_CHUNK);
+        last[LEGACY_HEADER_LEN - GENERATION_LEN..LEGACY_HEADER_LEN]
             .copy_from_slice(&(GENERATIONS - 1).to_be_bytes());
         // Sealed under generation 0, it reads under the last one too: the reader tries each.
         let cases: [(&DataKey, &[u8], &[u8], usize); 2] = [
@@ -1498,6 +1779,202 @@ mod tests {
         assert_eq!(unique.len(), nonces.len(), "a nonce sealed twice");
     }
 
+    #[test]
+    fn a_stream_taken_up_writes_only_its_header_and_what_comes_next() {
+        let key = DataKey::generate().unwrap();
+        let plain: Vec<u8> = (0..4 * CHUNK + 5).map(|i| (i * 7 % 251) as u8).collect();
+        // Three chunks and a half written, a few bytes of a fourth chunk on the disk.
+        let mut w = SealWriter::new(&key, "file", Vec::new()).unwrap();
+        w.write_all(&plain[..3 * CHUNK + CHUNK / 2]).unwrap();
+        let mut file = w.inner;
+        file.extend_from_slice(&[9; 100]);
+        let disk = Disk::holding(&file);
+        let mut kept = Vec::new();
+        let mut w =
+            SealWriter::resume(&key, "file", disk.clone(), |c| kept.extend_from_slice(c)).unwrap();
+        assert_eq!(kept, plain[..3 * CHUNK]);
+        // No file beside it, no copy: the count twice and the new segment, nothing else.
+        assert_eq!(disk.files(), 1);
+        assert_eq!(disk.written(), 1 + SEGMENT_LEN as u64 + 1);
+        let now = disk.now();
+        let end = STREAM_HEADER_LEN + 3 * SEALED_CHUNK;
+        assert_eq!(now.len(), end, "what followed the kept chunks is cut off");
+        assert_eq!(now[STREAM_HEADER_LEN..end], file[STREAM_HEADER_LEN..end]);
+        assert_eq!(now[..COUNT_AT], file[..COUNT_AT]);
+        assert_eq!(
+            now[COUNT_AT + 1..segment_at(1)],
+            file[COUNT_AT + 1..segment_at(1)]
+        );
+        assert_eq!(
+            now[segment_at(2)..STREAM_HEADER_LEN],
+            file[segment_at(2)..STREAM_HEADER_LEN]
+        );
+        assert_eq!((file[COUNT_AT], now[COUNT_AT]), (1, 2));
+        assert_eq!(segments_of(&now)[1].start, 3);
+        assert_eq!(
+            disk.durable(),
+            now,
+            "the header is on the disk before anything is sealed"
+        );
+        w.write_all(&plain[3 * CHUNK..]).unwrap();
+        let disk = w.finish().unwrap();
+        assert_eq!(read_all(&key, &disk.now()).unwrap(), plain);
+    }
+
+    #[test]
+    fn a_stream_taken_up_again_and_again_reads_back_whole() {
+        SEALED.with(|n| n.borrow_mut().clear());
+        let key = DataKey::generate().unwrap();
+        let mut rng = Rng(0x0123_4567_89ab_cdef);
+        let plain: Vec<u8> = (0..40 * CHUNK).map(|i| (i * 13 % 247) as u8).collect();
+        let mut w = SealWriter::new(&key, "file", Disk::default()).unwrap();
+        let (mut takes, mut moves) = (0, 0);
+        while w.written() as usize + 2 * CHUNK < plain.len() {
+            // A chunk and a little more each time, so each writer seals one: a segment each.
+            let from = w.written() as usize;
+            let to = from + CHUNK + 1 + rng.below(1024) as usize;
+            w.write_all(&plain[from..to]).unwrap();
+            let disk = w.inner;
+            let full = segments_of(&disk.now()).len() == SEGMENTS;
+            let files = disk.files();
+            let mut kept = Vec::new();
+            w = SealWriter::resume(&key, "file", disk, |c| kept.extend_from_slice(c)).unwrap();
+            assert_eq!(kept, plain[..kept.len()]);
+            assert_eq!(kept.len(), to / CHUNK * CHUNK);
+            takes += 1;
+            // A new file only when the header had no room left, and then one segment.
+            if full {
+                moves += 1;
+                assert_eq!(w.inner.files(), files + 1);
+                assert_eq!(segments_of(&w.inner.now()).len(), 1);
+            } else {
+                assert_eq!(w.inner.files(), files);
+            }
+        }
+        // Once the header held a segment for each of [`SEGMENTS`] writers.
+        assert!(takes > SEGMENTS, "{takes} taken up");
+        assert_eq!(moves, 1);
+        let from = w.written() as usize;
+        w.write_all(&plain[from..]).unwrap();
+        let disk = w.finish().unwrap();
+        assert_eq!(disk.now().len() as u64, stream_len(plain.len() as u64));
+        assert_eq!(read_all(&key, &disk.now()).unwrap(), plain);
+        let nonces = SEALED.with(|n| n.borrow().clone());
+        let unique: std::collections::HashSet<_> = nonces.iter().collect();
+        assert_eq!(unique.len(), nonces.len(), "a nonce sealed twice");
+    }
+
+    #[test]
+    fn a_stream_taken_up_in_place_keeps_its_chunks_wherever_the_computer_stops() {
+        SEALED.with(|n| n.borrow_mut().clear());
+        let mut rng = Rng(0x5851_f42d_4c95_7f2d);
+        let key = DataKey::generate().unwrap();
+        let plain: Vec<u8> = (0..3 * CHUNK + 50).map(|i| (i % 229) as u8).collect();
+        // Two writers already: one segment from chunk 0, one from chunk 1.
+        let mut w = SealWriter::new(&key, "file", Cursor::new(Vec::new())).unwrap();
+        w.write_all(&plain[..CHUNK + 1]).unwrap();
+        let mut w = SealWriter::resume(&key, "file", w.inner, |_| {}).unwrap();
+        w.write_all(&plain[CHUNK..2 * CHUNK + 1]).unwrap();
+        let mut file = w.inner.into_inner();
+        file.extend_from_slice(&[5; 30]);
+        assert_eq!(segments_of(&file).len(), 2);
+        let mut steps = 0;
+        loop {
+            for _ in 0..3 {
+                let disk = Disk::holding(&file);
+                let stopped =
+                    taken_up_after_a_stop(&key, disk.clone(), steps, &mut rng, &plain, 2 * CHUNK);
+                assert_eq!(disk.files(), 1, "moved, stopped after {steps} steps");
+                if !stopped {
+                    break;
+                }
+            }
+            let disk = Disk::holding(&file);
+            disk.stop_after(Some(steps));
+            if SealWriter::resume(&key, "file", disk.clone(), |_| {}).is_ok() {
+                break;
+            }
+            steps += 1;
+        }
+        // Cutting what follows, the count, the segment and the count again, each reaching
+        // the disk.
+        assert_eq!(steps, 7);
+        let nonces = SEALED.with(|n| n.borrow().clone());
+        let unique: std::collections::HashSet<_> = nonces.iter().collect();
+        assert_eq!(unique.len(), nonces.len(), "a nonce sealed twice");
+    }
+
+    #[test]
+    fn a_damaged_or_cut_segment_table_is_refused() {
+        let key = DataKey::generate().unwrap();
+        let plain: Vec<u8> = (0..3 * CHUNK + 10).map(|i| (i % 211) as u8).collect();
+        // Three writers: from chunk 0, 1 and 2.
+        let mut w = SealWriter::new(&key, "file", Cursor::new(Vec::new())).unwrap();
+        w.write_all(&plain[..CHUNK + 1]).unwrap();
+        let mut w = SealWriter::resume(&key, "file", w.inner, |_| {}).unwrap();
+        w.write_all(&plain[CHUNK..2 * CHUNK + 1]).unwrap();
+        let mut w = SealWriter::resume(&key, "file", w.inner, |_| {}).unwrap();
+        w.write_all(&plain[2 * CHUNK..]).unwrap();
+        let sealed = w.finish().unwrap().into_inner();
+        let starts: Vec<u64> = segments_of(&sealed).iter().map(|s| s.start).collect();
+        assert_eq!(starts, [0, 1, 2]);
+        assert_eq!(read_all(&key, &sealed).unwrap(), plain);
+        let changed = |change: &dyn Fn(&mut Vec<u8>)| {
+            let mut file = sealed.clone();
+            change(&mut file);
+            file
+        };
+        let start_of = |file: &mut Vec<u8>, i: usize, start: u64| {
+            file[segment_at(i)..segment_at(i) + 8].copy_from_slice(&start.to_be_bytes());
+        };
+        let bad = [
+            // Cut short in the header, or after it.
+            sealed[..100].to_vec(),
+            sealed[..STREAM_HEADER_LEN - 1].to_vec(),
+            sealed[..STREAM_HEADER_LEN].to_vec(),
+            // A count of none, of one or two (the last writers' chunks do not open under the
+            // prefixes before), past the segments written, past the room.
+            changed(&|f| f[COUNT_AT] = 0),
+            changed(&|f| f[COUNT_AT] = 1),
+            changed(&|f| f[COUNT_AT] = 2),
+            changed(&|f| f[COUNT_AT] = 4),
+            changed(&|f| f[COUNT_AT] = SEGMENTS as u8 + 1),
+            changed(&|f| f[COUNT_AT] = 255),
+            // A byte after the count that is not 0.
+            changed(&|f| f[COUNT_AT + 3] = 1),
+            // Segments that do not start at 0, out of order, moved by a chunk, or starting
+            // past the last chunk.
+            changed(&|f| start_of(f, 0, 1)),
+            changed(&|f| start_of(f, 1, 0)),
+            changed(&|f| start_of(f, 2, 1)),
+            changed(&|f| start_of(f, 1, 2)),
+            changed(&|f| start_of(f, 2, 3)),
+            changed(&|f| start_of(f, 2, 1 << 40)),
+            // A prefix changed, or two swapped.
+            changed(&|f| f[segment_at(0) + 8] ^= 1),
+            changed(&|f| f[segment_at(1) + 20] ^= 0x80),
+            changed(&|f| f[segment_at(2) + 23] ^= 1),
+            changed(&|f| {
+                let one = f[segment_at(1) + 8..segment_at(2)].to_vec();
+                let two = f[segment_at(2) + 8..segment_at(3)].to_vec();
+                f[segment_at(1) + 8..segment_at(2)].copy_from_slice(&two);
+                f[segment_at(2) + 8..segment_at(3)].copy_from_slice(&one);
+            }),
+        ];
+        for (i, file) in bad.iter().enumerate() {
+            assert!(read_all(&key, file).is_err(), "change {i} read");
+        }
+        // Taken up, a stream whose second writer's prefix changed keeps only what the first
+        // one sealed.
+        let mut kept = Vec::new();
+        let w = SealWriter::resume(&key, "file", Cursor::new(bad[17].clone()), |c| {
+            kept.extend_from_slice(c)
+        })
+        .unwrap();
+        assert_eq!(kept, plain[..CHUNK]);
+        assert_eq!(w.written(), CHUNK as u64);
+    }
+
     /// A stream as written before nonces held a generation ([`Form::Stream`]), of
     /// [`CHUNK`] + 10 bytes, `(i * 31) % 251` each, under the key of 32 bytes 7, for "file".
     const BEFORE_GENERATIONS: &[u8] = include_bytes!("testdata/stream-before-generations.bin");
@@ -1508,6 +1985,11 @@ mod tests {
         let plain: Vec<u8> = (0..CHUNK + 10).map(|i| (i * 31 % 251) as u8).collect();
         assert_eq!(sealed_form(BEFORE_GENERATIONS), Some(Form::Stream));
         assert_eq!(read_all(&key, BEFORE_GENERATIONS).unwrap(), plain);
+        // Its size is a whole stream's, though no longer the size of one written now.
+        let size = BEFORE_GENERATIONS.len() as u64;
+        assert!(is_stream_len(size, plain.len() as u64));
+        assert!(!is_stream_len(size, plain.len() as u64 + 1));
+        assert_ne!(size, stream_len(plain.len() as u64));
         let mut r = SealReader::new(
             &key,
             "file",
@@ -1531,11 +2013,11 @@ mod tests {
         .unwrap();
         assert_eq!(kept, plain[..CHUNK]);
         let taken = w.inner.get_ref();
-        assert_eq!(sealed_form(taken), Some(Form::Resumable));
-        assert_eq!(generation_of(taken), 0);
+        assert_eq!(sealed_form(taken), Some(Form::Segmented));
+        assert_eq!(segments_of(taken).len(), 1);
         assert_ne!(
             taken[STREAM_HEADER_LEN..STREAM_HEADER_LEN + SEALED_CHUNK],
-            BEFORE_GENERATIONS[STREAM_HEADER_LEN..STREAM_HEADER_LEN + SEALED_CHUNK]
+            BEFORE_GENERATIONS[LEGACY_HEADER_LEN..LEGACY_HEADER_LEN + SEALED_CHUNK]
         );
         w.write_all(&plain[CHUNK..]).unwrap();
         let sealed = w.finish().unwrap().into_inner();
@@ -1567,7 +2049,7 @@ mod tests {
         w.write_all(&plain[CHUNK..]).unwrap();
         w.finish().unwrap().settle().unwrap();
         let sealed = std::fs::read(&path).unwrap();
-        assert_eq!(sealed_form(&sealed), Some(Form::Resumable));
+        assert_eq!(sealed_form(&sealed), Some(Form::Segmented));
         assert_eq!(read_all(&key, &sealed).unwrap(), plain);
         let names: Vec<_> = std::fs::read_dir(&dir)
             .unwrap()
@@ -1583,7 +2065,7 @@ mod tests {
     /// header naming the last of them.
     fn of_generations(key: &DataKey, plain: &[u8], generations: &[u32]) -> Vec<u8> {
         let last = *generations.iter().max().unwrap();
-        let prefix = with_generation(&fresh_prefix().unwrap(), last);
+        let prefix = with_generation(&random_prefix().unwrap(), last);
         let mut file = Form::Resumable.header().to_vec();
         file.extend_from_slice(&prefix);
         let pieces: Vec<_> = plain.chunks(CHUNK).collect();
@@ -1620,7 +2102,7 @@ mod tests {
         assert!(started.elapsed() < std::time::Duration::from_secs(10));
         // A header with a generation no writer reaches does not read.
         let mut beyond = sealed.clone();
-        beyond[STREAM_HEADER_LEN - GENERATION_LEN..STREAM_HEADER_LEN]
+        beyond[LEGACY_HEADER_LEN - GENERATION_LEN..LEGACY_HEADER_LEN]
             .copy_from_slice(&GENERATIONS.to_be_bytes());
         assert!(read_all(&key, &beyond).is_err());
     }
@@ -1630,7 +2112,7 @@ mod tests {
         let key = DataKey::generate().unwrap();
         let plain: Vec<u8> = (0..4 * CHUNK).map(|i| (i % 239) as u8).collect();
         let mut file = of_generations(&key, &plain, &[0, 3, 5, 5]);
-        file.truncate(STREAM_HEADER_LEN + 3 * SEALED_CHUNK + 100);
+        file.truncate(LEGACY_HEADER_LEN + 3 * SEALED_CHUNK + 100);
         let mut kept = Vec::new();
         let mut w = SealWriter::resume(&key, "file", Cursor::new(file.clone()), |c| {
             kept.extend_from_slice(c)
@@ -1638,8 +2120,12 @@ mod tests {
         .unwrap();
         assert_eq!(kept, plain[..3 * CHUNK]);
         let taken = w.inner.get_ref();
-        assert_ne!(random_of(taken), random_of(&file));
-        assert_eq!(generation_of(taken), 0);
+        let segments = segments_of(taken);
+        assert_eq!(segments.len(), 1);
+        assert_ne!(
+            segments[0].prefix[..PREFIX_LEN - GENERATION_LEN],
+            file[HEADER_LEN..LEGACY_HEADER_LEN - GENERATION_LEN]
+        );
         w.write_all(&plain[3 * CHUNK..]).unwrap();
         let sealed = w.finish().unwrap().into_inner();
         assert_eq!(read_all(&key, &sealed).unwrap(), plain);
@@ -1667,10 +2153,11 @@ mod tests {
         };
         let once = resumed(copy.clone(), &[1u8; CHUNK]);
         let again = resumed(copy, &[2u8; CHUNK]);
-        assert_ne!(random_of(&once), random_of(&again));
+        assert_ne!(last_prefix(&once), last_prefix(&again));
+        // The first chunk, then the second by each: the first is kept as it is.
         let nonces = SEALED.with(|n| n.borrow().clone());
         let unique: std::collections::HashSet<_> = nonces.iter().collect();
-        assert_eq!(nonces.len(), 5);
+        assert_eq!(nonces.len(), 3);
         assert_eq!(unique.len(), nonces.len(), "a nonce sealed twice");
     }
 }
