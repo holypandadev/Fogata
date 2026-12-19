@@ -33,7 +33,7 @@ import 'test_switches.dart';
 import 'theme.dart';
 import 'typing.dart';
 import 'update.dart';
-import 'window.dart' show markTray, newWhileHidden, relabelTray;
+import 'window.dart' show askAttention, markTray, newWhileHidden, relabelTray;
 import 'state/piece.dart';
 import 'state/account_move.dart';
 import 'state/call_state.dart';
@@ -2385,7 +2385,10 @@ class AppState extends ChangeNotifier {
     notices.addListener(count);
     direct.addListener(count);
     addListener(count);
-    newWhileHidden.addListener(() => markTray(newWhileHidden.value));
+    newWhileHidden.addListener(() {
+      markTray(newWhileHidden.value);
+      askAttention(newWhileHidden.value);
+    });
     count();
   }
 

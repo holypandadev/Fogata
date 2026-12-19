@@ -504,7 +504,8 @@ Future<void> _setUpTray(Future<void> Function() quit) async {
 
 /// How many new things (messages, missed calls, requests: the bell's news) came while the
 /// window was hidden or minimized; 0 while it shows. The application keeps it (AppState),
-/// and the tray icon shows it ([markTray]).
+/// and the tray icon shows it ([markTray]), or the window itself with no icon
+/// ([askAttention]).
 final newWhileHidden = ValueNotifier<int>(0);
 
 /// What [markTray] last showed, to show again when the icon is made again (Linux, a new
@@ -542,6 +543,37 @@ Future<void> markTray(
     }
   } catch (e) {
     debugPrint('the tray icon could not be marked: $e');
+  }
+}
+
+/// Whether the window asked the desktop to mark it ([askAttention]).
+var _attention = false;
+
+/// With no tray icon to mark ([markTray] marks nothing then: Linux desktops that show no
+/// tray icons, where the window can only be minimized), asks the desktop to mark the
+/// window itself while [count] new things came while it was hidden or minimized, and to
+/// stop with 0, as when the window shows again: on Linux the window's urgency hint, on
+/// Windows its taskbar button flashing (the runners do it: desktop_channel.cc,
+/// flutter_window.cpp). Asked once each way. Nothing on macOS, whose tray icon is always
+/// made, with the count on the Dock's icon. [ask] stands in for the runner in tests.
+Future<void> askAttention(
+  int count, {
+  @visibleForTesting Future<void> Function(bool on)? ask,
+}) async {
+  final want = count > 0 && !_inTray;
+  if (want == _attention) return;
+  if (ask == null && !Platform.isLinux && !Platform.isWindows) return;
+  _attention = want;
+  await (ask ?? _askDesktopAttention)(want);
+}
+
+Future<void> _askDesktopAttention(bool on) async {
+  try {
+    await const MethodChannel('fogata/desktop').invokeMethod('attention', on);
+  } on MissingPluginException {
+    // A runner from before the call.
+  } on PlatformException catch (e) {
+    debugPrint('the window could not be marked: $e');
   }
 }
 

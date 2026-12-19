@@ -34,6 +34,11 @@ class FlutterWindow : public Win32Window {
   // Turns opening at sign-in on and off (the Run key).
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
       autostart_channel_;
+
+  // What the application asks of the window: "attention" <bool> flashes its taskbar
+  // button, or stops (window.dart's askAttention).
+  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
+      desktop_channel_;
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_
