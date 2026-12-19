@@ -515,14 +515,22 @@ var _marked = 0;
 /// nothing more with 0: on Linux a red dot drawn on the icon and its name, on Windows the
 /// icon with its dot (assets/tray/tray-new.ico) and its tooltip, on macOS the count beside
 /// the menu bar's icon and on the Dock's. No system notification: Fogata has none yet.
-Future<void> markTray(int count) async {
+///
+/// On Linux the icon is made again with its mark through [updateLinuxTray]: one at a time,
+/// the latest mark last, and a window hidden in the tray comes back should the desktop show
+/// no icon any more. [linuxShow] stands in for Linux's icon in tests.
+Future<void> markTray(
+  int count, {
+  @visibleForTesting Future<bool> Function()? linuxShow,
+}) async {
   if (count == _marked || !_inTray) return;
   _marked = count;
+  if (linuxShow != null || Platform.isLinux) {
+    return updateLinuxTray(linuxShow ?? _showLinuxTray);
+  }
   final name = count > 0 ? l10n.windowTrayNew(count) : 'Fogata';
   try {
-    if (Platform.isLinux) {
-      await _showLinuxTray();
-    } else if (Platform.isWindows) {
+    if (Platform.isWindows) {
       await trayManager.setIcon(
         count > 0 ? 'assets/tray/tray-new.ico' : 'assets/tray/tray.ico',
       );
@@ -577,11 +585,43 @@ Future<void> relabelTray() async {
   if (!_inTray) return;
   try {
     if (Platform.isLinux) {
-      await relabelLinuxTray(_showLinuxTray);
+      await updateLinuxTray(_showLinuxTray);
     } else {
       await _trayMenu();
     }
   } catch (_) {}
+}
+
+/// The update of Linux's icon under way, and whether another was asked for meanwhile.
+Future<void>? _linuxTrayUpdate;
+var _linuxTrayAgain = false;
+
+/// Shows Linux's icon again with `show` ([relabelLinuxTray]), one update at a time: each
+/// one makes a whole new icon in place of the one before, so two at once could finish in
+/// the wrong order and leave an older mark or language showing. One asked for while
+/// another runs is made after it, and several asked for meanwhile make one, since `show`
+/// reads what to show when it runs.
+@visibleForTesting
+Future<void> updateLinuxTray(Future<bool> Function() show) {
+  if (_linuxTrayUpdate case final running?) {
+    _linuxTrayAgain = true;
+    return running;
+  }
+  return _linuxTrayUpdate = () async {
+    try {
+      do {
+        _linuxTrayAgain = false;
+        try {
+          await relabelLinuxTray(show);
+        } catch (e) {
+          debugPrint('the tray icon could not be shown again: $e');
+        }
+      } while (_linuxTrayAgain && _inTray);
+    } finally {
+      _linuxTrayAgain = false;
+      _linuxTrayUpdate = null;
+    }
+  }();
 }
 
 /// Shows Linux's icon again with `show`. Should no icon be left (the library keeps the one

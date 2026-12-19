@@ -51,4 +51,61 @@ void main() {
     expect(hasTray, isFalse);
     await events.close();
   });
+
+  test(
+    'a mark the desktop cannot show lets the window come back and quit',
+    () async {
+      final events = StreamController<UiTrayEvent>();
+      followLinuxTray(events.stream, quit);
+      await markTray(3, linuxShow: () async => false);
+      expect(hasTray, isFalse);
+      await events.close();
+      // Back to no mark, for the tests after this one.
+      final again = StreamController<UiTrayEvent>();
+      followLinuxTray(again.stream, quit);
+      await markTray(0, linuxShow: () async => true);
+      expect(hasTray, isTrue);
+      await again.close();
+    },
+  );
+
+  test('marks are shown one at a time, the latest last', () async {
+    final events = StreamController<UiTrayEvent>();
+    followLinuxTray(events.stream, quit);
+    var count = 0;
+    final shown = <int>[];
+    final pending = <Completer<bool>>[];
+    var running = 0, most = 0;
+    Future<bool> show() async {
+      running++;
+      most = running > most ? running : most;
+      shown.add(count);
+      final done = Completer<bool>();
+      pending.add(done);
+      final ok = await done.future;
+      running--;
+      return ok;
+    }
+
+    Future<void> mark(int n) {
+      count = n;
+      return markTray(n, linuxShow: show);
+    }
+
+    final first = mark(1);
+    final second = mark(2);
+    final third = mark(0);
+    await pumpEventQueue();
+    expect(shown, [1]);
+    pending.removeAt(0).complete(true);
+    await pumpEventQueue();
+    // The marks asked for meanwhile make one icon, with the latest of them.
+    expect(shown, [1, 0]);
+    pending.removeAt(0).complete(true);
+    await Future.wait([first, second, third]);
+    expect(shown, [1, 0]);
+    expect(most, 1);
+    expect(hasTray, isTrue);
+    await events.close();
+  });
 }
