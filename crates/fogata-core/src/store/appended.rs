@@ -36,7 +36,7 @@ use std::{
     time::SystemTime,
 };
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use fogata_crypto::GroupId;
 use fogata_state::{Entry, EntryHash, GroupLog};
 
@@ -91,6 +91,9 @@ pub(super) struct Kept {
     logs: HashMap<GroupId, OnDisk>,
     /// The banner or picture record each file holds, by its signature.
     records: HashMap<PathBuf, (Stamp, [u8; 64])>,
+    /// Logs found damaged whose copy could not be put aside: nothing is written to them, as
+    /// written whole they would lose what the copy would hold.
+    uncopied: HashSet<GroupId>,
 }
 
 /// The entries of a log file, read from its start.
@@ -174,11 +177,29 @@ impl Store {
         );
     }
 
+    /// Notes whether group `id`'s log, found damaged, has its copy put aside: until it has,
+    /// nothing is written to it.
+    pub(super) fn note_copied(&self, id: GroupId, copied: bool) {
+        let mut kept = self.kept();
+        if copied {
+            kept.uncopied.remove(&id);
+        } else {
+            kept.uncopied.insert(id);
+        }
+    }
+
     /// Stores `log` in its file: the entries it does not hold yet added at its end when it
-    /// may be (see the module), else written whole.
+    /// may be (see the module), else written whole. Not a log found damaged whose copy could
+    /// not be put aside.
     pub(super) fn store_log(&self, log: &GroupLog) -> Result<()> {
         let id = log.group_id();
         let path = self.log_path(&id);
+        if self.kept().uncopied.contains(&id) {
+            bail!(
+                "{} is damaged and no copy of it could be put aside; nothing is written to it",
+                path.display()
+            );
+        }
         // Taken out while the file changes: put back only once it is as it says.
         let known = self.kept().logs.remove(&id);
         if let Some(known) = known

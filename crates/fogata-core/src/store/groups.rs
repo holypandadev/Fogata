@@ -513,19 +513,27 @@ impl Store {
             // A copy from an earlier damage holds other entries: this one goes beside it,
             // under a name of its own, never through a link. Read again before the next
             // change writes the file whole, it is not copied a second time.
+            // With no copy, nothing is written to it in this run: written whole, it would
+            // lose what the copy would hold. A later read tries the copy again.
             match put_aside_once(&path, &bytes) {
-                Ok(aside) => tracing::warn!(
-                    "{} is damaged: the {} entries that read are kept, and a copy is in {}",
-                    path.display(),
-                    entries.len(),
-                    aside.display()
-                ),
-                Err(e) => tracing::warn!(
-                    "{} is damaged: the {} entries that read are kept, and no copy could be \
-                     put aside: {e}",
-                    path.display(),
-                    entries.len()
-                ),
+                Ok(aside) => {
+                    self.note_copied(id, true);
+                    tracing::warn!(
+                        "{} is damaged: the {} entries that read are kept, and a copy is in {}",
+                        path.display(),
+                        entries.len(),
+                        aside.display()
+                    );
+                }
+                Err(e) => {
+                    self.note_copied(id, false);
+                    tracing::warn!(
+                        "{} is damaged: the {} entries that read are kept, and no copy could \
+                         be put aside, so nothing is written to it: {e}",
+                        path.display(),
+                        entries.len()
+                    );
+                }
             }
         }
         // All at once, so that no entry is dropped for waiting on one further down the file;
@@ -927,6 +935,54 @@ mod tests {
         let other = GroupLog::create(&me, "Other", 3).unwrap();
         assert!(store.record_move(&other.group_id(), &new, 11).is_err());
         assert_eq!(store.groups().unwrap().len(), 2);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A damaged log whose copy cannot be put aside (a full disk) is not written whole at the
+    /// next change: what the copy would hold would be lost with no copy of it. Nothing is
+    /// written to it until a later read makes the copy.
+    #[test]
+    fn a_damaged_log_without_its_copy_is_not_written_whole() {
+        let dir =
+            std::env::temp_dir().join(format!("fogata-store-log-no-copy-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let store = Store::open(dir.clone()).unwrap();
+        let (me, _) = store.identity().unwrap();
+        let mut log = GroupLog::create(&me, "Home", 1).unwrap();
+        log.append(&me, Body::SetIcon { icon: 4 }, 2).unwrap();
+        store.save_log("Home", &log).unwrap();
+        let path = store.log_path(&log.group_id());
+        let mut damaged = fs::read(&path).unwrap();
+        damaged.extend_from_slice(&[0, 0, 0, 3, 1, 2, 3]);
+        fs::write(&path, &damaged).unwrap();
+        let aside = path.with_file_name(format!(
+            "{}.damaged",
+            path.file_name().unwrap().to_string_lossy()
+        ));
+
+        faults::fail_after(Some(0));
+        let read = store.load_log_of(&log.group_id());
+        faults::fail_after(None);
+        let mut read = read.unwrap();
+        assert_eq!(read.len(), log.len(), "what reads is kept");
+        assert!(!aside.exists());
+        read.append(&me, Body::SetIcon { icon: 5 }, 3).unwrap();
+        assert!(store.save_log("Home", &read).is_err());
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            damaged,
+            "written whole with no copy"
+        );
+
+        // Read again once the copy can be made: it is, and the log is written again.
+        let mut read = store.load_log_of(&log.group_id()).unwrap();
+        assert_eq!(fs::read(&aside).unwrap(), damaged);
+        read.append(&me, Body::SetIcon { icon: 5 }, 3).unwrap();
+        store.save_log("Home", &read).unwrap();
+        assert_eq!(
+            store.load_log_of(&log.group_id()).unwrap().len(),
+            read.len()
+        );
         fs::remove_dir_all(&dir).unwrap();
     }
 
