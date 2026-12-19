@@ -2393,8 +2393,10 @@ pub(crate) fn decode_records(
 
 /// Whether `bytes` start as a sealed file of a form this build does not know: written by a
 /// newer one. No plain file of records starts so (its first length would be far too long).
+/// A file too short to hold the form's byte says no form: a first write cut off within the
+/// header, which reads as damaged.
 fn unknown_form(bytes: &[u8]) -> bool {
-    bytes.starts_with(&MAGIC) && sealed_form(bytes).is_none()
+    bytes.len() >= HEADER_LEN && bytes.starts_with(&MAGIC) && sealed_form(bytes).is_none()
 }
 
 /// [`decode_records`], with the tag of each record read when they are a sealed chain. A
@@ -3719,6 +3721,37 @@ mod tests {
             assert_eq!(fs::read(&path).unwrap(), bytes);
             assert!(!path.with_file_name("journal.damaged").exists());
             assert!(read_plain(&path).unwrap().is_none(), "taken for plain");
+        }
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A first sealed write cut off by a power cut right after the magic leaves a journal
+    /// too short to say its form: it is damaged, put aside and written again, not taken for
+    /// one of a form this build does not know, which would leave the chat unreadable for
+    /// good.
+    #[test]
+    fn a_journal_cut_short_within_its_header_is_damaged() {
+        let dir = folder("cut-in-header");
+        let key = DataKey::generate().unwrap();
+        let friend = DeviceIdentity::generate().unwrap().public_key();
+        let store = DirectStore::open_sealed(&dir, Some(key.clone()));
+        let path = store.journal_path(&friend);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        for cut in 1..HEADER_LEN {
+            fs::write(&path, &MAGIC[..cut.min(MAGIC.len())]).unwrap();
+            let loaded = store.load(&friend);
+            assert!(loaded.is_ok(), "cut at {cut}: {:?}", loaded.err());
+            assert!(loaded.unwrap().chat.items().is_empty());
+            assert!(!store.refuses_writes(&friend), "cut at {cut}");
+            let added = [Record::Item {
+                item: item(1, false, vec![]),
+            }];
+            let mut chat = Chat::default();
+            added[0].apply(&mut chat, &mut None);
+            store.append(&friend, &added, &chat).unwrap();
+            assert_eq!(store.load(&friend).unwrap().chat, chat, "cut at {cut}");
+            fs::remove_dir_all(path.parent().unwrap()).unwrap();
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
         }
         fs::remove_dir_all(&dir).unwrap();
     }
