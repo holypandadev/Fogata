@@ -24,6 +24,7 @@ use sha2::{Digest, Sha256};
 
 use super::{GroupLog, Taken, Work, level_ahead_of};
 use crate::{
+    entry::Body,
     entry::Entry,
     entry::EntryHash,
     state::{Level, Seen},
@@ -192,7 +193,7 @@ impl GroupLog {
         let mut log = Self::empty(group_id);
         let read: BTreeSet<EntryHash> = entries.iter().map(Entry::hash).collect();
         let Some(verdicts) = verdicts.filter(|v| v.on(group_id, &read)) else {
-            log.insert_all(entries);
+            let log = Self::read_stored(group_id, entries);
             let verdicts = log.verdicts(read);
             return (log, Some(verdicts));
         };
@@ -221,6 +222,35 @@ impl GroupLog {
             },
         );
         (log, None)
+    }
+
+    /// The log of `group_id` made of `entries` read back from where it was stored, with
+    /// nothing to say this code judged them as they came: as [`Self::insert_all`] makes it,
+    /// but for a `Level` entry that no other entry read names as a parent and that raises the
+    /// group above the level the others leave it at, to a level this version judges at. Such
+    /// an entry is the raise a copy up to beta 14 refused, as one past its levels, and stored
+    /// after the entries to tell its person again (see [`Self::entries_to_store`]): read as
+    /// a raise here, it would be one that copy never judged, written when its members could
+    /// not follow it. It is left out, and the next time the log is written whole it is gone.
+    /// A raise this code took is not lost by this: it comes again from the members that have
+    /// it, or the manager raises the group again, and is judged then as it comes. One above
+    /// every level this version judges at is kept, refused again, to tell the person (see
+    /// [`Self::level_ahead`]).
+    pub fn read_stored(group_id: GroupId, entries: Vec<Entry>) -> Self {
+        let named: HashSet<EntryHash> = (entries.iter())
+            .flat_map(|e| e.parents.iter().copied())
+            .collect();
+        let (raises, rest): (Vec<Entry>, Vec<Entry>) = entries.into_iter().partition(|e| {
+            matches!(e.body, Body::Level { level } if Level::numbered(level).is_some())
+                && !named.contains(&e.hash())
+        });
+        let mut log = Self::empty(group_id);
+        log.insert_all(rest);
+        let level = log.level();
+        log.insert_all(raises.into_iter().filter(
+            |e| matches!(e.body, Body::Level { level: n } if Level::numbered(n) <= Some(level)),
+        ));
+        log
     }
 
     /// Takes the entries of `from`, a log of the same group: those it judged and kept are
@@ -301,5 +331,52 @@ mod tests {
         let (again, none) = GroupLog::read_judged(group, stored, Some(&anew), true);
         assert!(none.is_none());
         assert_eq!(again.state().applied, log.state().applied);
+    }
+
+    /// A raise to seven that a copy of beta 14 refused, as past its levels, and stored after
+    /// the log's entries, named by no entry, is no raise when this version reads that log
+    /// back: the group stays at six, as its members saw it. One this version took, read back
+    /// with what it judged of the log, stays.
+    #[test]
+    fn a_raise_beta_14_stored_after_the_entries_is_no_raise_read_back() {
+        let ana = DeviceIdentity::generate().unwrap();
+        let bea = DeviceIdentity::generate().unwrap();
+        let mut log = GroupLog::create(&ana, "g", 1).unwrap();
+        log.add(&ana, bea.public_key(), "bea", 2).unwrap();
+        log.raise_level(&ana, Level::Six, 3).unwrap();
+        let group = log.group_id();
+        let raise = Entry::sign(&ana, group, log.heads(), 4, Body::Level { level: 7 });
+        // As beta 14 kept it: refused, told of, stored after the entries.
+        crate::state::HIGHEST.with(|h| h.set(Level::Six));
+        let mut beta_14 = log.clone();
+        assert!(beta_14.insert(raise.clone()).is_err());
+        assert_eq!(beta_14.level_ahead(), Some(7));
+        crate::state::HIGHEST.with(|h| h.set(Level::CURRENT));
+        let mut stored: Vec<Entry> = beta_14.entries_in_order().into_iter().cloned().collect();
+        stored.push(raise.clone());
+        let (back, anew) = GroupLog::read_judged(group, stored.clone(), None, true);
+        assert_eq!(back.level(), Level::Six);
+        assert!(back.get(&raise.hash()).is_none());
+        assert_eq!(back.level_ahead(), None);
+        assert_eq!(back.hashes_in_order(), log.hashes_in_order());
+        // Read again with what was judged of it: the same.
+        let (again, _) = GroupLog::read_judged(group, stored, anew.as_ref(), true);
+        assert_eq!(again.level(), Level::Six);
+        assert!(again.get(&raise.hash()).is_none());
+        // Taken here as it came, and stored by this version with what it judged.
+        let mut ours = log.clone();
+        ours.insert(raise.clone()).unwrap();
+        assert_eq!(ours.level(), Level::Seven);
+        let stored: Vec<Entry> = ours.entries_to_store().into_iter().cloned().collect();
+        let judged = ours.verdicts(ours.hashes_to_store());
+        let (back, none) = GroupLog::read_judged(group, stored, Some(&judged), true);
+        assert!(none.is_none());
+        assert_eq!(back.level(), Level::Seven);
+        // A raise named by a later entry is read as the entry it is.
+        let later = ours.append(&bea, Body::Rename { name: "h".into() }, 5);
+        assert!(later.is_ok());
+        let stored: Vec<Entry> = ours.entries_to_store().into_iter().cloned().collect();
+        let (back, _) = GroupLog::read_judged(group, stored, None, true);
+        assert_eq!(back.level(), Level::Seven);
     }
 }
