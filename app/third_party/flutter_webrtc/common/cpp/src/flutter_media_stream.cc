@@ -704,20 +704,22 @@ bool FlutterMediaStream::GetUserVideo(const EncodableMap& constraints,
   return true;
 }
 
-void FlutterMediaStream::GetSources(std::unique_ptr<MethodResultProxy> result) {
+// Fogata: the audio inputs and outputs as getSources lists them, the system's default
+// first. Each name read waits for the audio device thread (wrapper patch 32): off the
+// platform thread only.
+static EncodableList AudioSources(FlutterWebRTCBase* base) {
   EncodableList sources;
-
   // Fogata: the system's default input and output listed first, as the application
   // takes the first listed for the default (fogata_default_device.h). A device is still
   // selected by its id, at its own place in libwebrtc's list.
-  int nb_audio_devices = base_->audio_device_->RecordingDevices();
+  int nb_audio_devices = base->audio_device_->RecordingDevices();
   char strNameUTF8[RTCAudioDevice::kAdmMaxDeviceNameSize + 1] = {0};
   char strGuidUTF8[RTCAudioDevice::kAdmMaxGuidSize + 1] = {0};
 
   for (uint16_t i : ListingOrder(
-           nb_audio_devices, DefaultAudioPlace(base_->audio_device_.get(),
+           nb_audio_devices, DefaultAudioPlace(base->audio_device_.get(),
                                                true, nb_audio_devices))) {
-    base_->audio_device_->RecordingDeviceName(i, strNameUTF8, strGuidUTF8);
+    base->audio_device_->RecordingDeviceName(i, strNameUTF8, strGuidUTF8);
     std::string device_id =
         SanitizeDeviceIdFromAudioBuffers(strNameUTF8, strGuidUTF8);
     EncodableMap audio;
@@ -728,11 +730,11 @@ void FlutterMediaStream::GetSources(std::unique_ptr<MethodResultProxy> result) {
     sources.push_back(EncodableValue(audio));
   }
 
-  nb_audio_devices = base_->audio_device_->PlayoutDevices();
+  nb_audio_devices = base->audio_device_->PlayoutDevices();
   for (uint16_t i : ListingOrder(
-           nb_audio_devices, DefaultAudioPlace(base_->audio_device_.get(),
+           nb_audio_devices, DefaultAudioPlace(base->audio_device_.get(),
                                                false, nb_audio_devices))) {
-    base_->audio_device_->PlayoutDeviceName(i, strNameUTF8, strGuidUTF8);
+    base->audio_device_->PlayoutDeviceName(i, strNameUTF8, strGuidUTF8);
     std::string device_id =
         SanitizeDeviceIdFromAudioBuffers(strNameUTF8, strGuidUTF8);
     EncodableMap audio;
@@ -743,52 +745,77 @@ void FlutterMediaStream::GetSources(std::unique_ptr<MethodResultProxy> result) {
     sources.push_back(EncodableValue(audio));
   }
 
-  int nb_video_devices = base_->video_device_->NumberOfDevices();
-  for (int i = 0; i < nb_video_devices; i++) {
-    if (base_->video_device_->GetDeviceName(i, strNameUTF8, 128, strGuidUTF8,
-                                            128) != 0) {
-      continue;  // Fogata: gone since it was counted.
-    }
-    EncodableMap video;
-    video[EncodableValue("label")] = EncodableValue(SanitizeLabel(strNameUTF8));
-    video[EncodableValue("deviceId")] = EncodableValue(
-        SanitizeDeviceIdFromVideoBuffers(strNameUTF8, strGuidUTF8));
-    video[EncodableValue("facing")] = i == 1 ? "front" : "back";
-    video[EncodableValue("kind")] = "videoinput";
-    sources.push_back(EncodableValue(video));
-  }
-  EncodableMap params;
-  params[EncodableValue("sources")] = EncodableValue(sources);
-  result->Success(EncodableValue(params));
+  return sources;
+}
+
+void FlutterMediaStream::GetSources(std::unique_ptr<MethodResultProxy> result) {
+  // Fogata: the audio lists read on the devices' lane, which a sound server that stops
+  // answering holds for seconds, rather than with the window waiting; the cameras, and
+  // the answer, on the platform thread after.
+  std::shared_ptr<MethodResultProxy> answer(std::move(result));
+  FlutterWebRTCBase* base = base_;
+  base->devices_worker_.Post("getSources", [base, answer]() {
+    auto audio = std::make_shared<EncodableList>(AudioSources(base));
+    base->OnPlatform([base, audio, answer]() {
+      EncodableList sources = std::move(*audio);
+      char strNameUTF8[RTCAudioDevice::kAdmMaxDeviceNameSize + 1] = {0};
+      char strGuidUTF8[RTCAudioDevice::kAdmMaxGuidSize + 1] = {0};
+      int nb_video_devices = base->video_device_->NumberOfDevices();
+      for (int i = 0; i < nb_video_devices; i++) {
+        if (base->video_device_->GetDeviceName(i, strNameUTF8, 128, strGuidUTF8,
+                                                128) != 0) {
+          continue;  // Fogata: gone since it was counted.
+        }
+        EncodableMap video;
+        video[EncodableValue("label")] = EncodableValue(SanitizeLabel(strNameUTF8));
+        video[EncodableValue("deviceId")] = EncodableValue(
+            SanitizeDeviceIdFromVideoBuffers(strNameUTF8, strGuidUTF8));
+        video[EncodableValue("facing")] = i == 1 ? "front" : "back";
+        video[EncodableValue("kind")] = "videoinput";
+        sources.push_back(EncodableValue(video));
+      }
+      EncodableMap params;
+      params[EncodableValue("sources")] = EncodableValue(sources);
+      answer->Success(EncodableValue(params));
+    });
+  });
 }
 
 void FlutterMediaStream::SelectAudioOutput(
     const std::string& device_id,
     std::unique_ptr<MethodResultProxy> result) {
-  char deviceName[256];
-  char deviceGuid[256];
-  int playout_devices = base_->audio_device_->PlayoutDevices();
-  bool found = false;
-  for (uint16_t i = 0; i < playout_devices; i++) {
-    base_->audio_device_->PlayoutDeviceName(i, deviceName, deviceGuid);
-    std::string cur_device_id =
-        SanitizeDeviceIdFromAudioBuffers(deviceName, deviceGuid);
-    if (device_id != "" && device_id == cur_device_id) {
-      base_->audio_device_->SetPlayoutDevice(i);
+  // Fogata: on the devices' lane, as getSources: the list waits for the audio device
+  // thread, and the window does not.
+  std::shared_ptr<MethodResultProxy> answer(std::move(result));
+  FlutterWebRTCBase* base = base_;
+  base->devices_worker_.Post("selectAudioOutput", [base, device_id, answer]() {
+    char deviceName[256];
+    char deviceGuid[256];
+    int playout_devices = base->audio_device_->PlayoutDevices();
+    bool found = false;
+    for (uint16_t i = 0; i < playout_devices; i++) {
+      base->audio_device_->PlayoutDeviceName(i, deviceName, deviceGuid);
+      std::string cur_device_id =
+          SanitizeDeviceIdFromAudioBuffers(deviceName, deviceGuid);
+      if (device_id != "" && device_id == cur_device_id) {
+        base->audio_device_->SetPlayoutDevice(i);
 #ifdef __linux__
-      // Fogata: the application's other sounds go there too.
-      OutputKeeper::SendTo(i == 0 ? std::string() : std::string(deviceName));
+        // Fogata: the application's other sounds go there too.
+        OutputKeeper::SendTo(i == 0 ? std::string() : std::string(deviceName));
 #endif
-      found = true;
-      break;
+        found = true;
+        break;
+      }
     }
-  }
-  if (!found) {
-    result->Error("Bad Arguments",
-                  "Not found device id: " + SanitizeUtf8ForFlutter(device_id));
-    return;
-  }
-  result->Success();
+    base->OnPlatform([found, device_id, answer]() {
+      if (!found) {
+        answer->Error("Bad Arguments", "Not found device id: " +
+                                           SanitizeUtf8ForFlutter(device_id));
+        return;
+      }
+      answer->Success();
+    });
+  });
 }
 
 void FlutterMediaStream::SelectAudioInput(

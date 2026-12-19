@@ -974,6 +974,12 @@ the window froze and the others heard the voice until the stall ended. As on mac
   description set) goes on its own, through the plugin's gate
   (`common/cpp/include/fogata_lane_answer.h`, new). A track asked for is held from its
   lookup (it was a plain pointer from a lookup that may make it).
+- The audio device lists (`getSources`, `selectAudioOutput`, and the input kept chosen as
+  the devices change, `KeepRecordingDevice`) are read on `devices_worker_`, a lane of
+  their own, and answered from the platform thread after: each read waits for the audio
+  device thread, which a sound server's start (up to 12 s) or reconnection holds, and the
+  window froze meanwhile (audit 19-Dec MC6). On Linux the input watcher's
+  `onDeviceChange` goes to Dart once the input was chosen again on that lane.
 - `getStats` (asked of every connection every 600 ms) runs on `stats_worker_`, its
   answers waiting on the platform thread (`common/cpp/include/fogata_stats_readings.h`,
   new): a reading asked again while one of the same connection and track waits is
