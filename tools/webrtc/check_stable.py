@@ -10,11 +10,20 @@ pins.sh pins. Security fixes of WebRTC land on the branch-head of the milestone 
 ships (docs/native-components.md), and Fogata takes them within a stated time of Chrome:
 
 - the same milestone, the same commit: up to date;
-- the same milestone, another commit: newer merges on the branch-head (fixes, as a rule):
-  a warning for MOVE_FIX_DAYS after Chrome's Stable first shipped it, then a failure;
+- the same milestone, and a Chrome release later than every one that ships pins.sh's commit
+  ships another: newer merges on the branch-head (fixes, as a rule): a warning for
+  MOVE_FIX_DAYS after Chrome's Stable first shipped one, then a failure;
+- the same milestone, and no release read ships pins.sh's commit: a warning only, since
+  chromiumdash gives no order of WebRTC commits: a merge Chrome has not shipped yet (pins.sh
+  ahead of Chrome) or one Chrome skipped, which only the branch-head tells;
 - one milestone behind: a warning for MOVE_MILESTONE_DAYS after Chrome's Stable first
   shipped the new one (Chrome moves every four weeks; the move is planned), then a failure;
 - two or more behind: a failure: that branch-head no longer takes fixes.
+
+The milestone shipped is the newest among the releases read, and each clock starts at the
+oldest release read that it counts, wherever it is: a respin of the older milestone after the
+first release of the new one (Stable going back and forth between them), or a release without
+a WebRTC commit, neither stops nor restarts a clock.
 
 A failure is exit status 1. The weekly workflow runs it, and so does tools/beta/release.py
 before it makes a release (docs/releasing-beta.md, "Checks before a release"). Prints
@@ -56,15 +65,16 @@ def pinned(text):
 
 
 def since(releases, newer):
-    """When the oldest of the newest `releases` (newest first) for which `newer` holds came
-    out, in ms, walking back until one for which it does not; None when chromiumdash gives
-    no time. Past the releases read, it is at least that old."""
-    first = None
-    for release in releases:
-        if not newer(release):
-            break
-        first = release.get("time", first)
-    return first
+    """When the oldest of `releases` for which `newer` holds came out, in ms, among all of
+    them (one for which it does not hold between them changes nothing); None when
+    chromiumdash gives no time. Past the releases read, it is at least that old."""
+    times = [r["time"] for r in releases if newer(r) and r.get("time") is not None]
+    return min(times) if times else None
+
+
+def version_key(release):
+    """Chrome's version as numbers, which orders the releases of one milestone."""
+    return tuple(int(n) for n in re.findall(r"\d+", str(release.get("version", ""))))
 
 
 def verdict(pins, releases, branches, now_ms):
@@ -73,8 +83,10 @@ def verdict(pins, releases, branches, now_ms):
     `branches`, {milestone: WebRTC branch}, at `now_ms`. Level is "ok", "warning" or
     "error"."""
     milestone, branch, commit = pins
-    stable = releases[0]
-    shipped = stable["milestone"]
+    # The newest milestone read, and its newest release: Stable can go back to the older
+    # milestone for a while after the new one first shipped.
+    shipped = max(r["milestone"] for r in releases)
+    stable = max((r for r in releases if r["milestone"] == shipped), key=version_key)
     where = f"Chrome {stable['version']} ({stable['platform']} Stable)"
     if branches.get(milestone) not in (None, branch):
         return "error", (f"pins.sh says M{milestone} is branch-head {branch}, chromiumdash "
@@ -93,11 +105,23 @@ def verdict(pins, releases, branches, now_ms):
         return release.get("hashes", {}).get("webrtc")
 
     if milestone >= shipped:
-        if webrtc(stable) not in (None, commit) and milestone == shipped:
-            return late(lambda r: r["milestone"] == milestone and webrtc(r) not in (None, commit),
-                        MOVE_FIX_DAYS,
-                        f"{where} ships WebRTC {webrtc(stable)[:12]} of branch-head {branch}; "
-                        f"pins.sh has {commit[:12]}: newer merges to take")
+        same = [r for r in releases if r["milestone"] == milestone and webrtc(r)]
+        if milestone == shipped and same:
+            ours = [version_key(r) for r in same if webrtc(r) == commit]
+            if not ours:
+                return "warning", (
+                    f"no {stable['platform']} Stable release of M{milestone} read ships "
+                    f"pins.sh's WebRTC {commit[:12]} ({where} ships {webrtc(stable)[:12]}): "
+                    f"a merge of branch-head {branch} Chrome has not shipped yet, or one it "
+                    "skipped; see the branch-head's log")
+            last = max(ours)
+            newer = [r for r in same if webrtc(r) != commit and version_key(r) > last]
+            if newer:
+                latest = max(newer, key=version_key)
+                return late(lambda r: r in newer, MOVE_FIX_DAYS,
+                            f"Chrome {latest['version']} ({latest['platform']} Stable) ships "
+                            f"WebRTC {webrtc(latest)[:12]} of branch-head {branch}; pins.sh "
+                            f"has {commit[:12]}: newer merges to take")
         return "ok", f"M{milestone} (branch-head {branch}) is what {where} ships, or newer"
     behind = shipped - milestone
     text = (f"pins.sh has M{milestone} (branch-head {branch}); {where} is M{shipped} "
