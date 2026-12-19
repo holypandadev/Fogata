@@ -1128,13 +1128,50 @@ pub(crate) fn put_aside_once(path: &Path, bytes: &[u8]) -> std::io::Result<PathB
     for aside in names {
         match fs::symlink_metadata(&aside) {
             Err(_) => return copy_aside(path, &aside).map(|()| aside),
-            Ok(meta) if meta.is_file() && fs::read(&aside).is_ok_and(|held| held == bytes) => {
+            // Its length first: an earlier copy of another length is not read whole.
+            Ok(meta)
+                if meta.is_file()
+                    && meta.len() == bytes.len() as u64
+                    && fs::read(&aside).is_ok_and(|held| held == bytes) =>
+            {
                 return Ok(aside);
             }
             Ok(_) => {}
         }
     }
     unreachable!("some name is free")
+}
+
+/// How long the copy of a damaged group log stays once the log reads whole again, as a
+/// chat's does.
+pub(crate) const DAMAGED_KEPT: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+
+/// Removes the copies put aside of the damaged file at `path` ([`put_aside_once`]), and what
+/// a copy cut short left, made more than `older_than` ago.
+pub(crate) fn drop_copies(path: &Path, older_than: Duration) {
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
+        return;
+    };
+    let prefix = format!("{}.damaged", name.to_string_lossy());
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let ours = name == prefix
+            || name
+                .strip_prefix(&prefix)
+                .is_some_and(|rest| rest.starts_with('.'));
+        if !ours {
+            continue;
+        }
+        let old = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|at| at.elapsed().ok())
+            .is_some_and(|since| since > older_than);
+        if old && let Err(e) = fs::remove_file(entry.path()) {
+            tracing::warn!("cannot remove {}: {e}", entry.path().display());
+        }
+    }
 }
 
 /// Copies `from` to `to`, a new file only this user reads: never through a link, nor over
