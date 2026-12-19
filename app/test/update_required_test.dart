@@ -134,4 +134,23 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 100));
     expect(updates.installing, isFalse);
   });
+
+  testWidgets('a required update being installed keeps its restart pill '
+      '(audit 19-Dec BA8)', (tester) async {
+    final updates = Updates()..take(_status(api.UiUpdateState.ready));
+    await _show(tester, updates);
+    final restart = find.byKey(const ValueKey('update-restart'));
+    expect(restart, findsOneWidget);
+    // Restart was pressed: the core installs, and the quit has not come yet.
+    updates.installing = true;
+    updates.take(_status(api.UiUpdateState.installing));
+    await tester.pump();
+    expect(_required, findsNothing);
+    expect(restart, findsOneWidget);
+    expect(find.text(l10n.updateRequired('0.1.0-beta.6')), findsOneWidget);
+    // The core installing it, with no restart pressed here, is not "on its way" either.
+    await _show(tester, Updates()..take(_status(api.UiUpdateState.installing)));
+    expect(_required, findsNothing);
+    expect(restart, findsOneWidget);
+  });
 }

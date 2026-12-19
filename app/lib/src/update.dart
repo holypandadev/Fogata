@@ -51,9 +51,16 @@ class Updates extends Piece {
   /// A newer version is here, checked, and can be installed.
   bool get ready => status?.state == api.UiUpdateState.ready;
 
+  /// A newer version is being installed: restart was pressed ([installing]), or the core
+  /// says so. It was ready, and its restart pill stays, busy.
+  bool get underWay =>
+      installing || status?.state == api.UiUpdateState.installing;
+
   /// This version must update to keep working with the newest, and that one is not ready
-  /// yet: on its way, or getting it failed ([failed]).
-  bool get requiredNotReady => (status?.required_ ?? false) && !ready;
+  /// yet: on its way, or getting it failed ([failed]). Not one being installed
+  /// ([underWay]), which was ready and is not "on its way" again.
+  bool get requiredNotReady =>
+      (status?.required_ ?? false) && !ready && !underWay;
 
   /// Getting or installing the newer version failed; the core tries again by itself.
   bool get failed => status?.state == api.UiUpdateState.failed;
@@ -127,7 +134,7 @@ class UpdatePill extends StatelessWidget {
       if (updates.requiredNotReady) {
         return _RequiredPill(updates: updates, status: status);
       }
-      if (!updates.ready) return const SizedBox.shrink();
+      if (!updates.ready && !updates.underWay) return const SizedBox.shrink();
       final c = context.fg;
       final version = status.releaseVersion ?? '';
       final required = status.required_;
@@ -179,7 +186,7 @@ class UpdatePill extends StatelessWidget {
                   height: 22,
                   fontSize: 12,
                   padding: const EdgeInsets.symmetric(horizontal: 10),
-                  busy: updates.installing,
+                  busy: updates.underWay,
                   onTap: () async {
                     final failed = await updates.install();
                     if (failed != null) {
@@ -322,7 +329,7 @@ class GroupUpdateNote extends StatelessWidget {
                 ],
               ),
             ),
-            if (updates.ready) ...[
+            if (updates.ready || updates.underWay) ...[
               const SizedBox(width: 10),
               FgButton(
                 key: const ValueKey('group-update-restart'),
@@ -330,7 +337,7 @@ class GroupUpdateNote extends StatelessWidget {
                 kind: Kind.primary,
                 height: 28,
                 fontSize: 12,
-                busy: updates.installing,
+                busy: updates.underWay,
                 onTap: () async {
                   final failed = await updates.install();
                   if (failed != null) {
