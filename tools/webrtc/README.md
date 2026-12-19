@@ -169,6 +169,17 @@ SDK. The macOS framework is built with the Mac's own Xcode and SDK, which `pins.
 not pin: it is the same, in any folder, only from the same Xcode version (`xcodebuild
 -version`).
 
+The published Windows and macOS archives are built on GitHub's runners (`libwebrtc.yml`),
+with the runner's own Visual Studio, Windows SDK and Xcode, not with a packed toolchain.
+What built each is written beside it, `toolchain-win-x64.txt` and `toolchain-macos.txt` in
+the run's artifacts (runner image, Visual Studio and MSVC tools version, Windows SDKs; macOS,
+Xcode, SDK and clang), and in the run's summary; the release notes name them. To check one
+of those archives, build it with the same: `build-windows-native.sh` on a Windows computer
+with that Visual Studio and SDK, or `check-archive.sh macos` with that Xcode selected. The
+workflow also compares each archive with the one the repository names for its version
+(the ini for Linux and Windows, `app/macos/WebRTC-SDK.podspec` for macOS) and fails when
+they differ.
+
 ## Building for Windows (x64)
 
 Cross-compiled on Linux with a Visual Studio toolchain packed once on Windows:
