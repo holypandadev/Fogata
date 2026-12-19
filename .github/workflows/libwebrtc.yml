@@ -100,6 +100,44 @@ jobs:
         run: |
           mkdir -p /d/w
           JOBS=$(nproc) KEEP_GOING=1 tools/webrtc/build-windows-native.sh /d/w
+      # The archive depends on the runner's Visual Studio and Windows SDK, not on a packed
+      # toolchain (WINDOWS.md): what built it is written beside it, so that anyone can build
+      # it again with the same and compare.
+      - name: The toolchain that built it
+        if: always()
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path tools/webrtc/pins.sh -Pattern '^LIBWEBRTC_VERSION=(\S+)$').Matches[0].Groups[1].Value
+          if (-not $version) { throw 'no LIBWEBRTC_VERSION in pins.sh' }
+          $dist = "D:\w\dist\$version"
+          New-Item -ItemType Directory -Force -Path $dist | Out-Null
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products * -format json | ConvertFrom-Json | Select-Object -First 1
+          $tools = Get-Content (Join-Path $vs.installationPath 'VC\Auxiliary\Build\Microsoft.VCToolsVersion.default.txt')
+          $sdks = (Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\Include" -Directory).Name -join ' '
+          $lines = @(
+            "runner image: $env:ImageOS $env:ImageVersion",
+            "visual studio: $($vs.displayName) $($vs.catalog.productDisplayVersion) ($($vs.installationVersion))",
+            "msvc tools: $tools",
+            "windows sdks: $sdks"
+          )
+          $lines | Set-Content -Path (Join-Path $dist 'toolchain-win-x64.txt') -Encoding utf8
+          $lines | Add-Content -Path $env:GITHUB_STEP_SUMMARY
+          $lines
+      - name: Against the ini
+        shell: bash
+        run: |
+          . tools/webrtc/pins.sh
+          got=$(cut -d' ' -f1 "/d/w/dist/$LIBWEBRTC_VERSION/libwebrtc-win-x64-release.zip.sha256")
+          ini=app/third_party/flutter_webrtc/third_party/libwebrtc_version.ini
+          echo "built $LIBWEBRTC_VERSION: $got" | tee -a "$GITHUB_STEP_SUMMARY"
+          if grep -q "^binary_version = $LIBWEBRTC_VERSION\$" "$ini"; then
+            want=$(sed -n 's/^sha256_win-x64 *= *//p' "$ini")
+            echo "the ini names: $want" | tee -a "$GITHUB_STEP_SUMMARY"
+            [[ $got == "$want" ]] || { echo "::error::the archive differs from the one the ini names"; exit 1; }
+          else
+            echo "the ini names another version: nothing to compare" | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -127,6 +165,34 @@ jobs:
         run: |
           JOBS=$(sysctl -n hw.ncpu) tools/webrtc/build-macos.sh "$RUNNER_TEMP/w"
           df -h /
+      # The framework depends on the image's Xcode and macOS SDK: what built it is written
+      # beside it, so that anyone can build it again with the same and compare.
+      - name: The toolchain that built it
+        if: always()
+        run: |
+          . tools/webrtc/pins.sh
+          dist=$RUNNER_TEMP/w/dist/$LIBWEBRTC_VERSION
+          mkdir -p "$dist"
+          {
+            echo "runner image: $ImageOS $ImageVersion"
+            echo "macos: $(sw_vers -productVersion) ($(sw_vers -buildVersion)), $(uname -m)"
+            echo "xcode: $(xcode-select -p): $(xcodebuild -version | tr '\n' ' ')"
+            echo "macos sdk: $(xcrun --sdk macosx --show-sdk-version) ($(xcrun --sdk macosx --show-sdk-build-version))"
+            echo "clang: $(xcrun clang --version | head -1)"
+          } | tee "$dist/toolchain-macos.txt" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Against the podspec
+        run: |
+          . tools/webrtc/pins.sh
+          got=$(cut -d' ' -f1 "$RUNNER_TEMP/w/dist/$LIBWEBRTC_VERSION/WebRTC.xcframework.zip.sha256")
+          spec=app/macos/WebRTC-SDK.podspec
+          echo "built $LIBWEBRTC_VERSION: $got" | tee -a "$GITHUB_STEP_SUMMARY"
+          if grep -q "fogata-libwebrtc\.m${LIBWEBRTC_VERSION#fogata-libwebrtc.m}/WebRTC.xcframework.zip" "$spec"; then
+            want=$(sed -n "s/^ *sha256 = '\([0-9a-f]*\)'.*/\1/p" "$spec")
+            echo "the podspec names: $want" | tee -a "$GITHUB_STEP_SUMMARY"
+            [[ $got == "$want" ]] || { echo "::error::the framework differs from the one the podspec names"; exit 1; }
+          else
+            echo "the podspec names another version: nothing to compare" | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: libwebrtc-macos
