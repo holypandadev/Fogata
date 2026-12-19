@@ -2223,7 +2223,7 @@ async fn sending(
         let key = key.clone();
         blocking(move || {
             let store = Store::open_with(dir.clone(), keychain)?;
-            let items = files::leave_out_unreadable(&dir, files::list(&dir)?, key.as_ref());
+            let items = files::to_move(&dir, key.as_ref())?;
             let summary = summarize(&store, &items)?;
             Ok((items, summary))
         })

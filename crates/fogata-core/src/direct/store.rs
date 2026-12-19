@@ -55,8 +55,8 @@ use super::model::{
 };
 use crate::active_files::active_ending;
 use crate::store::{
-    DAMAGED, JUDGED_SUFFIX, aside_path, copy_aside, decode_entries, encode_log, from_disk,
-    read_judged, sealed_bytes, to_disk, write_judged, write_private,
+    DAMAGED, JUDGED_SUFFIX, aside_path, decode_entries, encode_log, from_disk, read_judged,
+    sealed_bytes, to_disk, write_judged, write_private,
 };
 
 /// The rooms for pictures, videos and files the settings offer, in bytes; `None` is no
@@ -716,20 +716,19 @@ impl DirectStore {
                 damaged = true;
                 // Without the copy, what follows the damage is lost at the next write. A copy
                 // from an earlier damage, kept for a week, holds other records: this one goes
-                // beside it, under a name of its own.
-                let aside = aside_path(&path);
-                let copied = copy_aside(&path, &aside)
-                    .inspect_err(|e| tracing::warn!("cannot copy {} aside: {e}", path.display()))
-                    .is_ok();
+                // beside it, under a name of its own; one that holds just this (put aside as
+                // the account was to move) is not made again.
+                let aside = crate::store::put_aside_once(&path, &bytes)
+                    .inspect_err(|e| tracing::warn!("cannot copy {} aside: {e}", path.display()));
+                let copied = aside.is_ok();
                 uncopied |= !copied;
                 tracing::warn!(
                     "{} is damaged: the {} records before the damage are kept{}",
                     path.display(),
                     records.len(),
-                    if copied {
-                        format!(", and a copy is in {}", aside.display())
-                    } else {
-                        String::new()
+                    match &aside {
+                        Ok(aside) => format!(", and a copy is in {}", aside.display()),
+                        Err(_) => String::new(),
                     }
                 );
             }
@@ -2135,6 +2134,8 @@ pub(crate) struct PlainRecords {
     out: zeroize::Zeroizing<Vec<u8>>,
     at: usize,
     ended: bool,
+    /// It ended at damage, not at the end of the file.
+    damaged: bool,
 }
 
 impl PlainRecords {
@@ -2168,7 +2169,14 @@ impl PlainRecords {
             out: zeroize::Zeroizing::new(Vec::new()),
             at: 0,
             ended: false,
+            damaged: false,
         })
+    }
+
+    /// Whether the records ended at damage rather than at the end of the file (once read to
+    /// their end).
+    pub(crate) fn damaged(&self) -> bool {
+        self.damaged
     }
 
     /// Reads into `buf` up to its end or the end of the file; how much was read.
@@ -2187,12 +2195,20 @@ impl PlainRecords {
 
     /// The next record, plain, after its length; `None` at the end of the file or at damage,
     /// as [`read_records`] stops.
+    /// Any stop but the end of the file is damage ([`Self::damaged`]).
     fn next_record(&mut self) -> io::Result<Option<Vec<u8>>> {
         let mut len = [0u8; 4];
-        if self.fill(&mut len)? < 4 {
-            return Ok(None);
-        }
-        let len = u32::from_be_bytes(len) as usize;
+        let next = match self.fill(&mut len)? {
+            0 => return Ok(None),
+            4 => self.record_of(u32::from_be_bytes(len) as usize)?,
+            _ => None,
+        };
+        self.damaged |= next.is_none();
+        Ok(next)
+    }
+
+    /// The record after a length `len`, plain, after its length; `None` when it does not read.
+    fn record_of(&mut self, len: usize) -> io::Result<Option<Vec<u8>>> {
         if len > self.max {
             return Ok(None);
         }

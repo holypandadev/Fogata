@@ -22,7 +22,7 @@ use crate::{
         CHAT_CHAINS, CHAT_OPEN, CHAT_PROFILE, CHAT_SUMMARY, CHAT_TAILS, PlainRecords,
         SealingRecords, plain_records,
     },
-    store::{DAMAGED, SEALING_FILE, SET_ASIDE_FILE, is_temp_name, write_private},
+    store::{DAMAGED, SEALING_FILE, SET_ASIDE_FILE, is_temp_name, put_aside_once, write_private},
     vault::SEALED_FILE,
 };
 
@@ -429,6 +429,59 @@ pub(crate) fn leave_out_unreadable(
         .collect()
 }
 
+/// The files of the folder `dir` that a move sends ([`list`], without
+/// [`leave_out_unreadable`]'s), once each chat's journal or pins damaged since it was last
+/// read has its copy put aside ([`put_aside_unseen_damage`]).
+pub(crate) fn to_move(dir: &Path, key: Option<&DataKey>) -> Result<Vec<Item>> {
+    put_aside_unseen_damage(dir, key)?;
+    Ok(leave_out_unreadable(dir, list(dir)?, key))
+}
+
+/// Puts a copy aside, as reading the chat would, of each chat's journal or pins in the
+/// folder `dir` that stops at damage: one damaged after the chat was last read has none,
+/// and the journal goes only up to the damage, so what follows it would be left on the old
+/// computer, which forgets it once the account moved. A copy put aside before that holds
+/// the same is not made again. One that cannot be made stops the move.
+fn put_aside_unseen_damage(dir: &Path, key: Option<&DataKey>) -> Result<()> {
+    let Ok(chats) = fs::read_dir(dir.join("direct")) else {
+        return Ok(());
+    };
+    for chat in chats.flatten() {
+        let chat_name = chat.file_name().to_string_lossy().into_owned();
+        if !is_chat(&chat_name) {
+            continue;
+        }
+        for file in CHAT_CHAINS {
+            let path = chat.path().join(file);
+            if !fs::symlink_metadata(&path).is_ok_and(|m| m.is_file()) {
+                continue;
+            }
+            let cannot = || format!("cannot read {}", path.display());
+            let from = std::io::BufReader::new(fs::File::open(&path).with_context(cannot)?);
+            // One that does not open at all stops the move as it is sent.
+            let Ok(mut records) = PlainRecords::new(Box::new(from), key, file, &chat_name) else {
+                continue;
+            };
+            std::io::copy(&mut records, &mut std::io::sink()).with_context(cannot)?;
+            if records.damaged() {
+                let bytes = Zeroizing::new(fs::read(&path).with_context(cannot)?);
+                let aside = put_aside_once(&path, &bytes).with_context(|| {
+                    format!(
+                        "{} is damaged and no copy of it can be put aside",
+                        path.display()
+                    )
+                })?;
+                tracing::warn!(
+                    "{} is damaged: a copy moves too, as {}",
+                    path.display(),
+                    aside.display()
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
 /// A file being written on the new computer, under the folder being filled.
 pub(crate) enum Sink {
     Whole {
@@ -724,6 +777,93 @@ mod tests {
             );
         }
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A journal damaged after the chat was last read (no load saw it, so no copy of it was
+    /// put aside) moves with a copy of it, as one a load saw does: in a plain folder the copy
+    /// holds the records after the damage, which the journal read as it goes stops before. A
+    /// journal that only ends cut short, as a crash leaves it, gets one too, as a load gives
+    /// it; one that reads whole gets none.
+    #[test]
+    fn a_journal_damaged_since_it_was_read_moves_with_its_copy() {
+        use crate::direct::{
+            model::{Body, Chat, Item as ChatItem},
+            store::{DirectStore, Record},
+        };
+        for key in [None, Some(DataKey::generate().unwrap())] {
+            let dir = std::env::temp_dir().join(format!(
+                "fogata-unseen-damage-{}-{}",
+                key.is_some(),
+                std::process::id()
+            ));
+            let _ = fs::remove_dir_all(&dir);
+            let friend = fogata_crypto::DeviceIdentity::generate()
+                .unwrap()
+                .public_key();
+            let chat = hex::encode(friend.as_bytes());
+            let record = |n: u8| Record::Item {
+                item: ChatItem {
+                    id: [n; 16],
+                    mine: false,
+                    sent_ms: u64::from(n),
+                    got_ms: u64::from(n),
+                    seq: u64::from(n),
+                    at_ms: u64::from(n),
+                    body: Body::Message {
+                        text: format!("message {n}"),
+                        files: Vec::new(),
+                    },
+                    ttl_ms: 0,
+                    delivered: true,
+                },
+            };
+            let store = DirectStore::open_sealed(&dir, key.clone());
+            let mut whole = Chat::default();
+            let first = [record(1), record(2)];
+            for r in &first {
+                r.apply(&mut whole, &mut None);
+            }
+            store.append(&friend, &first, &whole).unwrap();
+            let path = dir.join("direct").join(&chat).join("journal");
+            let rel = |name: &str| format!("direct/{chat}/{name}");
+            assert!(
+                !to_move(&dir, key.as_ref())
+                    .unwrap()
+                    .iter()
+                    .any(|i| i.rel.contains(".damaged")),
+                "a copy of a journal that reads whole"
+            );
+            // Damage, then a record written after it.
+            let mut damaged = fs::read(&path).unwrap();
+            damaged.extend_from_slice(&[0, 0, 0, 3, 0xff, 0xfe, 0xfd]);
+            let after = serde_json::to_vec(&record(3)).unwrap();
+            damaged.extend_from_slice(&(after.len() as u32).to_be_bytes());
+            damaged.extend_from_slice(&after);
+            fs::write(&path, &damaged).unwrap();
+
+            let items = to_move(&dir, key.as_ref()).unwrap();
+            let item = items
+                .iter()
+                .find(|i| i.rel == rel("journal.damaged"))
+                .expect("no copy of the damaged journal moves");
+            assert!(matches!(item.kind, Kind::Damaged(_)));
+            assert_eq!(fs::read(&path).unwrap(), damaged, "the journal changed");
+            let Source::Whole(got) = open(&dir, item, key.as_ref()).unwrap() else {
+                panic!("a copy is read whole");
+            };
+            if key.is_none() {
+                assert_eq!(&got[..], &damaged[..], "the records after the damage");
+            }
+            // Listed again (a move tried again): no second copy.
+            let again = to_move(&dir, key.as_ref()).unwrap();
+            assert!(!again.iter().any(|i| i.rel == rel("journal.damaged.2")));
+            // The move given up, the chat read: its copy is that one.
+            assert_eq!(store.load(&friend).unwrap().chat.items().len(), 2);
+            let chat_dir = path.parent().unwrap();
+            assert_eq!(fs::read(chat_dir.join("journal.damaged")).unwrap(), damaged);
+            assert!(!chat_dir.join("journal.damaged.2").exists(), "copied twice");
+            fs::remove_dir_all(&dir).unwrap();
+        }
     }
 
     /// A chat's journal goes a record at a time, in a plain folder and in a sealed one,
