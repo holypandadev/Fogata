@@ -87,7 +87,9 @@ device module, desktop capture, audio processing...), not the C++ wrapper.
    of wrapper patch 32's (README.md, "On the network thread"): a start or stop of the
    audio engine or of Core Audio that hangs no longer holds ICE, DTLS and RTP.
    `RTCAudioDeviceModule` asks the module on that thread, the audio engine's own methods
-   of the module itself, after which its state is read again at once. A module the
+   of the module itself, after which its state is read again at once; the audio engine
+   module's own questions the voice engine asks (its platform voice processing path,
+   whether recording stops on mute) are passed on to it there. A module the
    application gives the factory stays on the network thread. Tested by
    `fogata_audio_device_thread_unittests`, which `build-macos.sh` builds and runs.
 
