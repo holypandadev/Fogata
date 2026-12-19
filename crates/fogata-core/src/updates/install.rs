@@ -1118,12 +1118,15 @@ mod tests {
             .map(|(_, parent)| parent.clone())
     }
 
-    /// The names and bytes of what is in `dir`, and in its folders.
+    /// The names and bytes of what is in `dir`, and in its folders; of the running lock, the
+    /// name only (Windows lets nobody else read a file locked as it is).
     fn contents(dir: &Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
         let mut out = Vec::new();
         for entry in fs::read_dir(dir).unwrap().flatten() {
             let path = entry.path();
-            if path.is_dir() {
+            if path.file_name().is_some_and(|name| name == "running.lock") {
+                out.push((path, Vec::new()));
+            } else if path.is_dir() {
                 out.extend(contents(&path));
             } else {
                 out.push((path.clone(), fs::read(&path).unwrap()));
