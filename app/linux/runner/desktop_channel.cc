@@ -279,12 +279,28 @@ void main_window(FlView* view, FlMethodCall* call) {
   respond(call, fl_value_new_float(corner));
 }
 
+// The window asks for attention, or stops: its urgency hint, which the panel shows on
+// its button. Called while the window is minimized with news and no tray icon to mark.
+void attention(FlView* view, FlMethodCall* call) {
+  FlValue* args = fl_method_call_get_args(call);
+  const bool on = args != nullptr &&
+                  fl_value_get_type(args) == FL_VALUE_TYPE_BOOL &&
+                  fl_value_get_bool(args);
+  GtkWidget* window = gtk_widget_get_toplevel(GTK_WIDGET(view));
+  if (GTK_IS_WINDOW(window)) {
+    gtk_window_set_urgency_hint(GTK_WINDOW(window), on);
+  }
+  respond(call, fl_value_new_null());
+}
+
 void method_call_cb(FlMethodChannel*, FlMethodCall* call, gpointer view) {
   const gchar* method = fl_method_call_get_name(call);
   if (strcmp(method, "requestBackground") == 0) {
     request_background(call);
   } else if (strcmp(method, "mainWindow") == 0) {
     main_window(FL_VIEW(view), call);
+  } else if (strcmp(method, "attention") == 0) {
+    attention(FL_VIEW(view), call);
   } else {
     g_autoptr(FlMethodResponse) response =
         FL_METHOD_RESPONSE(fl_method_not_implemented_response_new());

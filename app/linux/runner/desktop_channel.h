@@ -9,6 +9,7 @@
 //    whether it will, or null when the portal could not be asked.
 //  - "mainWindow": the splash window becomes the main one; answers its corner radius,
 //    round where the desktop composites windows, 0 for square corners.
+//  - "attention" <bool>: marks the window for attention (its urgency hint), or stops.
 // And it tells the application:
 //  - "windowCorner" <radius>: the corners turned round or square (maximized, tiled, full
 //    screen, or the desktop stopped compositing).
