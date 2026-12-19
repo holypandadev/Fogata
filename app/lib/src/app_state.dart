@@ -894,7 +894,10 @@ class AppState extends ChangeNotifier {
         }
       } catch (_) {}
       warnAtStart();
-      micHeldByStuckCalls.addListener(micHeldChanged);
+      // start() runs again after a move or a restore: followed once.
+      micHeldByStuckCalls
+        ..removeListener(micHeldChanged)
+        ..addListener(micHeldChanged);
       movingBook
         ..clear()
         ..ask = _askMoving;
@@ -2355,8 +2358,13 @@ class AppState extends ChangeNotifier {
   /// When the window was last hidden or minimized; null while it shows.
   int? _hiddenSinceMs;
 
+  /// Whether [_followNewWhileHidden] follows already.
+  var _followingNewWhileHidden = false;
+
   /// Counts the bell's news that came while the window was hidden or minimized
   /// ([newWhileHidden]), which the tray icon shows; nothing once the window shows again.
+  /// Followed once, though start() runs again after a move or a restore; a later start
+  /// only counts again.
   void _followNewWhileHidden() {
     void count() {
       if (windowShown.value) {
@@ -2368,6 +2376,11 @@ class AppState extends ChangeNotifier {
       newWhileHidden.value = notices.cameAfter(since);
     }
 
+    if (_followingNewWhileHidden) {
+      count();
+      return;
+    }
+    _followingNewWhileHidden = true;
     windowShown.addListener(count);
     notices.addListener(count);
     direct.addListener(count);
