@@ -60,6 +60,8 @@ FlutterWebRTC::~FlutterWebRTC() {
   // reading, the same way (sender_worker_, stats_worker_).
   sender_worker_.Close();
   stats_worker_.Close();
+  // The audio device lists, the same way (devices_worker_).
+  devices_worker_.Close();
   // A connection being made, the same way (connect_worker_).
   connect_worker_.Close();
   // A camera's or shared screen's capture stop, the same way (capture_worker_).

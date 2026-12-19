@@ -305,6 +305,13 @@ class FlutterWebRTCBase {
   // others.
   AudioWorker sender_worker_;
   AudioWorker stats_worker_;
+  // Fogata: the audio device lists read off the platform thread (getSources, the input
+  // kept chosen as they change, an output chosen): each waits for the audio device
+  // thread, which a sound server's start or reconnection can hold for seconds (wrapper
+  // patch 32), and the window froze meanwhile. A lane of their own, so that they wait
+  // behind no microphone being opened. FlutterWebRTC's destructor closes it with the
+  // others.
+  AudioWorker devices_worker_;
   // Fogata: a connection made off the platform thread (createPeerConnection, and the
   // voice engine's keeper with the first one): libwebrtc's factory makes it on its
   // signalling thread, which another connection's close can hold. FlutterWebRTC's

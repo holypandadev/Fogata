@@ -230,26 +230,26 @@ void FlutterWebRTCBase::EnsureWebRTCInitialized(bool enable_warp,
     // the sound server goes away (no device listed at all then) and when it is back.
     // Counted here, as it is told: an input asked for before it is asked for anew.
     input_changes_++;
-    task_runner_->EnqueueTask([this] { KeepRecordingDevice(); });
+    devices_worker_.Post("keepRecordingDevice", [this] { KeepRecordingDevice(); });
     EncodableMap info;
     info[EncodableValue("event")] = "onDeviceChange";
     event_channel()->Success(EncodableValue(info), false);
   });
 #ifdef __linux__
   // Fogata: libwebrtc tells nothing on Linux when inputs come and go. The watcher
-  // tells on its own thread; the audio device and the event channel are used from
-  // the platform thread only, in one task: the input is chosen again, then Dart
-  // hears of it as elsewhere ("onDeviceChange"), so a call can say when its
-  // microphone goes away and comes back. The task runner runs each task later,
-  // from the main loop and with its queue let go, so the event's own delivery can be
-  // queued from the task.
+  // tells on its own thread; the input is chosen again on the devices' lane, off the
+  // platform thread (the lists wait for the audio device thread), then Dart hears of
+  // it as elsewhere ("onDeviceChange"), from the platform thread, so a call can say
+  // when its microphone goes away and comes back.
   InputWatcher::Start([this] {
     input_changes_++;
-    task_runner_->EnqueueTask([this] {
+    devices_worker_.Post("keepRecordingDevice", [this] {
       KeepRecordingDevice();
-      EncodableMap info;
-      info[EncodableValue("event")] = "onDeviceChange";
-      event_channel()->Success(EncodableValue(info), false);
+      OnPlatform([this] {
+        EncodableMap info;
+        info[EncodableValue("event")] = "onDeviceChange";
+        event_channel()->Success(EncodableValue(info), false);
+      });
     });
   });
 #endif
