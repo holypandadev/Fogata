@@ -58,6 +58,11 @@
   <requires>
     <internet>always</internet>
   </requires>
+  <!-- Newest first; the first is the version Fogata is (app/lib/src/version.dart), dated as
+       its tag. -->
+  <releases>
+    <release version="0.1.0-beta.14" date="2026-12-16" type="development"/>
+  </releases>
   <content_rating type="oars-1.1">
     <content_attribute id="social-chat">intense</content_attribute>
     <content_attribute id="social-audio">intense</content_attribute>
