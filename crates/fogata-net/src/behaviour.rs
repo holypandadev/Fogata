@@ -21,7 +21,7 @@ use libp2p::{
 };
 
 use crate::{
-    codec::Guarded,
+    codec::{Guarded, Known},
     punches::Punches,
     rendezvous::AMINO_PROTOCOL,
     strangers::{KeepWanted, Wanted},
@@ -74,6 +74,8 @@ pub(crate) struct Options {
     pub(crate) wanted: Wanted,
     /// See [`ShownPeers`].
     pub(crate) shown: ShownPeers,
+    /// Members and friends, whose requests are read apart from strangers' (see codec.rs).
+    pub(crate) known: Known,
 }
 
 impl Behaviour {
@@ -157,12 +159,12 @@ impl Behaviour {
             kad: kad.into(),
             mdns: mdns.into(),
             member: request_response::Behaviour::with_codec(
-                message_codec(),
+                Guarded::new(MAX_MESSAGE_BYTES, options.known.clone()),
                 [(StreamProtocol::new(MEMBER_PROTOCOL), ProtocolSupport::Full)],
                 message_config(),
             ),
             friend: request_response::Behaviour::with_codec(
-                message_codec(),
+                Guarded::new(MAX_MESSAGE_BYTES, options.known),
                 [(StreamProtocol::new(FRIEND_PROTOCOL), ProtocolSupport::Full)],
                 message_config(),
             ),
@@ -191,7 +193,7 @@ impl Behaviour {
 /// a group), which grow past the library's 1 MiB for requests: up to 4 MiB each way, and
 /// never more data items than such a log needs (see codec.rs).
 pub(crate) fn message_codec<Req, Resp>() -> Guarded<Req, Resp> {
-    Guarded::new(MAX_MESSAGE_BYTES)
+    Guarded::new(MAX_MESSAGE_BYTES, Known::default())
 }
 
 pub(crate) const MAX_MESSAGE_BYTES: u64 = 4 * 1024 * 1024;

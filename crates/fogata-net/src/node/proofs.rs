@@ -290,6 +290,7 @@ impl Node {
         member.told = member.path.clone();
         member.worse_since = None;
         let (path, address) = (member.path.clone(), member.address.clone());
+        self.reknow(&peer);
         self.note_reached(&best, device);
         self.publish_members();
         // What it said this device's address is counts as a member's now.

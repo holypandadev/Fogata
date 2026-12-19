@@ -15,16 +15,24 @@
 //! being read are counted, all streams together, and a stream that would pass
 //! [`MAX_READING_BYTES`] fails: requests, which anyone can send, and answers, which come only
 //! to requests this device chose to send, each have a budget of their own, so a stranger's
-//! requests never keep this device from reading the logs it asked for.
+//! requests never keep this device from reading the logs it asked for. Requests from peers
+//! that are neither members nor friends here ([`Known`]) are read from a smaller budget of
+//! their own, [`MAX_STRANGER_BYTES`], and one connection of theirs holds at most
+//! [`MAX_STRANGER_LINK_BYTES`]: strangers that stall many streams keep other strangers out
+//! for a while, never the requests of members and friends.
 
 use std::{
+    collections::HashSet,
     io,
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 use futures::{AsyncRead, AsyncReadExt as _, AsyncWrite};
 use libp2p::{
-    StreamProtocol,
+    PeerId, StreamProtocol,
     request_response::{self, cbor},
 };
 use serde::{Serialize, de::DeserializeOwned};
@@ -33,17 +41,42 @@ use serde::{Serialize, de::DeserializeOwned};
 pub(crate) struct Guarded<Req, Resp> {
     inner: cbor::codec::Codec<Req, Resp>,
     max_bytes: u64,
+    known: Known,
+    /// The peer of the connection this codec reads for, with what that connection's
+    /// requests hold while the peer is a stranger; none in a codec not given to one.
+    link: Option<(PeerId, Arc<Reading>)>,
 }
 
 impl<Req, Resp> Guarded<Req, Resp> {
-    /// Messages of up to `max_bytes` each way.
-    pub(crate) fn new(max_bytes: u64) -> Self {
+    /// Messages of up to `max_bytes` each way, read from peers `known` tells.
+    pub(crate) fn new(max_bytes: u64, known: Known) -> Self {
         Self {
             inner: cbor::codec::Codec::default()
                 .set_request_size_maximum(max_bytes)
                 .set_response_size_maximum(max_bytes),
             max_bytes,
+            known,
+            link: None,
         }
+    }
+}
+
+/// The peers proven members or friends here, kept by the node for the codecs, which read
+/// requests from others from a budget of their own (see the module).
+#[derive(Clone, Default)]
+pub(crate) struct Known(Arc<Mutex<HashSet<PeerId>>>);
+
+impl Known {
+    pub(crate) fn add(&self, peer: PeerId) {
+        crate::locked(&self.0).insert(peer);
+    }
+
+    pub(crate) fn remove(&self, peer: &PeerId) {
+        crate::locked(&self.0).remove(peer);
+    }
+
+    fn has(&self, peer: &PeerId) -> bool {
+        crate::locked(&self.0).contains(peer)
     }
 }
 
@@ -52,8 +85,14 @@ impl<Req, Resp> Guarded<Req, Resp> {
 /// send one device together, and a bound on what streams that stall make it hold.
 pub(crate) const MAX_READING_BYTES: usize = 64 << 20;
 
-/// How much more of a message is made room for at a time: a message takes room as it comes,
-/// never all its limit up front, so a stream that sends little holds little.
+/// Most bytes of requests being read at once from peers that are neither members nor
+/// friends here, all streams together, and from one connection of theirs: what strangers
+/// send is small (a challenge, a hello, a friend request), and a whole message still fits.
+pub(crate) const MAX_STRANGER_BYTES: usize = 16 << 20;
+pub(crate) const MAX_STRANGER_LINK_BYTES: usize = 4 << 20;
+
+/// The room a message is first given: a message takes room as it comes, never all its limit
+/// up front, so a stream that sends little holds little. Room doubles as it fills.
 const READ_STEP: usize = 64 << 10;
 
 /// Bytes being read at once, all streams together (see the module).
@@ -98,8 +137,10 @@ impl Reading {
     }
 }
 
-/// The bytes of requests being read, from anyone.
+/// The bytes of requests being read, from members and friends.
 static REQUESTS: Reading = Reading::new(MAX_READING_BYTES);
+/// The bytes of requests being read, from strangers.
+static STRANGERS: Reading = Reading::new(MAX_STRANGER_BYTES);
 /// The bytes of answers being read, to requests this device sent.
 static ANSWERS: Reading = Reading::new(MAX_READING_BYTES);
 
@@ -107,13 +148,19 @@ static ANSWERS: Reading = Reading::new(MAX_READING_BYTES);
 /// message is decoded or refused.
 struct Held<'a> {
     reading: &'a Reading,
+    /// What the message's connection holds too, when it counts apart.
+    link: Option<Arc<Reading>>,
     bytes: usize,
 }
 
 impl Held<'_> {
     /// Holds `more` bytes more, unless that passes what may be read at once.
     fn grow(&mut self, more: usize) -> io::Result<()> {
-        if !self.reading.take(more) {
+        let taken = self.reading.take(more);
+        if !taken || self.link.as_ref().is_some_and(|link| !link.take(more)) {
+            if taken {
+                self.reading.give_back(more);
+            }
             return Err(io::Error::new(
                 io::ErrorKind::OutOfMemory,
                 "too many messages being read at once",
@@ -127,47 +174,54 @@ impl Held<'_> {
 impl Drop for Held<'_> {
     fn drop(&mut self) {
         self.reading.give_back(self.bytes);
+        if let Some(link) = &self.link {
+            link.give_back(self.bytes);
+        }
     }
 }
 
 /// Reads a whole message of up to `max_bytes`, refusing one of more data items than one per
 /// 32 bytes of that, for the inner codec to decode; and one that would make the messages
-/// being read at once hold more than `reading` allows. What it holds is given back once
-/// what is returned with it is dropped.
+/// being read at once hold more than `reading` allows, or than `link` does. What it holds is
+/// given back once what is returned with it is dropped.
 async fn read_checked<'a, T>(
     io: &mut T,
     max_bytes: u64,
     reading: &'a Reading,
+    link: Option<Arc<Reading>>,
 ) -> io::Result<(futures::io::Cursor<Vec<u8>>, Held<'a>)>
 where
     T: AsyncRead + Unpin + Send,
 {
     let max = usize::try_from(max_bytes).unwrap_or(usize::MAX);
-    let mut held = Held { reading, bytes: 0 };
+    let mut held = Held {
+        reading,
+        link,
+        bytes: 0,
+    };
+    // Read so far: `bytes[..filled]`; the rest is room made, zeroed once when made. A
+    // stream that sends a byte at a time costs a byte at a time, not a new part each read.
     let mut bytes: Vec<u8> = Vec::new();
-    while bytes.len() < max {
-        // Room for the next part is held before it is made, and the part is read into it.
-        let len = bytes.len();
-        let step = READ_STEP.min(max - len);
-        if bytes.capacity() < len + step {
-            let room = len + step;
-            held.grow(room.saturating_sub(held.bytes))?;
-            bytes.reserve_exact(room - len);
+    let mut filled = 0;
+    while filled < max {
+        if filled == bytes.len() {
+            // Room for more is held before it is made: twice as much, up to the limit.
+            let room = (bytes.len() * 2).max(READ_STEP).min(max);
+            held.grow(room - bytes.len())?;
+            bytes.reserve_exact(room - bytes.len());
+            bytes.resize(room, 0);
         }
-        bytes.resize(len + step, 0);
-        let n = match io.read(&mut bytes[len..]).await {
+        let n = match io.read(&mut bytes[filled..]).await {
             Ok(n) => n,
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => {
-                bytes.truncate(len);
-                continue;
-            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
             Err(e) => return Err(e),
         };
-        bytes.truncate(len + n);
         if n == 0 {
             break;
         }
+        filled += n;
     }
+    bytes.truncate(filled);
     let max_items = usize::try_from(max_bytes / 32).unwrap_or(usize::MAX);
     if too_many_items(&bytes, max_items) {
         return Err(io::Error::new(
@@ -183,6 +237,8 @@ impl<Req, Resp> Clone for Guarded<Req, Resp> {
         Self {
             inner: self.inner.clone(),
             max_bytes: self.max_bytes,
+            known: self.known.clone(),
+            link: self.link.clone(),
         }
     }
 }
@@ -196,11 +252,23 @@ where
     type Request = Req;
     type Response = Resp;
 
+    /// One for each connection, counting what a stranger's requests on it hold.
+    fn for_connection(&self, peer: &PeerId) -> Self {
+        Self {
+            link: Some((*peer, Arc::new(Reading::new(MAX_STRANGER_LINK_BYTES)))),
+            ..self.clone()
+        }
+    }
+
     async fn read_request<T>(&mut self, protocol: &StreamProtocol, io: &mut T) -> io::Result<Req>
     where
         T: AsyncRead + Unpin + Send,
     {
-        let (mut checked, _held) = read_checked(io, self.max_bytes, &REQUESTS).await?;
+        let (reading, link) = match &self.link {
+            Some((peer, link)) if !self.known.has(peer) => (&STRANGERS, Some(link.clone())),
+            _ => (&REQUESTS, None),
+        };
+        let (mut checked, _held) = read_checked(io, self.max_bytes, reading, link).await?;
         self.inner.read_request(protocol, &mut checked).await
     }
 
@@ -208,7 +276,7 @@ where
     where
         T: AsyncRead + Unpin + Send,
     {
-        let (mut checked, _held) = read_checked(io, self.max_bytes, &ANSWERS).await?;
+        let (mut checked, _held) = read_checked(io, self.max_bytes, &ANSWERS, None).await?;
         self.inner.read_response(protocol, &mut checked).await
     }
 
@@ -353,6 +421,7 @@ mod tests {
             &mut futures::io::Cursor::new(message.clone()),
             4 << 20,
             &reading,
+            None,
         ))
         .unwrap();
         assert_eq!(checked.into_inner(), message);
@@ -364,6 +433,7 @@ mod tests {
             &mut futures::io::Cursor::new(message),
             1000,
             &reading,
+            None,
         ))
         .unwrap();
         assert_eq!(checked.into_inner().len(), 1000);
@@ -379,7 +449,7 @@ mod tests {
         let mut streams: Vec<_> = (0..2).map(|_| Stalls { left: READ_STEP }).collect();
         let mut stalled: Vec<_> = streams
             .iter_mut()
-            .map(|io| read_checked(io, 4 << 20, &reading).boxed())
+            .map(|io| read_checked(io, 4 << 20, &reading, None).boxed())
             .collect();
         for read in &mut stalled {
             assert!(read.poll_unpin(&mut cx).is_pending());
@@ -387,7 +457,7 @@ mod tests {
         assert_eq!(reading.held(), 4 * READ_STEP);
         // Another fails at once rather than hold more.
         let mut more = Stalls { left: 10 };
-        let refused = read_checked(&mut more, 4 << 20, &reading)
+        let refused = read_checked(&mut more, 4 << 20, &reading, None)
             .boxed()
             .poll_unpin(&mut cx);
         match refused {
@@ -403,8 +473,105 @@ mod tests {
             &mut futures::io::Cursor::new(vec![0x40; 100]),
             4 << 20,
             &reading,
+            None,
         ));
         assert!(read.is_ok());
+    }
+
+    /// A stream that sends one byte a read, noting the room each read is given.
+    struct ByteByByte {
+        left: usize,
+        rooms: Vec<usize>,
+    }
+
+    impl AsyncRead for ByteByByte {
+        fn poll_read(
+            mut self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+            buf: &mut [u8],
+        ) -> std::task::Poll<io::Result<usize>> {
+            self.rooms.push(buf.len());
+            if self.left == 0 || buf.is_empty() {
+                return std::task::Poll::Ready(Ok(0));
+            }
+            buf[0] = 0x40;
+            self.left -= 1;
+            std::task::Poll::Ready(Ok(1))
+        }
+    }
+
+    /// Room is made, and zeroed, only as the message grows past it, by doubling: a peer that
+    /// sends a byte at a time costs a byte at a time. Before, each read made a part anew.
+    #[test]
+    fn a_message_sent_a_byte_at_a_time_makes_room_a_few_times_only() {
+        let reading = Reading::new(MAX_READING_BYTES);
+        let len = 3 * READ_STEP + 5;
+        let mut io = ByteByByte {
+            left: len,
+            rooms: Vec::new(),
+        };
+        let (checked, held) =
+            futures::executor::block_on(read_checked(&mut io, 8 << 20, &reading, None)).unwrap();
+        assert_eq!(checked.into_inner().len(), len);
+        // Room was made where a read was given no less than the one before.
+        let made = 1 + io.rooms.windows(2).filter(|w| w[1] >= w[0]).count();
+        assert!(made <= 4, "room made {made} times");
+        assert_eq!(reading.held(), 4 * READ_STEP);
+        drop(held);
+        assert_eq!(reading.held(), 0);
+    }
+
+    /// A stranger's streams that stall hold no more than one connection of theirs may, from
+    /// the strangers' budget: requests of a member on another connection are still read.
+    #[test]
+    fn a_strangers_stalled_requests_leave_members_room() {
+        use futures::FutureExt as _;
+        use request_response::Codec as _;
+        let waker = futures::task::noop_waker();
+        let mut cx = std::task::Context::from_waker(&waker);
+        let known = Known::default();
+        let codec = Guarded::<fogata_proto::MemberRequest, fogata_proto::MemberResponse>::new(
+            4 << 20,
+            known.clone(),
+        );
+        let protocol = StreamProtocol::new("/fogata/member/1");
+        let (stranger, member) = (PeerId::random(), PeerId::random());
+        known.add(member);
+        let mut theirs = codec.for_connection(&stranger);
+        let mut streams: Vec<_> = (0..2)
+            // Each holds twice what it sent: room for more.
+            .map(|_| Stalls {
+                left: MAX_STRANGER_LINK_BYTES / 4,
+            })
+            .collect();
+        let mut codecs: Vec<_> = (0..3).map(|_| theirs.clone()).collect();
+        let mut stalled = Vec::new();
+        for (io, codec) in streams.iter_mut().zip(&mut codecs) {
+            let mut read = request_response::Codec::read_request(codec, &protocol, io).boxed();
+            assert!(read.poll_unpin(&mut cx).is_pending());
+            stalled.push(read);
+        }
+        assert_eq!(STRANGERS.held(), MAX_STRANGER_LINK_BYTES);
+        // Another on that connection fails at once.
+        let mut more = Stalls { left: 10 };
+        let refused = request_response::Codec::read_request(&mut theirs, &protocol, &mut more)
+            .boxed()
+            .poll_unpin(&mut cx);
+        assert!(matches!(
+            refused,
+            std::task::Poll::Ready(Err(ref e)) if e.kind() == io::ErrorKind::OutOfMemory
+        ));
+        // The member's is read from the budget of members and friends.
+        let mut ours = codec.for_connection(&member);
+        let mut io = Stalls { left: 10 };
+        let before = REQUESTS.held();
+        let mut read = request_response::Codec::read_request(&mut ours, &protocol, &mut io).boxed();
+        assert!(read.poll_unpin(&mut cx).is_pending());
+        assert!(REQUESTS.held() > before);
+        assert_eq!(STRANGERS.held(), MAX_STRANGER_LINK_BYTES);
+        drop(read);
+        drop(stalled);
+        assert_eq!(STRANGERS.held(), 0);
     }
 
     #[test]
@@ -444,7 +611,10 @@ mod tests {
         use libp2p::request_response::Codec as _;
         let read = |bytes: Vec<u8>| {
             futures::executor::block_on(async {
-                let mut codec = Guarded::<MemberRequest, MemberResponse>::new(4 * 1024 * 1024);
+                let mut codec = Guarded::<MemberRequest, MemberResponse>::new(
+                    4 * 1024 * 1024,
+                    Known::default(),
+                );
                 let protocol = StreamProtocol::new(fogata_proto::MEMBER_PROTOCOL);
                 codec
                     .read_request(&protocol, &mut futures::io::Cursor::new(bytes))
@@ -462,7 +632,8 @@ mod tests {
         nested.push(0x00);
         assert!(read(nested).is_err());
         let good = futures::executor::block_on(async {
-            let mut codec = Guarded::<MemberRequest, MemberResponse>::new(4 * 1024 * 1024);
+            let mut codec =
+                Guarded::<MemberRequest, MemberResponse>::new(4 * 1024 * 1024, Known::default());
             let protocol = StreamProtocol::new(fogata_proto::MEMBER_PROTOCOL);
             let mut wire = Vec::new();
             let request = MemberRequest::Push {
@@ -498,11 +669,11 @@ mod tests {
             futures::executor::block_on(async {
                 let protocol = StreamProtocol::new(FRIEND_PROTOCOL);
                 let mut wire = Vec::new();
-                Guarded::<A, FriendResponse>::new(1024 * 1024)
+                Guarded::<A, FriendResponse>::new(1024 * 1024, Known::default())
                     .write_request(&protocol, &mut wire, request)
                     .await
                     .unwrap();
-                Guarded::<B, FriendResponse>::new(1024 * 1024)
+                Guarded::<B, FriendResponse>::new(1024 * 1024, Known::default())
                     .read_request(&protocol, &mut futures::io::Cursor::new(wire))
                     .await
                     .unwrap()
@@ -554,11 +725,11 @@ mod tests {
             futures::executor::block_on(async {
                 let protocol = StreamProtocol::new(MEMBER_PROTOCOL);
                 let mut wire = Vec::new();
-                Guarded::<A, MemberResponse>::new(1024 * 1024)
+                Guarded::<A, MemberResponse>::new(1024 * 1024, Known::default())
                     .write_request(&protocol, &mut wire, request)
                     .await
                     .unwrap();
-                Guarded::<B, MemberResponse>::new(1024 * 1024)
+                Guarded::<B, MemberResponse>::new(1024 * 1024, Known::default())
                     .read_request(&protocol, &mut futures::io::Cursor::new(wire))
                     .await
                     .unwrap()

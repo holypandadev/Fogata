@@ -137,6 +137,7 @@ impl Node {
         } else {
             self.members.remove(&peer).map(|m| m.device)
         };
+        self.reknow(&peer);
         self.publish_members();
         if let Some(device) = device {
             self.kept_member_gone(group, &device);
