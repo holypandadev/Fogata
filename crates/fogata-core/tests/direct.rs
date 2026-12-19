@@ -1258,6 +1258,14 @@ async fn voice_messages_come_by_themselves_and_stay_played() {
 /// not come by themselves (it comes when asked for), kept when they do.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_voice_message_that_is_not_one_comes_as_a_file() {
+    // On Windows this test timed out waiting for the file asked for, about once in 700 runs,
+    // never yet with what the copies did: it is written out, and shown only if it fails.
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::new(
+            "info,fogata_core=debug,fogata_net=debug",
+        ))
+        .with_writer(std::io::stderr)
+        .try_init();
     let _one = ONE_AT_A_TIME.lock().await;
     let base = std::env::temp_dir().join(format!("fogata-direct-notvoice-{}", std::process::id()));
     let (dir_a, dir_b) = friends(&base);
