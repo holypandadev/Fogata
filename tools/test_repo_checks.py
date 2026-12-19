@@ -315,8 +315,9 @@ class WebrtcStable(unittest.TestCase):
     NOW = 1_800_000_000_000
 
     def stable(self, milestone, webrtc=None, days_ago=1):
-        return {"milestone": milestone, "version": f"{milestone}.0.1.2", "platform": "Linux",
-                "hashes": {"webrtc": webrtc or self.COMMIT},
+        # The later the release, the higher its last number, as Chrome's versions go.
+        return {"milestone": milestone, "version": f"{milestone}.0.1.{1000 - days_ago}",
+                "platform": "Linux", "hashes": {"webrtc": webrtc or self.COMMIT},
                 "time": self.NOW - days_ago * self.DAY}
 
     def verdict(self, pins, *releases):
@@ -366,6 +367,47 @@ class WebrtcStable(unittest.TestCase):
         undated = self.stable(157)
         del undated["time"]
         self.assertEqual(self.verdict(pins, undated)[0], "warning")
+
+    def test_stable_going_back_and_forth_does_not_restart_a_clock(self):
+        pins = (156, "8078", self.COMMIT)
+        days = check_stable.MOVE_MILESTONE_DAYS
+        # M157 first shipped days + 1 ago; a respin of M156 since is the newest release.
+        level, text = self.verdict(pins, self.stable(156, days_ago=1),
+                                   self.stable(157, days_ago=5),
+                                   self.stable(157, days_ago=days + 1),
+                                   self.stable(156, days_ago=40))
+        self.assertEqual(level, "error", text)
+        self.assertIn("1 milestone(s) behind", text)
+        self.assertIn(f"for {days + 1} days", text)
+        # Newer merges: a release without a WebRTC commit, or one of the older milestone,
+        # between them does not stop the count at it.
+        fix_days = check_stable.MOVE_FIX_DAYS
+        new = "2" * 40
+        undated = self.stable(156, new, 3)
+        del undated["hashes"]
+        level, text = self.verdict(pins, self.stable(156, new, 1), undated,
+                                   self.stable(155, days_ago=4),
+                                   self.stable(156, new, fix_days + 1),
+                                   self.stable(156, None, 30))
+        self.assertEqual(level, "error", text)
+        self.assertIn(f"for {fix_days + 1} days", text)
+
+    def test_a_pin_ahead_of_chrome_is_not_behind(self):
+        pins = (156, "8078", self.COMMIT)
+        old = "3" * 40
+        # pins.sh takes a merge no Stable release ships yet: a warning, never a failure.
+        level, text = self.verdict(pins, self.stable(156, old, 1), self.stable(156, old, 60))
+        self.assertEqual(level, "warning", text)
+        self.assertIn("has not shipped yet", text)
+        # Chrome shipped pins.sh's commit, then went back to an older one for a respin: up
+        # to date, as no release after the last with pins.sh's commit ships another...
+        level, text = self.verdict(pins, self.stable(156, None, 1), self.stable(156, old, 20))
+        self.assertEqual(level, "ok", text)
+        # ...while a release after it does, counted from the first of those.
+        level, text = self.verdict(pins, self.stable(156, "2" * 40, 9),
+                                   self.stable(156, None, 20), self.stable(156, old, 40))
+        self.assertEqual(level, "error", text)
+        self.assertIn("for 9 days", text)
 
     def test_every_platform_is_asked(self):
         milestone, branch, commit = check_stable.pinned(check_stable.PINS.read_text())
