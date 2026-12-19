@@ -118,7 +118,7 @@ jobs:
         run: |
           $found = Get-Command unzip -CommandType Application -ErrorAction SilentlyContinue
           if (-not $found) {
-            $git = (Get-Command git -CommandType Application -ErrorAction Stop).Source
+            $git = @(Get-Command git -CommandType Application -ErrorAction Stop)[0].Source
             $usr = Join-Path (Split-Path (Split-Path $git)) 'usr\bin'
             if (-not (Test-Path (Join-Path $usr 'unzip.exe'))) {
               Write-Output "::error::no unzip.exe in Git for Windows' $usr"
