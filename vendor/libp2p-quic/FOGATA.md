@@ -133,7 +133,11 @@ QUIC in 4.2 and the bounds of incoming connections in 3.2, says why):
    retry packet (about 150 bytes) and nothing else; a host that is there comes back with the
    proof one round trip later, its neighbour found, and gets the handshake's replies. At
    most `LINK_RETRIES` (51, 64 KiB as the kernel counts them) such retry packets go within
-   `on_link::LINGER`; past them the sender gets nothing and tries again. Below that queue,
+   `on_link::LINGER`, `LINK_RETRIES_PER_ADDRESS` (3) of them to one address; past them the
+   sender gets nothing and tries again, and the first time the bound is hit since it was
+   last free is said in the log. A host of the network that forges first packets from many
+   addresses can still keep new local peers from connecting over QUIC while it lasts (TCP
+   and connections already open are untouched). Below that queue,
    handshakes are answered as upstream does. Earlier attempts each slowed the network lab's
    `dht-liars` past its limit (whose public hosts share one network with the devices, so
    every handshake there is on the link): a share of room for the replies, which a real
@@ -142,7 +146,8 @@ QUIC in 4.2 and the bounds of incoming connections in 3.2, says why):
    `only_a_crowded_send_queue_retries_unproven_addresses_of_the_link`,
    `only_crowded_unproven_handshakes_of_the_link_get_a_retry` (the decision, `link_turn`),
    `the_send_queue_is_read`,
-   `retries_to_unproven_addresses_of_the_link_are_bounded_and_come_back`. A send queue that
+   `retries_to_unproven_addresses_of_the_link_are_bounded_and_come_back`,
+   `one_address_takes_a_few_retry_places_only`. A send queue that
    cannot be read (a system policy that refuses `SIOCOUTQ` on UDP sockets) counts as
    crowded, and is said once in the log.
 

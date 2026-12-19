@@ -354,33 +354,58 @@ fn link_turn(
     answers: bool,
     queued: Option<usize>,
     retries: &mut LinkRetries,
+    ip: IpAddr,
     now: Instant,
 ) -> Option<bool> {
     if !TURNS || validated || !on_link || answers || !crowded(queued) {
         return None;
     }
-    Some(retries.take(now))
+    Some(retries.take(ip, now))
 }
 
+/// Fogata: retry packets one address of the device's own networks may be sent within
+/// [`on_link::LINGER`]: a host that is there comes back with the proof after one, so a few
+/// cover a lost packet, and one address (forged or not) cannot take every place of
+/// [`LINK_RETRIES`].
+const LINK_RETRIES_PER_ADDRESS: usize = 3;
+
 /// Fogata: the retry packets sent to unproven addresses of the device's own networks within
-/// the last [`on_link::LINGER`], [`LINK_RETRIES`] at most.
+/// the last [`on_link::LINGER`], [`LINK_RETRIES`] at most, [`LINK_RETRIES_PER_ADDRESS`] to
+/// one address.
 #[derive(Debug, Default)]
-struct LinkRetries(VecDeque<Instant>);
+struct LinkRetries {
+    sent: VecDeque<(Instant, IpAddr)>,
+    /// Whether the bound was said in the log since it was last free.
+    said: bool,
+}
 
 impl LinkRetries {
-    /// Takes a place for a retry packet sent `now`, if one is free.
-    fn take(&mut self, now: Instant) -> bool {
+    /// Takes a place for a retry packet sent to `ip` `now`, if one is free.
+    fn take(&mut self, ip: IpAddr, now: Instant) -> bool {
         while self
-            .0
+            .sent
             .front()
-            .is_some_and(|sent| now.saturating_duration_since(*sent) >= on_link::LINGER)
+            .is_some_and(|(sent, _)| now.saturating_duration_since(*sent) >= on_link::LINGER)
         {
-            self.0.pop_front();
+            self.sent.pop_front();
         }
-        if self.0.len() >= LINK_RETRIES {
+        if self.sent.len() >= LINK_RETRIES {
+            // Handshakes from the local network go unanswered while this lasts: said once
+            // each time, so that it can be seen (many forged first packets, or a send queue
+            // that stays full).
+            if !std::mem::replace(&mut self.said, true) {
+                tracing::warn!(
+                    "every retry place for the local network is taken: unproven handshakes \
+                     from it go unanswered for a while"
+                );
+            }
             return false;
         }
-        self.0.push_back(now);
+        self.said = false;
+        if self.sent.iter().filter(|(_, to)| *to == ip).count() >= LINK_RETRIES_PER_ADDRESS {
+            return false;
+        }
+        self.sent.push_back((now, ip));
         true
     }
 }
@@ -910,6 +935,7 @@ impl<P: Provider> Stream for Listener<P> {
                             Some(0)
                         },
                         &mut self.link_retries,
+                        ip,
                         Instant::now(),
                     );
                     if let Some(retry) = turn {
@@ -1480,6 +1506,7 @@ mod tests {
     fn only_crowded_unproven_handshakes_of_the_link_get_a_retry() {
         let now = Instant::now();
         let crowded_queue = Some(CROWDED_ABOVE + 1);
+        let ip: IpAddr = [192, 168, 1, 20].into();
         let turn = |validated, on_link, answers, queued| {
             link_turn(
                 validated,
@@ -1487,6 +1514,7 @@ mod tests {
                 answers,
                 queued,
                 &mut LinkRetries::default(),
+                ip,
                 now,
             )
         };
@@ -1510,15 +1538,22 @@ mod tests {
             "answered lately"
         );
         let mut retries = LinkRetries::default();
-        for _ in 0..LINK_RETRIES {
-            let _ = link_turn(false, true, false, crowded_queue, &mut retries, now);
+        for i in 0..LINK_RETRIES {
+            let at = host(i);
+            let _ = link_turn(false, true, false, crowded_queue, &mut retries, at, now);
         }
-        let past = link_turn(false, true, false, crowded_queue, &mut retries, now);
+        let past = link_turn(false, true, false, crowded_queue, &mut retries, ip, now);
         assert_eq!(
             past,
             if TURNS { Some(false) } else { None },
             "past the bound"
         );
+    }
+
+    /// Host `i` of a /16 of the local network.
+    fn host(i: usize) -> IpAddr {
+        let i = u16::try_from(i).unwrap();
+        [10, 0, (i >> 8) as u8, i as u8].into()
     }
 
     /// Retry packets to unproven addresses of the device's own networks are bounded within
@@ -1528,23 +1563,42 @@ mod tests {
         assert_eq!(LINK_RETRIES, 51);
         let mut retries = LinkRetries::default();
         let start = Instant::now();
-        for _ in 0..LINK_RETRIES {
-            assert!(retries.take(start));
+        for i in 0..LINK_RETRIES {
+            assert!(retries.take(host(i), start));
         }
         assert!(
-            !retries.take(start + Duration::from_secs(1)),
+            !retries.take(host(1000), start + Duration::from_secs(1)),
             "past the bound"
         );
         assert!(
-            retries.take(start + on_link::LINGER),
+            retries.take(host(1000), start + on_link::LINGER),
             "a place back after LINGER"
         );
-        for _ in 1..LINK_RETRIES {
-            assert!(retries.take(start + on_link::LINGER), "every place back");
+        for i in 1..LINK_RETRIES {
+            assert!(
+                retries.take(host(1000 + i), start + on_link::LINGER),
+                "every place back"
+            );
         }
         assert!(
-            !retries.take(start + on_link::LINGER),
+            !retries.take(host(2000), start + on_link::LINGER),
             "and no more than the bound"
+        );
+    }
+
+    /// One address takes a few retry places only, whatever is left for the others.
+    #[test]
+    fn one_address_takes_a_few_retry_places_only() {
+        let mut retries = LinkRetries::default();
+        let start = Instant::now();
+        for _ in 0..LINK_RETRIES_PER_ADDRESS {
+            assert!(retries.take(host(1), start));
+        }
+        assert!(!retries.take(host(1), start), "past its share");
+        assert!(retries.take(host(2), start), "another still gets one");
+        assert!(
+            retries.take(host(1), start + on_link::LINGER),
+            "its places back after LINGER"
         );
     }
 }
