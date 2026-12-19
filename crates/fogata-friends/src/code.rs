@@ -28,8 +28,8 @@ use crate::{FriendError, secret::derive};
 pub const CODE_LIFETIME_MS: u64 = 10 * 60 * 1000;
 /// Failed runs after which the inviting device stops answering a code.
 pub const MAX_FAILED_RUNS: u32 = 3;
-/// Wrong gates from one place (an address, an IPv6 /64, a relay) after which the inviting
-/// device stops answering a code from there. A wrong gate tests one guess of the code, as a
+/// Wrong gates from one place (an address, an IPv6 /56, a relay) after which the inviting
+/// device stops counting wrong gates from there (a right one is still answered). A wrong gate tests one guess of the code, as a
 /// failed run does, so the guesses stay bounded; it is a budget of its own because a gate
 /// costs nothing to make up: with the runs' three, a stranger who reached the device could
 /// end the code with three junk messages, and a person who typed the code wrong a few times
