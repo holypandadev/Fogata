@@ -807,9 +807,10 @@ mod tests {
             n.move_group(x, keep()).unwrap()
         })
         .await;
-        // Other moves on the log as it was, until one comes first in the order.
+        // Other moves on the log as it was, until one comes first in the order: about one
+        // in sixteen does, so 64 tries missed now and then (1 run in 40); 1024 do not.
         let mut won = None;
-        for t in 0..64 {
+        for t in 0..1024 {
             let mut copy = log.clone();
             let new = copy.new_log_for_move(&ana, 1000 + t).unwrap();
             copy.move_to(&ana, &new, 1001 + t).unwrap();
@@ -842,7 +843,7 @@ mod tests {
             assert!(seen.1);
         }
         let (to, (_, runs_ours, asked, pending, kept)) =
-            won.expect("no other move came first in 64");
+            won.expect("no other move came first in 1024");
         assert!(!runs_ours, "the new log nobody follows stops");
         assert_eq!(
             asked,
