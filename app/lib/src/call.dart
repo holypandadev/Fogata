@@ -855,7 +855,10 @@ class Call extends ChangeNotifier {
   /// Every step checks whether the call ended meanwhile, and stops there. A step that
   /// throws (the video library, a renderer, the voice engine) is said as the media bridge's
   /// failure is, rather than leaving a call with no engine and nothing said: the room goes
-  /// on, its chat too, as it does then.
+  /// on, its chat too, as it does then. The call then ends ([stop]): what the start had
+  /// opened already (the media bridge that lets the others connect, the microphone, the
+  /// camera) is let go of, rather than left half started, sending a voice the person was
+  /// told could not be set up.
   Future<void> start() => _whileOpening(() async {
     try {
       await _start();
@@ -863,6 +866,7 @@ class Call extends ChangeNotifier {
       _trace('start: $e');
       debugPrint('the call could not start: $e');
       _report(l10n.callSetupFailed);
+      unawaited(stop());
     }
   });
 
