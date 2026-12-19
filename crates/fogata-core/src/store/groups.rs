@@ -226,6 +226,25 @@ impl Store {
         } else {
             self.write_log(new)?;
         }
+        // This device's own move that lost to another made at the same time (from level
+        // seven any manager moves a full log, and the common order applies one move only):
+        // the new log listed for it, which no other member follows, gives way to the one
+        // that applies, which takes its name. Its file goes.
+        let gave_way = list.groups[at]
+            .moved
+            .as_ref()
+            .filter(|m| m.to != new_id)
+            .and_then(|m| {
+                (list.groups.iter()).position(|g| {
+                    g.group_id == m.to
+                        && g.moved_from.as_deref() == Some(old_id.as_str())
+                        && g.moved.is_none()
+                })
+            })
+            .map(|i| list.groups.remove(i));
+        let at = (list.groups.iter())
+            .position(|g| g.group_id == old_id)
+            .context("no such group")?;
         // Noted whole already. One only marked (its new log declined, and taken since) is
         // noted now: the new log takes the group's name and what it saw.
         if list.groups[at]
@@ -237,10 +256,16 @@ impl Store {
         {
             return Ok(known.name.clone());
         }
-        let name = list.groups[at].name.clone();
-        let before = free_name(&list.groups, &format!("{name} (before moving)"));
+        // Named "before moving" once: a move that gave way leaves it so.
+        let name = match &gave_way {
+            Some(lost) => lost.name.clone(),
+            None => {
+                let name = list.groups[at].name.clone();
+                list.groups[at].name = free_name(&list.groups, &format!("{name} (before moving)"));
+                name
+            }
+        };
         let old_group = &mut list.groups[at];
-        old_group.name = before;
         old_group.moved = Some(MovedGroup {
             to: new_id.clone(),
             ms: now_ms,
@@ -270,7 +295,16 @@ impl Store {
             }
         };
         self.merge_history(old, &new.group_id())?;
+        let lost = (gave_way.as_ref())
+            .and_then(|g| hex::decode(&g.group_id).ok())
+            .and_then(|b| GroupId::from_bytes(&b).ok());
+        if let Some(lost) = &lost {
+            self.merge_history(lost, &new.group_id())?;
+        }
         self.write_groups(&held, &list)?;
+        if let Some(lost) = &lost {
+            let _ = fs::remove_file(self.log_path(lost));
+        }
         Ok(name)
     }
 
@@ -1010,6 +1044,43 @@ mod tests {
             .unwrap();
         assert_eq!(is.name, "Our fire");
         assert_eq!(is.moved_from, Some(hex::encode(old.group_id().as_bytes())));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// This device moved a group, and another manager's move made at the same time is the
+    /// one that applies: the new log of the move made here gives way to it, which takes the
+    /// group's name, and the old group is named "before moving" once.
+    #[test]
+    fn a_move_made_here_that_lost_gives_way_to_the_one_that_applies() {
+        let dir =
+            std::env::temp_dir().join(format!("fogata-store-gave-way-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let store = Store::open(dir.clone()).unwrap();
+        let (me, _) = store.identity().unwrap();
+        let old = GroupLog::create(&me, "Campfire", 1).unwrap();
+        store.save_group_log(&old, "Our fire").unwrap();
+        let ours = GroupLog::create(&me, "Campfire", 2).unwrap();
+        let theirs = GroupLog::create(&me, "Campfire", 3).unwrap();
+        assert_eq!(
+            store.record_move(&old.group_id(), &ours, 10).unwrap(),
+            "Our fire"
+        );
+        assert!(store.log_path(&ours.group_id()).exists());
+        assert_eq!(
+            store.record_move(&old.group_id(), &theirs, 11).unwrap(),
+            "Our fire"
+        );
+        let groups = store.groups().unwrap();
+        let id = |log: &GroupLog| hex::encode(log.group_id().as_bytes());
+        assert!(groups.iter().all(|g| g.group_id != id(&ours)));
+        assert!(!store.log_path(&ours.group_id()).exists());
+        let new = groups.iter().find(|g| g.group_id == id(&theirs)).unwrap();
+        assert_eq!(new.name, "Our fire");
+        assert_eq!(new.moved_from, Some(id(&old)));
+        let was = groups.iter().find(|g| g.group_id == id(&old)).unwrap();
+        assert_eq!(was.name, "Our fire (before moving)");
+        assert_eq!(was.moved.as_ref().map(|m| m.to.clone()), Some(id(&theirs)));
+        assert_eq!(groups.len(), 2);
         fs::remove_dir_all(&dir).unwrap();
     }
 
