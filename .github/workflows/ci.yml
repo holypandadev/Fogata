@@ -668,14 +668,33 @@ jobs:
         with:
           persist-credentials: false
 
-      # The windows-2025 image of mid-December 2026 has no unzip, which flutter-action's setup needs.
+      # The windows-2025 image of mid-December 2026 has no unzip on its path, which
+      # flutter-action's setup needs. Git for Windows, part of the image, ships one in usr\bin:
+      # that one goes at the end of the path (Windows' own find, sort and link stay first),
+      # and nothing is installed from a package feed.
       - name: Put unzip on the path
         shell: pwsh
         run: |
-          if (-not (Get-Command unzip -ErrorAction SilentlyContinue)) {
-            choco install unzip -y --no-progress
-            exit $LASTEXITCODE
+          $found = Get-Command unzip -CommandType Application -ErrorAction SilentlyContinue
+          if (-not $found) {
+            $git = (Get-Command git -CommandType Application -ErrorAction Stop).Source
+            $usr = Join-Path (Split-Path (Split-Path $git)) 'usr\bin'
+            if (-not (Test-Path (Join-Path $usr 'unzip.exe'))) {
+              Write-Output "::error::no unzip.exe in Git for Windows' $usr"
+              exit 1
+            }
+            $env:PATH = "$env:PATH;$usr"
+            "PATH=$env:PATH" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            $found = Get-Command unzip -CommandType Application -ErrorAction SilentlyContinue
+            if (-not $found) {
+              Write-Output '::error::unzip is still not on the path'
+              exit 1
+            }
           }
+          $exe = @($found)[0].Source
+          $version = & $exe -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "unzip: $exe ($(@($version)[0]))"
 
       - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
         with:
