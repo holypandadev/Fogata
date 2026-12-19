@@ -1,4 +1,4 @@
-//! Makers of the level two, three, five and six corpora, run by hand (`--ignored`).
+//! Makers of the level two, three, five, six and seven corpora, run by hand (`--ignored`).
 
 use super::*;
 
@@ -199,6 +199,69 @@ fn write_the_level_six_corpus() {
     std::fs::write(
         dir.join("level-six.txt"),
         as_level_six(|| judged_with(&worlds, false)),
+    )
+    .unwrap();
+}
+
+/// Makes the corpus of level seven and what it judges of it, into the folder
+/// `FOGATA_LEVEL_SEVEN_CORPUS` names: by the version that brought level seven only, before
+/// any later level, and never while level seven judges the corpus there otherwise than
+/// [`JUDGED_SEVEN`] says. Its worlds hold what level seven was made for: boxes in the slack,
+/// keys, boxes, Commits and Resyncs that count as nothing, a manager's move and the step
+/// down its new log starts with, and a member's share of a log.
+#[test]
+#[ignore]
+fn write_the_level_seven_corpus() {
+    let dir = std::env::var_os("FOGATA_LEVEL_SEVEN_CORPUS").expect("FOGATA_LEVEL_SEVEN_CORPUS");
+    assert_eq!(
+        Level::CURRENT,
+        Level::Seven,
+        "made by the version of level seven only"
+    );
+    if !CORPUS_SEVEN.is_empty() {
+        let worlds = corpus_five_of(CORPUS_SEVEN);
+        assert_eq!(as_level_seven(|| judged_with(&worlds, false)), JUDGED_SEVEN);
+    }
+    // The first three even histories (the usual room for a run) that reach seven with keys
+    // and boxes, fill the log for a move, and that a manager not first moves; with
+    // the new log of each, which starts with that manager's step down and where a member
+    // wrote past its share.
+    let mut worlds = Vec::new();
+    for k in 1..64 {
+        if worlds.len() == 6 {
+            break;
+        }
+        let Some([old, new]) = level_seven_corpus_worlds(2 * k) else {
+            continue;
+        };
+        let (was, now) = (
+            judged_world(&old, old.entries.iter().cloned()),
+            judged_world(&new, new.entries.iter().cloned()),
+        );
+        let state = was.state();
+        let moved_by_manager = was
+            .moved()
+            .is_some_and(|(h, _)| state.ladder.first() != Some(&was.entries[&h].author));
+        let stepped =
+            (now.state().applied.iter()).any(|h| StepDown::of(&now.entries[h].body).is_some());
+        if state.level == Level::Seven
+            && (state.applied.iter()).any(|h| PqBoxes::of(&was.entries[h].body).is_some())
+            && was.fill().full_for_move()
+            && moved_by_manager
+            && now.state().level == Level::Seven
+            && stepped
+        {
+            worlds.extend([old, new]);
+        }
+    }
+    assert_eq!(worlds.len(), 6);
+    let bytes = corpus_five_bytes(&worlds);
+    assert_eq!(corpus_five_of(&bytes).len(), worlds.len());
+    let dir = std::path::Path::new(&dir);
+    std::fs::write(dir.join("level-seven.bin"), bytes).unwrap();
+    std::fs::write(
+        dir.join("level-seven.txt"),
+        as_level_seven(|| judged_with(&worlds, false)),
     )
     .unwrap();
 }
