@@ -93,6 +93,10 @@ version = "0.17"
 [dependencies.socket2]
 version = "0.6"
 
+# Fogata: the socket's send queue, read on Linux and Android (src/transport.rs, `queued`).
+[target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies.libc]
+version = "0.2"
+
 [dependencies.thiserror]
 version = "2"
 

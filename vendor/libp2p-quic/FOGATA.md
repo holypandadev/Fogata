@@ -123,6 +123,25 @@ QUIC in 4.2 and the bounds of incoming connections in 3.2, says why):
    socket asks for a 4 MiB receive buffer (`RECEIVE_BUFFER`; the kernel gives at most what
    it allows, on Linux `net.core.rmem_max`, with its default twice the default buffer).
    Test: `the_receive_buffer_has_room_past_the_default`.
+8. On Linux and Android, the replies to an incoming handshake from an address of the
+   device's own networks that has not answered lately (change 5) wait in the kernel for its
+   neighbour like a dial's packets, outside the turns, and the first packet's source may be
+   forged: anyone on the local network could fill the send buffer with handshakes from
+   addresses where no host is. `src/transport.rs`: while the socket's send queue (read with
+   `SIOCOUTQ`) holds more than the dials that take turns may leave there (`CROWDED_ABOVE`,
+   `IN_ALL` + `VOUCHED_IN_ALL`), such a sender that has not proven its address is sent a
+   retry packet (about 150 bytes) and nothing else; a host that is there comes back with the
+   proof one round trip later, its neighbour found, and gets the handshake's replies. At
+   most `LINK_RETRIES` (51, 64 KiB as the kernel counts them) such retry packets go within
+   `on_link::LINGER`; past them the sender gets nothing and tries again. Below that queue,
+   handshakes are answered as upstream does. Earlier attempts each slowed the network lab's
+   `dht-liars` past its limit (whose public hosts share one network with the devices, so
+   every handshake there is on the link): a share of room for the replies, which a real
+   peer's handshakes filled (3 tries), and a retry for every such handshake, 3 of 60 runs
+   past 30 s against 0 of 60 for main run beside it. Tests:
+   `only_a_crowded_send_queue_retries_unproven_addresses_of_the_link`,
+   `the_send_queue_is_read`,
+   `retries_to_unproven_addresses_of_the_link_are_bounded_and_come_back`.
 
 To move to a new upstream version: download it, apply these changes again, keep this list
 true, and run `tools/vendor_diff.py libp2p-quic` to see that nothing else differs.
