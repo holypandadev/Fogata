@@ -32,8 +32,8 @@ use crate::{
 /// How judging goes, apart from the levels: raised whenever what any level keeps of the same
 /// entries changes, so that verdicts written before count for nothing. 2: level seven. 3:
 /// level seven lets a manager move a full log, and knows the step down its new log starts
-/// with.
-const JUDGING: u32 = 3;
+/// with. 4: what level seven no longer counts, only where its author saw the raise to seven.
+const JUDGING: u32 = 4;
 
 /// What [`Verdicts`] start with, and their format.
 const MAGIC: &[u8; 8] = b"fgjudged";

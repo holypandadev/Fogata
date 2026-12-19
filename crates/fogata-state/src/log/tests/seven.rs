@@ -512,3 +512,68 @@ fn rename_by(log: &mut GroupLog, who: &Device, t: u64) -> Result<Entry, StateErr
         t,
     )
 }
+
+/// What level seven counts as nothing (a key that repeats its author's latest, boxes written
+/// again, MLS Commits and Resyncs) counts as it did where it was written before the raise
+/// to seven: the raise changes nothing of what was kept and applied before it, on any copy.
+/// After it, the same count as nothing.
+#[test]
+fn what_was_written_before_the_raise_to_seven_counts_as_at_six() {
+    let (mut log, ana, bea, carlos) = with_keys(Level::Six);
+    let group = log.group_id();
+    let rotation = log.rotate(&ana.id, 20).unwrap();
+    let boxes = log.pq_boxes_of(&rotation.hash());
+    let boxes = log.get(&boxes[0]).unwrap().body.clone();
+    let repeated = PqKey {
+        key: bea.id.pq_public(),
+    }
+    .body();
+    let commit = Body::Commit {
+        link: EpochLink {
+            epoch: 0,
+            prev: None,
+        },
+        changes: Changes::new([carlos.key()], []),
+        payload: payload_digest(b"c"),
+        welcome: Some(payload_digest(b"w")),
+    };
+    // Each on the one before, so that every later entry is signed on them.
+    let write = |log: &mut GroupLog, mls: Body, t: u64| -> Vec<EntryHash> {
+        let mut written = Vec::new();
+        for (who, body) in [(&bea, repeated.clone()), (&ana, boxes.clone()), (&ana, mls)] {
+            let entry = Entry::sign(&who.id, group, log.heads(), t, body);
+            written.push(entry.hash());
+            log.insert(entry).unwrap();
+        }
+        written
+    };
+    let at_six = write(&mut log, commit, 30);
+    let live = |log: &GroupLog, hashes: &[EntryHash]| -> Vec<bool> {
+        let budget = &log.full().budget;
+        hashes.iter().map(|h| budget.live.contains(h)).collect()
+    };
+    assert_eq!(live(&log, &at_six), [true; 3]);
+    let before = log.fill();
+    let applied = log.state().applied.clone();
+    log.raise_level(&ana.id, Level::Seven, 40).unwrap();
+    assert_eq!(log.level(), Level::Seven);
+    assert_eq!(live(&log, &at_six), [true; 3]);
+    assert_eq!(log.fill().entries, before.entries + 1);
+    assert!(applied.iter().all(|h| log.state().applied.contains(h)));
+    // After the raise, the same count as nothing.
+    let resync = Body::Resync {
+        link: EpochLink {
+            epoch: 1,
+            prev: Some(at_six[2]),
+        },
+        payload: payload_digest(b"r"),
+    };
+    let at_seven = write(&mut log, resync, 50);
+    assert_eq!(live(&log, &at_seven), [false; 3]);
+    assert_eq!(log.fill().entries, before.entries + 1);
+    // What every copy makes of them, whatever came first.
+    let mut fresh = GroupLog::empty(group);
+    fresh.insert_all(log.entries().cloned());
+    assert_eq!(fresh.fill(), log.fill());
+    assert_eq!(fresh.state().applied, log.state().applied);
+}
