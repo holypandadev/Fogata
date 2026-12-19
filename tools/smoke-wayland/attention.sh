@@ -5,14 +5,16 @@
 # no input of a person stands behind. In a session of session.sh (KWin on a virtual
 # output), the Flatpak given (of `flutter build linux --debug -t
 # integration_test/attention_test.dart`, made by tools/beta/flatpak.sh --unsigned
-# --test-bundle) starts; once it is up a KWin script minimizes its window, the copy asks
-# for attention, and a KWin script reports what KWin then holds of the window, on the
-# session bus to a listener here. It must want attention, and must still be minimized
-# and not the active window: the copy may not take the focus by asking.
+# --test-bundle) starts, then a window of another application (other_window.c), the one a
+# person works in; a KWin script minimizes the copy's window and makes the other one
+# active, the copy asks for attention, and a KWin script reports what KWin then holds of
+# the copy's window, on the session bus to a listener here. It must want attention, and
+# must still be minimized and not the active window: the copy may not take the focus by
+# asking. (With no other window active, KWin lets any activation through.)
 #
 # Usage: tools/smoke-wayland/attention.sh <out> <Fogata.flatpak>
-# Needs what session.sh needs, flatpak with the org.freedesktop.Platform 26.08 runtime and
-# python3 with dbus and gi. <out>/summary.txt has one line a check. Exits 0 when the
+# Needs what session.sh needs, flatpak with the org.freedesktop.Platform 26.08 runtime,
+# python3 with dbus and gi, a C compiler and GTK 3's headers. <out>/summary.txt has one line a check. Exits 0 when the
 # window was marked as it should be, 1 when not, 3 when it cannot run here.
 set -uo pipefail
 APP_ID=dev.holypanda.fogata
@@ -84,10 +86,16 @@ script.stop(dbus_interface="org.kde.kwin.Script")' "$out" "$1"
     tail -n 40 "$out/app.log" >&2
     exit 1
   fi
-  sleep 1
+  "$out/other_window" > "$out/other.log" 2>&1 &
+  other=$!
+  sleep 2
   report before
   kwin 'for (const w of workspace.windowList()) {
-  if (w.normalWindow && (w.desktopFileName.indexOf("fogata") >= 0 || w.resourceClass.indexOf("fogata") >= 0)) w.minimized = true;
+  if (!w.normalWindow) continue;
+  if (w.desktopFileName.indexOf("fogata") >= 0 || w.resourceClass.indexOf("fogata") >= 0) w.minimized = true;
+}
+for (const w of workspace.windowList()) {
+  if (w.normalWindow && w.caption.indexOf("other window") >= 0) workspace.activeWindow = w;
 }'
   sleep 1
   report minimized
@@ -97,15 +105,19 @@ script.stop(dbus_interface="org.kde.kwin.Script")' "$out" "$1"
   sleep 2
   report asked
   touch "$out/attention-end"
-  wait "$app"
-  sleep 0.5
+  # The test ends; the window of an integration test on the desktop stays until closed.
+  sleep 2
+  kill "$app" "$other" 2> /dev/null
+  flatpak kill "$APP_ID" > /dev/null 2>&1
+  wait "$app" "$other" 2> /dev/null
   failed=0
+  grep -q "All tests passed" "$out/app.log" || { say "WRONG: the copy's test did not pass (see $out/app.log)"; failed=1; }
   said() { grep "^$1 " "$out/kwin-said.txt" | head -n 1; }
   before=$(said before) minimized=$(said minimized) asked=$(said asked)
   say "before: ${before:-nothing reported}"
   say "minimized: ${minimized:-nothing reported}"
   say "asked: ${asked:-nothing reported}"
-  [[ $minimized == *"attention=false minimized=true"* ]] ||
+  [[ $minimized == *"attention=false minimized=true active=false"* ]] ||
     { say "WRONG: the window was not minimized, or wanted attention before it asked"; failed=1; }
   [[ $asked == *"attention=true minimized=true active=false"* ]] ||
     { say "WRONG: KWin did not mark the minimized window, or the copy took the focus"; failed=1; }
@@ -128,10 +140,15 @@ for tool in flatpak gdbus python3; do
   command -v "$tool" > /dev/null || missing+=("$tool")
 done
 python3 -I -c 'import dbus, gi' 2> /dev/null || missing+=("python3's dbus and gi")
+command -v cc > /dev/null || missing+=(cc)
+pkg-config --exists gtk+-3.0 2> /dev/null || missing+=("GTK 3's headers")
 if [[ ${#missing[@]} -gt 0 ]]; then
   echo "attention: missing ${missing[*]}" >&2
   exit 3
 fi
+# shellcheck disable=SC2046
+cc -O1 -Wall -o "$out/other_window" "$here/other_window.c" $(pkg-config --cflags --libs gtk+-3.0) ||
+  exit 1
 # As drop.sh: Qt's KDE theme crashes KWin at its start in a home folder with no Plasma
 # settings.
 QT_QPA_PLATFORMTHEME=${QT_QPA_PLATFORMTHEME:-generic} \
