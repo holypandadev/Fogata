@@ -912,6 +912,37 @@ impl Core {
         Ok(book.profile)
     }
 
+    /// Waits up to `wait` for the data folder `dir` to be free for a core to start in, as a
+    /// core that just stopped, or a move, lets go of it with the last of its tasks; fails if
+    /// it is still held then. Nothing in the folder changes.
+    pub fn wait_until_free(dir: &FsPath, wait: std::time::Duration) -> Result<()> {
+        // By the clock: each try that finds the folder held takes a moment itself (the lock is
+        // tried again for a while before it is said to be held), so a count of tries waited
+        // several times what it said.
+        let until = std::time::Instant::now() + wait;
+        let held = loop {
+            match Store::open(dir.to_path_buf()).and_then(|store| store.hold_running().map(drop)) {
+                Ok(()) => return Ok(()),
+                Err(e) if std::time::Instant::now() >= until => break e,
+                Err(_) => std::thread::sleep(std::time::Duration::from_millis(100)),
+            }
+        };
+        Err(held.context(format!(
+            "the data folder {} is still in use {}s after Fogata stopped: try again in a moment",
+            dir.display(),
+            wait.as_secs()
+        )))
+    }
+
+    /// [`Self::wait_until_free`] before [`Self::start`]: says first that this copy is up, for
+    /// an install that put it in place (see [`updates::note_started`]), as nothing of it has
+    /// changed the folder yet. A first start after an install that the person quits while it
+    /// waits is not undone.
+    pub fn wait_to_start(dir: &FsPath, wait: std::time::Duration) -> Result<()> {
+        updates::note_waiting(dir);
+        Self::wait_until_free(dir, wait)
+    }
+
     /// Opens the data folder and starts the node with every group and the friends.
     pub fn start(data_dir: PathBuf, options: NetOptions) -> Result<(Core, CoreEvents)> {
         let store = Store::open(data_dir)?;

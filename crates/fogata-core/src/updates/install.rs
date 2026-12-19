@@ -123,7 +123,25 @@ pub fn note_started() {
 pub(crate) fn note_starting(dir: &Path) {
     #[cfg(test)]
     tests::seen(dir);
-    #[cfg(not(test))]
+    note_up(dir);
+}
+
+/// Says that this copy is up before it waits for the data folder `dir` to be free for its
+/// core ([`crate::Core::wait_to_start`]), held a moment by a copy that is ending: one quit
+/// there, on its first start after an install, is kept in place rather than undone. It
+/// started, and nothing of it changed the folder yet: the version it replaced is let go of
+/// on a folder as that version left it.
+pub(crate) fn note_waiting(dir: &Path) {
+    note_up(dir);
+}
+
+/// [`note_started`] for a copy whose data folder is `dir`.
+fn note_up(dir: &Path) {
+    #[cfg(test)]
+    if let Some(parent) = tests::install_of(dir) {
+        mark_started(&parent).expect("the started mark");
+        return;
+    }
     let _ = dir;
     note_started();
 }
@@ -1087,6 +1105,78 @@ mod tests {
     /// The data folder a test watches, and whether its layout was marked when its start said
     /// it was up (`None` until then).
     static WATCHED: Mutex<Option<(std::path::PathBuf, Option<bool>)>> = Mutex::new(None);
+
+    /// Data folders of tests, each with the folder an install of its copy would be in.
+    static INSTALLS: Mutex<Vec<(std::path::PathBuf, std::path::PathBuf)>> = Mutex::new(Vec::new());
+
+    /// Where a test put the install of the copy whose data folder is `dir`.
+    pub(super) fn install_of(dir: &Path) -> Option<std::path::PathBuf> {
+        let installs = INSTALLS.lock().unwrap();
+        installs
+            .iter()
+            .find(|(data, _)| data == dir)
+            .map(|(_, parent)| parent.clone())
+    }
+
+    /// The names and bytes of what is in `dir`, and in its folders.
+    fn contents(dir: &Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
+        let mut out = Vec::new();
+        for entry in fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                out.extend(contents(&path));
+            } else {
+                out.push((path.clone(), fs::read(&path).unwrap()));
+            }
+        }
+        out.sort();
+        out
+    }
+
+    /// The first start after an install, on Windows, finds the data folder still held a
+    /// moment (by the copy that ended, or another of its processes) and waits for it; the
+    /// person quits there. It said it is up before it waited, so the install keeps it rather
+    /// than put back the version it replaced (the swap reads the mark), and the folder is as
+    /// that version left it: nothing of the new one changed it, as nothing of it may change
+    /// before the mark.
+    #[test]
+    fn a_first_start_quit_while_it_waits_for_the_folder_is_kept() {
+        let root = std::env::temp_dir().join(format!("fogata-up-waiting-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let (data, install) = (root.join("data"), root.join("install"));
+        crate::Core::create_profile(&data, "Ana", None).unwrap();
+        let _ = fs::remove_file(data.join(crate::store::LAYOUT_FILE));
+        fs::create_dir_all(&install).unwrap();
+        fs::write(install.join(super::UPDATE_LOCK), b"").unwrap();
+        INSTALLS
+            .lock()
+            .unwrap()
+            .push((data.clone(), install.clone()));
+        let held = crate::Store::open(data.clone())
+            .unwrap()
+            .hold_running()
+            .unwrap();
+        let before = contents(&data);
+        let waited =
+            crate::Core::wait_to_start(&data, std::time::Duration::from_millis(300)).unwrap_err();
+        assert!(format!("{waited:#}").contains("still in use"), "{waited:#}");
+        assert!(
+            install.join(super::STARTED_MARK).is_file(),
+            "not up: the install would put the version it replaced back"
+        );
+        assert_eq!(
+            contents(&data),
+            before,
+            "the folder changed before the core started"
+        );
+        drop(held);
+        // Free, the wait ends at once, and the core starts there as ever.
+        fs::remove_file(install.join(super::STARTED_MARK)).unwrap();
+        crate::Core::wait_to_start(&data, std::time::Duration::from_millis(300)).unwrap();
+        assert!(install.join(super::STARTED_MARK).is_file());
+        INSTALLS.lock().unwrap().retain(|(d, _)| *d != data);
+        fs::remove_dir_all(&root).unwrap();
+    }
 
     /// Called by [`super::note_starting`].
     pub(super) fn seen(dir: &Path) {
