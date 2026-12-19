@@ -852,3 +852,34 @@ async fn a_friend_that_changes_its_profile_again_and_again_is_taken_now_and_then
     .await;
     drop(node_a);
 }
+
+/// The device that made a link may be one nobody can reach (behind a router that gives it a
+/// new port for every destination), while the device that uses the link can be reached: the
+/// maker dials it, having found it announced under the link (see
+/// `the_maker_of_a_link_dials_whoever_it_finds_announced_under_it` in friend_lookups.rs),
+/// and the request comes on that connection although the device using the link never
+/// reached the maker itself.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_link_s_maker_that_nobody_reaches_gets_the_request_once_it_dials_out() {
+    let _one = ONE_AT_A_TIME.lock().await;
+    let ana = Arc::new(DeviceIdentity::generate().unwrap());
+    let bea = Arc::new(DeviceIdentity::generate().unwrap());
+    let book_a = FriendBook::new(&ana, "Ana", 1).unwrap();
+    let book_b = FriendBook::new(&bea, "Bea", 1).unwrap();
+    let (node_a, _events_a) = node(ana, book_a, 0, Vec::new());
+    let port = free_port();
+    let (node_b, _events_b) = node(bea.clone(), book_b, port, Vec::new());
+    let mut link = node_a.create_friend_link().await.unwrap();
+    // No address of Ana's that works: Bea has no way to her.
+    link.addrs.clear();
+    node_b.use_friend_link(link).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let book = node_a.friends().await.unwrap().unwrap();
+    assert!(book.incoming.is_empty(), "Bea reached Ana by herself");
+    let bea_at = loopback(port).with(fogata_net::multiaddr::Protocol::P2p(node_b.local_peer()));
+    node_a.dial(vec![bea_at], None).await.unwrap();
+    until_book(&node_a, PROMPT, "Bea's request", |book| {
+        book.incoming.contains_key(&bea.public_key())
+    })
+    .await;
+}

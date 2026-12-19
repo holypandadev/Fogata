@@ -667,7 +667,20 @@ Known limits:
 - Networks that block UDP leave TCP, where punching is less reliable.
 - A device behind a NAT that changes the port per destination cannot publish a usable
   address. It can still find members and dial out; members reach it through a member it is
-  connected to.
+  connected to. It dials out to the other end of a friend link too: the device that uses a
+  link announces itself under the link's secret, and the link's maker looks there at every
+  lookup while the link is shown and dials whoever it finds, so the request comes on the
+  maker's own connection (a code is found the same way at both ends). That reaches a
+  device that can be dialled: a public one, or one behind a router that lets in what comes
+  from anyone once it has sent anything. An address others confirmed is no proof of that:
+  it only says the router keeps one port for every destination, and most routers (Linux's
+  masquerade, the lab's "cone", most likely the NATs of GitHub's hosted computers too: in a
+  call check there the link's maker was behind a NAT that changes the port per destination,
+  the other end had a confirmed address, and the link ran out) still let in only what comes
+  from where the device itself sent. Between such a device and one behind a NAT that
+  changes the port per destination, two strangers with a link or code have no member to go
+  through and no way to each other: the link or code runs out and both say so
+  (`friends-link-symmetric-cone` in the lab).
 
 ### 3.5 Results in the network lab
 
@@ -700,6 +713,8 @@ default program does not know any of them).
 | a public device flooded with 512 incoming connections from 16 addresses (64 peers, as one peer gets 8 in) that ask it something cheap every half minute, and a member behind a symmetric NAT (`inbound-flood`) | The member comes in, one of the stranger's connections closing for it, and its message arrives. |
 | a public device sent silent TCP connections from 8 addresses, and a device behind a router sent them from one local address, each as fast as they close, each device limited to 2048 open files (`silent-flood`) | Each holds at most a few dozen sockets more than usual (the local one used up all 2048, and could no longer write its files, when the local network had no limit), and its member's message arrives. |
 | two members on one local network, mDNS only, and a neighbour answering every query with made-up peers and sending unasked answers (`mdns-flood`) | They find each other and talk; a bounded number of the made-up peers is taken, and few are dialled. |
+| a friend link with no member to go through: the device that shows it behind a NAT that changes the port per destination, the one that uses it public (`friends-link-symmetric`), and the other way round (`friends-link-symmetric-back`) | To be measured. Expected: the request arrives and both are friends, the maker dialling the device it finds announced under the link (or, `-back`, the address in the link). |
+| the same, the device that uses the link behind a cone NAT (`friends-link-symmetric-cone`, not run by default) | To be measured. Expected: no contact (known limit); neither takes the other for a friend. |
 | two devices with local addresses, friends and members of a group (`lan-sealed`) | Their announcements on the lab DHT hold no local address in clear, only sealed names; the other device opens them with the friend secret and with the group's, a stranger with secrets of its own opens none. |
 
 The lab routers drop unsolicited packets addressed to themselves, as home routers do. If a

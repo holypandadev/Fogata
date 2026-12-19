@@ -263,6 +263,117 @@ mod tests {
     use super::*;
     use crate::node::friends::Target;
 
+    /// The device that made a link may be one nobody can dial: behind a router that gives it
+    /// a new port for every destination, the address it announces is no use to anyone. The
+    /// device that uses the link announces itself under the link too, so while the link is
+    /// shown its maker looks there at every lookup and dials whoever it finds (the device
+    /// using the link sends its request on that connection; see
+    /// `a_link_s_maker_that_nobody_reaches_gets_the_request_once_it_dials_out` in
+    /// tests/friends.rs). With no link shown, nothing is looked up there.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_maker_of_a_link_dials_whoever_it_finds_announced_under_it() {
+        use std::sync::Arc;
+
+        use fogata_crypto::DeviceIdentity;
+        use fogata_friends::{FriendBook, FriendLink};
+
+        use crate::{
+            NodeConfig,
+            node::{start, tests::inspect},
+        };
+        let ana = Arc::new(DeviceIdentity::generate().unwrap());
+        let book = FriendBook::new(&ana, "Ana", 1).unwrap();
+        // The DHT on, at a bootstrap node that is never dialled (this computer's own address).
+        let nobody = PeerId::random();
+        let (node, _events) = start(NodeConfig {
+            identity: ana.clone(),
+            groups: Vec::new(),
+            friends: Some(book),
+            listen_port: 0,
+            bootstrap: vec![
+                format!("/ip4/127.0.0.1/udp/9/quic-v1/p2p/{nobody}")
+                    .parse()
+                    .unwrap(),
+            ],
+            use_dht: true,
+            use_mdns: false,
+            bridge: false,
+            peers: Vec::new(),
+            remembered: Vec::new(),
+            hidden: false,
+            spill_dir: None,
+        })
+        .unwrap();
+        let device = ana.public_key();
+        let (without, looked, expected, target, dialled, dialling) = inspect(&node, move |n| {
+            let requesters = |n: &Node| -> HashSet<RecordKey> {
+                let f = n.friends.as_ref().unwrap();
+                f.keys
+                    .iter()
+                    .filter(|(_, (target, _))| *target == Target::Requester)
+                    .map(|(key, _)| key.clone())
+                    .collect()
+            };
+            let now_secs = now_ms() / 1000;
+            n.friends_look_again();
+            n.friend_slot(now_secs);
+            let without = requesters(n);
+            let link = FriendLink::new(
+                device,
+                "Ana",
+                n.local_peer().to_bytes(),
+                Vec::new(),
+                now_ms(),
+            )
+            .unwrap();
+            let expected: HashSet<RecordKey> =
+                rendezvous::lookup_keys(&[link.rendezvous()], now_secs)
+                    .into_iter()
+                    .collect();
+            n.friends.as_mut().unwrap().link = Some(link);
+            n.friends_look_again();
+            n.friend_slot(now_secs);
+            let looked = requesters(n);
+            // Bea announced herself under the link at a public address.
+            let bea = PeerId::random();
+            n.swarm
+                .behaviour_mut()
+                .kad
+                .as_mut()
+                .unwrap()
+                .add_address(&bea, "/ip4/203.0.113.7/udp/4001/quic-v1".parse().unwrap());
+            let pending = |n: &Node| {
+                n.swarm
+                    .network_info()
+                    .connection_counters()
+                    .num_pending_outgoing()
+            };
+            let before = pending(n);
+            if let Some(key) = looked.iter().next() {
+                n.on_friend_providers(key, Target::Requester, None, HashSet::from([bea]));
+            }
+            let target = n.friends.as_ref().unwrap().targets.get(&bea).copied();
+            (
+                without,
+                looked,
+                expected,
+                target,
+                pending(n) - before,
+                n.dialling_found.contains(&bea),
+            )
+        })
+        .await;
+        node.shutdown().await.unwrap();
+        assert!(without.is_empty(), "looked up under a link nobody showed");
+        assert_eq!(looked, expected);
+        assert_eq!(target, Some(Target::Requester));
+        assert_eq!(
+            dialled, 1,
+            "the device found under the link was not dialled"
+        );
+        assert!(dialling);
+    }
+
     #[test]
     fn only_the_device_that_made_a_link_is_asked_with_it() {
         let (maker, other) = (PeerId::random(), PeerId::random());
