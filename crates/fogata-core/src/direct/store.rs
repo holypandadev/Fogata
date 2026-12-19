@@ -42,7 +42,7 @@ use fogata_crypto::{
     DevicePublicKey,
     at_rest::{
         BOX_OVERHEAD, CHAIN_START, DataKey, Form, HEADER_LEN, MAGIC, SealReader, SealWriter,
-        TAG_LEN, chain_header, chain_link, sealed_form, stream_len,
+        TAG_LEN, chain_header, chain_link, is_stream_len, sealed_form,
     },
 };
 use fogata_net::files::{Kept, kept_context, open_kept};
@@ -1127,10 +1127,11 @@ impl DirectStore {
         Ok(dir)
     }
 
-    /// Whether a whole copy of an attachment is kept here: of its size, or sealed.
+    /// Whether a whole copy of an attachment is kept here: of its size, or sealed (as now or
+    /// by an earlier copy).
     pub fn has_copy(&self, friend: &DevicePublicKey, file: &Attachment) -> bool {
         fs::metadata(self.file_path(friend, file)).is_ok_and(|m| {
-            m.len() == file.size || (self.key.is_some() && m.len() == stream_len(file.size))
+            m.len() == file.size || (self.key.is_some() && is_stream_len(m.len(), file.size))
         })
     }
 
@@ -4642,7 +4643,10 @@ mod tests {
         assert!(store.has_copy(&friend, &file));
         let kept = fs::read(store.file_path(&friend, &file)).unwrap();
         assert!(sealed_form(&kept).is_some());
-        assert_eq!(kept.len() as u64, stream_len(file.size));
+        assert_eq!(
+            kept.len() as u64,
+            fogata_crypto::at_rest::stream_len(file.size)
+        );
         let (mut reader, size) = store.open_file(&friend, &file).unwrap();
         assert_eq!(size, file.size);
         let mut back = Vec::new();
