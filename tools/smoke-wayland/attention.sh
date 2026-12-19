@@ -7,14 +7,17 @@
 # integration_test/attention_test.dart`, made by tools/beta/flatpak.sh --unsigned
 # --test-bundle) starts, then a window of another application (other_window.c), the one a
 # person works in; a KWin script minimizes the copy's window and makes the other one
-# active, the copy asks for attention, and a KWin script reports what KWin then holds of
+# active, a click lands in it (fake_pointer.c: KWin marks a window only once a person's
+# input came, and takes an unserialed activation as theirs while none has), the copy asks
+# for attention, and a KWin script reports what KWin then holds of
 # the copy's window, on the session bus to a listener here. It must want attention, and
 # must still be minimized and not the active window: the copy may not take the focus by
 # asking. (With no other window active, KWin lets any activation through.)
 #
 # Usage: tools/smoke-wayland/attention.sh <out> <Fogata.flatpak>
 # Needs what session.sh needs, flatpak with the org.freedesktop.Platform 26.08 runtime,
-# python3 with dbus and gi, a C compiler and GTK 3's headers. <out>/summary.txt has one line a check. Exits 0 when the
+# python3 with dbus and gi, a C compiler, GTK 3's headers, wayland-scanner and
+# plasma-wayland-protocols' fake-input.xml. <out>/summary.txt has one line a check. Exits 0 when the
 # window was marked as it should be, 1 when not, 3 when it cannot run here.
 set -uo pipefail
 APP_ID=dev.holypanda.fogata
@@ -101,6 +104,12 @@ script.stop(dbus_interface="org.kde.kwin.Script")' "$out" "$1"
 for (const w of workspace.windowList()) {
   if (w.normalWindow && w.caption.indexOf("other window") >= 0) workspace.activeWindow = w;
 }'
+  kwin 'for (const w of workspace.windowList()) {
+  if (w.normalWindow && w.caption.indexOf("other window") >= 0) w.frameGeometry = {x: 100, y: 100, width: 400, height: 300};
+}'
+  sleep 1
+  "$out/tools/fake_pointer" to 300 250 wait 300 press wait 100 release wait 300 > "$out/pointer.log" 2>&1 ||
+    { say "WRONG: the click could not be made (see $out/pointer.log)"; exit 1; }
   sleep 1
   report minimized
   touch "$out/attention-go"
@@ -146,7 +155,10 @@ for tool in flatpak gdbus python3; do
 done
 python3 -I -c 'import dbus, gi' 2> /dev/null || missing+=("python3's dbus and gi")
 command -v cc > /dev/null || missing+=(cc)
-pkg-config --exists gtk+-3.0 2> /dev/null || missing+=("GTK 3's headers")
+command -v wayland-scanner > /dev/null || missing+=(wayland-scanner)
+pkg-config --exists gtk+-3.0 wayland-client 2> /dev/null || missing+=("GTK 3's or Wayland's headers")
+protocol=/usr/share/plasma-wayland-protocols/fake-input.xml
+[[ -e $protocol ]] || missing+=("$protocol")
 if [[ ${#missing[@]} -gt 0 ]]; then
   echo "attention: missing ${missing[*]}" >&2
   exit 3
@@ -154,6 +166,19 @@ fi
 # shellcheck disable=SC2046
 cc -O1 -Wall -o "$out/other_window" "$here/other_window.c" $(pkg-config --cflags --libs gtk+-3.0) ||
   exit 1
+tools=$out/tools
+mkdir -p "$tools"
+wayland-scanner client-header "$protocol" "$tools/fake-input-client-protocol.h" &&
+  wayland-scanner private-code "$protocol" "$tools/fake-input-protocol.c" || exit 1
+# shellcheck disable=SC2046
+cc -O1 -Wall -I"$tools" -o "$tools/fake_pointer" "$here/fake_pointer.c" "$tools/fake-input-protocol.c" \
+  $(pkg-config --cflags --libs wayland-client) || exit 1
+# KWin gives its fake input only to a program whose desktop file asks for it (KWin keeps its
+# permission checks here): this one's, in the session's home (session.sh indexes it).
+apps=$out/session/home/.local/share/applications
+mkdir -p "$apps"
+printf '%s\n' "[Desktop Entry]" "Type=Application" "Name=fake pointer" "Exec=$tools/fake_pointer" \
+  "NoDisplay=true" "X-KDE-Wayland-Interfaces=org_kde_kwin_fake_input" > "$apps/fogata-fake-pointer.desktop"
 # As drop.sh: Qt's KDE theme crashes KWin at its start in a home folder with no Plasma
 # settings. KWin keeps its permission checks: without them every client is privileged,
 # and its activations go through as a person's would (the second run).
