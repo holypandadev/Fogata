@@ -94,6 +94,8 @@ pub(super) struct Kept {
     /// Logs found damaged whose copy could not be put aside: nothing is written to them, as
     /// written whole they would lose what the copy would hold.
     uncopied: HashSet<GroupId>,
+    /// Logs whose old copies were looked for in this run.
+    swept: HashSet<GroupId>,
 }
 
 /// The entries of a log file, read from its start.
@@ -175,6 +177,11 @@ impl Store {
                 added: 0,
             },
         );
+    }
+
+    /// Whether group `id`'s old copies are yet to be looked for in this run: true once.
+    pub(super) fn first_sweep(&self, id: GroupId) -> bool {
+        self.kept().swept.insert(id)
     }
 
     /// Notes whether group `id`'s log, found damaged, has its copy put aside: until it has,

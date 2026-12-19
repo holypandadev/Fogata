@@ -10,9 +10,9 @@ use fogata_state::{Body, Entry, EntryHash, GroupBanner, GroupLog, GroupPicture};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Held, Store,
+    DAMAGED_KEPT, Held, Store,
     appended::{LogFile, Stamp, read_log_file},
-    aside_path, copy_aside, decode_entries, encode_log, free_name,
+    aside_path, copy_aside, decode_entries, drop_copies, encode_log, free_name,
     judged::{judged_context, read_judged, write_judged},
     put_aside_once, write_private,
 };
@@ -564,6 +564,11 @@ impl Store {
         if !damaged && !cut_short && rules.is_err() {
             self.note_read(id, stamp, read, &log);
         }
+        // Copies of an earlier damage go a week after, once the log reads whole again (looked
+        // for once a run): each damage leaves one, which would otherwise stay for good.
+        if !damaged && self.first_sweep(id) {
+            drop_copies(&path, DAMAGED_KEPT);
+        }
         // The banner, checked again against the log and the clock: one dated more than a
         // day ahead would show over every banner chosen until then.
         if let Ok(bytes) = fs::read(self.banner_path(&id))
@@ -935,6 +940,49 @@ mod tests {
         let other = GroupLog::create(&me, "Other", 3).unwrap();
         assert!(store.record_move(&other.group_id(), &new, 11).is_err());
         assert_eq!(store.groups().unwrap().len(), 2);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Copies put aside of a damaged log go a week after, once the log reads whole again, as
+    /// a chat's do: each damage leaves one, which would otherwise stay for good.
+    #[test]
+    fn copies_of_a_damaged_log_go_a_week_after() {
+        let dir =
+            std::env::temp_dir().join(format!("fogata-store-log-copies-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let store = Store::open(dir.clone()).unwrap();
+        let (me, _) = store.identity().unwrap();
+        let log = GroupLog::create(&me, "Home", 1).unwrap();
+        store.save_log("Home", &log).unwrap();
+        let path = store.log_path(&log.group_id());
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        let copy = |suffix: &str| path.with_file_name(format!("{name}{suffix}"));
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(8 * 24 * 3600);
+        for suffix in [".damaged", ".damaged.2", ".damaged.3.part"] {
+            fs::write(copy(suffix), b"what a damage left").unwrap();
+        }
+        for suffix in [".damaged", ".damaged.3.part"] {
+            fs::File::options()
+                .write(true)
+                .open(copy(suffix))
+                .unwrap()
+                .set_modified(old)
+                .unwrap();
+        }
+        // Another group's copy is not this one's.
+        let other = path.with_file_name(format!("{name}x.damaged"));
+        fs::write(&other, b"another").unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&other)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        store.load_log_of(&log.group_id()).unwrap();
+        assert!(!copy(".damaged").exists());
+        assert!(!copy(".damaged.3.part").exists());
+        assert!(copy(".damaged.2").exists(), "a copy of this week stays");
+        assert!(other.exists());
         fs::remove_dir_all(&dir).unwrap();
     }
 
