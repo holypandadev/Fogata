@@ -681,7 +681,11 @@ impl Chats {
                         (chat, loaded.ended_ms, loaded.group, loaded.profile)
                     }
                     Err(e) => {
+                        // Nothing is written in its place, as when a chat read later does
+                        // not read: a write to it would otherwise make it be written again
+                        // whole with only what came after, its history lost with no copy.
                         tracing::warn!("a chat not read: {e:#}");
+                        store.refuse_writes(&friend);
                         continue;
                     }
                 },
@@ -3250,6 +3254,45 @@ mod tests {
             .map(|item| Record::Item { item })
             .collect();
         chats.journal(friend, entry, &records);
+    }
+
+    /// A chat whose journal does not read at the start (sealed in a form a newer build
+    /// wrote, say) takes no writes in that run: a message written to it must not make the
+    /// journal be written again whole with only what came after, which would lose its whole
+    /// history with no copy of it.
+    #[test]
+    fn a_chat_that_does_not_read_at_the_start_is_not_written_over() {
+        let dir = std::env::temp_dir().join(format!("fogata-direct-unread-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let key = fogata_crypto::at_rest::DataKey::generate().unwrap();
+        let chats = Chats::open(&dir, Some(key.clone()), Arc::new(Writer::start().unwrap()));
+        let friend = fogata_crypto::DeviceIdentity::generate()
+            .unwrap()
+            .public_key();
+        let now = now_ms();
+        write(
+            &chats,
+            &friend,
+            (0..5).map(|i| nth(i, now - 10 + i, Vec::new())),
+        );
+        chats.settle();
+        let journal = chats.store.chat_dir(&friend).join("journal");
+        drop(chats);
+        // As a newer build would leave it: sealed in a form not known here.
+        let mut bytes = std::fs::read(&journal).unwrap();
+        bytes[fogata_crypto::at_rest::MAGIC.len()] = 99;
+        std::fs::write(&journal, &bytes).unwrap();
+
+        let chats = Chats::open(&dir, Some(key), Arc::new(Writer::start().unwrap()));
+        // The first write fails to add to the journal and leaves it lagging; later ones
+        // would write it whole.
+        for i in 10..15 {
+            write(&chats, &friend, [nth(i, now + i, Vec::new())]);
+            chats.settle();
+        }
+        assert!(std::fs::read(&journal).unwrap() == bytes, "written over");
+        drop(chats);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// Lets go of the chat with `friend` once what was asked for is written.
