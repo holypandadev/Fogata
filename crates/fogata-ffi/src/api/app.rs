@@ -407,8 +407,9 @@ pub async fn start(data_dir: String) -> Result<UiProfile> {
             };
             let dir = PathBuf::from(data_dir);
             let free = dir.clone();
-            // A folder still held fails to start below, saying so.
-            let _ = blocking(move || wait_until_free(&free)).await;
+            // A folder still held fails to start below, saying so. Up before it waits: a
+            // first start after an install that is quit here stays in place.
+            let _ = blocking(move || Core::wait_to_start(&free, FREE_WAIT)).await;
             let (core, events) = {
                 let _runtime = RUNTIME.enter();
                 Core::start(dir, options)?
@@ -553,7 +554,7 @@ pub async fn stop_core(data_dir: String) -> Result<()> {
             })
             .await?;
     }
-    let freed = blocking(move || wait_until_free(Path::new(&data_dir))).await?;
+    let freed = blocking(move || Core::wait_until_free(Path::new(&data_dir), FREE_WAIT)).await?;
     // Held still: by what, the core's own warnings of its stop and this count tell, in the
     // log only (the screens say what to do, as ever).
     if freed.is_err()
@@ -566,28 +567,6 @@ pub async fn stop_core(data_dir: String) -> Result<()> {
 
 /// Longest a core takes to stop for a move.
 const STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
-
-/// Waits a moment for a core that just stopped, or a move, to let go of the data folder:
-/// its lock goes with the last of its tasks. Fails if it is still held after
-/// [`FREE_WAIT`].
-fn wait_until_free(dir: &Path) -> Result<()> {
-    // By the clock: each try that finds the folder held takes a moment itself (the lock is
-    // tried again for a while before it is said to be held), so a count of tries waited
-    // several times what it said.
-    let until = std::time::Instant::now() + FREE_WAIT;
-    let held = loop {
-        match Store::open(dir.to_path_buf()).and_then(|store| store.hold_running().map(drop)) {
-            Ok(()) => return Ok(()),
-            Err(e) if std::time::Instant::now() >= until => break e,
-            Err(_) => std::thread::sleep(std::time::Duration::from_millis(100)),
-        }
-    };
-    Err(held.context(format!(
-        "the data folder {} is still in use {}s after Fogata stopped: try again in a moment",
-        dir.display(),
-        FREE_WAIT.as_secs()
-    )))
-}
 
 /// Longest a core that stopped, or a move, is waited for to let go of the data folder.
 #[cfg(not(test))]
