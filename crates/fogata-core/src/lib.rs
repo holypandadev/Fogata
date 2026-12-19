@@ -916,6 +916,9 @@ impl Core {
     pub fn start(data_dir: PathBuf, options: NetOptions) -> Result<(Core, CoreEvents)> {
         let store = Store::open(data_dir)?;
         let running = store.hold_running()?;
+        // Up, for an install that put this version in place: from here on the folder may
+        // change, and the version it replaced is no longer put back.
+        updates::note_starting(store.dir());
         // A move into this folder that was being put in place goes on first.
         transfer::recover_held(store.dir(), &vault::chosen())?;
         store.mark_layout();
