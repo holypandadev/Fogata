@@ -2366,9 +2366,10 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// A keychain as slow to keep a key as a Mac's can be on the first start.
+    /// A keychain as slow to keep a key as a Mac's can be on the first start; it tells when
+    /// it is first asked to keep one.
     #[derive(Debug, Default)]
-    struct SlowKeyStore(MemoryKeyStore);
+    struct SlowKeyStore(MemoryKeyStore, std::sync::atomic::AtomicBool);
 
     impl KeyStore for SlowKeyStore {
         fn get(&self, name: &str) -> Result<Option<Zeroizing<String>>, String> {
@@ -2376,6 +2377,7 @@ mod tests {
         }
 
         fn set(&self, name: &str, secret: &str) -> Result<(), String> {
+            self.1.store(true, Ordering::SeqCst);
             std::thread::sleep(Duration::from_millis(600));
             self.0.set(name, secret)
         }
@@ -2398,6 +2400,7 @@ mod tests {
         let keys = Arc::new(SlowKeyStore::default());
         let sealing = {
             let dir = dir.clone();
+            let keys = keys.clone();
             std::thread::spawn(move || {
                 Store::open_with(dir, Keychain::Seal(keys))
                     .unwrap()
@@ -2405,7 +2408,17 @@ mod tests {
                     .unwrap()
             })
         };
-        std::thread::sleep(Duration::from_millis(150));
+        // The application starts while the folder is being sealed: once the keychain is
+        // asked for the key (a fixed wait was too short on a busy computer, and the folder
+        // was not sealed at all).
+        let asked = std::time::Instant::now();
+        while !keys.1.load(Ordering::SeqCst) {
+            assert!(
+                asked.elapsed() < Duration::from_secs(60),
+                "the folder was never sealed"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
         let running = Store::open_with(dir.clone(), Keychain::Off).unwrap();
         let lock = running.hold_running().unwrap();
         sealing.join().unwrap();
