@@ -1352,17 +1352,26 @@ pub fn write_private(path: &Path, contents: &[u8]) -> Result<()> {
 /// Renames `from` to `to`. On Windows a rename over a file another program has open for a
 /// moment (an antivirus or the search indexer looking at what was just written) is refused:
 /// it is tried again a few times, for about half a second in all, before it fails.
-fn rename_retrying(from: &Path, to: &Path) -> std::io::Result<()> {
+pub(crate) fn rename_retrying(from: &Path, to: &Path) -> std::io::Result<()> {
     #[cfg(windows)]
     for wait_ms in [10, 40, 100, 300] {
         match fs::rename(from, to) {
-            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+            Err(e) if refused_for_a_moment(&e) => {
                 std::thread::sleep(std::time::Duration::from_millis(wait_ms));
             }
             done => return done,
         }
     }
     fs::rename(from, to)
+}
+
+/// Whether a rename refused with `e` on Windows may go through a moment later: access
+/// denied (5), or the file open in a program that does not share it (a sharing violation,
+/// 32, which Rust takes for no kind it knows) or holds a lock on it (33).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn refused_for_a_moment(e: &std::io::Error) -> bool {
+    e.kind() == std::io::ErrorKind::PermissionDenied
+        || matches!(e.raw_os_error(), Some(5 | 32 | 33))
 }
 
 /// Writes made to fail in tests, as a full disk or a computer that stops half way would:
@@ -1458,6 +1467,26 @@ mod tests {
     use fogata_state::{Body, GroupBanner, GroupPicture};
 
     use super::*;
+
+    /// A rename on Windows refused because another program has the file open is tried
+    /// again: an antivirus scanning the file just written, which Rust's rename opens to
+    /// delete, refuses it as a sharing violation (32, which Rust takes for no kind it
+    /// knows) or a lock (33), not only as access denied (5). What will not change is not.
+    #[test]
+    fn a_rename_refused_for_a_moment_on_windows_is_tried_again() {
+        use std::io::{Error, ErrorKind};
+        for code in [5, 32, 33] {
+            assert!(
+                refused_for_a_moment(&Error::from_raw_os_error(code)),
+                "Windows error {code}"
+            );
+        }
+        assert!(refused_for_a_moment(&Error::from(
+            ErrorKind::PermissionDenied
+        )));
+        assert!(!refused_for_a_moment(&Error::from(ErrorKind::NotFound)));
+        assert!(!refused_for_a_moment(&Error::from(ErrorKind::StorageFull)));
+    }
 
     #[test]
     fn a_copy_put_aside_takes_its_name_only_once_whole() {
