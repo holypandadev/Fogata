@@ -426,6 +426,33 @@ void main() {
     expect(state.notices.unseen, 0);
   });
 
+  test('what Fogata says when it cannot start is in the person\'s language '
+      '(audit 19-Dec BA6)', () async {
+    final dir = await Directory.systemTemp.createTemp('fogata-prefs');
+    addTearDown(() => dir.delete(recursive: true));
+    addTearDown(() => useLanguage('en'));
+    const system = [Locale('de', 'DE'), Locale('en')];
+    // Nothing kept yet: the system's.
+    expect(await startLanguage(dir.path, system: system), 'de');
+    expect(await startLanguage(null, system: system), 'de');
+    // The one chosen in Settings.
+    final file = File('${dir.path}/app.json')
+      ..writeAsStringSync(jsonEncode({'uiLanguage': 'es', 'language': 'en'}));
+    expect(await startLanguage(dir.path, system: system), 'es');
+    useLanguage('en');
+    final english = l10n.windowOtherCopyStuck;
+    useLanguage(await startLanguage(dir.path, system: system));
+    expect(l10n.windowOtherCopyStuck, isNot(english));
+    // One that cannot be read is the system's, and stays as it is.
+    file.writeAsStringSync('{"uiLanguage": "es"');
+    expect(await startLanguage(dir.path, system: system), 'de');
+    expect(file.readAsStringSync(), '{"uiLanguage": "es"');
+    expect(File('${dir.path}/app.json.bad').existsSync(), isFalse);
+    // A language Fogata does not have is the system's too.
+    file.writeAsStringSync(jsonEncode({'uiLanguage': 'tlh'}));
+    expect(await startLanguage(dir.path, system: system), 'de');
+  });
+
   test('app.json that is not a settings file is put aside', () async {
     final dir = await Directory.systemTemp.createTemp('fogata-prefs');
     addTearDown(() => dir.delete(recursive: true));
