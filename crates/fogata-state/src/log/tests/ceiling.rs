@@ -200,6 +200,48 @@ fn only_the_first_member_moves_the_group_once() {
     }
 }
 
+/// A move keeps the group at the level it chose: members whose copies judge at that level
+/// and no later one take the new log whole, and are not told to update. A new log raised
+/// higher, as releases up to beta 14 raised it to their own latest level, is followed
+/// still.
+#[test]
+fn a_move_keeps_the_level_the_group_chose() {
+    for level in [Level::Five, Level::Six] {
+        let (mut log, ana, _, bea) = group(level);
+        let mut beas = log.clone();
+        let new = log.new_log_for_move(&ana.id, 10).unwrap();
+        assert_eq!(new.level(), level);
+        let moved = log.move_to(&ana.id, &new, 11).unwrap();
+        beas.insert(moved).unwrap();
+        beas.follows(&new).unwrap();
+        // As a copy that judges at that level at most.
+        crate::state::HIGHEST.with(|h| h.set(level));
+        let mut theirs = GroupLog::empty(new.group_id());
+        theirs.insert_all(new.entries_in_order().into_iter().cloned());
+        crate::state::HIGHEST.with(|h| h.set(Level::CURRENT));
+        assert_eq!(theirs.level_ahead(), None, "{level:?}");
+        assert_eq!(theirs.len(), new.len(), "{level:?}");
+        assert!(theirs.state().is_member(&bea.key()));
+    }
+    // An older release's move, its new log a level higher than the group's.
+    let (mut log, ana, _, _) = group(Level::Five);
+    let mut beas = log.clone();
+    let mut new = GroupLog::create(&ana.id, "friends", 10).unwrap();
+    new.raise_level(&ana.id, Level::Six, 10).unwrap();
+    let was = log.state();
+    if let Some(first) = was.managers.first() {
+        let body = Body::SetManagers { first: Some(first) };
+        new.append(&ana.id, body, 10).unwrap();
+    }
+    for device in was.ladder.iter().skip(1) {
+        new.add(&ana.id, *device, &was.members[device].name, 10)
+            .unwrap();
+    }
+    let moved = log.move_to(&ana.id, &new, 11).unwrap();
+    beas.insert(moved).unwrap();
+    beas.follows(&new).unwrap();
+}
+
 /// A member follows only to the group as it was where the move is signed: the same
 /// members, names, ladder, managers, rooms and who may enter them, time outs included.
 #[test]
@@ -229,7 +271,7 @@ fn a_member_follows_only_to_the_same_group() {
         .unwrap();
     let mut beas = log.clone();
     let new = log.new_log_for_move(&ana.id, 20).unwrap();
-    assert_eq!(new.level(), Level::CURRENT);
+    assert_eq!(new.level(), Level::Five);
     assert!(new.len() < log.len() + 10);
     let moved = log.move_to(&ana.id, &new, 21).unwrap();
     beas.insert(moved).unwrap();

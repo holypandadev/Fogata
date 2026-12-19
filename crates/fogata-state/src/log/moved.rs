@@ -185,7 +185,9 @@ impl GroupLog {
     /// move this group (see [`Moved`]): a new group that starts as this one is where the move
     /// is signed (on [`Self::heads`]), with entries of the kinds every release knows (and,
     /// by a manager that is not first, a [`StepDown`], which level seven knows). Its author
-    /// creates it, raises it to this version's level, sets who manages, the icon, picture
+    /// creates it, raises it to the level this log is ordered at (no higher: the members
+    /// chose that level, and a copy that judges at it and no later one follows the move),
+    /// sets who manages, the icon, picture
     /// and rooms, adds every other member in ladder order with its name (which gives each
     /// the new key), sets the limits, and writes again the room rules in force: who may
     /// enter each room, and the time outs not run out at `now_ms`; a manager that is not
@@ -211,7 +213,7 @@ impl GroupLog {
             return Err(StateError::NotAllowed(crate::state::MOVED_NOT_FIRST));
         }
         let mut log = GroupLog::create(identity, &was.name, now_ms)?;
-        log.raise_level(identity, Level::CURRENT, now_ms)?;
+        log.raise_level(identity, was.log_level, now_ms)?;
         if let Some(first) = was.managers.first() {
             log.append(identity, Body::SetManagers { first: Some(first) }, now_ms)?;
         }
@@ -533,7 +535,10 @@ impl GroupLog {
 /// Whether `new` is the group `old` is, for a member: the same ladder, members and names
 /// (`mover`'s may be blank: a new log starts with its `Create`, which names nobody), who
 /// manages, name, icon, picture, limits, rooms and level, and who may enter each room at
-/// `now_ms`, time outs and their ends included. Keys and history differ.
+/// `now_ms`, time outs and their ends included. Keys and history differ. The level may be
+/// higher in `new`: this version moves a group at the level its log is ordered at, but
+/// releases up to beta 14 raised the new log to their own latest level, and their moves
+/// are followed still.
 pub fn same_group(
     old: &GroupState,
     new: &GroupState,
