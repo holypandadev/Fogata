@@ -67,7 +67,9 @@
 //! its epoch with, whoever filled the log on what they saw before it. And only what can count
 //! does: a post-quantum key that repeats its author's latest that counted, boxes that are not
 //! those of a rotation that counts, and MLS Commits and Resyncs, which apply to nothing, are
-//! part of no run, like a kind that never applies here.
+//! part of no run, like a kind that never applies here. Both only for entries written where
+//! their author saw the raise to seven (signed on it, directly or through others): what was
+//! written before counts as it did at six, so the raise changes nothing of what applied.
 
 use std::{
     cmp::Reverse,
@@ -273,6 +275,10 @@ pub(crate) struct Budget {
     /// written before the raise, or apart from it, stays a kind its author's level did not
     /// know, as at five.
     after_six: Entries,
+    /// From level seven, the entries placed so far that are a `Level` entry naming seven or
+    /// more, part of a run, or signed on one, directly or through others: those whose author
+    /// saw the raise. Only to those do the rules seven brought apply (see the module).
+    after_seven: Entries,
     /// From level seven, the latest post-quantum key of each device that counted: one
     /// that repeats it is part of no run (see [`Self::kind`]).
     pq_keys: HashMap<DevicePublicKey, PqPublicKey>,
@@ -361,10 +367,11 @@ impl Budget {
             }
             // From level seven, only what can count does: a key that repeats its author's
             // latest, and boxes other than the first by a rotation's author signed on it, are
-            // part of no run; and MLS Commits and Resyncs, which apply to nothing.
+            // part of no run; and MLS Commits and Resyncs, which apply to nothing. Only where
+            // their author saw the raise to seven: before it, they count as at six.
             body @ Body::Unknown { .. }
                 if self.level >= Level::Seven
-                    && self.signed_on_six(entry)
+                    && self.signed_on_seven(entry)
                     && PqKey::of(body)
                         .is_some_and(|k| self.pq_keys.get(&entry.author) == Some(&k.key)) =>
             {
@@ -372,13 +379,17 @@ impl Budget {
             }
             body @ Body::Unknown { .. }
                 if self.level >= Level::Seven
-                    && self.signed_on_six(entry)
+                    && self.signed_on_seven(entry)
                     && PqBoxes::of(body).is_some()
                     && !self.boxes_of_a_rotation(log, entry) =>
             {
                 Kind::Inert
             }
-            Body::Commit { .. } | Body::Resync { .. } if self.level >= Level::Seven => Kind::Inert,
+            Body::Commit { .. } | Body::Resync { .. }
+                if self.level >= Level::Seven && self.signed_on_seven(entry) =>
+            {
+                Kind::Inert
+            }
             // From level seven, a step down at the start of a new log, which a manager's
             // move needs: part of its author's run, so that every copy keeps it.
             body @ Body::Unknown { .. }
@@ -473,6 +484,12 @@ impl Budget {
         entry.parents.iter().any(|p| self.after_six.contains(p))
     }
 
+    /// Whether `entry` is signed, directly or through others, on a `Level` entry naming seven
+    /// or more that is part of a run (see [`Self::after_seven`]).
+    fn signed_on_seven(&self, entry: &Entry) -> bool {
+        entry.parents.iter().any(|p| self.after_seven.contains(p))
+    }
+
     /// Whether `entry`, a [`PqBoxes`], is the boxes of a rotation that counts, from level
     /// seven: its author's `Rotate` or `Remove`, placed and part of a run, which it is signed
     /// on directly, and the first such boxes for it. Those go as far past the ceiling as a
@@ -546,6 +563,7 @@ impl Budget {
         // From seven, the boxes of a rotation that counts go as far as a removal: they are
         // what its members with a key read its epoch with (see the module).
         let boxes = self.level >= Level::Seven
+            && self.signed_on_seven(entry)
             && kind == Kind::Counted
             && PqBoxes::of(&entry.body).is_some()
             && self.boxes_of_a_rotation(log, entry);
@@ -674,6 +692,13 @@ impl Budget {
                 || self.signed_on_six(entry))
         {
             self.after_six.insert(*hash);
+        }
+        if self.level >= Level::Seven
+            && (matches!(entry.body, Body::Level { level } if level >= Level::Seven.number()
+                && kind != Kind::Inert)
+                || self.signed_on_seven(entry))
+        {
+            self.after_seven.insert(*hash);
         }
         if kind == Kind::Counted && self.takes_reserve(log, entry) {
             self.moved = true;
