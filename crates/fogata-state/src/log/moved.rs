@@ -422,12 +422,15 @@ impl GroupLog {
     /// Writes again in this log, the one a group moved to from `old`, what entries written
     /// apart from the move changed of who is in it ([`Self::apart_from_move`]): removes the
     /// members they took out, and adds those they brought in whose adder they did not take
-    /// out and is still a manager here. Only the author of the move writes them (the first
+    /// out and is still a manager here. The author of the move writes them (the first
     /// member, or from level seven a manager), once each: a member already removed or gone
     /// from this log is not removed again, nor one added, removed or gone here added again,
-    /// so what members decide here later stands; a removal of a member the author is not
-    /// above is left to those that are. Returns the entries written; none where this device
-    /// did not move the group, or the group did not move to this log.
+    /// so what members decide here later stands. A removal of a member the author is not
+    /// above (a manager that moved it, with a member above it taken out or gone) is written
+    /// by the first member of this log, above every other: nobody else would, and the member
+    /// would stay in and get its keys. The first member's own leave is the one that nobody
+    /// can write again. Returns the entries written; none where this device is neither, or
+    /// the group did not move to this log.
     pub fn again_after_move(
         &mut self,
         identity: &DeviceIdentity,
@@ -449,10 +452,15 @@ impl GroupLog {
         written: &mut Vec<Entry>,
     ) -> Result<(), StateError> {
         let me = identity.public_key();
-        let moved_by_me = old
-            .moved()
-            .is_some_and(|(h, m)| m.to == self.group_id && old.entries[&h].author == me);
-        if !moved_by_me {
+        let Some(mover) = (old.moved())
+            .filter(|(_, m)| m.to == self.group_id)
+            .map(|(h, _)| old.entries[&h].author)
+        else {
+            return Ok(());
+        };
+        let moved_by_me = mover == me;
+        let first_here = !moved_by_me && self.state().first() == Some(me);
+        if !moved_by_me && !first_here {
             return Ok(());
         }
         let apart = old.apart_from_move();
@@ -477,10 +485,19 @@ impl GroupLog {
         }
         for member in apart.removed.iter().copied() {
             let state = self.state();
-            let above = state.rank(&me) < state.rank(&member);
-            if member != me && !out.contains(&member) && state.is_member(&member) && above {
+            let above = |who: &DevicePublicKey| state.rank(who) < state.rank(&member);
+            // The first member writes only what the author cannot.
+            let mine = if moved_by_me {
+                above(&me)
+            } else {
+                above(&me) && !above(&mover)
+            };
+            if member != me && !out.contains(&member) && state.is_member(&member) && mine {
                 written.push(self.remove(identity, member, now_ms)?);
             }
+        }
+        if !moved_by_me {
+            return Ok(());
         }
         for AddedApart { member, name, by } in apart.added {
             let state = self.state();
