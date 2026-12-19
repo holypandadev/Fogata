@@ -196,6 +196,12 @@ copy did not do what that commit did; the run's summary has every line, and the 
 folders and logs are the run's artifact, kept 14 days. `drop.sh` needs what it names at its
 start; it has only been run in that container.
 
+The same workflow then checks, in a session of its own, that a minimized window asks KDE
+Plasma Wayland for attention as it should (tools/smoke-wayland/attention.sh): GTK 3 sets no
+urgency on Wayland, so the runner activates the window with an xdg-activation token that
+no input of a person stands behind; KWin must mark the window and leave it minimized and
+not active. Its lines are under "Attention on Wayland" in the run's summary.
+
 ## A call's memory over hours
 
 `.github/workflows/call-memory.yml`, started by hand (`gh workflow run call-memory.yml -f

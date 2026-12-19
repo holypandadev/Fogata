@@ -1,6 +1,12 @@
 #include "desktop_channel.h"
 
 #include <gio/gio.h>
+#ifdef GDK_WINDOWING_WAYLAND
+#include <gdk/gdkwayland.h>
+#include <wayland-client.h>
+
+#include "xdg-activation-v1-client-protocol.h"
+#endif
 
 #include <cstring>
 #include <string>
@@ -279,8 +285,83 @@ void main_window(FlView* view, FlMethodCall* call) {
   respond(call, fl_value_new_float(corner));
 }
 
-// The window asks for attention, or stops: its urgency hint, which the panel shows on
-// its button. Called while the window is minimized with news and no tray icon to mark.
+#ifdef GDK_WINDOWING_WAYLAND
+// ----- attention on Wayland -----
+
+// GTK 3 sets no urgency on Wayland. There a window asks for attention through
+// xdg-activation: it activates itself with a token asked for without the serial of a
+// person's input, which the compositor does not take as leave to bring it forward; KWin
+// marks the window as wanting attention, GNOME says it is ready (as Qt's alert() does).
+// The protocol's objects are bound on a queue of their own, so GDK's events are left as
+// they are.
+
+void registry_global(void* data, wl_registry* registry, uint32_t name,
+                     const char* interface, uint32_t) {
+  if (strcmp(interface, xdg_activation_v1_interface.name) == 0) {
+    *static_cast<xdg_activation_v1**>(data) = static_cast<xdg_activation_v1*>(
+        wl_registry_bind(registry, name, &xdg_activation_v1_interface, 1));
+  }
+}
+
+void registry_global_remove(void*, wl_registry*, uint32_t) {}
+
+constexpr wl_registry_listener kRegistry = {registry_global,
+                                            registry_global_remove};
+
+void token_done(void* data, xdg_activation_token_v1*, const char* token) {
+  *static_cast<std::string*>(data) = token;
+}
+
+constexpr xdg_activation_token_v1_listener kToken = {token_done};
+
+// Asks the compositor to mark `window`; false when the display is not Wayland's.
+bool wayland_attention(GtkWidget* window) {
+  GdkDisplay* display = gtk_widget_get_display(window);
+  if (!GDK_IS_WAYLAND_DISPLAY(display)) return false;
+  GdkWindow* gdk_window = gtk_widget_get_window(window);
+  if (gdk_window == nullptr) return true;
+  wl_display* wl = gdk_wayland_display_get_wl_display(display);
+  wl_surface* surface = gdk_wayland_window_get_wl_surface(gdk_window);
+  if (wl == nullptr || surface == nullptr) return true;
+
+  wl_event_queue* queue = wl_display_create_queue(wl);
+  auto* own = static_cast<wl_display*>(wl_proxy_create_wrapper(wl));
+  wl_proxy_set_queue(reinterpret_cast<wl_proxy*>(own), queue);
+  wl_registry* registry = wl_display_get_registry(own);
+  xdg_activation_v1* activation = nullptr;
+  wl_registry_add_listener(registry, &kRegistry, &activation);
+  wl_display_roundtrip_queue(wl, queue);
+  if (activation != nullptr) {
+    std::string token;
+    xdg_activation_token_v1* request =
+        xdg_activation_v1_get_activation_token(activation);
+    xdg_activation_token_v1_add_listener(request, &kToken, &token);
+    // No serial: not a person's input, so no leave to take the focus.
+    xdg_activation_token_v1_set_surface(request, surface);
+    xdg_activation_token_v1_commit(request);
+    for (int i = 0; i < 4 && token.empty(); i++) {
+      if (wl_display_roundtrip_queue(wl, queue) < 0) break;
+    }
+    xdg_activation_token_v1_destroy(request);
+    if (!token.empty()) {
+      xdg_activation_v1_activate(activation, token.c_str(), surface);
+    }
+    xdg_activation_v1_destroy(activation);
+  } else {
+    g_message("attention: the compositor has no xdg-activation");
+  }
+  wl_registry_destroy(registry);
+  wl_proxy_wrapper_destroy(own);
+  wl_display_flush(wl);
+  wl_event_queue_destroy(queue);
+  return true;
+}
+#endif
+
+// The window asks for attention, or stops: on X11 its urgency hint, which the panel shows
+// on its button; on Wayland an activation the compositor marks it for (it stops by
+// itself when the window is brought forward). Called while the window is minimized with
+// news and no tray icon to mark.
 void attention(FlView* view, FlMethodCall* call) {
   FlValue* args = fl_method_call_get_args(call);
   const bool on = args != nullptr &&
@@ -288,6 +369,12 @@ void attention(FlView* view, FlMethodCall* call) {
                   fl_value_get_bool(args);
   GtkWidget* window = gtk_widget_get_toplevel(GTK_WIDGET(view));
   if (GTK_IS_WINDOW(window)) {
+#ifdef GDK_WINDOWING_WAYLAND
+    if (on && wayland_attention(window)) {
+      respond(call, fl_value_new_null());
+      return;
+    }
+#endif
     gtk_window_set_urgency_hint(GTK_WINDOW(window), on);
   }
   respond(call, fl_value_new_null());

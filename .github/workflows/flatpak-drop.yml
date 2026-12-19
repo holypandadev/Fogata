@@ -1,5 +1,7 @@
 # Files dragged onto Fogata running as a Flatpak, on KDE Plasma Wayland, by a real drag
-# (tools/smoke-wayland/drop.sh, docs/ci.md "Dropping files on the Flatpak"), started by hand:
+# (tools/smoke-wayland/drop.sh, docs/ci.md "Dropping files on the Flatpak"), and the window
+# asking for attention while minimized (tools/smoke-wayland/attention.sh, a debug build of
+# app/integration_test/attention_test.dart), started by hand:
 #
 #   gh workflow run flatpak-drop.yml --ref <branch or tag> [-f before=<commit>] [-f newest_runtimes=true]
 #
@@ -192,6 +194,10 @@ jobs:
           fi
           (cd app && flutter build linux --debug -t integration_test/drop_portal_test.dart)
           tar -C app/build/linux/x64/debug -cf "$RUNNER_TEMP/bundles/after.tar" bundle
+          # The window asking for attention (tools/smoke-wayland/attention.sh), in the same
+          # session image.
+          (cd app && flutter build linux --debug -t integration_test/attention_test.dart)
+          tar -C app/build/linux/x64/debug -cf "$RUNNER_TEMP/bundles/attention.tar" bundle
           ls -la "$RUNNER_TEMP/bundles"
 
       - name: Drag files onto the copies on KDE Plasma Wayland
@@ -287,10 +293,23 @@ jobs:
             export LANG=C.UTF-8
             # Where Xwayland makes its socket, as on any desktop (the image has none).
             mkdir -p -m 1777 /tmp/.X11-unix /tmp/.ICE-unix
-            tools/smoke-wayland/drop.sh /lab/out "${copies[@]}"
+            dropped=0
+            tools/smoke-wayland/drop.sh /lab/out "${copies[@]}" || dropped=$?
+            # The window asking for attention, its own Flatpak (the same application id: after
+            # the drops, so that their copies are done with it).
+            rm -rf /lab/attention-bundle /lab/attention-flatpak
+            mkdir -p /lab/attention-bundle
+            tar -C /lab/attention-bundle -xf /bundles/attention.tar
+            tools/beta/flatpak.sh /lab/attention-bundle/bundle /lab/attention-flatpak --unsigned --test-bundle
+            attention=0
+            tools/smoke-wayland/attention.sh /lab/attention /lab/attention-flatpak/Fogata.flatpak || attention=$?
+            echo "drops: $dropped, attention: $attention"
+            [[ $dropped == 0 && $attention == 0 ]]
           ' 2>&1 | tee "$RUNNER_TEMP/lab/run.log"
           status=${PIPESTATUS[0]}
           { echo '### Drops'; echo '```'; cat "$RUNNER_TEMP/lab/out/summary.txt" 2> /dev/null; echo '```'; } \
+            >> "$GITHUB_STEP_SUMMARY"
+          { echo '### Attention on Wayland'; echo '```'; cat "$RUNNER_TEMP/lab/attention/summary.txt" 2> /dev/null; echo '```'; } \
             >> "$GITHUB_STEP_SUMMARY"
           exit "$status"
 
