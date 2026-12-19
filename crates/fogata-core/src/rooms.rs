@@ -159,13 +159,29 @@ impl Core {
             .any(|(v, r)| r.joined && *v != voice);
         // Media from the group's members is taken from now: it may come as soon as it is in.
         self.inner.in_media_room(group, true);
-        let joining = self.inner.node.join_room(group, voice, nick);
+        let node = self.inner.node.clone();
+        let joining = async move {
+            #[cfg(test)]
+            if join_tests::fails(group) {
+                // As a switch that left the other room and then failed to join.
+                let _ = node.leave_room(group).await;
+                return Err(fogata_net::NetError::Stopped);
+            }
+            node.join_room(group, voice, nick).await
+        };
         let joined = match other_voice {
             true => shares::leaving(&self.inner, group, joining).await,
             false => joining.await,
         };
-        if joined.is_err() && !other_voice {
-            self.inner.in_media_room(group, false);
+        if joined.is_err() {
+            // Media is taken only while this device is in a room of the group, as the node
+            // says it is now: a switch can fail after the other room was left. When the node
+            // cannot say, it is not taken.
+            let in_a_room = match self.inner.node.rooms(group).await {
+                Ok(rooms) => rooms.iter().any(|(_, r)| r.joined),
+                Err(_) => false,
+            };
+            self.inner.in_media_room(group, in_a_room);
         }
         Ok(joined?)
     }
@@ -321,5 +337,71 @@ impl Core {
         if let Some((running, _)) = self.inner.bridge.lock().await.as_ref() {
             running.cut_call(call);
         }
+    }
+}
+
+#[cfg(test)]
+mod join_tests {
+    use std::sync::Mutex;
+
+    use fogata_crypto::GroupId;
+
+    use crate::{Core, NetOptions};
+
+    /// A group whose next join fails, after the node left the room it was in there.
+    static FAIL: Mutex<Option<GroupId>> = Mutex::new(None);
+
+    /// Called by [`Core::join_voice_room`] as it joins: whether this join is to fail.
+    pub(super) fn fails(group: GroupId) -> bool {
+        let mut armed = FAIL.lock().unwrap();
+        if *armed == Some(group) {
+            *armed = None;
+            return true;
+        }
+        false
+    }
+
+    /// A switch to another voice room of the group that fails after the node left the room
+    /// it was in leaves this device in no room of the group: media from its members is no
+    /// longer taken. A switch that fails while the node is still in the other room keeps it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_failed_switch_of_voice_room_takes_media_only_while_in_a_room() {
+        let dir = std::env::temp_dir().join(format!("fogata-failed-switch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        Core::create_profile(&dir, "Ana", None).unwrap();
+        let options = NetOptions {
+            listen_port: 0,
+            use_dht: false,
+            use_mdns: false,
+            ..Default::default()
+        };
+        let (core, _events) = Core::start(dir.clone(), options).unwrap();
+        let group = core.create_group("crew", 0, &[]).await.unwrap();
+        let gaming = core.set_voice_room(group, None, "Gaming").await.unwrap();
+        let in_media_room = || core.inner.media_rooms.lock().unwrap().contains(&group);
+        let in_a_room = || async {
+            core.inner
+                .node
+                .rooms(group)
+                .await
+                .unwrap()
+                .iter()
+                .any(|(_, r)| r.joined)
+        };
+        core.join_room(group).await.unwrap();
+        assert!(in_media_room());
+
+        *FAIL.lock().unwrap() = Some(group);
+        assert!(core.join_voice_room(group, gaming, None).await.is_err());
+        assert!(!in_a_room().await);
+        assert!(
+            !in_media_room(),
+            "media taken while in no room of the group"
+        );
+
+        core.join_room(group).await.unwrap();
+        assert!(in_media_room());
+        core.shutdown().await.unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
