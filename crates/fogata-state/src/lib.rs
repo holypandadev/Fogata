@@ -24,6 +24,7 @@ pub use activity::{Activity, Did, UndoneBy};
 pub use banner::{BannerKind, GroupBanner, MAX_BANNER_BYTES, is_banner_picture};
 pub use budget::{
     CEILING_BYTES, CEILING_ENTRIES, MAX_RUN_BYTES, MAX_RUN_ENTRIES, PAST_CEILING, PAST_RUN,
+    PAST_SHARE, SHARE_QUARTERS,
 };
 pub use chain::{Chain, Link, MIN_UPDATE_GAP_MS, Verdict};
 pub use entry::{

@@ -70,6 +70,15 @@
 //! part of no run, like a kind that never applies here. Both only for entries written where
 //! their author saw the raise to seven (signed on it, directly or through others): what was
 //! written before counts as it did at six, so the raise changes nothing of what applied.
+//!
+//! From level seven too, one device alone no longer fills a log: of the entries it wrote
+//! where it saw the raise to seven, those that count make the log hold at most
+//! [`SHARE_QUARTERS`] quarters of its ceiling, entries and bytes, with what they bring in
+//! (removals, leaves, the boxes of a rotation, a raise and a move aside: they go past the
+//! ceiling, and so past a share). An entry that would pass its author's share is past the
+//! ceiling, as one that would pass the ceiling is. What is left is for the other members;
+//! the first member, offered to move once a log holds three quarters of its ceiling, moves
+//! it then.
 
 use std::{
     cmp::Reverse,
@@ -113,6 +122,14 @@ pub const CEILING_BYTES: usize = 3584 << 10;
 
 /// Why an entry past the ceiling of its log is refused, or applies to nothing.
 pub const PAST_CEILING: &str = "the group's log is full: it moves to a new one";
+
+/// From level seven, how many quarters of a log's ceiling the entries one device wrote may
+/// fill at most (see the module): what is left is the other members'.
+pub const SHARE_QUARTERS: u32 = 3;
+
+/// Why an entry past its author's share of the log is refused, or applies to nothing.
+pub const PAST_SHARE: &str =
+    "its author wrote its share of the group's log: the others still may, or it moves";
 
 /// How far past the ceiling a removal or leave goes, with what it brings in (see the
 /// module).
@@ -285,6 +302,11 @@ pub(crate) struct Budget {
     /// From level seven, the rotations whose boxes counted already: only the first boxes
     /// of a rotation count (see [`Self::kind`]).
     boxed: Entries,
+    /// From level seven, what the entries each device wrote after the raise to seven make
+    /// the log hold, of those a share holds (see [`Self::in_share`]).
+    shares: HashMap<DevicePublicKey, RunRoom>,
+    /// Entries past their author's share (see the module), among those past the ceiling.
+    past_share: Entries,
 }
 
 impl std::fmt::Debug for Budget {
@@ -314,7 +336,9 @@ impl Budget {
 
     /// Why entry `hash`, one of [`Self::over`], applies to nothing.
     pub(crate) fn why_over(&self, hash: &EntryHash) -> &'static str {
-        if self.past_ceiling.contains(hash) {
+        if self.past_share.contains(hash) {
+            PAST_SHARE
+        } else if self.past_ceiling.contains(hash) {
             PAST_CEILING
         } else {
             PAST_RUN
@@ -475,7 +499,36 @@ impl Budget {
         let under_ceiling = self.level < Level::Five
             || (self.total_entries.saturating_add(entries) <= self.ceiling.entries
                 && self.total_bytes.saturating_add(bytes) <= self.ceiling.bytes);
-        in_run && under_ceiling
+        let in_share = self.level < Level::Seven || {
+            let had = self.shares.get(author).copied().unwrap_or(NOTHING);
+            let share = self.share();
+            had.entries.saturating_add(entries) <= share.entries
+                && had.bytes.saturating_add(bytes) <= share.bytes
+        };
+        in_run && under_ceiling && in_share
+    }
+
+    /// The most the entries one device wrote may make the log hold from level seven (see
+    /// the module): [`SHARE_QUARTERS`] quarters of the ceiling.
+    fn share(&self) -> RunRoom {
+        let quarters = |n: u64| n / 4 * u64::from(SHARE_QUARTERS);
+        RunRoom {
+            entries: quarters(u64::from(self.ceiling.entries)) as u32,
+            bytes: quarters(self.ceiling.bytes as u64) as usize,
+        }
+    }
+
+    /// Whether `entry`, of `kind`, counts in its author's share (see the module): from level
+    /// seven, one written where its author saw the raise to seven, that counts, but for what
+    /// goes past the ceiling (a removal or leave, the first raise to a level, the move that
+    /// takes the reserve, the boxes of a rotation).
+    fn in_share(&self, log: &GroupLog, entry: &Entry, kind: Kind) -> bool {
+        self.level >= Level::Seven
+            && kind == Kind::Counted
+            && self.signed_on_seven(entry)
+            && !self.gets_out(entry, kind)
+            && !self.takes_reserve(log, entry)
+            && !(PqBoxes::of(&entry.body).is_some() && self.boxes_of_a_rotation(log, entry))
     }
 
     /// Whether `entry` is signed, directly or through others, on a `Level` entry naming six
@@ -608,6 +661,15 @@ impl Budget {
                 return Err(PAST_CEILING);
             }
         }
+        if self.in_share(log, entry, kind) {
+            let had = self.shares.get(&entry.author).copied().unwrap_or(NOTHING);
+            let share = self.share();
+            if had.entries.saturating_add(cost.entries) > share.entries
+                || had.bytes.saturating_add(cost.bytes) > share.bytes
+            {
+                return Err(PAST_SHARE);
+            }
+        }
         Ok((cost, brings))
     }
 
@@ -674,13 +736,21 @@ impl Budget {
             Ok(charged) => charged,
             Err(why) => {
                 self.over.insert(*hash);
-                if why == PAST_CEILING {
+                if why == PAST_CEILING || why == PAST_SHARE {
                     self.past_ceiling.insert(*hash);
+                }
+                if why == PAST_SHARE {
+                    self.past_share.insert(*hash);
                 }
                 return;
             }
         };
         let kind = self.kind(log, entry);
+        if self.in_share(log, entry, kind) {
+            let had = self.shares.entry(entry.author).or_insert(NOTHING);
+            had.entries = had.entries.saturating_add(cost.entries);
+            had.bytes = had.bytes.saturating_add(cost.bytes);
+        }
         if let Body::Level { level } = entry.body
             && kind != Kind::Inert
         {
