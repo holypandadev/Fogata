@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::{
-    budget::{CEILING, PAST_CEILING},
+    budget::{CEILING, PAST_CEILING, PAST_SHARE},
     entry::{Changes, EpochLink, Moved, PqBoxes, PqKey, StepDown, payload_digest},
     state::{MOVED_NOT_FIRST, NOT_A_STEP_DOWN},
 };
@@ -598,7 +598,7 @@ fn one_member_alone_fills_no_more_than_its_share_at_seven() {
         };
         let fill = log.fill();
         if level >= Level::Seven {
-            assert_eq!(why, crate::budget::PAST_SHARE);
+            assert_eq!(why, PAST_SHARE);
             // Her post-quantum key, published after the raise, is in her share too.
             assert_eq!(bea_wrote + 1, u64::from(ceiling / 4 * 3));
             assert!(!fill.full(), "{fill:?}");
@@ -627,5 +627,101 @@ fn one_member_alone_fills_no_more_than_its_share_at_seven() {
         fresh.insert_all(all);
         assert_eq!(fresh.fill(), log.fill());
         assert_eq!(fresh.state().applied, log.state().applied);
+    }
+}
+
+/// At seven, a manager that is not first, writing alone while the first member is away,
+/// fills its share and then moves the log, which holds a share but is not full: before, it
+/// could neither fill the log nor move it. Whether its share runs out by entries (renames)
+/// or by bytes (keys written back and forth, under a ceiling of few bytes). Not while the
+/// log holds less than a share, and not at six, where it fills the log and only the first
+/// member moves it.
+#[test]
+fn a_manager_writing_alone_fills_its_share_and_moves_the_log() {
+    for by_bytes in [false, true] {
+        for level in [Level::Six, Level::Seven] {
+            let (mut log, ana, bea, carlos) = with_keys(level);
+            let fill = log.fill();
+            let (ceiling_entries, ceiling_bytes) = if by_bytes {
+                (CEILING.entries, fill.bytes + (400 << 10))
+            } else {
+                (fill.entries + 400, CEILING.bytes)
+            };
+            log.set_ceiling(ceiling_entries, ceiling_bytes);
+            let other = Device::new();
+            let keys = [other.id.pq_public(), bea.id.pq_public()];
+            let forged = Moved {
+                to: GroupId::random().unwrap(),
+                setup: [7; 32],
+            };
+            let mut t = 1_000;
+            let why = loop {
+                let fill = log.fill();
+                // At seven, a manager may move the log once it holds a share, and not before.
+                assert_eq!(
+                    log.may_move(&bea.key()),
+                    level >= Level::Seven && fill.nearly_full_for_move(),
+                    "{level:?} {fill:?}"
+                );
+                if !log.may_move(&bea.key()) && t % 64 == 0 {
+                    assert_eq!(
+                        log.clone().append(&bea.id, forged.body(), t).err(),
+                        Some(StateError::NotAllowed(MOVED_NOT_FIRST)),
+                        "{level:?} {fill:?}"
+                    );
+                }
+                // At six there is no share: Bea writes until the log holds three quarters.
+                if level < Level::Seven && fill.nearly_full() {
+                    break None;
+                }
+                t += 1;
+                let written = if by_bytes {
+                    let key = keys[usize::from(t % 2 == 0)].clone();
+                    let entry = Entry::sign(
+                        &bea.id,
+                        log.group_id(),
+                        log.heads(),
+                        t,
+                        PqKey { key }.body(),
+                    );
+                    log.insert(entry).map(drop)
+                } else {
+                    rename_by(&mut log, &bea, t).map(drop)
+                };
+                match written {
+                    Ok(()) => {}
+                    Err(StateError::NotAllowed(why)) => break Some(why),
+                    Err(e) => panic!("{e:?}"),
+                }
+            };
+            let fill = log.fill();
+            assert!(
+                fill.nearly_full_for_move() && !fill.full_for_move(),
+                "{fill:?}"
+            );
+            if level < Level::Seven {
+                assert_eq!(why, None);
+                // At six only the first member moves it, full or not.
+                assert!(!log.may_move(&bea.key()) && log.may_move(&ana.key()));
+                continue;
+            }
+            assert_eq!(why, Some(PAST_SHARE));
+            assert!(log.may_move(&bea.key()) && log.may_move(&ana.key()));
+            assert!(!log.may_move(&carlos.key()));
+            let new = log.new_log_for_move(&bea.id, t + 1).unwrap();
+            let moved = log.move_to(&bea.id, &new, t + 2).unwrap();
+            assert_eq!(log.moved().map(|(h, _)| h), Some(moved.hash()));
+            // Every copy takes it as a move: given the entries in another order (in the log's
+            // own for the keys, which a copy given them out of order takes long to judge).
+            let mut copy = GroupLog::empty(log.group_id());
+            copy.set_ceiling(ceiling_entries, ceiling_bytes);
+            let mut all: Vec<Entry> = log.entries_in_order().into_iter().cloned().collect();
+            if !by_bytes {
+                all.sort_by_key(Entry::hash);
+            }
+            copy.insert_all(all);
+            assert_eq!(copy.moved().map(|(h, _)| h), Some(moved.hash()));
+            copy.follows(&new).unwrap();
+        }
     }
 }

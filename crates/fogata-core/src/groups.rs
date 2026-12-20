@@ -198,7 +198,7 @@ impl Core {
                     && (state.ladder.first() == Some(&me)
                         || (state.log_level >= fogata_state::Level::Seven
                             && state.is_manager(&me)
-                            && group.fill.is_some_and(|f| f.full_for_move()))),
+                            && group.fill.is_some_and(|f| f.nearly_full_for_move()))),
             });
         }
         out.sort_by(|a, b| {

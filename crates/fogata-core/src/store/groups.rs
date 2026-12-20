@@ -240,7 +240,7 @@ impl Store {
             self.write_log(new)?;
         }
         // This device's own move that lost to another made at the same time (from level
-        // seven any manager moves a full log, and the common order applies one move only):
+        // seven any manager moves a nearly full log, and the common order applies one move only):
         // the new log listed for it, which no other member follows, gives way to the one
         // that applies, which takes its name. Its file goes.
         let gave_way = list.groups[at]

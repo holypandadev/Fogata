@@ -657,7 +657,7 @@ again, and `Level` entries naming seven. A later version judges that corpus as a
 level six, and must make the same of it.
 
 **Level seven** (capability level 7) closes two ways a log at six fills or loses a key, and
-lets any manager move a full log, in a log ordered at seven, and nothing else:
+lets any manager move a nearly full log, in a log ordered at seven, and nothing else:
 
 - *the boxes of a rotation go where it goes*: at six a removal goes up to `SLACK` past the
   ceiling but the `PqBoxes` beside it does not, and a rotation fits under the ceiling while
@@ -684,7 +684,9 @@ lets any manager move a full log, in a log ordered at seven, and nothing else:
   past the ceiling (`PAST_SHARE`). Removals, leaves, the boxes of a rotation that counts, a
   raise and a move go past the ceiling, and so past a share. What is left is for the
   other members, and the first member, offered to move once the log holds three quarters
-  of its ceiling, moves it.
+  of its ceiling, moves it; so may any manager once the log holds a share (below), so that
+  a manager writing alone while the first member is away or gone fills its share and moves
+  the log, rather than being left with a log it can neither fill nor move.
 
 These rules, and the boxes in the slack, hold only for entries signed on the raise to seven,
 directly or through others (`Budget::after_seven`, as six's keys and boxes count only where
@@ -698,9 +700,12 @@ log far from full, and a run under the ceiling does not keep two members that si
 other's entries from filling it anyway. What gets such a log out is the move, which no longer
 rests on one device:
 
-- *any manager moves a full log*: where the author of a `Moved` saw the log full for a move
-  (less than `RESERVE`, 64 entries or 64 KiB, left under the ceiling: `Budget::full_for_move`,
-  `LogFill::full_for_move`), a manager may write one too, not only the first member
+- *any manager moves a nearly full log*: where the author of a `Moved` saw the log nearly
+  full for a move (less than `RESERVE`, 64 entries or 64 KiB, left under the ceiling, or as
+  much as one member's share of it: three quarters of its entries, or of its bytes less one
+  entry's most, 64 KiB, which a member whose share has no room for one more entry has
+  always written: `Budget::nearly_full_for_move`, `LogFill::nearly_full_for_move`), a
+  manager may write one too, not only the first member
   (`GroupState::could_move`, `GroupLog::may_move`). The application offers it to every
   manager then. Whether it is a move is judged on its author's view, as at five, so every
   copy agrees. Two managers that move at once end as two first members did: the first move
@@ -740,19 +745,22 @@ came before the raise both judge alike. A release that brings level seven sets i
 ceiling (applied at seven, past the ceiling at six), boxes written again, by someone else
 and apart from the rotation, keys written again and back, Commits and Resyncs, random
 histories raised to seven given to fresh copies in any order, and copies of six and seven
-given the same histories; and a manager moving a full log (not before it is full, not by a
-member that does not manage, not at six), two managers moving at once, the step down only at
+given the same histories; and a manager moving a full log (not before it holds a share, not by a
+member that does not manage, not at six), a manager writing alone that fills its share, by
+entries or by bytes, and then moves the log, two managers moving at once, the step down only at
 the start of a log, what was written apart written again by the manager that moved, and a
 removal in a full log written hybrid at seven and classic at six. What level seven keeps and
 applies is pinned as for the levels before (`level-seven.bin` and `level-seven.txt`, made by
 the version that brought it, before any later level): worlds raised to seven with keys,
 rotations and their boxes, a removal and its boxes racing a flood, keys and boxes written
 again, MLS Commits and Resyncs, and a manager that is not first moving the full log; and
-each one's new log, with the step down it starts with, a step down written later, and a
-member writing past its share. `JUDGING` is pinned with a digest of what the corpora of
+each one's new log, with the step down it starts with, a step down written later, and that
+manager writing alone past its share, then moving the new log, which holds a share but is
+not full. `JUDGING` is pinned with a digest of what the corpora of
 every level judge, so that a corpus made again comes with a new `JUDGING`. Verdicts written before
 any manager could move (`JUDGING` 2), before what seven counts as nothing was held to what
-was written after the raise (3), and before a member's share (4) count for nothing.
+was written after the raise (3), before a member's share (4), and before a manager could
+move a log holding a share (5) count for nothing.
 
 The order of the entries, the shortcut that judges an entry signed on every head on the
 group as the log has it, and the limits judging reads (members, rooms, names, picture,

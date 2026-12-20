@@ -204,9 +204,11 @@ pub enum Level {
     /// - only what can count does: a [`crate::PqKey`] that repeats its author's latest key,
     ///   boxes that are not those of a rotation that counts, and MLS Commits and Resyncs,
     ///   which apply to nothing, are part of no run, so none of them fills a log;
-    /// - a full log may be moved by any manager, not only by the first member: where the
-    ///   author of a [`Moved`] saw the log at its ceiling (less than
-    ///   [`crate::budget::RESERVE`] left under it), a manager may write one too. Two moves
+    /// - a nearly full log may be moved by any manager, not only by the first member: where
+    ///   the author of a [`Moved`] saw the log at its ceiling (less than
+    ///   [`crate::budget::RESERVE`] left under it) or holding as much as one member's share
+    ///   of it (three quarters, which a member writing alone fills: see
+    ///   [`crate::budget::nearly_full_for_move`]), a manager may write one too. Two moves
     ///   made at once end as two made by first members do: the first in the order applies,
     ///   the other never does. A manager's new log starts with its `Create`, which makes it
     ///   first, and a [`StepDown`] after the members it adds puts it back below the member
@@ -1001,7 +1003,7 @@ impl GroupState {
     /// `before` as for [`Self::apply`].
     /// Whether `author` may write `moved` on this group: it is at level five (as its log is
     /// ordered), has not moved yet, and `author` is its first member, or from level seven a
-    /// manager where the log is `full` (its runs as `author` saw them: see
+    /// manager where the log is nearly `full` (its runs as `author` saw them: see
     /// [`crate::budget`]); the new log is another group.
     pub(crate) fn could_move(
         &self,

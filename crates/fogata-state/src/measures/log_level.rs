@@ -208,7 +208,8 @@ fn write_the_level_six_corpus() {
 /// any later level, and never while level seven judges the corpus there otherwise than
 /// [`JUDGED_SEVEN`] says. Its worlds hold what level seven was made for: boxes in the slack,
 /// keys, boxes, Commits and Resyncs that count as nothing, a manager's move and the step
-/// down its new log starts with, and a member's share of a log.
+/// down its new log starts with, a member's share of a log, and a manager's move of a log
+/// holding one.
 #[test]
 #[ignore]
 fn write_the_level_seven_corpus() {
@@ -224,8 +225,8 @@ fn write_the_level_seven_corpus() {
     }
     // The first three even histories (the usual room for a run) that reach seven with keys
     // and boxes, fill the log for a move, and that a manager not first moves; with
-    // the new log of each, which starts with that manager's step down and where a member
-    // wrote past its share.
+    // the new log of each, which starts with that manager's step down, where it wrote alone
+    // past its share and then moved that log, holding a share but not full for a move.
     let mut worlds = Vec::new();
     for k in 1..64 {
         if worlds.len() == 6 {
@@ -244,12 +245,19 @@ fn write_the_level_seven_corpus() {
             .is_some_and(|(h, _)| state.ladder.first() != Some(&was.entries[&h].author));
         let stepped =
             (now.state().applied.iter()).any(|h| StepDown::of(&now.entries[h].body).is_some());
+        let new_state = now.state();
+        let moved_holding_a_share = now
+            .moved()
+            .is_some_and(|(h, _)| new_state.ladder.first() != Some(&now.entries[&h].author))
+            && now.fill().nearly_full_for_move()
+            && !now.fill().full_for_move();
         if state.level == Level::Seven
             && (state.applied.iter()).any(|h| PqBoxes::of(&was.entries[h].body).is_some())
             && was.fill().full_for_move()
             && moved_by_manager
             && now.state().level == Level::Seven
             && stepped
+            && moved_holding_a_share
         {
             worlds.extend([old, new]);
         }

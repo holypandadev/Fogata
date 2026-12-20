@@ -992,7 +992,7 @@ impl GroupLog {
         if let Some(moved) = Moved::of(&entry.body) {
             // Whether its author could move the group where it wrote it, noted for where it
             // goes: any other is a kind its author's level did not know, kept as one.
-            let moves = view.could_move(entry.author, &moved, || budget.full_for_move());
+            let moves = view.could_move(entry.author, &moved, || budget.nearly_full_for_move());
             self.note_move(entry, moves.is_ok());
             if view.log_level >= Level::Five {
                 moves?;
@@ -1708,7 +1708,7 @@ impl GroupLog {
         };
         let (state, budget) = self.view_of(self.ancestors(hash).into_iter().collect());
         let moves = state
-            .could_move(entry.author, &moved, || budget.full_for_move())
+            .could_move(entry.author, &moved, || budget.nearly_full_for_move())
             .is_ok();
         // Kept only once the entry and every entry before it are judged: before, what is
         // before it is not yet what its author saw, and the answer may change. Judging it

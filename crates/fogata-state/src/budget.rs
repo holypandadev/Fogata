@@ -78,7 +78,9 @@
 //! ceiling, and so past a share). An entry that would pass its author's share is past the
 //! ceiling, as one that would pass the ceiling is. What is left is for the other members;
 //! the first member, offered to move once a log holds three quarters of its ceiling, moves
-//! it then.
+//! it then, and so may any manager once the log holds a share ([`nearly_full_for_move`]):
+//! a manager that writes alone, with the first member away, fills its share and moves the
+//! log, rather than being left with a log it can neither fill nor move.
 
 use std::{
     cmp::Reverse,
@@ -89,7 +91,9 @@ use std::{
 use fogata_crypto::{DevicePublicKey, PqPublicKey};
 
 use crate::{
-    entry::{Body, Entry, EntryHash, Moved, NamedInvite, PqBoxes, PqKey, StepDown},
+    entry::{
+        Body, Entry, EntryHash, MAX_ENTRY_BYTES, Moved, NamedInvite, PqBoxes, PqKey, StepDown,
+    },
     log::GroupLog,
     state::Level,
 };
@@ -146,11 +150,33 @@ pub(crate) const RESERVE: RunRoom = RunRoom {
     bytes: 64 << 10,
 };
 
-/// Whether a log whose entries that count hold `total` is full for a move, under `ceiling`
-/// (see [`Budget::full_for_move`]).
+/// Whether a log whose entries that count hold `total` is full for a move, under `ceiling`:
+/// less than [`RESERVE`] is left under it, entries or bytes.
 pub(crate) fn full_for_move(total: RunRoom, ceiling: RunRoom) -> bool {
     total.entries.saturating_add(RESERVE.entries) > ceiling.entries
         || total.bytes.saturating_add(RESERVE.bytes) > ceiling.bytes
+}
+
+/// Whether a log whose entries that count hold `total` is nearly full for a move, under
+/// `ceiling`, from level seven (see [`Budget::nearly_full_for_move`]): full for a move, or
+/// holding as much as one device's share of it ([`share_of`]), entries or bytes. A device
+/// whose share has no room for one more entry has written its share's entries, or bytes
+/// within one entry ([`MAX_ENTRY_BYTES`]) of its share's, so a log it filled alone always is.
+pub(crate) fn nearly_full_for_move(total: RunRoom, ceiling: RunRoom) -> bool {
+    let share = share_of(ceiling);
+    full_for_move(total, ceiling)
+        || total.entries >= share.entries
+        || total.bytes.saturating_add(MAX_ENTRY_BYTES) > share.bytes
+}
+
+/// The most the entries one device wrote may make a log under `ceiling` hold from level
+/// seven (see the module): [`SHARE_QUARTERS`] quarters of it.
+pub(crate) fn share_of(ceiling: RunRoom) -> RunRoom {
+    let quarters = |n: u64| n / 4 * u64::from(SHARE_QUARTERS);
+    RunRoom {
+        entries: quarters(u64::from(ceiling.entries)) as u32,
+        bytes: quarters(ceiling.bytes as u64) as usize,
+    }
 }
 
 /// How many entries that count, and bytes of them: what a device writes in a run at most,
@@ -440,16 +466,18 @@ impl Budget {
         }
     }
 
-    /// Whether the log is full for a move, from level seven (see
+    /// Whether the log is nearly full for a move, from level seven (see
     /// [`crate::state::GroupState::could_move`]): less than [`RESERVE`] is left under its
     /// ceiling, entries or bytes, so that nothing but removals, leaves, the boxes of their
-    /// rotations, a raise and a move goes in any more. A manager may move it then.
-    pub(crate) fn full_for_move(&self) -> bool {
+    /// rotations, a raise and a move goes in any more; or it holds as much as one device's
+    /// share ([`nearly_full_for_move`]), which a device writing alone fills. A manager may
+    /// move it then.
+    pub(crate) fn nearly_full_for_move(&self) -> bool {
         let total = RunRoom {
             entries: self.total_entries,
             bytes: self.total_bytes,
         };
-        full_for_move(total, self.ceiling)
+        nearly_full_for_move(total, self.ceiling)
     }
 
     /// [`Self::has_room`] for a removal of a device that is in, of `removal` bytes, and the
@@ -511,11 +539,7 @@ impl Budget {
     /// The most the entries one device wrote may make the log hold from level seven (see
     /// the module): [`SHARE_QUARTERS`] quarters of the ceiling.
     fn share(&self) -> RunRoom {
-        let quarters = |n: u64| n / 4 * u64::from(SHARE_QUARTERS);
-        RunRoom {
-            entries: quarters(u64::from(self.ceiling.entries)) as u32,
-            bytes: quarters(self.ceiling.bytes as u64) as usize,
-        }
+        share_of(self.ceiling)
     }
 
     /// Whether `entry`, of `kind`, counts in its author's share (see the module): from level

@@ -1737,8 +1737,8 @@ const JUDGED_SEVEN: &str = include_str!("level-seven.txt");
 /// changes the digest, and comes with a new `JUDGING`, so that what a copy judged before
 /// counts for nothing.
 const JUDGING_ON: (u32, &str) = (
-    5,
-    "2ac8c309394e9d48bbc429928f5b3da967b7a0c275ec7ed6ee81567443a7a1e5",
+    6,
+    "62357b5a5e7bbeb3fd746d9de5bb7e7ab37336ad29711645a5c5195aba0d7ceb",
 );
 
 /// The digest of what the corpora of every level judge, as their `.txt` files have it.
@@ -1773,9 +1773,10 @@ fn noted(log: &mut GroupLog, world: &mut World, entry: Entry) -> EntryHash {
 /// `Level` entries naming eight), then an MLS Commit written twice and a Resync on it,
 /// a manager that is not first moving the full log, and a member writing after the move.
 /// Then the new log, a group of its own with a small ceiling: its start (the step down of
-/// the manager that moved it included), a step down written later, and its first member
-/// writing until its share is used up, then the manager that moved it until the ceiling;
-/// none where the share was not reached. Every entry written is noted, kept or not.
+/// the manager that moved it included), a step down written later, that manager writing
+/// alone until its share is used up, then moving the new log, which holds a share but is not
+/// full for a move, and the first member writing after that move; none where the share was
+/// not reached or the move was not one. Every entry written is noted, kept or not.
 fn level_seven_corpus_worlds(seed: u64) -> Option<[World; 2]> {
     let mut world = pq_world(seed, Level::Seven);
     world.variants = false;
@@ -1833,10 +1834,11 @@ fn level_seven_corpus_worlds(seed: u64) -> Option<[World; 2]> {
     };
     let entry = Entry::sign(&first_id, group, log.heads(), time, after);
     noted(&mut log, &mut world, entry);
-    // The new log, with a ceiling small enough that its first member's share is used up
-    // before it: above four times its start.
+    // The new log, with a ceiling small enough that the share of the manager that moved it
+    // is used up soon, and large enough that a share leaves more than the reserve under it:
+    // the log holds a share without being full for a move.
     let start: Vec<Entry> = new.entries_in_order().into_iter().cloned().collect();
-    let ceiling = 4 * new.fill().entries + 40;
+    let ceiling = 4 * new.fill().entries + 400;
     let mut next = World {
         run: RUN_ROOM.entries,
         ceiling,
@@ -1852,28 +1854,46 @@ fn level_seven_corpus_worlds(seed: u64) -> Option<[World; 2]> {
     let late = StepDown { below: mover }.body();
     let entry = Entry::sign(&first_id, new_group, new.heads(), time, late);
     noted(&mut new, &mut next, entry);
+    // The manager that moved it writes alone until its share is used up, then moves it.
     let mut past_share = false;
-    for who in [&first_id, &mover_id] {
-        for _ in 0..ceiling {
-            time += 1;
-            let body = Body::Rename {
-                name: format!("name {time}"),
-            };
-            let entry = Entry::sign(who, new_group, new.heads(), time, body);
-            next.entries.push(entry.clone());
-            if let Err(why) = new.insert(entry) {
-                past_share |= why == StateError::NotAllowed(crate::budget::PAST_SHARE);
-                break;
-            }
+    for _ in 0..ceiling {
+        time += 1;
+        let body = Body::Rename {
+            name: format!("name {time}"),
+        };
+        let entry = Entry::sign(&mover_id, new_group, new.heads(), time, body);
+        next.entries.push(entry.clone());
+        if let Err(why) = new.insert(entry) {
+            past_share = why == StateError::NotAllowed(crate::budget::PAST_SHARE);
+            break;
         }
     }
-    past_share.then_some([world, next])
+    if !past_share
+        || new.fill().full_for_move()
+        || new.state().ladder.first() == Some(&mover)
+        || !new.may_move(&mover)
+    {
+        return None;
+    }
+    time += 1;
+    let newer = new.new_log_for_move(&mover_id, time).ok()?;
+    time += 1;
+    let moved = new.move_to(&mover_id, &newer, time).ok()?;
+    next.entries.push(moved);
+    // The first member, back, writes after the move.
+    time += 1;
+    let after = Body::Rename {
+        name: "back after the move".into(),
+    };
+    let entry = Entry::sign(&first_id, new_group, new.heads(), time, after);
+    noted(&mut new, &mut next, entry);
+    Some([world, next])
 }
 
 /// What level seven keeps and applies of its corpus is what it kept and applied when the
 /// corpus was made (see [`JUDGED_SEVEN`]), judged as a copy of level seven: boxes in the
 /// slack, what counts as nothing, Commits and Resyncs, a manager's move and the step down
-/// its new log starts with, a member's share. A change to it comes as a new level, as for
+/// its new log starts with, a member's share, and a manager's move of a log holding one. A change to it comes as a new level, as for
 /// the levels before.
 #[test]
 fn the_judgment_of_level_seven_never_changes() {

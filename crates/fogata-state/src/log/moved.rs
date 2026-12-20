@@ -6,7 +6,7 @@
 //! holds a log under a ceiling ([`crate::budget`]); a full one starts small again on a new
 //! log, which the first member writes with entries of the kinds every release knows: the
 //! group as it is where the move is signed, with new keys and no history. From level seven
-//! any manager may move a full log; its new log ends its start with a [`StepDown`], a kind
+//! any manager may move a nearly full log; its new log ends its start with a [`StepDown`], a kind
 //! level seven knows, that gives the ladder back.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -50,10 +50,25 @@ impl LogFill {
         self.share() >= 1.0
     }
 
-    /// Whether the log is full for a move: from level seven any manager may move it then,
-    /// not only the first member (see [`crate::Level::Seven`]).
+    /// Whether the log is full for a move: less than the reserve left under its ceiling, so
+    /// that nothing but removals, leaves, a raise and a move still goes in.
     pub fn full_for_move(&self) -> bool {
-        crate::budget::full_for_move(
+        let (total, ceiling) = self.rooms();
+        crate::budget::full_for_move(total, ceiling)
+    }
+
+    /// Whether the log is nearly full for a move: full for a move, or holding as much as one
+    /// member's share of its ceiling, three quarters of it, which a member writing alone
+    /// fills. From level seven any manager may move it then, not only the first member (see
+    /// [`crate::Level::Seven`]).
+    pub fn nearly_full_for_move(&self) -> bool {
+        let (total, ceiling) = self.rooms();
+        crate::budget::nearly_full_for_move(total, ceiling)
+    }
+
+    /// What the log holds, and its ceiling.
+    fn rooms(&self) -> (crate::budget::RunRoom, crate::budget::RunRoom) {
+        (
             crate::budget::RunRoom {
                 entries: self.entries,
                 bytes: self.bytes,
@@ -167,21 +182,21 @@ impl GroupLog {
     }
 
     /// Whether this device may move this group now (see [`Moved`]): from level five, the
-    /// first member; from level seven, any manager once the log is full for a move
-    /// ([`LogFill::full_for_move`]). Not once it moved.
+    /// first member; from level seven, any manager once the log is nearly full for a move
+    /// ([`LogFill::nearly_full_for_move`]). Not once it moved.
     pub fn may_move(&self, me: &DevicePublicKey) -> bool {
         let state = self.state();
         let manager_may = || {
             state.log_level >= Level::Seven
                 && state.is_manager(me)
-                && self.full().budget.full_for_move()
+                && self.full().budget.nearly_full_for_move()
         };
         state.log_level >= Level::Five
             && state.moved.is_none()
             && (state.ladder.first() == Some(me) || manager_may())
     }
 
-    /// The new log the first member, or from level seven a manager of a full log, writes to
+    /// The new log the first member, or from level seven a manager of a nearly full log, writes to
     /// move this group (see [`Moved`]): a new group that starts as this one is where the move
     /// is signed (on [`Self::heads`]), with entries of the kinds every release knows (and,
     /// by a manager that is not first, a [`StepDown`], which level seven knows). Its author
@@ -271,7 +286,7 @@ impl GroupLog {
 
     /// Moves the group to `new`, the log [`Self::new_log_for_move`] wrote: writes the
     /// [`Moved`] naming it, signed on every entry here, so on the group `new` starts as.
-    /// The first member only, at level five, or a manager of a full log from level seven;
+    /// The first member only, at level five, or a manager of a nearly full log from level seven;
     /// nothing applies here after it.
     pub fn move_to(
         &mut self,

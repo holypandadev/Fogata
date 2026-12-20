@@ -279,7 +279,7 @@ impl Node {
     }
 
     /// This device's own move of `group`, to `ours`, lost to another made at the same time
-    /// (from level seven any manager moves a full log, and the common order applies one
+    /// (from level seven any manager moves a nearly full log, and the common order applies one
     /// move only): its new log, which no other member follows, stops running here, and the
     /// move that applies is followed as any member follows one. Core is told of that one
     /// ([`NodeEvent::GroupMoved`]) once followed, and gives up its record of `ours` then.
