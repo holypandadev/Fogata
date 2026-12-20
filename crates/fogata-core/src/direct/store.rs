@@ -354,8 +354,9 @@ pub struct DirectStore {
     #[cfg(test)]
     pub(crate) no_links: std::sync::atomic::AtomicBool,
     /// Chats that could not be read: nothing is written to them, which would replace what
-    /// they hold with what was not read.
-    refused: Mutex<HashSet<DevicePublicKey>>,
+    /// they hold with what was not read. With each, the records that came since and were
+    /// not written, in turn, for when it reads again ([`Self::readmit`]).
+    refused: Mutex<HashMap<DevicePublicKey, Vec<Record>>>,
     /// How many times a chat was read whole, for tests.
     #[cfg(test)]
     pub(crate) loads: std::sync::atomic::AtomicUsize,
@@ -863,14 +864,37 @@ impl DirectStore {
         self.refused
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .insert(*friend);
+            .entry(*friend)
+            .or_default();
     }
 
     pub fn refuses_writes(&self, friend: &DevicePublicKey) -> bool {
         self.refused
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .contains(friend)
+            .contains_key(friend)
+    }
+
+    /// Keeps `records`, which came to a chat that could not be read and were not written,
+    /// for when it reads again.
+    pub fn hold_refused(&self, friend: &DevicePublicKey, records: &[Record]) {
+        if let Some(held) = self
+            .refused
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_mut(friend)
+        {
+            held.extend_from_slice(records);
+        }
+    }
+
+    /// Writes to a chat that could not be read again, once it reads: returns the records
+    /// kept for it meanwhile, in turn ([`Self::hold_refused`]).
+    pub fn readmit(&self, friend: &DevicePublicKey) -> Option<Vec<Record>> {
+        self.refused
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(friend)
     }
 
     /// [`Self::append`] of records split already, as they were when `chat` held them.

@@ -840,21 +840,32 @@ impl Chats {
         let counted = self.count();
         let pending = entry.chat.pending.clone();
         pending.fetch_add(1, Ordering::AcqRel);
+        let all = records.to_vec();
         self.writer.after(move || {
             // A journal behind what its chat holds is only brought up to date whole.
             let lagging = store.lagging(&friend);
-            let saved = match store.append_split(&friend, split) {
-                Ok(true) => {
-                    let whole = rewrite(&store, &state, &friend);
-                    !lagging || whole
+            let saved = if store.refuses_writes(&friend) {
+                // A chat that could not be read is tried again; until it reads, what came
+                // is kept for it, but for what is undone here.
+                let readmitted = readmit(&store, &state, &friend, &pending, &all);
+                if !readmitted && undo.is_none() {
+                    store.hold_refused(&friend, &all);
                 }
-                Ok(false) => {
-                    keep_summary(&store, &friend, &summary);
-                    true
-                }
-                Err(e) => {
-                    tracing::warn!("cannot save a chat: {e:#}");
-                    false
+                readmitted
+            } else {
+                match store.append_split(&friend, split) {
+                    Ok(true) => {
+                        let whole = rewrite(&store, &state, &friend);
+                        !lagging || whole
+                    }
+                    Ok(false) => {
+                        keep_summary(&store, &friend, &summary);
+                        true
+                    }
+                    Err(e) => {
+                        tracing::warn!("cannot save a chat: {e:#}");
+                        false
+                    }
                 }
             };
             if !saved && let Some(undo) = undo {
@@ -978,6 +989,55 @@ fn rewrite(store: &DirectStore, state: &Mutex<ChatsState>, friend: &DevicePublic
         keep_summary(store, friend, &Summary::of(&chat, ended_ms));
     }
     written
+}
+
+/// Reads again a chat that could not be read and to which `records` came now, the last of
+/// its writes asked for: once it reads, the records kept for it ([`DirectStore::readmit`])
+/// and these are added to what it holds on the disk, which it holds from then on, and it is
+/// written again whole; returns whether it was. While other writes to it are asked for
+/// after this one, it waits for the last of them: its records would be missing from what
+/// it holds. On the files' thread.
+fn readmit(
+    store: &DirectStore,
+    state: &Mutex<ChatsState>,
+    friend: &DevicePublicKey,
+    pending: &AtomicUsize,
+    records: &[Record],
+) -> bool {
+    let Ok(loaded) = store.load(friend) else {
+        return false;
+    };
+    {
+        let mut state = lock_chats(state);
+        // Every change of the chat asks for a write with the chats held: with none after
+        // this one, it holds what the records kept and these say, and nothing else.
+        if pending.load(Ordering::Acquire) > 1 {
+            return false;
+        }
+        let kept = store.readmit(friend).unwrap_or_default();
+        let (mut chat, mut ended_ms) = (loaded.chat, loaded.ended_ms);
+        for record in kept.iter().chain(records) {
+            record.apply(&mut chat, &mut ended_ms);
+        }
+        tracing::info!("a chat that could not be read reads again");
+        let entry = state.chats.entry(*friend).or_default();
+        entry.chat = Held::here(chat, loaded.altered);
+        entry.ended_ms = ended_ms;
+        if entry.profile.is_none() {
+            entry.profile = loaded
+                .profile
+                .and_then(|bytes| Profile::decode(&bytes).ok())
+                .filter(|p| p.device == *friend);
+        }
+        if entry.group.is_none()
+            && let Some(group) = loaded.group
+        {
+            let id = group.group_id();
+            entry.group = Some(group);
+            state.by_group.insert(id, *friend);
+        }
+    }
+    rewrite(store, state, friend)
 }
 
 /// Keeps a chat's summary beside its journal, just written as `summary` says. One that
@@ -3279,11 +3339,12 @@ mod tests {
         let journal = chats.store.chat_dir(&friend).join("journal");
         drop(chats);
         // As a newer build would leave it: sealed in a form not known here.
-        let mut bytes = std::fs::read(&journal).unwrap();
+        let good = std::fs::read(&journal).unwrap();
+        let mut bytes = good.clone();
         bytes[fogata_crypto::at_rest::MAGIC.len()] = 99;
         std::fs::write(&journal, &bytes).unwrap();
 
-        let chats = Chats::open(&dir, Some(key), Arc::new(Writer::start().unwrap()));
+        let chats = Chats::open(&dir, Some(key.clone()), Arc::new(Writer::start().unwrap()));
         // The first write fails to add to the journal and leaves it lagging; later ones
         // would write it whole.
         for i in 10..15 {
@@ -3291,6 +3352,56 @@ mod tests {
             chats.settle();
         }
         assert!(std::fs::read(&journal).unwrap() == bytes, "written over");
+        assert!(chats.store.refuses_writes(&friend));
+
+        // Once it reads again (the disk answered again, say), the next message brings it
+        // back: its history, what came meanwhile and the message, held and on the disk.
+        std::fs::write(&journal, &good).unwrap();
+        write(&chats, &friend, [nth(15, now + 15, Vec::new())]);
+        chats.settle();
+        assert!(!chats.store.refuses_writes(&friend));
+        let held = view(&chats, &friend, Pick::Newest(50)).items.len();
+        assert_eq!(held, 11);
+        drop(chats);
+        let chats = Chats::open(&dir, Some(key), Arc::new(Writer::start().unwrap()));
+        assert_eq!(view(&chats, &friend, Pick::Newest(50)).items.len(), 11);
+        drop(chats);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A message of this device's own that a chat which could not be read refused is undone,
+    /// and stays out of the chat once it reads again.
+    #[test]
+    fn an_own_message_a_refused_chat_undid_stays_out_once_it_reads() {
+        let dir = std::env::temp_dir().join(format!("fogata-direct-undone-{}", std::process::id()));
+        let (chats, friend) = long_chat(&dir, None, 5);
+        let journal = chats.store.chat_dir(&friend).join("journal");
+        let good = std::fs::read(&journal).unwrap();
+        std::fs::remove_file(&journal).unwrap();
+        std::fs::create_dir(&journal).unwrap();
+        assert!(view(&chats, &friend, Pick::Newest(50)).items.is_empty());
+        assert!(chats.store.refuses_writes(&friend));
+        let now = now_ms();
+        let saved = {
+            let mut state = chats.lock();
+            let entry = state.chats.get_mut(&friend).unwrap();
+            let item = entry.chat.add(nth(20, now, Vec::new())).unwrap();
+            let id = item.id;
+            let undo: Undo = Box::new(move |state: &mut ChatsState| {
+                if let Some(entry) = state.chats.get_mut(&friend) {
+                    entry.chat.remove(&[id]);
+                }
+            });
+            chats.save(&friend, entry, &[Record::Item { item }], Some(undo))
+        };
+        chats.settle();
+        assert_eq!(saved.blocking_recv(), Ok(false));
+        std::fs::remove_dir(&journal).unwrap();
+        std::fs::write(&journal, &good).unwrap();
+        write(&chats, &friend, [nth(21, now + 1, Vec::new())]);
+        chats.settle();
+        assert!(!chats.store.refuses_writes(&friend));
+        assert_eq!(view(&chats, &friend, Pick::Newest(50)).items.len(), 6);
         drop(chats);
         std::fs::remove_dir_all(&dir).unwrap();
     }
