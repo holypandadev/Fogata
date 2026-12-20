@@ -941,6 +941,8 @@ impl Node {
                 }
                 self.changed();
                 for peer in peers {
+                    // A stranger's requests now, read on its budget, unless a member.
+                    self.reknow(&peer);
                     self.contact(peer);
                 }
                 self.update_online_friends();
@@ -1384,8 +1386,9 @@ impl Node {
         // (`MAX_WRONG_GATES_IN_ALL`). Past its place's budget, a wrong gate is refused and
         // counted no more; a right one is still let through, so that a guesser behind the
         // person's own address (a shared IPv4, one household) does not lock them out. That
-        // leaves such a place guessing at the pace strangers' requests are answered (see
-        // limits.rs), a few hundred thousand tries in a code's hour of 2^49.
+        // leaves such a place guessing at the pace strangers' requests are answered, which
+        // counts a household's IPv6 addresses together (see limits.rs): some 20,000 tries in
+        // a code's ten minutes of 2^49.
         if !fogata_friends::code_gate_ok(&code.secrets, &local, &remote, &gate) {
             if code.wrong_from.get(&source) >= Some(&MAX_WRONG_GATES) {
                 return FriendResponse::Refused;
@@ -1790,6 +1793,10 @@ impl Node {
                 if !peers.is_empty() {
                     self.emit(NodeEvent::FriendOffline { device });
                 }
+                // A stranger's requests now, read on its budget, unless a member.
+                for peer in &peers {
+                    self.reknow(peer);
+                }
                 self.update_online_friends();
             }
             Ok(false) => {}
@@ -2149,6 +2156,7 @@ impl Node {
                 {
                     self.emit(NodeEvent::FriendOffline { device });
                 }
+                self.reknow(&peer);
             }
             _ => {}
         }

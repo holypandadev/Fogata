@@ -729,12 +729,25 @@ async fn handle_group_moved(inner: &Arc<Inner>, from: GroupId, log: fogata_state
         return;
     }
     let store = inner.store.clone();
-    // The list changes once the new log has the group's name. Only the sender is held, so
-    // the core never ends on the writer's thread.
+    // The list changes once the new log has the group's name. Only the sender and the
+    // node's handle are held, so the core never ends on the writer's thread.
     let events = inner.events.clone();
+    let node = inner.node.clone();
+    let runtime = tokio::runtime::Handle::current();
     inner.writer.after(move || {
-        if let Err(e) = store.record_move(&from, &log, now_ms()) {
-            tracing::warn!("cannot save the group {from:?} moved to: {e:#}");
+        match store.record_move_giving_way(&from, &log, now_ms()) {
+            // A new log of a move that lost to this one (made here, or followed before this
+            // one came) is no group any more: not run either, though the node may run it
+            // (listed at this start, or followed then).
+            Ok((_, Some(lost))) => {
+                runtime.spawn(async move {
+                    if let Err(e) = node.drop_group(lost).await {
+                        tracing::warn!("cannot stop the log of a move that gave way: {e:#}");
+                    }
+                });
+            }
+            Ok(_) => {}
+            Err(e) => tracing::warn!("cannot save the group {from:?} moved to: {e:#}"),
         }
         let _ = events.send(CoreEvent::GroupsChanged);
     });

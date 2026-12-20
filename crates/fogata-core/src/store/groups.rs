@@ -183,6 +183,19 @@ impl Store {
     /// that it is no longer shown; the banner and picture changes seen in `old` are kept
     /// with `new`. Done again, it changes nothing. Returns `new`'s local name.
     pub fn record_move(&self, old: &GroupId, new: &GroupLog, now_ms: u64) -> Result<String> {
+        self.record_move_giving_way(old, new, now_ms)
+            .map(|(name, _)| name)
+    }
+
+    /// [`Self::record_move`], with the new log it listed for a move of `old` that gave way to
+    /// this one and is no more: the node, which may run it (listed at a start, or followed
+    /// before the move that applies came), stops running it then.
+    pub fn record_move_giving_way(
+        &self,
+        old: &GroupId,
+        new: &GroupLog,
+        now_ms: u64,
+    ) -> Result<(String, Option<GroupId>)> {
         let held = self.lock();
         let mut list = self.read_groups(&held)?;
         let (old_id, new_id) = (
@@ -254,7 +267,7 @@ impl Store {
             && let Some(known) = list.groups.iter().find(|g| g.group_id == new_id)
             && known.moved_from.as_deref() == Some(old_id.as_str())
         {
-            return Ok(known.name.clone());
+            return Ok((known.name.clone(), None));
         }
         // Named "before moving" once: a move that gave way leaves it so.
         let name = match &gave_way {
@@ -305,7 +318,7 @@ impl Store {
         if let Some(lost) = &lost {
             let _ = fs::remove_file(self.log_path(lost));
         }
-        Ok(name)
+        Ok((name, lost))
     }
 
     /// Whether the group of `log` is an invitation that waits for the person here, or one
@@ -1166,9 +1179,12 @@ mod tests {
             "Our fire"
         );
         assert!(store.log_path(&ours.group_id()).exists());
+        // The log that gave way is said, for the node to stop running it.
         assert_eq!(
-            store.record_move(&old.group_id(), &theirs, 11).unwrap(),
-            "Our fire"
+            store
+                .record_move_giving_way(&old.group_id(), &theirs, 11)
+                .unwrap(),
+            ("Our fire".to_string(), Some(ours.group_id()))
         );
         let groups = store.groups().unwrap();
         let id = |log: &GroupLog| hex::encode(log.group_id().as_bytes());

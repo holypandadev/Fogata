@@ -111,8 +111,10 @@ impl Vouch {
 const STRANGER_REQUEST_BURST: f64 = 256.0;
 const STRANGER_REQUESTS_PER_SECOND: f64 = 32.0;
 /// Addresses whose strangers' budget is kept; past it, those whose bucket is full again go,
-/// and while none is, a new address waits. An IPv6 address counts by its /64, which one
-/// machine has whole.
+/// and while none is, a new address waits. An IPv6 address counts by its /56, which one home
+/// or office is routed whole: by its /64s, one household would have 256 budgets, and with
+/// them guess a friend code past its place's wrong gates 256 times as fast (see
+/// `Node::on_friend_code_start_request`).
 const STRANGER_SOURCES_KEPT: usize = 1024;
 
 /// Where a peer that is neither a member nor a friend here (yet) talks to this device from,
@@ -136,16 +138,6 @@ impl Source {
         match self {
             Source::Address(std::net::IpAddr::V6(ip)) => Source::Address(
                 std::net::Ipv6Addr::from(u128::from(ip) & !((1u128 << 72) - 1)).into(),
-            ),
-            other => other,
-        }
-    }
-
-    /// The same place, an IPv6 address as its /64.
-    pub(super) fn by_64(self) -> Self {
-        match self {
-            Source::Address(std::net::IpAddr::V6(ip)) => Source::Address(
-                std::net::Ipv6Addr::from(u128::from(ip) & !u128::from(u64::MAX)).into(),
             ),
             other => other,
         }
@@ -875,7 +867,7 @@ impl Limits {
     /// Whether a request from a peer that is neither a member nor a friend here, coming
     /// from `from`, is answered now.
     pub(super) fn take_stranger_request(&mut self, from: Source, now: Instant) -> bool {
-        let from = from.by_64();
+        let from = from.by_56();
         if self.stranger_sources.len() >= STRANGER_SOURCES_KEPT
             && !self.stranger_sources.contains_key(&from)
         {
@@ -954,7 +946,6 @@ mod tests {
         assert_eq!(at("2001:db8:1:ff12::1").by_56(), at("2001:db8:1:ff00::"));
         assert_eq!(at("2001:db8:1:ff34::9").by_56(), at("2001:db8:1:ff00::"));
         assert_ne!(at("2001:db8:1:fe00::1").by_56(), at("2001:db8:1:ff00::"));
-        assert_eq!(at("2001:db8:1:ff12::1").by_64(), at("2001:db8:1:ff12::"));
         assert_eq!(at("198.51.100.7").by_56(), at("198.51.100.7"));
         assert_eq!(Source::SomeRelay.by_56(), Source::SomeRelay);
     }
@@ -1258,6 +1249,15 @@ mod tests {
         assert_eq!(taken, STRANGER_REQUEST_BURST as usize);
         // Another address has its own.
         assert!(limits.take_stranger_request(Source::Address([198, 51, 100, 9].into()), start));
+        // One household's IPv6 addresses share theirs, whatever /64 each is in.
+        let v6 = |a: &str| Source::Address(a.parse::<std::net::IpAddr>().unwrap());
+        let taken = (0..1000)
+            .filter(|i| {
+                limits.take_stranger_request(v6(&format!("2001:db8:1:ff{:02x}::1", i % 256)), start)
+            })
+            .count();
+        assert_eq!(taken, STRANGER_REQUEST_BURST as usize);
+        assert!(limits.take_stranger_request(v6("2001:db8:1:fe00::1"), start));
         let later = start + Duration::from_secs(1);
         let taken = (0..1000)
             .filter(|_| limits.take_stranger_request(home, later))
