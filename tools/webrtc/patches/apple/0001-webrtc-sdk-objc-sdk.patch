@@ -9616,8 +9616,8 @@ index d99c878a66..9fecae83b0 100644
  
 +AudioProcessingState
 +PeerConnectionFactory::GetAudioProcessingState() {
-+  if (!worker_thread()->IsCurrent()) {
-+    return worker_thread()->BlockingCall(
++  if (!network_thread()->IsCurrent()) {
++    return network_thread()->BlockingCall(
 +        [this] { return GetAudioProcessingState(); });
 +  }
 +  // The audio processing module is owned by the shared media engine, so this
