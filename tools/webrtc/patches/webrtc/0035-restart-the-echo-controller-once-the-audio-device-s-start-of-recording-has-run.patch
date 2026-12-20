@@ -27,9 +27,10 @@ AudioState asks with StartRecordingThen and does what followed StartRecording (p
 0009, 0010, 0011 and 0016: making the echo controller anew, restarting it for recording
 or for other devices) only once the outcome is told, handed back to its own thread
 (PostTask with a safety flag, dropped once AudioState is gone; at once when told within
-StartRecordingThen itself, as by every module that starts recording where it is asked;
-dropped, with a warning, when told later with no task queue to hand it to, as it could
-not be taken on AudioState's thread then). The queue is handed through a mailbox shared
+StartRecordingThen itself, as by every module that starts recording where it is asked,
+or later on the very thread it was asked on; dropped, with a warning, when told later on
+another thread with no task queue to hand it to, as it could not be taken on
+AudioState's thread then). The queue is handed through a mailbox shared
 with the module's callback and emptied by AudioState's destructor: an outcome told after
 AudioState went (a module that outlives the thread AudioState ran on, as in the
 wrapper's AudioDeviceThread tests, which crashed now and then posting to a thread
@@ -97,18 +98,19 @@ index 3e8aa7c..8e720f5 100644
    // Audio mixer initialization
    virtual int32_t InitSpeaker() = 0;
 diff --git a/audio/audio_state.cc b/audio/audio_state.cc
-index 0ee0055..f795e87 100644
+index 0ee0055..83cb7cd 100644
 --- a/audio/audio_state.cc
 +++ b/audio/audio_state.cc
-@@ -13,6 +13,7 @@
+@@ -13,6 +13,8 @@
  #include <algorithm>
  #include <cstddef>
  #include <cstdint>
 +#include <memory>
++#include <thread>
  #include <utility>
  #include <vector>
  
-@@ -22,6 +23,7 @@
+@@ -22,6 +24,7 @@
  #include "api/make_ref_counted.h"
  #include "api/scoped_refptr.h"
  #include "api/sequence_checker.h"
@@ -116,7 +118,7 @@ index 0ee0055..f795e87 100644
  #include "api/task_queue/task_queue_base.h"
  #include "api/units/time_delta.h"
  #include "audio/audio_send_stream.h"
-@@ -30,6 +32,7 @@
+@@ -30,6 +33,7 @@
  #include "call/audio_state.h"
  #include "rtc_base/checks.h"
  #include "rtc_base/logging.h"
@@ -124,7 +126,7 @@ index 0ee0055..f795e87 100644
  #include "rtc_base/task_utils/repeating_task.h"
  
  namespace webrtc {
-@@ -53,6 +56,11 @@ AudioState::AudioState(const AudioState::Config& config)
+@@ -53,6 +57,12 @@ AudioState::AudioState(const AudioState::Config& config)
  
  AudioState::~AudioState() {
    RTC_DCHECK_RUN_ON(&worker_thread_checker_);
@@ -132,11 +134,12 @@ index 0ee0055..f795e87 100644
 +  {
 +    MutexLock lock(&started_mailbox_->lock);
 +    started_mailbox_->queue = nullptr;
++    started_mailbox_->open = false;
 +  }
    RTC_DCHECK(receiving_streams_.empty());
    RTC_DCHECK(sending_streams_.empty());
    RTC_DCHECK(!null_audio_poller_.Running());
-@@ -139,7 +147,7 @@ void AudioState::SetRecording(bool enabled) {
+@@ -139,7 +149,7 @@ void AudioState::SetRecording(bool enabled) {
      }
    } else {
      // Disable recording.
@@ -145,7 +148,7 @@ index 0ee0055..f795e87 100644
      stopped_in_call_ = false;
    }
    recording_enabled_ = enabled;
-@@ -178,13 +186,19 @@ void AudioState::RemoveSendingStream(webrtc::AudioSendStream* stream) {
+@@ -178,13 +188,19 @@ void AudioState::RemoveSendingStream(webrtc::AudioSendStream* stream) {
      // processed as before, and not in the format the transport takes with no
      // stream (UpdateAudioTransportWithSendingStreams), which would make the audio
      // processing initialize itself again, and another echo controller with it.
@@ -169,7 +172,7 @@ index 0ee0055..f795e87 100644
      if (recording) {
        stopped_in_call_ = !receiving_streams_.empty() && playout_enabled_;
      }
-@@ -215,11 +229,13 @@ void AudioState::SetRecordingPaused(bool paused) {
+@@ -215,11 +231,13 @@ void AudioState::SetRecordingPaused(bool paused) {
      // (RemoveSendingStream), or recording would start, muted, as the server
      // comes back.
      if (!sending_streams_.empty()) {
@@ -185,7 +188,7 @@ index 0ee0055..f795e87 100644
        // Only a recording that ran is stopped in the call: with none, the next
        // start is a first one (a fresh echo controller) as before.
        if (recording) {
-@@ -306,9 +322,68 @@ void AudioState::StartRecordingForCall() {
+@@ -306,9 +324,84 @@ void AudioState::StartRecordingForCall() {
    // realign; if it comes first, it takes the counts as seen.
    const uint64_t devices = AudioDevicesChangedCount().load();
    const uint64_t handled = AudioDevicesHandledCount().load();
@@ -203,12 +206,14 @@ index 0ee0055..f795e87 100644
 +  {
 +    MutexLock lock(&started_mailbox_->lock);
 +    started_mailbox_->queue = TaskQueueBase::Current();
++    started_mailbox_->thread = std::this_thread::get_id();
 +  }
 +  // Whether the outcome is told within StartRecordingThen itself, here: then it
 +  // is taken at once. Told later, on the module's own thread, it is handed to
-+  // this thread's queue through the mailbox, while this object is there; with no
-+  // queue (never so: AudioState runs on WebRTC's worker thread), or once this
-+  // object is gone, it is dropped, as it could not be taken here safely.
++  // this thread's queue through the mailbox, while this object is there; told
++  // later on this very thread (one with no task queue: tests), taken there.
++  // Otherwise (no queue to hand it to, or this object gone) it is dropped, as it
++  // could not be taken here safely.
 +  auto asking = std::make_shared<bool>(true);
 +  config_.audio_device_module->StartRecordingThen(
 +      [this, ask, devices, handled, asking, mailbox = started_mailbox_,
@@ -220,17 +225,31 @@ index 0ee0055..f795e87 100644
 +          RecordingStarted(ask, result, devices, handled);
 +          return;
 +        }
-+        MutexLock lock(&mailbox->lock);
-+        if (mailbox->queue == nullptr) {
++        bool here = false;
++        {
++          MutexLock lock(&mailbox->lock);
++          if (!mailbox->open) {
++            return;  // This object is gone.
++          }
++          if (mailbox->queue != nullptr && !mailbox->queue->IsCurrent()) {
++            mailbox->queue->PostTask(
++                SafeTask(safety, [this, ask, result, devices, handled] {
++                  RTC_DCHECK_RUN_ON(&worker_thread_checker_);
++                  RecordingStarted(ask, result, devices, handled);
++                }));
++            return;
++          }
++          here = mailbox->thread == std::this_thread::get_id();
++        }
++        if (!here) {
 +          RTC_LOG(LS_WARNING) << "AudioState: a start of recording told with "
 +                                 "nowhere to take it";
 +          return;
 +        }
-+        mailbox->queue->PostTask(
-+            SafeTask(safety, [this, ask, result, devices, handled] {
-+              RTC_DCHECK_RUN_ON(&worker_thread_checker_);
-+              RecordingStarted(ask, result, devices, handled);
-+            }));
++        // On the thread it was asked on, this object still there (its
++        // destructor runs on this thread too, and has not).
++        RTC_DCHECK_RUN_ON(&worker_thread_checker_);
++        RecordingStarted(ask, result, devices, handled);
 +      });
 +  *asking = false;
 +}
@@ -255,7 +274,7 @@ index 0ee0055..f795e87 100644
    const bool same_call = stopped_in_call_;
    stopped_in_call_ = false;
    // Fogata, patch 0016: a change a device's own restart already handled while
-@@ -334,6 +409,11 @@ void AudioState::StartRecordingForCall() {
+@@ -334,6 +427,11 @@ void AudioState::StartRecordingForCall() {
    }
  }
  
@@ -268,15 +287,16 @@ index 0ee0055..f795e87 100644
    // Run NullAudioPoller when there are receiving streams and playout is
    // disabled.
 diff --git a/audio/audio_state.h b/audio/audio_state.h
-index 915feba..1679cb9 100644
+index 915feba..0612f2b 100644
 --- a/audio/audio_state.h
 +++ b/audio/audio_state.h
-@@ -12,15 +12,20 @@
+@@ -12,15 +12,21 @@
  #define AUDIO_AUDIO_STATE_H_
  
  #include <cstddef>
 +#include <cstdint>
 +#include <memory>
++#include <thread>
  
  #include "api/audio/audio_device.h"
  #include "api/audio/audio_processing.h"
@@ -292,7 +312,7 @@ index 915feba..1679cb9 100644
  #include "rtc_base/system/no_unique_address.h"
  #include "rtc_base/task_utils/repeating_task.h"
  #include "rtc_base/thread_annotations.h"
-@@ -71,6 +76,16 @@ class AudioState : public webrtc::AudioState {
+@@ -71,6 +77,16 @@ class AudioState : public webrtc::AudioState {
    // Fogata: starts the audio device's recording, and once it records makes the
    // echo controller anew, or restarts it in the call it stopped in (patch 0010).
    void StartRecordingForCall() RTC_RUN_ON(&worker_thread_checker_);
@@ -309,7 +329,7 @@ index 915feba..1679cb9 100644
  
    RTC_NO_UNIQUE_ADDRESS SequenceChecker worker_thread_checker_{
        SequenceChecker::kDetached};
-@@ -84,6 +99,13 @@ class AudioState : public webrtc::AudioState {
+@@ -84,6 +100,13 @@ class AudioState : public webrtc::AudioState {
    bool stopped_in_call_ RTC_GUARDED_BY(&worker_thread_checker_) = false;
    // Fogata: AudioDevicesChangedCount() when recording last started (patch 0011).
    uint64_t devices_seen_ RTC_GUARDED_BY(&worker_thread_checker_) = 0;
@@ -323,7 +343,7 @@ index 915feba..1679cb9 100644
  
    // Transports mixed audio from the mixer to the audio device and
    // recorded audio to the sending streams.
-@@ -107,6 +129,19 @@ class AudioState : public webrtc::AudioState {
+@@ -107,6 +130,23 @@ class AudioState : public webrtc::AudioState {
    // keeps with none (patch 0010, UpdateAudioTransportWithSendingStreams).
    int last_send_sample_rate_hz_ RTC_GUARDED_BY(&worker_thread_checker_) = 8000;
    size_t last_send_num_channels_ RTC_GUARDED_BY(&worker_thread_checker_) = 1;
@@ -337,6 +357,10 @@ index 915feba..1679cb9 100644
 +  struct StartedMailbox {
 +    Mutex lock;
 +    TaskQueueBase* queue RTC_GUARDED_BY(lock) = nullptr;
++    // The thread the start was asked on, for one with no task queue (tests):
++    // an outcome told later on that very thread is taken there.
++    std::thread::id thread RTC_GUARDED_BY(lock);
++    bool open RTC_GUARDED_BY(lock) = true;
 +  };
 +  const std::shared_ptr<StartedMailbox> started_mailbox_ =
 +      std::make_shared<StartedMailbox>();
