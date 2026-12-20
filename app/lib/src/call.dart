@@ -858,15 +858,17 @@ class Call extends ChangeNotifier {
   /// on, its chat too, as it does then. The call then ends ([stop]): what the start had
   /// opened already (the media bridge that lets the others connect, the microphone, the
   /// camera) is let go of, rather than left half started, sending a voice the person was
-  /// told could not be set up.
-  Future<void> start() => _whileOpening(() async {
+  /// told could not be set up. False when it ended so.
+  Future<bool> start() => _whileOpening(() async {
     try {
       await _start();
+      return true;
     } catch (e) {
       _trace('start: $e');
       debugPrint('the call could not start: $e');
       _report(l10n.callSetupFailed);
       unawaited(stop());
+      return false;
     }
   });
 

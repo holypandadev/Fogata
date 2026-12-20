@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fogata/src/app_state.dart';
+import 'package:fogata/src/moving.dart' show windowFocused;
 import 'package:fogata/src/rust/api/types.dart';
 import 'package:fogata/src/shown.dart';
 import 'package:fogata/src/window.dart';
@@ -71,6 +72,37 @@ void main() {
     state.onEvent(_line('e'));
     expect(newWhileHidden.value, 1);
   });
+
+  test(
+    'on Wayland, a window without the focus and no tray icon counts too',
+    () {
+      // Wayland tells nobody a window was minimized: there the focus says it.
+      final state = AppState('/nonexistent/fogata-hidden-wayland-test')
+        ..followNewWhileHidden();
+      minimizeUntold = true;
+      addTearDown(() {
+        minimizeUntold = false;
+        windowFocused.value = true;
+        windowShown.value = true;
+      });
+      windowFocused.value = true;
+      state.onEvent(_line('w1'));
+      expect(newWhileHidden.value, 0);
+      windowFocused.value = false;
+      expect(windowAway.value, isTrue);
+      state.onEvent(_line('w2'));
+      expect(newWhileHidden.value, 1);
+      // Back in the window: seen.
+      windowFocused.value = true;
+      expect(newWhileHidden.value, 0);
+      // Elsewhere, where minimizing is told, the focus alone counts nothing.
+      minimizeUntold = false;
+      windowFocused.value = false;
+      expect(windowAway.value, isFalse);
+      state.onEvent(_line('w3'));
+      expect(newWhileHidden.value, 0);
+    },
+  );
 
   test('only the news that came after a moment counts', () {
     final state = AppState('/nonexistent/fogata-hidden-test')

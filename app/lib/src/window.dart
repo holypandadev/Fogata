@@ -467,6 +467,39 @@ class _CloseWatcher with WindowListener {
   void onWindowClose() => close();
 }
 
+/// Whether news that comes now counts as unseen ([newWhileHidden]): while the window is
+/// hidden or minimized ([windowShown]); and where nothing tells the application its window
+/// was minimized ([minimizeUntold]), while the window is without the focus and no tray icon
+/// is there to mark. [followAway] keeps it up to date.
+final windowAway = ValueNotifier<bool>(false);
+
+/// Whether a minimized window goes untold here: Linux on Wayland, whose xdg-shell has no
+/// minimized state, so neither GTK nor window_manager ever says the window was minimized.
+/// Tests set it.
+@visibleForTesting
+bool minimizeUntold = () {
+  if (!Platform.isLinux) return false;
+  final env = Platform.environment;
+  final backend = env['GDK_BACKEND'] ?? '';
+  return (env['WAYLAND_DISPLAY'] ?? '').isNotEmpty &&
+      (backend.isEmpty || backend.startsWith('wayland'));
+}();
+
+void _away() => windowAway.value =
+    !windowShown.value || (minimizeUntold && !_inTray && !windowFocused.value);
+
+var _followingAway = false;
+
+/// Keeps [windowAway] following the window and its focus, once.
+void followAway() {
+  if (!_followingAway) {
+    _followingAway = true;
+    windowShown.addListener(_away);
+    windowFocused.addListener(_away);
+  }
+  _away();
+}
+
 /// Whether the tray icon is there to bring the window back; the setting to keep running
 /// shows only then.
 bool get hasTray => _inTray;
@@ -499,6 +532,7 @@ Future<void> _setUpTray(Future<void> Function() quit) async {
     await _trayMenu();
     trayManager.addListener(_TrayWatcher(quit));
     _inTray = true;
+    _away();
   } catch (_) {}
 }
 
@@ -663,6 +697,7 @@ Future<void> updateLinuxTray(Future<bool> Function() show) {
 Future<void> relabelLinuxTray(Future<bool> Function() show) async {
   if (await show() || !_inTray) return;
   _inTray = false;
+  _away();
   try {
     if (!await windowManager.isVisible()) await showWindow();
   } catch (_) {}
@@ -730,9 +765,11 @@ void followLinuxTray(
   Future<void> Function() quit,
 ) {
   _inTray = true;
+  _away();
   void ended() {
     if (!_inTray) return;
     _inTray = false;
+    _away();
     unawaited(() async {
       try {
         if (!await windowManager.isVisible()) await showWindow();

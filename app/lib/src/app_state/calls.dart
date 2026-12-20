@@ -225,13 +225,7 @@ extension _Calls on AppState {
       micTest.unblock();
       _forgetSignalsBefore();
       say(l10n.callNoSoundSystem, error: true);
-      // The others in the room would otherwise keep trying to connect to this device.
-      _noCallIn = group;
-      _noCallTold.clear();
-      for (final p in roomState.room?.participants ?? const <UiParticipant>[]) {
-        if (!p.me) _tellNoCall(group, p.person.id);
-      }
-      notifyListeners();
+      _noCallHere(group);
       return;
     }
     _noCallIn = null;
@@ -269,8 +263,27 @@ extension _Calls on AppState {
       }
     }
     _forgetSignalsBefore();
-    await fresh.start();
+    if (!await fresh.start()) {
+      // It said why and let go of what it had opened: no call is kept for this room, so
+      // joining it again starts one anew, and the others hear there is none.
+      if (identical(callState.call, fresh)) {
+        await _endCall();
+        if (roomState.roomGroup == group) _noCallHere(group);
+      }
+      return;
+    }
     _followCall();
+  }
+
+  /// No call in [group]'s room here: the others in it would otherwise keep trying to
+  /// connect to this device.
+  void _noCallHere(String group) {
+    _noCallIn = group;
+    _noCallTold.clear();
+    for (final p in roomState.room?.participants ?? const <UiParticipant>[]) {
+      if (!p.me) _tellNoCall(group, p.person.id);
+    }
+    notifyListeners();
   }
 
   /// Keeps a call signal from [from] for [group]'s call, which this device has not made

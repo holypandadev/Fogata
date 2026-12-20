@@ -33,7 +33,14 @@ import 'test_switches.dart';
 import 'theme.dart';
 import 'typing.dart';
 import 'update.dart';
-import 'window.dart' show askAttention, markTray, newWhileHidden, relabelTray;
+import 'window.dart'
+    show
+        askAttention,
+        followAway,
+        markTray,
+        newWhileHidden,
+        relabelTray,
+        windowAway;
 import 'state/piece.dart';
 import 'state/account_move.dart';
 import 'state/call_state.dart';
@@ -2375,7 +2382,7 @@ class AppState extends ChangeNotifier {
   /// or minimized ([newWhileHidden]), which the tray icon shows; nothing once the window
   /// shows again.
   void _countNewWhileHidden() {
-    if (windowShown.value) {
+    if (!windowAway.value) {
       _hiddenSinceMs = null;
       _roomLinesWhileHidden.clear();
       newWhileHidden.value = 0;
@@ -2395,7 +2402,7 @@ class AppState extends ChangeNotifier {
     UiRoomChange change,
   ) {
     final line = change.chat;
-    if (windowShown.value || !_followingNewWhileHidden || line == null) return;
+    if (!windowAway.value || !_followingNewWhileHidden || line == null) return;
     if (line.mine || change.device == contacts.profile?.person.id) return;
     if (roomState.memories[group]?.seenAt(line) != null) return;
     if (_roomLinesWhileHidden.add(
@@ -2413,7 +2420,8 @@ class AppState extends ChangeNotifier {
       return;
     }
     _followingNewWhileHidden = true;
-    windowShown.addListener(_countNewWhileHidden);
+    followAway();
+    windowAway.addListener(_countNewWhileHidden);
     notices.addListener(_countNewWhileHidden);
     direct.addListener(_countNewWhileHidden);
     addListener(_countNewWhileHidden);

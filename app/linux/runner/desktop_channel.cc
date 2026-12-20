@@ -314,6 +314,32 @@ void token_done(void* data, xdg_activation_token_v1*, const char* token) {
 
 constexpr xdg_activation_token_v1_listener kToken = {token_done};
 
+// The protocol's objects, made the first time they are needed and kept: a registry stays
+// on the compositor's side until the application disconnects (it has no destroy request),
+// so one is asked for once, not once a time.
+struct Activation {
+  bool tried = false;
+  wl_event_queue* queue = nullptr;
+  wl_display* own = nullptr;
+  xdg_activation_v1* activation = nullptr;
+};
+
+Activation& activation_of(wl_display* wl) {
+  static Activation a;
+  if (a.tried) return a;
+  a.tried = true;
+  a.queue = wl_display_create_queue(wl);
+  a.own = static_cast<wl_display*>(wl_proxy_create_wrapper(wl));
+  wl_proxy_set_queue(reinterpret_cast<wl_proxy*>(a.own), a.queue);
+  wl_registry* registry = wl_display_get_registry(a.own);
+  wl_registry_add_listener(registry, &kRegistry, &a.activation);
+  wl_display_roundtrip_queue(wl, a.queue);
+  if (a.activation == nullptr) {
+    g_message("attention: the compositor has no xdg-activation");
+  }
+  return a;
+}
+
 // Asks the compositor to mark `window`; false when the display is not Wayland's.
 bool wayland_attention(GtkWidget* window) {
   GdkDisplay* display = gtk_widget_get_display(window);
@@ -324,36 +350,24 @@ bool wayland_attention(GtkWidget* window) {
   wl_surface* surface = gdk_wayland_window_get_wl_surface(gdk_window);
   if (wl == nullptr || surface == nullptr) return true;
 
-  wl_event_queue* queue = wl_display_create_queue(wl);
-  auto* own = static_cast<wl_display*>(wl_proxy_create_wrapper(wl));
-  wl_proxy_set_queue(reinterpret_cast<wl_proxy*>(own), queue);
-  wl_registry* registry = wl_display_get_registry(own);
-  xdg_activation_v1* activation = nullptr;
-  wl_registry_add_listener(registry, &kRegistry, &activation);
-  wl_display_roundtrip_queue(wl, queue);
-  if (activation != nullptr) {
-    std::string token;
-    xdg_activation_token_v1* request =
-        xdg_activation_v1_get_activation_token(activation);
-    xdg_activation_token_v1_add_listener(request, &kToken, &token);
-    // No serial: not a person's input, so no leave to take the focus.
-    xdg_activation_token_v1_set_surface(request, surface);
-    xdg_activation_token_v1_commit(request);
-    for (int i = 0; i < 4 && token.empty(); i++) {
-      if (wl_display_roundtrip_queue(wl, queue) < 0) break;
-    }
-    xdg_activation_token_v1_destroy(request);
-    if (!token.empty()) {
-      xdg_activation_v1_activate(activation, token.c_str(), surface);
-    }
-    xdg_activation_v1_destroy(activation);
-  } else {
-    g_message("attention: the compositor has no xdg-activation");
+  Activation& a = activation_of(wl);
+  if (a.activation == nullptr) return true;
+  std::string token;
+  xdg_activation_token_v1* request =
+      xdg_activation_v1_get_activation_token(a.activation);
+  xdg_activation_token_v1_add_listener(request, &kToken, &token);
+  // No serial: not a person's input, so no leave to take the focus.
+  xdg_activation_token_v1_set_surface(request, surface);
+  xdg_activation_token_v1_commit(request);
+  for (int i = 0; i < 4 && token.empty(); i++) {
+    if (wl_display_roundtrip_queue(wl, a.queue) < 0) break;
   }
-  wl_registry_destroy(registry);
-  wl_proxy_wrapper_destroy(own);
+  // Destroyed before `token` goes: a late answer has nowhere to be written.
+  xdg_activation_token_v1_destroy(request);
+  if (!token.empty()) {
+    xdg_activation_v1_activate(a.activation, token.c_str(), surface);
+  }
   wl_display_flush(wl);
-  wl_event_queue_destroy(queue);
   return true;
 }
 #endif
