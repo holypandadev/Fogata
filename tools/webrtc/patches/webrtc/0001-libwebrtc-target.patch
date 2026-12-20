@@ -3,7 +3,7 @@ the Wayland screen capture with an older libstdc++. From webrtc-sdk/libwebrtc's
 patches/add_libwebrtc_build_target.patch and fix_desktop_capture_compile.patch.
 
 diff --git a/BUILD.gn b/BUILD.gn
-index 0ebb09302a..0bb78c34d0 100644
+index 90ede66fc3..f2c8874d90 100644
 --- a/BUILD.gn
 +++ b/BUILD.gn
 @@ -44,7 +44,7 @@ if (!build_with_chromium) {
@@ -16,7 +16,7 @@ index 0ebb09302a..0bb78c34d0 100644
        deps += [ "examples" ]
      }
 diff --git a/modules/desktop_capture/linux/wayland/shared_screencast_stream.cc b/modules/desktop_capture/linux/wayland/shared_screencast_stream.cc
-index 831ba77e01..68c46c423b 100644
+index dd4340a599..393999c637 100644
 --- a/modules/desktop_capture/linux/wayland/shared_screencast_stream.cc
 +++ b/modules/desktop_capture/linux/wayland/shared_screencast_stream.cc
 @@ -75,12 +75,15 @@ constexpr int CursorMetaSize(int w, int h) {
@@ -41,18 +41,18 @@ index 831ba77e01..68c46c423b 100644
  
  class SharedScreenCastStreamPrivate {
   public:
-@@ -626,8 +629,8 @@ bool SharedScreenCastStreamPrivate::StartScreenCastStream(
+@@ -116,8 +119,8 @@ class SharedScreenCastStreamPrivate {
+   // Stops the streams and cleans up any in-use elements.
+   void StopAndCleanupStream();
+   bool HasDmaBufSupport() const {
+-    return egl_dmabuf_ && pw_client_version_ >= kDmaBufModifierMinVersion &&
+-           pw_server_version_ >= kDmaBufModifierMinVersion;
++    return egl_dmabuf_ && pw_client_version_ >= DmaBufModifierMinVersion() &&
++           pw_server_version_ >= DmaBufModifierMinVersion();
+   }
+   std::vector<const spa_pod*> BuildFormatParams(SpaPodDynamicBuilder& builder);
  
-     // Modifiers can be used with PipeWire >= 0.3.33
-     const bool has_dmabuf_support =
--        egl_dmabuf_ && pw_client_version_ >= kDmaBufModifierMinVersion &&
--        pw_server_version_ >= kDmaBufModifierMinVersion;
-+        egl_dmabuf_ && pw_client_version_ >= DmaBufModifierMinVersion() &&
-+        pw_server_version_ >= DmaBufModifierMinVersion();
- 
-     struct spa_fraction default_frame_rate = SPA_FRACTION(frame_rate_, 1);
-     struct spa_rectangle resolution;
-@@ -1170,7 +1173,7 @@ bool SharedScreenCastStreamPrivate::ProcessDMABuffer(
+@@ -1219,7 +1222,7 @@ bool SharedScreenCastStreamPrivate::ProcessDMABuffer(
                                      spa_video_format_.format)
          << "), marking as failed and renegotiating stream parameters";
  

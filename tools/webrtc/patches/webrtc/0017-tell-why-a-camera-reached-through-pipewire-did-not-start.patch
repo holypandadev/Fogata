@@ -11,28 +11,26 @@ told since StartCapture and its last state, and VideoCaptureModule::CaptureFaile
 API thread, as CaptureStarted) tells them: whether the capture failed, with the error, or
 else what the stream is doing. The other modules tell a failure as StartCapture returns
 and answer false. The wrapper waits for a camera's start with it
-(patches/wrapper/0028).
+(patches/wrapper/0028). M160 reports a stream that ends to the application by itself
+(ReportCaptureError); the error and state kept here are reset with its report, before the
+stream's listener is added.
 
 diff --git a/modules/video_capture/linux/video_capture_pipewire.cc b/modules/video_capture/linux/video_capture_pipewire.cc
-index 2f4eb55..bf2a4db 100644
+index 3d293933ab..759e86c119 100644
 --- a/modules/video_capture/linux/video_capture_pipewire.cc
 +++ b/modules/video_capture/linux/video_capture_pipewire.cc
-@@ -232,6 +232,14 @@ int32_t VideoCaptureModulePipeWire::StartCapture(
- 
-   pw_stream_add_listener(stream_, &stream_listener_, &stream_events, this);
- 
-+  {
+@@ -257,6 +257,10 @@ int32_t VideoCaptureModulePipeWire::StartCapture(
+   {
+     MutexLock lock(&api_lock_);
+     stream_end_reported_ = false;
 +    // What an earlier stream said is not this one's.
-+    MutexLock lock(&api_lock_);
 +    failed_ = false;
 +    error_.clear();
 +    state_ = "unconnected";
-+  }
-+
-   spa_pod_builder builder =
-       spa_pod_builder{.data = buffer, .size = sizeof(buffer)};
-   std::vector<const spa_pod*> params;
-@@ -289,6 +297,14 @@ bool VideoCaptureModulePipeWire::CaptureStarted() {
+   }
+   pw_stream_add_listener(stream_, &stream_listener_, &stream_events, this);
+ 
+@@ -325,6 +329,14 @@ bool VideoCaptureModulePipeWire::CaptureStarted() {
    return started_;
  }
  
@@ -47,10 +45,10 @@ index 2f4eb55..bf2a4db 100644
  int32_t VideoCaptureModulePipeWire::CaptureSettings(
      VideoCaptureCapability& settings) {
    RTC_DCHECK_RUN_ON(&api_checker_);
-@@ -410,12 +426,21 @@ void VideoCaptureModulePipeWire::OnStreamStateChanged(
-   RTC_DCHECK(that);
+@@ -453,12 +465,21 @@ void VideoCaptureModulePipeWire::OnStreamStateChanged(
  
    MutexLock lock(&that->api_lock_);
+   bool ended = false;
 +  that->state_ = pw_stream_state_as_string(state);
    switch (state) {
      case PW_STREAM_STATE_STREAMING:
@@ -66,22 +64,14 @@ index 2f4eb55..bf2a4db 100644
 +        that->failed_ = true;
 +        that->error_ = error_message ? error_message : "PipeWire stream error";
 +      }
-       [[fallthrough]];
-     case PW_STREAM_STATE_PAUSED:
-     case PW_STREAM_STATE_UNCONNECTED:
+       that->started_ = false;
+       ended = true;
+       break;
 diff --git a/modules/video_capture/linux/video_capture_pipewire.h b/modules/video_capture/linux/video_capture_pipewire.h
-index 9be4979..74e7e39 100644
+index b60177e3ba..cb45ad07ab 100644
 --- a/modules/video_capture/linux/video_capture_pipewire.h
 +++ b/modules/video_capture/linux/video_capture_pipewire.h
-@@ -16,6 +16,7 @@
- #include <spa/utils/hook.h>
- 
- #include <cstdint>
-+#include <string>
- 
- #include "api/scoped_refptr.h"
- #include "common_video/libyuv/include/webrtc_libyuv.h"
-@@ -35,6 +36,7 @@ class VideoCaptureModulePipeWire : public VideoCaptureImpl {
+@@ -36,6 +36,7 @@ class VideoCaptureModulePipeWire : public VideoCaptureImpl {
    int32_t StartCapture(const VideoCaptureCapability& capability) override;
    int32_t StopCapture() override;
    bool CaptureStarted() override;
@@ -89,20 +79,20 @@ index 9be4979..74e7e39 100644
    int32_t CaptureSettings(VideoCaptureCapability& settings) override;
  
    static VideoType PipeWireRawFormatToVideoType(uint32_t format);
-@@ -58,6 +60,11 @@ class VideoCaptureModulePipeWire : public VideoCaptureImpl {
-       RTC_GUARDED_BY(api_checker_);
-   bool initialized_ RTC_GUARDED_BY(api_checker_);
-   bool started_ RTC_GUARDED_BY(api_lock_);
+@@ -65,6 +66,11 @@ class VideoCaptureModulePipeWire : public VideoCaptureImpl {
+   std::string object_serial_ RTC_GUARDED_BY(capture_checker_);
+   // object_serial_ is only valid while the session keeps this count.
+   int lost_connections_at_init_ RTC_GUARDED_BY(capture_checker_) = 0;
 +  // What the stream said since StartCapture: whether it failed and why (the
 +  // server's or the session manager's words), and its last state.
 +  bool failed_ RTC_GUARDED_BY(api_lock_) = false;
 +  std::string error_ RTC_GUARDED_BY(api_lock_);
 +  const char* state_ RTC_GUARDED_BY(api_lock_) = "unconnected";
-   int node_id_ RTC_GUARDED_BY(capture_checker_);
    VideoCaptureCapability configured_capability_
        RTC_GUARDED_BY(capture_checker_);
+ 
 diff --git a/modules/video_capture/video_capture.h b/modules/video_capture/video_capture.h
-index fcde4cb..137079f 100644
+index fcde4cbffc..137079f631 100644
 --- a/modules/video_capture/video_capture.h
 +++ b/modules/video_capture/video_capture.h
 @@ -12,6 +12,7 @@

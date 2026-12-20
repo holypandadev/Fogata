@@ -5,7 +5,7 @@ The Linux and Windows app links `libwebrtc`: WebRTC with webrtc-sdk's C++ wrappe
 written against. These scripts build it from source, at the commits `pins.sh` names, with
 the patches in `patches/`:
 
-- **WebRTC branch-head 8154**, the branch of Chrome 159. webrtc-sdk's prebuilt releases
+- **WebRTC branch-head 8195**, the branch of Chrome 160. webrtc-sdk's prebuilt releases
   were eight milestones behind (m150), without the security fixes Chrome made since.
 - **Only the codecs calls use**: VP8 (with its retransmission codec) and Opus. No H.264,
   H.265, VP9, AV1 (encoder or decoder), G.722, PCM or L16 is built in, so none can be
@@ -86,7 +86,7 @@ muted state, of the echo controller made anew, of the arrays it hands across, of
 shared screen encoder and of a connection closed while another thread calls it, and writes
 into `<work>/dist`:
 
-    fogata-libwebrtc.m159.8154.7/libwebrtc-linux-x64-release.zip   (+ .sha256)
+    fogata-libwebrtc.m160.8195.1/libwebrtc-linux-x64-release.zip   (+ .sha256)
 
 laid out like webrtc-sdk's archives (`linux-x64-release/{lib,include,LICENSE,NOTICE.md}`),
 with `PATCHES.txt` beside them (below).
@@ -187,14 +187,14 @@ Cross-compiled on Linux with a Visual Studio toolchain packed once on Windows:
 
 ## Building for macOS
 
-On a Mac, with the Objective-C SDK of webrtc-sdk moved to M159 (`patches/apple`):
+On a Mac, with the Objective-C SDK of webrtc-sdk moved to M160 (`patches/apple`):
 `MACOS.md`, `build-macos.sh`, and `app/macos/WebRTC-SDK.podspec` for CocoaPods.
 
 ## Changing what is built
 
 - Which milestone a branch-head is: in the fetched tree, `git -C <work>/webrtc/src log -1`
-  shows the pinned commit, a merge into that branch titled `[M159] ...` and ending in
-  `Cr-Commit-Position: refs/branch-heads/8154@{#n}` and `Cr-Branched-From:` (the commit of
+  shows the pinned commit, a merge into that branch titled `[M160] ...` and ending in
+  `Cr-Commit-Position: refs/branch-heads/8195@{#n}` and `Cr-Branched-From:` (the commit of
   main the branch started from). Which milestone Chrome's stable channel
   is on is in Chrome's release notes.
 - A new WebRTC branch: change `WEBRTC_BRANCH`/`WEBRTC_COMMIT` in `pins.sh`, run `fetch.sh`,
@@ -219,9 +219,10 @@ On a Mac, with the Objective-C SDK of webrtc-sdk moved to M159 (`patches/apple`)
 4. `0004-windows-shared-mode-rates`: Windows audio devices at 176.4 and 192 kHz
    (webrtc-sdk/libwebrtc's patch for its Windows builds).
 5. `0005-pipewire-cameras-coming-and-going`: PipeWire's cameras (the Camera portal's
-   path, Linux only) read with PipeWire's loop locked while its thread adds and removes
-   them, listed once their formats are known, with the V4L2 bus of those PipeWire reaches
-   through V4L2; without PipeWire's library the session stops instead of using it.
+   path, Linux only) with the V4L2 bus of those PipeWire reaches through V4L2. Since M160
+   WebRTC itself locks the list while PipeWire's thread adds and removes cameras, lists a
+   camera once its formats are known and stops without PipeWire's library, which this
+   patch did before.
 6. `0006-pulseaudio-connect-again-to-a-sound-server-that-went-away` (Linux only): the
    PulseAudio device connects again, from the thread it was made on (WebRTC's worker
    thread before M158, the audio device's own thread since wrapper patch 32, see "On the
@@ -634,6 +635,9 @@ On a Mac, with the Objective-C SDK of webrtc-sdk moved to M159 (`patches/apple`)
     for in a call: see "On the network thread" below. It tells WebRTC's patch 0035
     whether recording runs as the device last said and when a start has run there, with
     its result. With its tests in `test/audio_device_thread.test.cc`.
+33. builds against M160: `setMinDebugLogLevel` sets the debug output's severity in
+    WebRTC's one logging configuration (M160 removed `LogMessage::LogToDebug`) when it is
+    the first of the wrapper's logging calls; the plugin never calls it.
 
 webrtc-sdk/webrtc's m150 branch carries much more (Apple audio engine, Android, H.265,
 per-track audio processing options, the frame cryptor for end-to-end encryption of

@@ -24,7 +24,7 @@ thread became, and the receiver reaches its media channel through
 RtpReceiverBase::voice_media_channel().
 
 diff --git a/api/rtp_receiver_interface.h b/api/rtp_receiver_interface.h
-index e11cdd3..f87dbf4 100644
+index e11cdd385e..f87dbf4774 100644
 --- a/api/rtp_receiver_interface.h
 +++ b/api/rtp_receiver_interface.h
 @@ -111,6 +111,11 @@ class RTC_EXPORT RtpReceiverInterface : public RefCountInterface,
@@ -40,7 +40,7 @@ index e11cdd3..f87dbf4 100644
    // implement this. Currently, the only relevant subclass is the
    // content::FakeRtpReceiver in Chromium.
 diff --git a/audio/audio_receive_stream.cc b/audio/audio_receive_stream.cc
-index 4609a6d..332dbfa 100644
+index 4609a6df9c..332dbfaa1a 100644
 --- a/audio/audio_receive_stream.cc
 +++ b/audio/audio_receive_stream.cc
 @@ -186,6 +186,13 @@ void AudioReceiveStreamImpl::Stop() {
@@ -58,7 +58,7 @@ index 4609a6d..332dbfa 100644
    RTC_DCHECK_RUN_ON(&network_thread_checker_);
    return playing_;
 diff --git a/audio/audio_receive_stream.h b/audio/audio_receive_stream.h
-index f3c0c39..27a4120 100644
+index f3c0c390fc..27a41209bc 100644
 --- a/audio/audio_receive_stream.h
 +++ b/audio/audio_receive_stream.h
 @@ -87,6 +87,7 @@ class AudioReceiveStreamImpl final : public webrtc::AudioReceiveStreamInterface,
@@ -70,7 +70,7 @@ index f3c0c39..27a4120 100644
        scoped_refptr<webrtc::FrameTransformerInterface> frame_transformer)
        override;
 diff --git a/audio/audio_receive_stream_unittest.cc b/audio/audio_receive_stream_unittest.cc
-index 8c3104f..012a214 100644
+index 8c3104f0c3..012a214996 100644
 --- a/audio/audio_receive_stream_unittest.cc
 +++ b/audio/audio_receive_stream_unittest.cc
 @@ -380,6 +380,38 @@ TEST(AudioReceiveStreamTest, StreamsShouldBeAddedToMixerOnceOnStart) {
@@ -113,7 +113,7 @@ index 8c3104f..012a214 100644
    test::RunLoop loop;
    for (bool use_null_audio_processing : {false, true}) {
 diff --git a/audio/channel_receive.cc b/audio/channel_receive.cc
-index 44388db..51d893d 100644
+index 44388dba88..51d893d68a 100644
 --- a/audio/channel_receive.cc
 +++ b/audio/channel_receive.cc
 @@ -169,6 +169,7 @@ class ChannelReceive : public ChannelReceiveInterface,
@@ -141,7 +141,7 @@ index 44388db..51d893d 100644
    return remote_ssrc_;
  }
 diff --git a/audio/channel_receive.h b/audio/channel_receive.h
-index f8572e0..72247ef 100644
+index f8572e0fe6..72247efc95 100644
 --- a/audio/channel_receive.h
 +++ b/audio/channel_receive.h
 @@ -102,6 +102,9 @@ class ChannelReceiveInterface : public RtpPacketSinkInterface {
@@ -155,7 +155,7 @@ index f8572e0..72247ef 100644
    // Payload type and format of last received RTP packet, if any.
    virtual std::optional<std::pair<int, SdpAudioFormat>> GetReceiveCodec()
 diff --git a/audio/mock_voe_channel_proxy.h b/audio/mock_voe_channel_proxy.h
-index e2f61ba..d95d07c 100644
+index 86050542af..d07813183c 100644
 --- a/audio/mock_voe_channel_proxy.h
 +++ b/audio/mock_voe_channel_proxy.h
 @@ -113,6 +113,7 @@ class MockChannelReceive : public voe::ChannelReceiveInterface {
@@ -167,7 +167,7 @@ index e2f61ba..d95d07c 100644
                SetDepacketizerToDecoderFrameTransformer,
                (webrtc::scoped_refptr<webrtc::FrameTransformerInterface>
 diff --git a/call/audio_receive_stream.h b/call/audio_receive_stream.h
-index 2f4565b..7643e90 100644
+index 2f4565bd33..7643e90d36 100644
 --- a/call/audio_receive_stream.h
 +++ b/call/audio_receive_stream.h
 @@ -199,6 +199,11 @@ class AudioReceiveStreamInterface : public MediaReceiveStreamInterface {
@@ -183,10 +183,10 @@ index 2f4565b..7643e90 100644
    Stats GetStats() { return GetStats(/*get_and_clear_legacy_stats=*/true); }
  
 diff --git a/media/base/media_channel.h b/media/base/media_channel.h
-index 8ed0e52..bde1bf2 100644
+index 2c938a5122..418ef9ffe0 100644
 --- a/media/base/media_channel.h
 +++ b/media/base/media_channel.h
-@@ -350,6 +350,11 @@ class MediaReceiveChannelInterface {
+@@ -339,6 +339,11 @@ class MediaReceiveChannelInterface {
    virtual std::optional<int> GetBaseMinimumPlayoutDelayMs(
        uint32_t ssrc) const = 0;
  
@@ -197,12 +197,12 @@ index 8ed0e52..bde1bf2 100644
 +
    // Marks the channel as requiring Sframe decryption. Cannot be undone.
    virtual void EnableSframe() = 0;
- };
+ 
 diff --git a/media/engine/webrtc_voice_engine.cc b/media/engine/webrtc_voice_engine.cc
-index c65f6d0..2ba5cf0 100644
+index 4ccd1aa2a1..7bf869feb8 100644
 --- a/media/engine/webrtc_voice_engine.cc
 +++ b/media/engine/webrtc_voice_engine.cc
-@@ -2263,6 +2263,11 @@ class WebRtcVoiceReceiveChannel::WebRtcAudioReceiveStream {
+@@ -2266,6 +2266,11 @@ class WebRtcVoiceReceiveChannel::WebRtcAudioReceiveStream {
      }
    }
  
@@ -214,7 +214,7 @@ index c65f6d0..2ba5cf0 100644
    bool SetBaseMinimumPlayoutDelayMs(int delay_ms) {
      RTC_DCHECK_RUN_ON(&network_thread_checker_);
      if (stream_->SetBaseMinimumPlayoutDelayMs(delay_ms))
-@@ -2723,6 +2728,30 @@ bool WebRtcVoiceReceiveChannel::SetBaseMinimumPlayoutDelayMs(uint32_t ssrc,
+@@ -2719,6 +2724,30 @@ bool WebRtcVoiceReceiveChannel::SetBaseMinimumPlayoutDelayMs(uint32_t ssrc,
    return true;
  }
  
@@ -246,7 +246,7 @@ index c65f6d0..2ba5cf0 100644
      uint32_t ssrc) const {
    RTC_DCHECK_RUN_ON(network_thread_);
 diff --git a/media/engine/webrtc_voice_engine.h b/media/engine/webrtc_voice_engine.h
-index 971e672..49c26ac 100644
+index 6a3125af19..a5621238c1 100644
 --- a/media/engine/webrtc_voice_engine.h
 +++ b/media/engine/webrtc_voice_engine.h
 @@ -437,6 +437,7 @@ class WebRtcVoiceReceiveChannel final
@@ -258,10 +258,10 @@ index 971e672..49c26ac 100644
    void OnPacketReceived(RtpPacketReceived packet) override;
    bool GetStats(VoiceMediaReceiveInfo* info,
 diff --git a/pc/audio_rtp_receiver.cc b/pc/audio_rtp_receiver.cc
-index 57976ad..38a5dbc 100644
+index e984b8c021..b81495c525 100644
 --- a/pc/audio_rtp_receiver.cc
 +++ b/pc/audio_rtp_receiver.cc
-@@ -339,6 +339,13 @@ void AudioRtpReceiver::SetJitterBufferMinimumDelay(
+@@ -338,6 +338,13 @@ void AudioRtpReceiver::SetJitterBufferMinimumDelay(
    }
  }
  
@@ -276,7 +276,7 @@ index 57976ad..38a5dbc 100644
      MediaReceiveChannelInterface* media_channel) {
    RTC_DCHECK_RUN_ON(network_thread_);
 diff --git a/pc/audio_rtp_receiver.h b/pc/audio_rtp_receiver.h
-index 271b363..2f48491 100644
+index 271b363772..2f484916fd 100644
 --- a/pc/audio_rtp_receiver.h
 +++ b/pc/audio_rtp_receiver.h
 @@ -113,6 +113,7 @@ class AudioRtpReceiver : public ObserverInterface,
@@ -288,10 +288,10 @@ index 271b363..2f48491 100644
    void SetMediaChannel(MediaReceiveChannelInterface* media_channel) override;
  
 diff --git a/pc/audio_rtp_receiver_unittest.cc b/pc/audio_rtp_receiver_unittest.cc
-index 4acfbc4..5f04623 100644
+index 46c724f36e..4133511396 100644
 --- a/pc/audio_rtp_receiver_unittest.cc
 +++ b/pc/audio_rtp_receiver_unittest.cc
-@@ -107,6 +107,21 @@ TEST_F(AudioRtpReceiverTest, SetOutputVolumeIsCalled) {
+@@ -108,6 +108,21 @@ TEST_F(AudioRtpReceiverTest, SetOutputVolumeIsCalled) {
                IsRtcOk());
  }
  
@@ -314,7 +314,7 @@ index 4acfbc4..5f04623 100644
    // Set the volume before setting the media channel. It should still be used
    // as the initial volume.
 diff --git a/pc/rtp_receiver_proxy.h b/pc/rtp_receiver_proxy.h
-index f551a20..b4408ae 100644
+index f551a200b3..b4408ae5b5 100644
 --- a/pc/rtp_receiver_proxy.h
 +++ b/pc/rtp_receiver_proxy.h
 @@ -47,6 +47,7 @@ PROXY_METHOD1(void, SetObserver, RtpReceiverObserverInterface*)
@@ -326,10 +326,10 @@ index f551a20..b4408ae 100644
  // TODO(bugs.webrtc.org/12772): Remove.
  PROXY_SECONDARY_METHOD1(void,
 diff --git a/pc/test/mock_voice_media_receive_channel_interface.h b/pc/test/mock_voice_media_receive_channel_interface.h
-index 00ac181..fb3af48 100644
+index 68e00946fe..41cf574b39 100644
 --- a/pc/test/mock_voice_media_receive_channel_interface.h
 +++ b/pc/test/mock_voice_media_receive_channel_interface.h
-@@ -128,6 +128,7 @@ class MockVoiceMediaReceiveChannelInterface
+@@ -131,6 +131,7 @@ class MockVoiceMediaReceiveChannelInterface
                GetBaseMinimumPlayoutDelayMs,
                (uint32_t ssrc),
                (const, override));
