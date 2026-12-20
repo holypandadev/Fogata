@@ -38,6 +38,10 @@ use crate::{
 pub(crate) const JUDGING: u32 = 5;
 
 /// What [`Verdicts`] start with, and their format.
+/// The highest level a copy up to beta 14 judges at: a raise past it that such a copy
+/// stored was one it refused ([`GroupLog::read_stored`]).
+const BETA_14_HIGHEST: Level = Level::Six;
+
 const MAGIC: &[u8; 8] = b"fgjudged";
 /// 2: with what the authors of rotations and removals saw.
 const FORMAT: u8 = 2;
@@ -227,13 +231,15 @@ impl GroupLog {
 
     /// The log of `group_id` made of `entries` read back from where it was stored, with
     /// nothing to say this code judged them as they came: as [`Self::insert_all`] makes it,
-    /// but for a `Level` entry that no other entry read names as a parent and that raises the
-    /// group above the level the others leave it at, to a level this version judges at. Such
-    /// an entry is the raise a copy up to beta 14 refused, as one past its levels, and stored
-    /// after the entries to tell its person again (see [`Self::entries_to_store`]): read as
-    /// a raise here, it would be one that copy never judged, written when its members could
-    /// not follow it. It is left out, and the next time the log is written whole it is gone.
-    /// A raise this code took is not lost by this: it comes again from the members that have
+    /// but for a `Level` entry to a level past beta 14's ([`BETA_14_HIGHEST`]) that no other
+    /// entry read names as a parent and that raises the group above the level the others
+    /// leave it at, to a level this version judges at. Such an entry may be the raise a copy
+    /// up to beta 14 refused, as one past its levels, and stored after the entries to tell
+    /// its person again (see [`Self::entries_to_store`]): read as a raise here, it would be
+    /// one that copy never judged, written when its members could not follow it. It is left
+    /// out, and the next time the log is written whole it is gone. Raises to beta 14's own
+    /// levels are kept: that copy judged them, so one stored is one it took. A raise past
+    /// them this code took is not lost by this: it comes again from the members that have
     /// it, or the manager raises the group again, and is judged then as it comes. One above
     /// every level this version judges at is kept, refused again, to tell the person (see
     /// [`Self::level_ahead`]).
@@ -242,7 +248,8 @@ impl GroupLog {
             .flat_map(|e| e.parents.iter().copied())
             .collect();
         let (raises, rest): (Vec<Entry>, Vec<Entry>) = entries.into_iter().partition(|e| {
-            matches!(e.body, Body::Level { level } if Level::numbered(level).is_some())
+            matches!(e.body, Body::Level { level }
+                if Level::numbered(level).is_some_and(|l| l > BETA_14_HIGHEST))
                 && !named.contains(&e.hash())
         });
         let mut log = Self::empty(group_id);
@@ -379,5 +386,25 @@ mod tests {
         let stored: Vec<Entry> = ours.entries_to_store().into_iter().cloned().collect();
         let (back, _) = GroupLog::read_judged(group, stored, None, true);
         assert_eq!(back.level(), Level::Seven);
+    }
+
+    /// A raise to one of beta 14's own levels, the newest entry of a log read back with
+    /// nothing judged of it (a folder not sealed, or verdicts of an earlier judging), is the
+    /// raise it is: beta 14 judged it, so a copy stored it only having taken it.
+    #[test]
+    fn a_newest_raise_to_beta_14_s_levels_stays_read_back() {
+        let ana = DeviceIdentity::generate().unwrap();
+        let bea = DeviceIdentity::generate().unwrap();
+        let mut log = GroupLog::create(&ana, "g", 1).unwrap();
+        log.add(&ana, bea.public_key(), "bea", 2).unwrap();
+        log.raise_level(&ana, Level::Five, 3).unwrap();
+        log.raise_level(&ana, Level::Six, 4).unwrap();
+        assert_eq!(log.level(), Level::Six);
+        let stored: Vec<Entry> = log.entries_to_store().into_iter().cloned().collect();
+        let (back, _) = GroupLog::read_judged(log.group_id(), stored.clone(), None, true);
+        assert_eq!(back.level(), Level::Six);
+        assert_eq!(back.hashes_in_order(), log.hashes_in_order());
+        let read = GroupLog::read_stored(log.group_id(), stored);
+        assert_eq!(read.level(), Level::Six);
     }
 }
