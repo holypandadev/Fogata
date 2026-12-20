@@ -135,10 +135,16 @@ QUIC in 4.2 and the bounds of incoming connections in 3.2, says why):
    most `LINK_RETRIES` (51, 64 KiB as the kernel counts them) such retry packets go within
    `on_link::LINGER`, `LINK_RETRIES_PER_ADDRESS` (3) of them to one address; past them the
    sender gets nothing and tries again, and the first time the bound is hit since it was
-   last free is said in the log. A host of the network that forges first packets from many
-   addresses can still keep new local peers from connecting over QUIC while it lasts (TCP
-   and connections already open are untouched). Below that queue,
-   handshakes are answered as upstream does. Earlier attempts each slowed the network lab's
+   last free is said in the log. A sender whose neighbour the kernel already knows (read
+   with a netlink `RTM_GETNEIGH` request, `src/neighbours.rs`, only when all the rest says
+   retry) is answered as upstream does: its replies leave at once and wait for nothing. A
+   real peer of the network asked for this device's link-layer address before its first
+   packet, so the kernel knows it; a forged address has no neighbour unless the forger
+   answers for it, and then the replies go to the forger. So a host of the network that
+   forges first packets from many addresses no longer keeps new local peers from
+   connecting over QUIC, except where the table cannot be read (Android keeps it from
+   apps: there it still can while it lasts; TCP and connections already open are
+   untouched). Below that queue, handshakes are answered as upstream does. Earlier attempts each slowed the network lab's
    `dht-liars` past its limit (whose public hosts share one network with the devices, so
    every handshake there is on the link): a share of room for the replies, which a real
    peer's handshakes filled (3 tries), and a retry for every such handshake, 3 of 60 runs
@@ -147,7 +153,9 @@ QUIC in 4.2 and the bounds of incoming connections in 3.2, says why):
    `only_crowded_unproven_handshakes_of_the_link_get_a_retry` (the decision, `link_turn`),
    `the_send_queue_is_read`,
    `retries_to_unproven_addresses_of_the_link_are_bounded_and_come_back`,
-   `one_address_takes_a_few_retry_places_only`. A send queue that
+   `one_address_takes_a_few_retry_places_only`, and in `src/neighbours.rs`
+   `the_table_is_read`, `only_a_known_neighbour_sends_at_once`, `the_kernel_answers`
+   (Linux). A send queue that
    cannot be read (a system policy that refuses `SIOCOUTQ` on UDP sockets) counts as
    crowded, and is said once in the log.
 

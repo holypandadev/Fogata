@@ -345,19 +345,22 @@ fn queued(_socket: &UdpSocket) -> Option<usize> {
 
 /// Fogata: what is done with a handshake from an address of whether it is `validated` (came
 /// back with a retry's proof), `on_link` (of the device's own networks), one this device
-/// `answers` lately, with `queued` bytes in the socket's send queue (see `poll_next`):
-/// `None`, answered as upstream does; `Some(true)`, a retry packet; `Some(false)`, left
-/// unanswered, past [`LINK_RETRIES`].
+/// `answers` lately, with `queued` bytes in the socket's send queue, and, asked last, whether
+/// the kernel `knows` the address's neighbour (see `neighbours`; then the replies wait for
+/// nothing) (see `poll_next`): `None`, answered as upstream does; `Some(true)`, a retry
+/// packet; `Some(false)`, left unanswered, past [`LINK_RETRIES`].
+#[allow(clippy::too_many_arguments)]
 fn link_turn(
     validated: bool,
     on_link: bool,
     answers: bool,
     queued: Option<usize>,
+    knows: impl FnOnce() -> bool,
     retries: &mut LinkRetries,
     ip: IpAddr,
     now: Instant,
 ) -> Option<bool> {
-    if !TURNS || validated || !on_link || answers || !crowded(queued) {
+    if !TURNS || validated || !on_link || answers || !crowded(queued) || knows() {
         return None;
     }
     Some(retries.take(ip, now))
@@ -919,8 +922,10 @@ impl<P: Provider> Stream for Listener<P> {
                     // (its first packet may be forged) and fill the send buffer, which dials
                     // to such addresses take turns not to (see `on_link`). A host that is
                     // there comes back with the proof, its neighbour found, one round trip
-                    // later. Past [`LINK_RETRIES`] such retries within [`on_link::LINGER`],
-                    // the sender is not answered and tries again. Below that, handshakes are
+                    // later. A sender whose neighbour the kernel knows is answered at once
+                    // (see `neighbours`): its replies wait for nothing. Past [`LINK_RETRIES`]
+                    // such retries within [`on_link::LINGER`], the sender is not answered and
+                    // tries again. Below that, handshakes are
                     // answered as upstream does: a retry for every one slowed the network
                     // lab's `dht-liars` (FOGATA.md, change 8).
                     let ip = incoming.remote_address().ip();
@@ -934,6 +939,7 @@ impl<P: Provider> Stream for Listener<P> {
                         } else {
                             Some(0)
                         },
+                        || crate::neighbours::known(ip),
                         &mut self.link_retries,
                         ip,
                         Instant::now(),
@@ -1513,6 +1519,7 @@ mod tests {
                 on_link,
                 answers,
                 queued,
+                || false,
                 &mut LinkRetries::default(),
                 ip,
                 now,
@@ -1540,14 +1547,56 @@ mod tests {
         let mut retries = LinkRetries::default();
         for i in 0..LINK_RETRIES {
             let at = host(i);
-            let _ = link_turn(false, true, false, crowded_queue, &mut retries, at, now);
+            let _ = link_turn(
+                false,
+                true,
+                false,
+                crowded_queue,
+                || false,
+                &mut retries,
+                at,
+                now,
+            );
         }
-        let past = link_turn(false, true, false, crowded_queue, &mut retries, ip, now);
+        let past = link_turn(
+            false,
+            true,
+            false,
+            crowded_queue,
+            || false,
+            &mut retries,
+            ip,
+            now,
+        );
         assert_eq!(
             past,
             if TURNS { Some(false) } else { None },
             "past the bound"
         );
+        // A sender whose neighbour the kernel knows is answered, every place taken or not,
+        // and the kernel is asked only when nothing else decided.
+        let known = link_turn(
+            false,
+            true,
+            false,
+            crowded_queue,
+            || true,
+            &mut retries,
+            ip,
+            now,
+        );
+        assert_eq!(known, None, "a known neighbour, past the bound");
+        let unasked = link_turn(
+            false,
+            true,
+            false,
+            Some(0),
+            || panic!("asked"),
+            &mut retries,
+            ip,
+            now,
+        );
+        assert_eq!(unasked, None);
     }
 
     /// Host `i` of a /16 of the local network.
