@@ -86,7 +86,7 @@ muted state, of the echo controller made anew, of the arrays it hands across, of
 shared screen encoder and of a connection closed while another thread calls it, and writes
 into `<work>/dist`:
 
-    fogata-libwebrtc.m159.8154.6/libwebrtc-linux-x64-release.zip   (+ .sha256)
+    fogata-libwebrtc.m159.8154.7/libwebrtc-linux-x64-release.zip   (+ .sha256)
 
 laid out like webrtc-sdk's archives (`linux-x64-release/{lib,include,LICENSE,NOTICE.md}`),
 with `PATCHES.txt` beside them (below).
@@ -479,6 +479,11 @@ On a Mac, with the Objective-C SDK of webrtc-sdk moved to M159 (`patches/apple`)
    if a recording ran. Before, a microphone turned on and off while a sound server was
    slow to start a stream kept the echo controller's state at the next unmute, and the
    restart came before the device had stopped the old recording and started the new one.
+   Since 8154.7 (second audit of 19-Dec) a recording counts as stopped in the call only
+   once its start's outcome was taken by the audio state, not merely run on the device: a
+   mute that came between the two kept a state from before the call at the next unmute;
+   and an outcome told on another thread with no task queue to take it is dropped, not
+   taken there.
 
 `patches/apple` (macOS only, after `patches/webrtc`): see `MACOS.md`.
 
