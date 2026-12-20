@@ -359,14 +359,17 @@ void main() {
       try {
         await state.startCallForTests('g').timeout(const Duration(seconds: 5));
       } catch (_) {}
-      expect(micTest.blocked, isTrue);
       expect(micTest.on, isFalse);
-      await micTest.start();
-      expect(micTest.on, isFalse);
+      // The microphone still opening was given up: closed as soon as it opens.
       gate.complete();
       await Future<void>.delayed(Duration.zero);
       await Future<void>.delayed(Duration.zero);
       expect(mics.single.stopped, isTrue);
+      expect(micTest.on, isFalse);
+      // The call could not start: none is kept, and the test may have the microphone
+      // again.
+      expect(state.callState.call, isNull);
+      expect(micTest.blocked, isFalse);
       state.callState.call = null;
     },
   );
