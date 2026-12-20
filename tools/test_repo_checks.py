@@ -395,10 +395,16 @@ class WebrtcStable(unittest.TestCase):
     def test_a_pin_ahead_of_chrome_is_not_behind(self):
         pins = (156, "8078", self.COMMIT)
         old = "3" * 40
-        # pins.sh takes a merge no Stable release ships yet: a warning, never a failure.
+        # pins.sh takes a merge no Stable release ships yet, and the branch-head's log cannot
+        # be read: a warning, never a failure.
         level, text = self.verdict(pins, self.stable(156, old, 1), self.stable(156, old, 60))
         self.assertEqual(level, "warning", text)
         self.assertIn("has not shipped yet", text)
+        # The log says pins.sh's commit is the newer: up to date.
+        log = lambda: [self.COMMIT, old]  # noqa: E731
+        level, text = check_stable.verdict(pins, [self.stable(156, old, 1)], self.BRANCHES,
+                                           self.NOW, log)
+        self.assertEqual(level, "ok", text)
         # Chrome shipped pins.sh's commit, then went back to an older one for a respin: up
         # to date, as no release after the last with pins.sh's commit ships another...
         level, text = self.verdict(pins, self.stable(156, None, 1), self.stable(156, old, 20))
@@ -408,6 +414,43 @@ class WebrtcStable(unittest.TestCase):
                                    self.stable(156, None, 20), self.stable(156, old, 40))
         self.assertEqual(level, "error", text)
         self.assertIn("for 9 days", text)
+
+    def test_a_merge_chrome_skipped_is_behind_once_chrome_ships_newer(self):
+        pins = (156, "8078", self.COMMIT)
+        fix_days = check_stable.MOVE_FIX_DAYS
+        old, new = "3" * 40, "2" * 40
+        # No release ships pins.sh's commit; the branch-head's log puts Chrome's newest after
+        # it: newer merges, on the clock of the first release that ships one.
+        log = lambda: [new, self.COMMIT, old]  # noqa: E731
+        level, text = check_stable.verdict(
+            pins, [self.stable(156, new, 2), self.stable(156, old, 30)], self.BRANCHES,
+            self.NOW, log)
+        self.assertEqual(level, "warning", text)
+        level, text = check_stable.verdict(
+            pins, [self.stable(156, new, fix_days + 1), self.stable(156, old, 30)],
+            self.BRANCHES, self.NOW, log)
+        self.assertEqual(level, "error", text)
+        self.assertIn(f"past the {fix_days} days", text)
+        # A commit that is not on the branch-head at all is a failure of the pins.
+        level, text = check_stable.verdict(pins, [self.stable(156, new, 1)], self.BRANCHES,
+                                           self.NOW, lambda: [new, old])
+        self.assertEqual(level, "error", text)
+        self.assertIn("is not on branch-head", text)
+
+    def test_the_branch_head_s_log_is_read_from_gitiles(self):
+        asked = []
+
+        def fetch_text(url):
+            asked.append(url)
+            return ")]}'\n" + json.dumps({"log": [{"commit": "a" * 40}, {"commit": "b" * 40}]})
+
+        self.assertEqual(check_stable.branch_commits("8078", fetch_text), ["a" * 40, "b" * 40])
+        self.assertIn("/refs/branch-heads/8078?format=JSON", asked[0])
+
+        def broken(url):
+            raise OSError("offline")
+
+        self.assertIsNone(check_stable.branch_commits("8078", broken))
 
     def test_every_platform_is_asked(self):
         milestone, branch, commit = check_stable.pinned(check_stable.PINS.read_text())

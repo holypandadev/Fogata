@@ -545,24 +545,33 @@ void FlutterWebRTC::DispatchMethodCall(
   } else if (method_call.method_name().compare("fogataSoundsTo") == 0) {
     // Fogata: every sound of the application to the output `deviceId` (as
     // getSources names it), outside a call too; the first, the system's default,
-    // or one not listed leaves them on the default.
+    // or one not listed leaves them on the default. On the devices' lane, as
+    // selectAudioOutput: the list waits for the audio device thread, which a
+    // sound server's start or reconnection holds for seconds, and the window
+    // does not.
     const EncodableMap params =
         GetValue<EncodableMap>(*method_call.arguments());
     const std::string deviceId = findString(params, "deviceId");
-    char name[RTCAudioDevice::kAdmMaxDeviceNameSize + 1] = {0};
-    char guid[RTCAudioDevice::kAdmMaxGuidSize + 1] = {0};
-    std::string output;
-    const int count = audio_device_->PlayoutDevices();
-    for (int i = 1; i < count && !deviceId.empty() && output.empty(); i++) {
-      name[0] = guid[0] = 0;
-      if (audio_device_->PlayoutDeviceName(static_cast<uint16_t>(i), name, guid) != 0) {
-        continue;
+    std::shared_ptr<MethodResultProxy> answer(std::move(result));
+    FlutterWebRTC* base = this;
+    devices_worker_.Post("fogataSoundsTo", [base, deviceId, answer]() {
+      char name[RTCAudioDevice::kAdmMaxDeviceNameSize + 1] = {0};
+      char guid[RTCAudioDevice::kAdmMaxGuidSize + 1] = {0};
+      std::string output;
+      const int count = base->audio_device_->PlayoutDevices();
+      for (int i = 1; i < count && !deviceId.empty() && output.empty(); i++) {
+        name[0] = guid[0] = 0;
+        if (base->audio_device_->PlayoutDeviceName(static_cast<uint16_t>(i),
+                                                   name, guid) != 0) {
+          continue;
+        }
+        const std::string id =
+            SanitizeUtf8ForFlutter(guid[0] != 0 ? guid : name);
+        if (id == deviceId) output = name;
       }
-      const std::string id = SanitizeUtf8ForFlutter(guid[0] != 0 ? guid : name);
-      if (id == deviceId) output = name;
-    }
-    OutputKeeper::SendTo(output);
-    result->Success(EncodableValue(true));
+      OutputKeeper::SendTo(output);
+      base->OnPlatform([answer]() { answer->Success(EncodableValue(true)); });
+    });
   } else if (method_call.method_name().compare("fogataInputName") == 0) {
     // Fogata: the sound server's name of the input `deviceId` (as getSources names it),
     // which the application opens itself to record a voice message; empty if unknown.

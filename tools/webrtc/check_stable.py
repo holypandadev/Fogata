@@ -13,9 +13,12 @@ ships (docs/native-components.md), and Fogata takes them within a stated time of
 - the same milestone, and a Chrome release later than every one that ships pins.sh's commit
   ships another: newer merges on the branch-head (fixes, as a rule): a warning for
   MOVE_FIX_DAYS after Chrome's Stable first shipped one, then a failure;
-- the same milestone, and no release read ships pins.sh's commit: a warning only, since
-  chromiumdash gives no order of WebRTC commits: a merge Chrome has not shipped yet (pins.sh
-  ahead of Chrome) or one Chrome skipped, which only the branch-head tells;
+- the same milestone, and no release read ships pins.sh's commit: the branch-head's log
+  (WebRTC's gitiles) tells which is newer, as chromiumdash gives no order of WebRTC commits:
+  Chrome's merges after pins.sh's commit (one Chrome skipped, then newer ones) are newer
+  merges to take, as above; none (pins.sh ahead of Chrome, a merge Chrome has not shipped
+  yet) is up to date; a commit that is not on the branch-head is a failure; and when the log
+  cannot be read, a warning;
 - one milestone behind: a warning for MOVE_MILESTONE_DAYS after Chrome's Stable first
   shipped the new one (Chrome moves every four weeks; the move is planned), then a failure;
 - two or more behind: a failure: that branch-head no longer takes fixes.
@@ -48,6 +51,9 @@ MOVE_MILESTONE_DAYS = 21
 # Releases of each platform read: enough to reach back past both.
 RELEASES = 40
 DAY_MS = 24 * 60 * 60 * 1000
+GITILES = "https://webrtc.googlesource.com/src/+log/refs/branch-heads"
+# Commits of the branch-head's log read: a milestone's branch takes some dozens of merges.
+LOG_COMMITS = 500
 
 
 def pinned(text):
@@ -77,11 +83,12 @@ def version_key(release):
     return tuple(int(n) for n in re.findall(r"\d+", str(release.get("version", ""))))
 
 
-def verdict(pins, releases, branches, now_ms):
+def verdict(pins, releases, branches, now_ms, branch_log=None):
     """(level, text) for `pins` (milestone, branch, commit) against `releases`, the newest
     Stable releases of one platform as chromiumdash gives them (newest first), and
-    `branches`, {milestone: WebRTC branch}, at `now_ms`. Level is "ok", "warning" or
-    "error"."""
+    `branches`, {milestone: WebRTC branch}, at `now_ms`. `branch_log()` gives the commits of
+    pins.sh's branch-head, newest first, or None when they cannot be read; asked only when
+    no release ships pins.sh's commit. Level is "ok", "warning" or "error"."""
     milestone, branch, commit = pins
     # The newest milestone read, and its newest release: Stable can go back to the older
     # milestone for a while after the new one first shipped.
@@ -109,13 +116,21 @@ def verdict(pins, releases, branches, now_ms):
         if milestone == shipped and same:
             ours = [version_key(r) for r in same if webrtc(r) == commit]
             if not ours:
-                return "warning", (
-                    f"no {stable['platform']} Stable release of M{milestone} read ships "
-                    f"pins.sh's WebRTC {commit[:12]} ({where} ships {webrtc(stable)[:12]}): "
-                    f"a merge of branch-head {branch} Chrome has not shipped yet, or one it "
-                    "skipped; see the branch-head's log")
-            last = max(ours)
-            newer = [r for r in same if webrtc(r) != commit and version_key(r) > last]
+                log = branch_log() if branch_log else None
+                if log is None:
+                    return "warning", (
+                        f"no {stable['platform']} Stable release of M{milestone} read ships "
+                        f"pins.sh's WebRTC {commit[:12]} ({where} ships "
+                        f"{webrtc(stable)[:12]}), and branch-head {branch}'s log cannot be "
+                        "read: a merge Chrome has not shipped yet, or one it skipped")
+                if commit not in log:
+                    return "error", (f"pins.sh's WebRTC {commit[:12]} is not on branch-head "
+                                     f"{branch} (among its {len(log)} newest commits)")
+                after = set(log[:log.index(commit)])
+                newer = [r for r in same if webrtc(r) in after]
+            else:
+                last = max(ours)
+                newer = [r for r in same if webrtc(r) != commit and version_key(r) > last]
             if newer:
                 latest = max(newer, key=version_key)
                 return late(lambda r: r in newer, MOVE_FIX_DAYS,
@@ -131,13 +146,21 @@ def verdict(pins, releases, branches, now_ms):
     return late(lambda r: r["milestone"] > milestone, MOVE_MILESTONE_DAYS, text)
 
 
-def check(fetch_json=None, now_ms=None):
-    """[(platform, level, text)] for pins.sh now; `fetch_json` reads chromiumdash."""
+def check(fetch_json=None, now_ms=None, fetch_log=None):
+    """[(platform, level, text)] for pins.sh now; `fetch_json` reads chromiumdash,
+    `fetch_log` a URL's text (the branch-head's log)."""
     fetch_json = fetch_json or fetch
     now_ms = int(time.time() * 1000) if now_ms is None else now_ms
     pins = pinned(PINS.read_text())
     branches = {m["milestone"]: m.get("webrtc_branch")
                 for m in fetch_json("fetch_milestones?only_branched=true")}
+    read = []
+
+    def branch_log():
+        if not read:
+            read.append(branch_commits(pins[1], fetch_log or fetch_text))
+        return read[0]
+
     out = []
     for platform in PLATFORMS:
         releases = fetch_json(f"fetch_releases?channel=Stable&platform={platform}"
@@ -145,8 +168,27 @@ def check(fetch_json=None, now_ms=None):
         if not releases:
             out.append((platform, "error", f"chromiumdash lists no {platform} Stable release"))
             continue
-        out.append((platform, *verdict(pins, releases, branches, now_ms)))
+        out.append((platform, *verdict(pins, releases, branches, now_ms, branch_log)))
     return out
+
+
+def branch_commits(branch, fetch_text):
+    """The commits of WebRTC's branch-head `branch`, newest first, from gitiles' log (JSON
+    after a line that keeps it from running as script); None when it cannot be read."""
+    try:
+        text = fetch_text(f"{GITILES}/{branch}?format=JSON&n={LOG_COMMITS}")
+        log = json.loads(text.split("\n", 1)[1] if text.startswith(")]}'") else text)
+        commits = [c["commit"] for c in log["log"]]
+    except Exception as e:  # noqa: BLE001 - any failure to read is "cannot tell"
+        print(f"cannot read branch-head {branch}'s log: {e}", file=sys.stderr)
+        return None
+    return commits if all(re.fullmatch(r"[0-9a-f]{40}", c) for c in commits) else None
+
+
+def fetch_text(url):
+    request = urllib.request.Request(url, headers={"User-Agent": "fogata-webrtc-check"})
+    with urllib.request.urlopen(request, timeout=60) as answer:
+        return answer.read().decode()
 
 
 def fetch(path):
