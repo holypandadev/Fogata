@@ -83,6 +83,12 @@ pub(crate) const SPACE_KEPT_FREE: u64 = 256 * 1024 * 1024;
 /// waits for one before it to end.
 pub(crate) const PREVIEWS_KIB: u32 = 48 * 1024;
 
+/// The part of [`PREVIEWS_KIB`] the previews of files one member shared may hold at once: a
+/// member sharing a few big pictures and sending them as slowly as a preview may come
+/// (`files::fetch_to_memory`, about 12 minutes for 10 MiB) holds this much, and the
+/// others' previews go on in the rest. A preview is at most 10 MiB, so each still goes.
+pub(crate) const PREVIEW_SHARE_KIB: u32 = PREVIEWS_KIB / 4;
+
 /// [`Core::fetch_to_play`]'s fetch: the video at its place in `dir`, unless it is there
 /// already. Given up, and what came of it removed, once this device is in no room of
 /// `group`: it left, was taken out, or the group went.
@@ -662,7 +668,7 @@ impl Core {
     ) -> Result<Vec<u8>> {
         let entry = self.room_file(group, file).await?;
         anyhow::ensure!(entry.info.size <= max_bytes, "too big for a preview");
-        let _turn = self.preview_turn(entry.info.size).await?;
+        let _turn = self.preview_turn(&entry.shared_by, entry.info.size).await?;
         let mut last = anyhow::anyhow!("nobody connected has it");
         for holder in &entry.holders {
             let Ok(Some(peer)) = self.inner.node.member_peer(*holder).await else {
@@ -681,9 +687,35 @@ impl Core {
     /// ([`PREVIEWS_KIB`]), waiting for it if need be; one bigger than all of it holds all.
     /// The size its sharer gives is what it takes: `files::fetch_to_memory` refuses a holder
     /// that says another and reads no byte past it.
-    async fn preview_turn(&self, size: u64) -> Result<tokio::sync::SemaphorePermit<'_>> {
+    /// Its sharer's part of it ([`PREVIEW_SHARE_KIB`]) is held first: a preview that waits
+    /// for that part holds none of the others'.
+    async fn preview_turn(
+        &self,
+        sharer: &DevicePublicKey,
+        size: u64,
+    ) -> Result<(
+        tokio::sync::OwnedSemaphorePermit,
+        tokio::sync::SemaphorePermit<'_>,
+    )> {
         let kib = size.div_ceil(1024).clamp(1, u64::from(PREVIEWS_KIB)) as u32;
-        Ok(self.inner.previews.acquire_many(kib).await?)
+        let share = {
+            let mut shares = self
+                .inner
+                .preview_shares
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            // A sharer's part that nothing holds is let go of.
+            shares.retain(|_, share| Arc::strong_count(share) > 1);
+            shares
+                .entry(*sharer)
+                .or_insert_with(|| {
+                    Arc::new(tokio::sync::Semaphore::new(PREVIEW_SHARE_KIB as usize))
+                })
+                .clone()
+        };
+        let own = share.acquire_many_owned(kib.min(PREVIEW_SHARE_KIB)).await?;
+        let all = self.inner.previews.acquire_many(kib).await?;
+        Ok((own, all))
     }
 
     /// A file listed in one of a group's voice rooms, with who has it.
@@ -702,7 +734,8 @@ mod tests {
     use super::*;
 
     /// Previews being fetched hold their memory together: past what they may take, the
-    /// next waits for one to end; one bigger than all of it still goes, alone.
+    /// next waits for one to end; one bigger than all of it still goes, alone. One member's
+    /// previews hold at most their part of it: another of theirs waits, the others' go on.
     #[tokio::test(flavor = "multi_thread")]
     async fn previews_share_a_memory_budget() {
         let dir = std::env::temp_dir().join(format!("fogata-previews-{}", std::process::id()));
@@ -714,24 +747,33 @@ mod tests {
             ..Default::default()
         };
         let (core, _events) = Core::start(dir.clone(), options).unwrap();
+        let sharer = || DeviceIdentity::generate().unwrap().public_key();
+        let sharers: Vec<_> = (0..6).map(|_| sharer()).collect();
         let ten = 10 << 20;
         let wait = std::time::Duration::from_millis(200);
-        let held: Vec<_> = futures::future::join_all((0..4).map(|_| core.preview_turn(ten)))
-            .await
-            .into_iter()
-            .map(Result::unwrap)
-            .collect();
+        // One member's second big preview waits for their first, and holds nothing meanwhile.
+        let first = core.preview_turn(&sharers[0], ten).await.unwrap();
         assert!(
-            tokio::time::timeout(wait, core.preview_turn(ten))
+            tokio::time::timeout(wait, core.preview_turn(&sharers[0], ten))
+                .await
+                .is_err(),
+            "a member's second 10 MB preview did not wait"
+        );
+        let mut held = vec![first];
+        for sharer in &sharers[1..4] {
+            held.push(core.preview_turn(sharer, ten).await.unwrap());
+        }
+        assert!(
+            tokio::time::timeout(wait, core.preview_turn(&sharers[4], ten))
                 .await
                 .is_err(),
             "a fifth 10 MB preview did not wait"
         );
         // Small ones still fit beside them.
-        let small = tokio::time::timeout(wait, core.preview_turn(100_000)).await;
+        let small = tokio::time::timeout(wait, core.preview_turn(&sharers[5], 100_000)).await;
         assert!(small.is_ok_and(|turn| turn.is_ok()));
         drop(held);
-        let huge = tokio::time::timeout(wait, core.preview_turn(u64::MAX)).await;
+        let huge = tokio::time::timeout(wait, core.preview_turn(&sharers[5], u64::MAX)).await;
         assert!(huge.is_ok_and(|turn| turn.is_ok()));
         core.shutdown().await.unwrap();
         let _ = std::fs::remove_dir_all(&dir);

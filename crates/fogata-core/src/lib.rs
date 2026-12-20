@@ -754,6 +754,9 @@ struct Inner {
     /// The memory previews being fetched may hold together, in KiB (see
     /// `Core::fetch_preview`).
     previews: tokio::sync::Semaphore,
+    /// The part of it each sharer's previews may hold, by sharer (see
+    /// `downloads::PREVIEW_SHARE_KIB`); one whose previews hold none is let go of.
+    preview_shares: Mutex<HashMap<DevicePublicKey, Arc<tokio::sync::Semaphore>>>,
     state: Mutex<State>,
     events: events::Sender,
     bridge: tokio::sync::Mutex<Option<(fogata_media::bridge::Bridge, MediaBridge)>>,
@@ -1240,6 +1243,7 @@ impl Core {
             copies,
             copying: Mutex::new(HashMap::new()),
             previews: tokio::sync::Semaphore::new(downloads::PREVIEWS_KIB as usize),
+            preview_shares: Default::default(),
             state: Mutex::new(State {
                 meta,
                 animations,
