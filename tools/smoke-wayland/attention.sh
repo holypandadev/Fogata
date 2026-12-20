@@ -109,7 +109,7 @@ for (const w of workspace.windowList()) {
 }'
   sleep 1
   "$out/tools/fake_pointer" to 300 250 wait 300 press wait 100 release wait 300 > "$out/pointer.log" 2>&1 ||
-    { say "WRONG: the click could not be made (see $out/pointer.log)"; exit 1; }
+    { say "WRONG: the click could not be made: $(tr '\n' ';' < "$out/pointer.log")"; exit 1; }
   sleep 1
   report minimized
   touch "$out/attention-go"
@@ -173,17 +173,13 @@ wayland-scanner client-header "$protocol" "$tools/fake-input-client-protocol.h" 
 # shellcheck disable=SC2046
 cc -O1 -Wall -I"$tools" -o "$tools/fake_pointer" "$here/fake_pointer.c" "$tools/fake-input-protocol.c" \
   $(pkg-config --cflags --libs wayland-client) || exit 1
-# KWin gives its fake input only to a program whose desktop file asks for it (KWin keeps its
-# permission checks here): this one's, in the session's home (session.sh indexes it).
-apps=$out/session/home/.local/share/applications
-mkdir -p "$apps"
-printf '%s\n' "[Desktop Entry]" "Type=Application" "Name=fake pointer" "Exec=$tools/fake_pointer" \
-  "NoDisplay=true" "X-KDE-Wayland-Interfaces=org_kde_kwin_fake_input" > "$apps/fogata-fake-pointer.desktop"
+
 # As drop.sh: Qt's KDE theme crashes KWin at its start in a home folder with no Plasma
-# settings. KWin keeps its permission checks: without them every client is privileged,
-# and its activations go through as a person's would (the second run).
+# settings. KWin runs without its permission checks, so that fake_pointer gets its fake
+# input; the copy's activation went through the same with them and without them while no
+# input had come (runs 50550751782, 50553072432).
 QT_QPA_PLATFORMTHEME=${QT_QPA_PLATFORMTHEME:-generic} \
-SMOKE_SESSION_CHECK=0 SMOKE_NO_PERMISSION_CHECKS=0 "$here/session.sh" "$out/session" \
+SMOKE_SESSION_CHECK=0 SMOKE_NO_PERMISSION_CHECKS=1 "$here/session.sh" "$out/session" \
   env ATTENTION_INSIDE=1 ATTENTION_OUT="$out" ATTENTION_BUNDLE="$bundle" "$here/attention.sh"
 status=$?
 case $status in
