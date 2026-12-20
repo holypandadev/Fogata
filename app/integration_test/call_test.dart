@@ -296,6 +296,20 @@ CallPeer _peer(AppState state, _Other other) =>
     state.callState.call!.peers[other.id] ??
     (throw StateError('no connection to ${other.name}'));
 
+/// The statistics of [peer]'s connection; none while it has none, or while the call lets go
+/// of it (the other copy left as they were read), which says so instead of answering.
+Future<List<StatsReport>> _statsOf(CallPeer peer) async {
+  final connection = peer.connection;
+  if (connection == null) return const <StatsReport>[];
+  try {
+    return await connection.getStats();
+  } on String catch (e) {
+    // The plugin says it as a string ("Unable to RTCPeerConnection::getStats: ...").
+    if (e.contains('being closed')) return const <StatsReport>[];
+    rethrow;
+  }
+}
+
 /// A received count from the other copies so far, or from one: packets of audio, frames
 /// of video.
 Future<int> _received(
@@ -307,8 +321,7 @@ Future<int> _received(
   var total = 0;
   for (final CallPeer peer in [...?state.callState.call?.peers.values]) {
     if (only != null && peer != only) continue;
-    for (final report
-        in await peer.connection?.getStats() ?? const <StatsReport>[]) {
+    for (final report in await _statsOf(peer)) {
       if (report.type == 'inbound-rtp' && report.values['kind'] == kind) {
         total += (report.values[field] as num? ?? 0).toInt();
       }
@@ -362,7 +375,7 @@ Future<void> _quality(AppState state, String when) async {
       seconds is num ? '${(seconds * 1000).round()} ms' : '?';
   for (final CallPeer peer in [...?state.callState.call?.peers.values]) {
     final parts = <String>[];
-    final reports = await peer.connection?.getStats() ?? const <StatsReport>[];
+    final reports = await _statsOf(peer);
     final codecs = {
       for (final r in reports)
         if (r.type == 'codec') r.id: '${r.values['mimeType']}',
@@ -2293,8 +2306,7 @@ Future<void> _floating(
   final pip = find.byKey(const ValueKey('pip'));
   final role = _env['FOGATA_ROLE'];
   Future<int> videos() async => [
-    for (final report
-        in await peer.connection?.getStats() ?? const <StatsReport>[])
+    for (final report in await _statsOf(peer))
       if (report.type == 'inbound-rtp' && report.values['kind'] == 'video')
         report,
   ].length;
@@ -2667,8 +2679,7 @@ Future<({int width, int height, double fps})> _screenIn(CallPeer peer) async {
 
 /// The frames of [peer]'s screen decoded so far (its channel, mid 2); 0 without them.
 Future<int> _screenFramesIn(CallPeer peer) async {
-  for (final report
-      in await peer.connection?.getStats() ?? const <StatsReport>[]) {
+  for (final report in await _statsOf(peer)) {
     final v = report.values;
     if (report.type == 'inbound-rtp' &&
         v['kind'] == 'video' &&
@@ -4494,8 +4505,7 @@ class _OutputSwap {
     double? seconds, level;
     for (final peer in state.callState.call?.peers.values.toList() ?? []) {
       try {
-        for (final r
-            in await peer.connection?.getStats() ?? const <StatsReport>[]) {
+        for (final r in await _statsOf(peer)) {
           if (r.type != 'media-source' || r.values['kind'] != 'audio') continue;
           final s = r.values['totalSamplesDuration'];
           final l = r.values['audioLevel'];
@@ -5026,8 +5036,7 @@ Future<void> _micCase(WidgetTester tester, AppState state, String name) async {
         final peer = _peer(state, other);
         Future<int> packets() async {
           var n = 0;
-          for (final r
-              in await peer.connection?.getStats() ?? const <StatsReport>[]) {
+          for (final r in await _statsOf(peer)) {
             if (r.type == 'inbound-rtp' && '${r.values['mid']}' == '0') {
               n += (r.values['packetsReceived'] as num? ?? 0).toInt();
             }
@@ -5153,8 +5162,7 @@ Future<void> _micCase(WidgetTester tester, AppState state, String name) async {
         );
         var sent = 0, samples = 0.0;
         for (final peer in call.peers.values) {
-          for (final r
-              in await peer.connection?.getStats() ?? const <StatsReport>[]) {
+          for (final r in await _statsOf(peer)) {
             if (r.type == 'outbound-rtp' && '${r.values['mid']}' == '0') {
               sent += (r.values['packetsSent'] as num? ?? 0).toInt();
             }
@@ -5904,7 +5912,7 @@ Future<void> _echoSteps(
 /// The bytes of voice received so far from [peer] (its voice channel, mid 0).
 Future<int> _voiceBytesFrom(CallPeer peer) async {
   var bytes = 0;
-  for (final r in await peer.connection?.getStats() ?? const <StatsReport>[]) {
+  for (final r in await _statsOf(peer)) {
     if (r.type == 'inbound-rtp' && '${r.values['mid']}' == '0') {
       bytes += (r.values['bytesReceived'] as num? ?? 0).toInt();
     }
