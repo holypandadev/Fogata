@@ -511,19 +511,24 @@ class Scrubber {
         return random ? '‹key›' : t;
       },
     ),
-    // 16 bytes in base64: 22 characters, and the padding when there is one.
+    // 16 bytes in base64 (22 characters, and the padding when there is one) and up to the
+    // 32 of the rule above; or digits and letters of one case, four of each at least, from
+    // 24 on, as the core's own rule has it.
     (
       const _RunOf(22),
       _r(
-        r'(?<![A-Za-z0-9+/_\-])[A-Za-z0-9+/_\-]{22,23}(={1,2})?(?![A-Za-z0-9+/_\-=])',
+        r'(?<![A-Za-z0-9+/_\-])[A-Za-z0-9+/_\-]{22,31}(={1,2})?(?![A-Za-z0-9+/_\-=])',
       ),
       (m) {
         final t = m[0]!.replaceAll('=', '');
+        final digits = RegExp(r'\d').allMatches(t).length;
+        final upper = RegExp('[A-Z]').allMatches(t).length;
+        final lower = RegExp('[a-z]').allMatches(t).length;
         final random =
-            t.contains(RegExp(r'\d')) &&
-            RegExp('[A-Z]').allMatches(t).length >= 2 &&
-            RegExp('[a-z]').allMatches(t).length >= 2 &&
-            (m[1] != null || !t.contains('_'));
+            digits > 0 &&
+            (m[1] != null || !t.contains('_')) &&
+            ((upper >= 2 && lower >= 2) ||
+                (t.length >= 24 && digits >= 4 && (upper >= 4 || lower >= 4)));
         return random ? '‹key›' : m[0]!;
       },
     ),
@@ -659,6 +664,49 @@ class Scrubber {
     'eus',
     'gal',
     'moe',
+    // Of no word of the code nor of a message.
+    'coop',
+    'aero',
+    'mobi',
+    'jobs',
+    'museum',
+    'travel',
+    'asia',
+    'email',
+    'academy',
+    'agency',
+    'company',
+    'community',
+    'computer',
+    'consulting',
+    'photography',
+    'software',
+    'solutions',
+    'technology',
+    'wtf',
+    'lol',
+    'ninja',
+    'rocks',
+    'gmbh',
+    'berlin',
+    'hamburg',
+    'koeln',
+    'wien',
+    'swiss',
+    'paris',
+    'bzh',
+    'london',
+    'scot',
+    'wales',
+    'cymru',
+    'madrid',
+    'barcelona',
+    'amsterdam',
+    'istanbul',
+    'tokyo',
+    'nyc',
+    'miami',
+    'quebec',
   };
 
   /// Domains a log names that are no one's: Fogata's own and the services it uses.
@@ -979,7 +1027,9 @@ class _Names {
       // A name with umlauts is also written with an `e` after the letter instead.
       for (final spelled in {plain, _spelledOut(plain)}) {
         final f = _fold(spelled).text.trim();
-        if (f.runes.length < 2) continue;
+        // One plain letter or digit names no one, and taking it out would break what
+        // goes with it (`C:\\`); one of another alphabet may be a whole name (`李`).
+        if (f.isEmpty || (f.length < 2 && f.codeUnitAt(0) < 0x80)) continue;
         folded.add(f);
         // A name that is also a common word goes only as it is written.
         if (_commonWords.contains(f)) {

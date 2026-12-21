@@ -122,22 +122,26 @@ class VideoFlood {
       );
       counts[report.id] = count;
       final before = _last[report.id];
-      // A stream's counts start again only with a new stream: one that went down is
-      // not judged against the old.
-      if (before == null ||
-          count.frames < before.frames ||
-          count.bytes < before.bytes) {
-        continue;
-      }
-      frames[channel] = (frames[channel] ?? 0) + count.frames - before.frames;
-      bytes[channel] = (bytes[channel] ?? 0) + count.bytes - before.bytes;
+      // With no reading before, how long its counts took is not known.
+      if (at == null) continue;
+      // A stream not there at the last reading, or whose counts went down (a new one
+      // under the same name), came since: all it brought counts, or a sender that starts
+      // one anew for each reading would never be judged (audit 21-Dec, MC204).
+      final since =
+          before == null ||
+              count.frames < before.frames ||
+              count.bytes < before.bytes
+          ? (frames: 0, bytes: 0)
+          : before;
+      frames[channel] = (frames[channel] ?? 0) + count.frames - since.frames;
+      bytes[channel] = (bytes[channel] ?? 0) + count.bytes - since.bytes;
       // The frames since the last reading at the size the stream has now.
       final width = (v['frameWidth'] as num?)?.toInt() ?? 0;
       final height = (v['frameHeight'] as num?)?.toInt() ?? 0;
       if (width > 0 && height > 0) {
         pixels[channel] =
             (pixels[channel] ?? 0) +
-            (count.frames - before.frames) * width * height;
+            (count.frames - since.frames) * width * height;
         final largest = sizes[channel];
         if (largest == null ||
             width * height > largest.width * largest.height) {

@@ -28,6 +28,7 @@ final _names = [
   'محمد',
   'Дмитрий',
   '李雷',
+  '岳',
   'Ana-María',
   // Shown as "marta": the override turns the letters around.
   '\u202Eatram',
@@ -64,6 +65,25 @@ _Case _c(
 }) => (line: line, gone: gone, kept: kept);
 
 final _corpus = <String, _Case>{
+  // ----- Keys and hosts missed before (audit 21-Dec, BA204) -----
+  'a key of 18 bytes, and one in small letters': _c(
+    'WARN x: key 9fKz3QwLmT7xRb2VpHc8YdNe failed, then a7k2m9q4x8r3t6w1z5b0c9d2 too',
+    gone: ['9fKz3Q', 'YdNe', 'a7k2', 'c9d2'],
+    kept: ['key ‹key› failed, then ‹key› too'],
+  ),
+  'a long name of the code': _c(
+    'at _RoomScreenStateController (package:fogata/src/x.dart)',
+    kept: ['_RoomScreenStateController'],
+  ),
+  'a domain of a city': _c(
+    'WARN x: cannot reach martaruiz.berlin now',
+    gone: ['martaruiz', 'berlin'],
+  ),
+  'a name of one character': _c(
+    'INFO x: 岳 joined at C5',
+    gone: ['岳'],
+    kept: ['‹name› joined'],
+  ),
   // ----- Paths -----
   'a Linux home folder': _c(
     'WARN fogata_core: cannot read /home/marta/.local/share/fogata/groups/x.json: denied',

@@ -292,6 +292,18 @@ void main() {
     },
   );
 
+  test('a stream started anew for every reading is judged (audit 21-Dec '
+      'MC204)', () {
+    final flood = VideoFlood();
+    final at = DateTime(2026);
+    String? read(int s) => flood.take([
+      video(1, 500, 1e5, id: 'in-$s'),
+    ], at.add(Duration(seconds: s)));
+    expect(read(0), isNull);
+    expect(read(2), isNull);
+    expect(read(4), contains('at 250 frames a second'));
+  });
+
   test(
     'every stream of a channel counts, the old one listed beside the new',
     () {
