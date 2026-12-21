@@ -177,8 +177,15 @@ NSMutableDictionary<NSString*, FlutterScreenCaptureKitCapturer*>* _refreshable =
           [[FlutterScreenCaptureKitCapturer alloc] initWithDelegate:videoProcessingAdapter];
     } else {
       NSLog(@"ScreenCaptureKit unavailable or unsupported, falling back to RTCDesktopCapturer");
-      desktopCapturer = [[RTCDesktopCapturer alloc] initWithDefaultScreen:self
-                                                          captureDelegate:videoProcessingAdapter];
+      // Fogata: the screen picked, where one was; the package took the default screen for any
+      // (audit 21-Dec, NA204).
+      desktopCapturer =
+          source != nil
+              ? [[RTCDesktopCapturer alloc] initWithSource:source
+                                                  delegate:self
+                                           captureDelegate:videoProcessingAdapter]
+              : [[RTCDesktopCapturer alloc] initWithDefaultScreen:self
+                                                  captureDelegate:videoProcessingAdapter];
     }
   }
 

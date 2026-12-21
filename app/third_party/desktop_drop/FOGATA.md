@@ -123,7 +123,11 @@ Changed, each place marked `Fogata:` in the code:
 - `pubspec.yaml` no longer says `resolution: workspace`, which only fits the plugin's own
   repository.
 
-Nothing else is changed: macOS, Windows, Android and the web are as published.
+- `windows/desktop_drop_plugin.cpp`: a dropped file's path is read into a buffer as long as
+  the path. The package's had room for 260 characters, with twice that given as its size, and
+  a longer path was written past its end.
+
+Nothing else is changed: macOS, Android and the web are as published.
 
 From 0.8.0 to 0.8.4, taken as published: `rawText` on `DropDoneEvent` and
 `DropDoneDetails`, `lib/src/events.dart` exported, Android's Gradle set-up for both kinds of

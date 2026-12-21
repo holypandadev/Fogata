@@ -222,9 +222,13 @@ namespace {
                 if (data != nullptr) {
                     auto files = DragQueryFile(reinterpret_cast<HDROP>(data), 0xFFFFFFFF, nullptr, 0);
                     for (unsigned int i = 0; i < files; ++i) {
-                        TCHAR filename[MAX_PATH];
-                        DragQueryFile(reinterpret_cast<HDROP>(data), i, filename, sizeof(TCHAR) * MAX_PATH);
-                        std::wstring wide(filename);
+                        // Fogata: as long as the path is. The package had room for MAX_PATH
+                        // characters and gave its size in bytes, twice that, so a longer path
+                        // was written past the end of it (audit 21-Dec, NA202).
+                        const UINT length = DragQueryFileW(reinterpret_cast<HDROP>(data), i, nullptr, 0);
+                        std::wstring wide(static_cast<size_t>(length) + 1, L'\0');
+                        wide.resize(DragQueryFileW(reinterpret_cast<HDROP>(data), i, wide.data(), length + 1));
+                        if (wide.empty()) continue;
                         std::string path = ws2s(wide);
                         std::cout << "done: " << path << std::endl;
                         list.push_back(flutter::EncodableValue(path));

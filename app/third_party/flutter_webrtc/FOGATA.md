@@ -777,7 +777,9 @@ went with no sound at all.
   worker could still set it. The start no longer runs on the platform thread (below).
 - `windows/loopback_capturer_factory.cc`: a window whose process cannot be found (closed
   meanwhile, an id that is no window) gets no sound at all; the package took the whole
-  system's sound then.
+  system's sound then. Nor does a window of a program that started this one, directly or
+  through others (File Explorer): its children's sound is this application's too, and the
+  others in the call would hear themselves back.
 - `windows/test/loopback_test.cc` and `run_tests.ps1` (new): build with Visual Studio's
   tools against the libwebrtc a Windows build unpacks, find a window by its title, check
   the plugin lists it by its handle, and take its sound while another program plays
@@ -1231,7 +1233,17 @@ through ScreenCaptureKit like a display, at the asked frame rate:
   13, by the scale of the screen that shows most of it), and follows that size from the
   content rectangle and scales each frame carries when the window is resized or moves to
   a screen of another scale.
-- `FlutterRTCDesktopCapturer.m` (both copies, identical): uses it for windows.
+- `FlutterRTCDesktopCapturer.m` (both copies, identical): uses it for windows. On macOS 12,
+  where a screen still goes through WebRTC's own capturer, the screen picked is the one
+  captured; the package always took the default one.
+
+## A candidate that is none (macOS)
+
+An empty or missing candidate from the other side says its candidates are over, and the
+fields beside it may be missing or of another type. `FlutterWebRTCPlugin.m` (`addCandidate`)
+handed them on as they came, and WebRTC's Objective-C classes stopped the application on a
+`nil` text. Now a candidate with no text is answered as done and adds nothing, a missing
+line index is 0 and a missing section name empty, as on Linux and Windows.
 
 ## No screen captured larger than the others take (macOS)
 
