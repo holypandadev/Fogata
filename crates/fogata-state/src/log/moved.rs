@@ -525,8 +525,8 @@ impl GroupLog {
     /// by the first member of this log, above every other, and by the member that wrote the
     /// removal, above it too, when it is a member here: else, with the first member away, the
     /// member would stay in and get its keys (audit 21-Dec, CS102). The leave of a member
-    /// above the author is written by the first member, and by the second when the first is
-    /// the one that left. A duplicate, when both write before they meet, is refused as any
+    /// above the author is written by any member above the one that left, as the first may
+    /// be away. An author gone from this log is above nobody (audit 21-Dec, CS207). A duplicate, when both write before they meet, is refused as any
     /// removal of a member already out. Returns the entries written; none where this device is neither, or
     /// the group did not move to this log.
     pub fn again_after_move(
@@ -559,13 +559,7 @@ impl GroupLog {
         let moved_by_me = mover == me;
         let first_here = !moved_by_me && self.state().first() == Some(me);
         let apart = old.apart_from_move();
-        let second_here = !moved_by_me && self.state().ladder.get(1) == Some(&me);
-        let remover_here = !moved_by_me
-            && apart
-                .removed_by
-                .iter()
-                .any(|(member, by)| *by == me && member != by);
-        if !moved_by_me && !first_here && !second_here && !remover_here {
+        if !moved_by_me && apart.removed.is_empty() {
             return Ok(());
         }
         // Who this log already took out, let go or let in, by any entry it keeps.
@@ -589,8 +583,10 @@ impl GroupLog {
         }
         for member in apart.removed.iter().copied() {
             let state = self.state();
-            let above = |who: &DevicePublicKey| state.rank(who) < state.rank(&member);
-            // The first member, and the remover, write only what the author cannot.
+            let above = |who: &DevicePublicKey| {
+                (state.rank(who)).is_some_and(|rank| Some(rank) < state.rank(&member))
+            };
+            // Others write only what the author cannot.
             let by = apart.removed_by.get(&member);
             let left = by == Some(&member);
             // As for who was added: a removal by a device taken out itself, or no longer a
@@ -600,9 +596,7 @@ impl GroupLog {
                 || by.is_some_and(|by| {
                     !apart.removed.contains(by) && !out.contains(by) && state.is_manager(by)
                 });
-            let writer = first_here
-                || by == Some(&me)
-                || (left && second_here && state.first() == Some(member));
+            let writer = first_here || left || by == Some(&me);
             let mine = if moved_by_me {
                 above(&me)
             } else {

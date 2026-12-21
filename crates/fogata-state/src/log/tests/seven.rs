@@ -546,10 +546,6 @@ fn a_raise_to_seven_past_the_ceiling_reaches_copies_that_sync_later() {
     assert_ne!(log.needed_heads(), later.needed_heads());
 }
 
-/// A rotation's hybrid boxes are signed on the rotation itself, however many heads the log
-/// has: at seven, boxes not signed on their rotation count for nothing, and members that
-/// sync later could not read the epoch. Here 200 changes side by side leave more heads than
-/// an entry names.
 /// A removal written apart from a manager's move, of a member above that manager, is
 /// written again in the new log by the member that wrote it, when the first member is away:
 /// here Yan, second, takes Xav out while Bea, fourth, moves the full log. Before, only Ana,
@@ -600,6 +596,61 @@ fn the_remover_writes_again_a_removal_the_manager_that_moved_cannot() {
     assert!(new.again_after_move(&ana.id, &beas, 64).unwrap().is_empty());
 }
 
+/// The leave of a member above the one that moved the group is written again by any member
+/// above the one that left, not by the first alone, which may be away; and a removal is by
+/// the first when the one that moved the group is itself out of the new log by then: gone,
+/// it is above nobody. Before, nobody wrote either (audit 21-Dec, CS207).
+#[test]
+fn what_the_one_that_moved_cannot_write_those_above_do() {
+    let (ana, yan, xav, bea) = (Device::new(), Device::new(), Device::new(), Device::new());
+    let mut log = GroupLog::create(&ana.id, "g", 1).unwrap();
+    for (d, name, t) in [(&yan, "yan", 2), (&xav, "xav", 3), (&bea, "bea", 4)] {
+        log.add(&ana.id, d.key(), name, t).unwrap();
+    }
+    log.append(&ana.id, Body::SetManagers { first: Some(4) }, 5)
+        .unwrap();
+    for (level, t) in [(Level::Five, 6), (Level::Six, 7), (Level::Seven, 8)] {
+        log.raise_level(&ana.id, level, t).unwrap();
+    }
+    for (d, t) in [(&ana, 10), (&yan, 11), (&xav, 12), (&bea, 13)] {
+        log.publish_pq_key(&d.id, t).unwrap().unwrap();
+    }
+    let fill = log.fill().entries;
+    log.set_ceiling(fill + 10, CEILING.bytes);
+    let mut beas = log.clone();
+    let new = beas.new_log_for_move(&bea.id, 60).unwrap();
+    beas.move_to(&bea.id, &new, 61).unwrap();
+
+    // Xav leaves apart from the move. Bea is below him; Yan, above, writes it with Ana, first,
+    // away, and Ana finds it written.
+    let mut left = beas.clone();
+    let mut xavs = log.clone();
+    xavs.append(&xav.id, Body::Leave, 60).unwrap();
+    left.insert_all(xavs.entries_in_order().into_iter().cloned());
+    assert!(left.apart_from_move().removed.contains(&xav.key()));
+    let mut at = new.clone();
+    assert!(at.again_after_move(&bea.id, &left, 62).unwrap().is_empty());
+    let written = at.again_after_move(&yan.id, &left, 62).unwrap();
+    assert_eq!(written.len(), 1);
+    assert!(!at.state().is_member(&xav.key()));
+    assert!(at.again_after_move(&ana.id, &left, 63).unwrap().is_empty());
+
+    // Xav is taken out apart from the move, and Bea, who moved it, is out of the new log.
+    let mut taken = beas.clone();
+    let mut anas = log.clone();
+    anas.remove(&ana.id, xav.key(), 60).unwrap();
+    taken.insert_all(anas.entries_in_order().into_iter().cloned());
+    let mut at = new.clone();
+    at.remove(&ana.id, bea.key(), 62).unwrap();
+    let written = at.again_after_move(&ana.id, &taken, 63).unwrap();
+    assert_eq!(written.len(), 1);
+    assert!(!at.state().is_member(&xav.key()));
+}
+
+/// A rotation's hybrid boxes are signed on the rotation itself, however many heads the log
+/// has: at seven, boxes not signed on their rotation count for nothing, and members that
+/// sync later could not read the epoch. Here 200 changes side by side leave more heads than
+/// an entry names.
 #[test]
 fn the_boxes_of_a_rotation_name_it_among_many_heads() {
     let (mut log, ana, bea, carlos) = with_keys(Level::Seven);
