@@ -935,6 +935,27 @@ impl Chats {
     }
 
     /// Runs `job` on the chats' files in turn, after the records asked for before it.
+    /// [`Self::rewrite`] after items `gone` were taken out of the chat. A chat that could
+    /// not be read is not written whole: what disappeared is kept for it until it reads
+    /// again, or it would be back then (audit 21-Dec, CO102).
+    fn rewrite_without(
+        &self,
+        friend: &DevicePublicKey,
+        entry: &Entry,
+        gone: Vec<ItemId>,
+        after: impl FnOnce(&DirectStore) + Send + 'static,
+    ) {
+        if !gone.is_empty() {
+            let friend = *friend;
+            self.then_on_disk(move |store| {
+                if store.refuses_writes(&friend) {
+                    store.hold_refused(&friend, &[Record::Gone { ids: gone }]);
+                }
+            });
+        }
+        self.rewrite(friend, entry, after);
+    }
+
     fn then_on_disk(&self, job: impl FnOnce(&DirectStore) + Send + 'static) {
         let store = self.store.clone();
         self.writer.after(move || job(&store));
@@ -1007,6 +1028,11 @@ fn rewrite(store: &DirectStore, state: &Mutex<ChatsState>, friend: &DevicePublic
 /// written again whole; returns whether it was. While other writes to it are asked for
 /// after this one, it waits for the last of them: its records would be missing from what
 /// it holds. On the files' thread.
+///
+/// It is read with writes let through, so that the read may mend a journal it finds
+/// damaged once its copy is made; a read that fails, or that refuses writes again (the
+/// damage could still not be copied aside: written whole, the journal would lose what
+/// follows it), leaves it refused, with what was kept for it. Audit 21-Dec, CO101, CO103.
 fn readmit(
     store: &DirectStore,
     state: &Mutex<ChatsState>,
@@ -1014,17 +1040,26 @@ fn readmit(
     pending: &AtomicUsize,
     records: &[Record],
 ) -> bool {
-    let Ok(loaded) = store.load(friend) else {
-        return false;
+    let kept = store.readmit(friend).unwrap_or_default();
+    let refuse_again = || {
+        store.refuse_writes(friend);
+        store.hold_refused(friend, &kept);
+    };
+    let loaded = match store.load(friend) {
+        Ok(loaded) if !store.refuses_writes(friend) => loaded,
+        _ => {
+            refuse_again();
+            return false;
+        }
     };
     {
         let mut state = lock_chats(state);
         // Every change of the chat asks for a write with the chats held: with none after
         // this one, it holds what the records kept and these say, and nothing else.
         if pending.load(Ordering::Acquire) > 1 {
+            refuse_again();
             return false;
         }
-        let kept = store.readmit(friend).unwrap_or_default();
         let (mut chat, mut ended_ms) = (loaded.chat, loaded.ended_ms);
         for record in kept.iter().chain(records) {
             record.apply(&mut chat, &mut ended_ms);
@@ -3411,6 +3446,63 @@ mod tests {
         write(&chats, &friend, [nth(21, now + 1, Vec::new())]);
         chats.settle();
         assert!(!chats.store.refuses_writes(&friend));
+        assert_eq!(view(&chats, &friend, Pick::Newest(50)).items.len(), 6);
+        drop(chats);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A refused chat whose journal reads again damaged, its copy not made (a full disk, a
+    /// folder in the way), stays refused: written whole, it would lose what follows the
+    /// damage with no copy of it. Once the copy is made, it reads again, mended, with what
+    /// came meanwhile; and what disappeared meanwhile does not come back. Audit 21-Dec,
+    /// CO101, CO102, CO103.
+    #[test]
+    fn a_refused_chat_whose_damage_cannot_be_copied_stays_refused() {
+        let dir = std::env::temp_dir().join(format!("fogata-direct-nocopy-{}", std::process::id()));
+        let (chats, friend) = long_chat(&dir, None, 5);
+        let journal = chats.store.chat_dir(&friend).join("journal");
+        let good = std::fs::read(&journal).unwrap();
+        std::fs::remove_file(&journal).unwrap();
+        std::fs::create_dir(&journal).unwrap();
+        assert!(view(&chats, &friend, Pick::Newest(50)).items.is_empty());
+        assert!(chats.store.refuses_writes(&friend));
+        // It reads again, damaged at its end, and its copy cannot be made.
+        std::fs::remove_dir(&journal).unwrap();
+        let mut damaged = good.clone();
+        damaged.extend_from_slice(&[0, 0, 0, 40, b'{']);
+        std::fs::write(&journal, &damaged).unwrap();
+        let part = journal.with_file_name("journal.damaged.part");
+        std::fs::create_dir_all(part.join("in the way")).unwrap();
+        let now = now_ms();
+        write(&chats, &friend, [nth(20, now, Vec::new())]);
+        chats.settle();
+        assert_eq!(
+            std::fs::read(&journal).unwrap(),
+            damaged,
+            "written with no copy"
+        );
+        assert!(chats.store.refuses_writes(&friend));
+        // Taken out meanwhile: kept out.
+        {
+            let mut state = chats.lock();
+            let entry = state.chats.get_mut(&friend).unwrap();
+            let gone = nth(20, now, Vec::new()).id;
+            assert_eq!(entry.chat.remove(&[gone]).len(), 1);
+            chats.rewrite_without(&friend, entry, vec![gone], |_| {});
+        }
+        chats.settle();
+        // The copy can be made now: the next message brings it back, mended.
+        std::fs::remove_dir_all(&part).unwrap();
+        write(&chats, &friend, [nth(21, now + 1, Vec::new())]);
+        chats.settle();
+        assert!(!chats.store.refuses_writes(&friend));
+        assert_eq!(
+            std::fs::read(journal.with_file_name("journal.damaged")).unwrap(),
+            damaged
+        );
+        assert_eq!(view(&chats, &friend, Pick::Newest(50)).items.len(), 6);
+        drop(chats);
+        let chats = Chats::open(&dir, None, Arc::new(Writer::start().unwrap()));
         assert_eq!(view(&chats, &friend, Pick::Newest(50)).items.len(), 6);
         drop(chats);
         std::fs::remove_dir_all(&dir).unwrap();

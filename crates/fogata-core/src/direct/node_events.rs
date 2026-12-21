@@ -622,7 +622,8 @@ pub(crate) fn remove_items(
     }
     // The copies put aside of a damaged journal still hold what just disappeared.
     let damaged = *friend;
-    direct.rewrite(friend, entry, move |store| {
+    let ids = gone.iter().map(|i| i.id).collect();
+    direct.rewrite_without(friend, entry, ids, move |store| {
         store.drop_damaged(&damaged, None)
     });
     gone
