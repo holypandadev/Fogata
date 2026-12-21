@@ -30,7 +30,7 @@ use std::{
 
 use fogata_crypto::GroupId;
 use fogata_proto::{MemberRequest, MemberResponse};
-use fogata_state::{Entry, GroupLog, Level, NOT_THE_SAME_GROUP};
+use fogata_state::{Entry, GroupLog, Level, Moved, NOT_THE_SAME_GROUP};
 use libp2p::PeerId;
 
 use super::{Node, Pending, judging::Job, members::group_of, now_ms};
@@ -95,6 +95,11 @@ pub(super) struct Following {
     /// this device made the move that lost or followed it first (it came first here, or was
     /// run here at a start). Audit 21-Dec, CS101.
     ours: Option<GroupId>,
+    /// Another move applies than the one to `ours`: the new log being asked for in its place.
+    /// `ours` keeps running until that one is followed ([`Node::start_judged`]): which move
+    /// applies can change again (its author leaves, say), and a log let go of before the
+    /// other was had would be had by nobody (audit 21-Dec, NW204).
+    instead: Option<GroupId>,
 }
 
 struct Asking {
@@ -226,10 +231,25 @@ impl Node {
         else {
             return;
         };
-        if let Some(ours) = self.groups[&group].following.ours
-            && ours != to
-        {
-            self.give_way(group, ours);
+        if self.stays_where_it_went(group, to) {
+            return;
+        }
+        let following = &self.groups[&group].following;
+        match (following.ours, following.instead) {
+            (Some(ours), instead) if ours != to && instead != Some(to) => {
+                self.look_for_other(group, ours, to);
+            }
+            // The move followed first applies again: it runs still.
+            (Some(ours), Some(_)) if ours == to => {
+                if let Some(slot) = self.groups.get_mut(&group) {
+                    slot.following = Following {
+                        followed: true,
+                        ours: Some(ours),
+                        ..Following::default()
+                    };
+                }
+            }
+            _ => {}
         }
         let Some((_, moved)) = self.groups.get(&group).and_then(|s| s.ctx.moved()) else {
             return;
@@ -281,19 +301,46 @@ impl Node {
         }
     }
 
-    /// This device's own move of `group`, to `ours`, lost to another made at the same time
-    /// (from level seven any manager moves a nearly full log, and the common order applies one
-    /// move only): its new log, which no other member follows, stops running here, and the
-    /// move that applies is followed as any member follows one. Core is told of that one
-    /// ([`NodeEvent::GroupMoved`]) once followed, and gives up its record of `ours` then.
-    fn give_way(&mut self, group: GroupId, ours: GroupId) {
+    /// The move of `group` to `ours`, made or followed here, lost to another made apart from
+    /// it, to `to` (from level seven any manager moves a nearly full log, and one move
+    /// applies only): the one that applies is asked for, as any member follows one. `ours`
+    /// stops running once that one is followed ([`Self::start_judged`]); core is told then
+    /// ([`NodeEvent::GroupMoved`]), and gives up its record of `ours`.
+    fn look_for_other(&mut self, group: GroupId, ours: GroupId, to: GroupId) {
         tracing::info!(
-            "the move of {group:?} made or followed here lost to another: that one is followed"
+            "the move of {group:?} made or followed here lost to another: that one is asked for"
         );
         if let Some(slot) = self.groups.get_mut(&group) {
-            slot.following = Following::default();
+            slot.following = Following {
+                ours: Some(ours),
+                instead: Some(to),
+                ..Following::default()
+            };
         }
-        self.drop_group(ours);
+    }
+
+    /// Whether this device stays in a new log of `group` it runs, though the move to another,
+    /// `to`, applies: that one was made by a device which is no longer in the log this one
+    /// went to. A manager removed there could otherwise sign a move onto the old log, where it
+    /// still manages, and take everyone back to a group it is in (audit 21-Dec, CS201).
+    fn stays_where_it_went(&self, group: GroupId, to: GroupId) -> bool {
+        let slot = &self.groups[&group];
+        let Some((hash, _)) = slot.ctx.moved() else {
+            return false;
+        };
+        let log = slot.ctx.log();
+        let Some(mover) = log.get(&hash).map(|e| e.author) else {
+            return false;
+        };
+        (log.entries())
+            .filter_map(|e| Moved::of(&e.body))
+            .filter(|m| m.to != to)
+            .filter_map(|m| self.groups.get(&m.to))
+            .any(|went| {
+                went.ctx.joining().is_none()
+                    && went.ctx.i_am_member()
+                    && !went.ctx.log().state().is_member(&mover)
+            })
     }
 
     /// See [`crate::NodeHandle::hold_move`].
@@ -552,7 +599,11 @@ impl Node {
                 }
                 slot.following.rounds = 0;
                 slot.following.followed = true;
-                slot.following.ours = Some(to);
+                slot.following.instead = None;
+                let lost = slot.following.ours.replace(to).filter(|ours| *ours != to);
+                if let Some(lost) = lost {
+                    self.drop_group(lost);
+                }
                 // Run already, another way: that is the new log core is told of.
                 if let Some(running) = self.groups.get(&to) {
                     let log = running.ctx.log().clone();
@@ -590,15 +641,13 @@ impl Node {
 mod tests {
     use std::{collections::HashSet, sync::Arc, time::Duration};
 
-    use fogata_crypto::{DeviceIdentity, DevicePublicKey};
-    use fogata_state::Moved;
-
     use super::*;
     use crate::{
         NodeConfig, NodeEvents, NodeHandle, Path,
         caps::{CAPS_LEVEL, caps_protocol},
         node::{Member, start, tests::inspect},
     };
+    use fogata_crypto::{DeviceIdentity, DevicePublicKey};
 
     fn node(identity: &Arc<DeviceIdentity>, log: &GroupLog) -> (NodeHandle, NodeEvents) {
         start(NodeConfig {
@@ -799,8 +848,8 @@ mod tests {
 
     /// This device's own move loses to another made at the same time (two managers of a
     /// full log at seven; here the first member's other move, which the order puts first
-    /// the same way): the new log it ran stops, and the move that applies is asked for, of a
-    /// member, as any member follows one.
+    /// the same way): the move that applies is asked for, of a member, as any member follows
+    /// one, and the new log it ran runs until then.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_move_made_here_that_lost_gives_way_to_the_one_that_applies() {
         let (ana, bea, log) = group();
@@ -850,20 +899,24 @@ mod tests {
         }
         let (to, (_, runs_ours, asked, pending, kept)) =
             won.expect("no other move came first in 1024");
-        assert!(!runs_ours, "the new log nobody follows stops");
+        assert!(
+            runs_ours,
+            "kept until the other is had (audit 21-Dec, NW204)"
+        );
         assert_eq!(
             asked,
             Some((bea_peer, to)),
             "the move that applies is asked for"
         );
         assert!(pending);
-        assert_eq!(kept, None);
+        assert_eq!(kept, Some(ours));
         ana_node.shutdown().await.unwrap();
     }
 
     /// A member that followed a move which then lost to another made at the same time (the
-    /// first one came first here) stops running its new log and asks for the one that
-    /// applies, as the device that made the losing move does (audit 21-Dec, CS101).
+    /// first one came first here) asks for the one that applies, as the device that made the
+    /// losing move does (audit 21-Dec, CS101), and stops running its new log once it follows
+    /// the other (NW204).
     #[tokio::test(flavor = "multi_thread")]
     async fn a_move_followed_here_that_lost_gives_way_to_the_one_that_applies() {
         let (ana, bea, log) = group();
@@ -909,20 +962,75 @@ mod tests {
             })
             .await;
             if seen.0 == Some(to) {
-                won = Some((to, seen));
+                won = Some((to, new, seen));
                 break;
             }
             assert!(seen.1);
         }
-        let (to, (_, runs_followed, asked)) = won.expect("no other move came first in 1024");
-        assert!(!runs_followed, "the new log nobody follows stops");
+        let (to, new, (_, runs_followed, asked)) = won.expect("no other move came first in 1024");
+        assert!(runs_followed, "kept until the other is had");
         assert_eq!(
             asked,
             Some((ana_peer, to)),
             "the move that applies is asked for"
         );
+        let answer = MemberResponse::MovedLog {
+            entries: (new.entries_in_order().iter())
+                .map(|e| e.encode().into())
+                .collect(),
+            more: None,
+        };
+        bea_takes(&bea_node, x, ana_peer, answer).await;
+        assert!(runs(&bea_node, x, to).await, "the other is followed");
+        let still = inspect(&bea_node, move |n| n.groups.contains_key(&followed)).await;
+        assert!(!still, "the log of the move that lost stops then");
         ana_node.shutdown().await.unwrap();
         bea_node.shutdown().await.unwrap();
+    }
+
+    /// A move that wins over the one followed here, made by a device taken out of the log
+    /// that one went to, takes nobody back: this device stays, and asks for nothing (audit
+    /// 21-Dec, CS201).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_move_by_a_device_removed_since_takes_nobody_back() {
+        let (ana, bea, log) = group();
+        let x = log.group_id();
+        // Followed here: Bea's own log of the group, where Ana, who moved it, is gone since.
+        let mut copy = log.clone();
+        let mut went = copy.new_log_for_move(&ana, 100).unwrap();
+        copy.move_to(&ana, &went, 101).unwrap();
+        let followed = went.group_id();
+        went.append(&ana, fogata_state::Body::Leave, 102).unwrap();
+        let (bea_node, _) = node(&bea, &copy);
+        let ana_peer = PeerId::random();
+        let ana_key = ana.public_key();
+        inspect(&bea_node, move |n| {
+            member(n, x, ana_peer, ana_key);
+            n.add_group(GroupSetup::Member(went));
+        })
+        .await;
+        for t in 0..1024 {
+            let mut other = log.clone();
+            let new = other.new_log_for_move(&ana, 2000 + t).unwrap();
+            other.move_to(&ana, &new, 2001 + t).unwrap();
+            let to = new.group_id();
+            let (moved, asked, runs) = inspect(&bea_node, move |n| {
+                n.add_group(GroupSetup::Member(other));
+                n.follow_moves();
+                (
+                    n.groups[&x].ctx.moved().map(|(_, m)| m.to),
+                    n.groups[&x].following.asking.is_some(),
+                    n.groups.contains_key(&followed),
+                )
+            })
+            .await;
+            assert!(!asked && runs);
+            if moved == Some(to) {
+                bea_node.shutdown().await.unwrap();
+                return;
+            }
+        }
+        panic!("no other move came first in 1024");
     }
 
     /// A start that lacks the entry the move names is the sender's fault: the member that

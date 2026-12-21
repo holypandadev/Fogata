@@ -912,12 +912,63 @@ impl GroupLog {
         }
     }
 
+    /// The group after the entries of `order`, one move of it at most. From level seven any
+    /// manager moves a nearly full log, and moves written apart from each other compete: the
+    /// one that applies is that of the member highest on the ladder, not the first in the
+    /// order (which puts the devices that came in last first). Otherwise a manager could sign
+    /// a move onto entries from before one the members follow already, long after it, and
+    /// take the group back from the log they went to (audit 21-Dec, CS201). Below seven only
+    /// the first member moves a group, and the first in the order applies.
     fn apply_in_order(
         &self,
         order: &Order,
         outranked: &BTreeMap<EntryHash, EntryHash>,
         budget: &Budget,
         held: &BTreeSet<EntryHash>,
+    ) -> GroupState {
+        let first = self.apply_moving(order, outranked, budget, held, None);
+        let Some((applied, _)) = first
+            .moved
+            .as_ref()
+            .filter(|_| budget.level() >= Level::Seven)
+        else {
+            return first;
+        };
+        // Nothing but room rules applies after a move: this is the ladder it was made on.
+        let mover = first.rank(&self.entries[applied].author);
+        let mut above: BTreeMap<usize, EntryHash> = BTreeMap::new();
+        for hash in &order.hashes {
+            let entry = &self.entries[hash];
+            if Moved::of(&entry.body).is_none() {
+                continue;
+            }
+            if let Some(rank) = first.rank(&entry.author)
+                && mover.is_none_or(|m| rank < m)
+                && !outranked.contains_key(hash)
+                && !budget.over.contains(hash)
+                && self.moves(hash)
+            {
+                above.entry(rank).or_insert(*hash);
+            }
+        }
+        // One that does not apply after all (its author left, say) leaves it to the next.
+        for hash in above.values() {
+            let state = self.apply_moving(order, outranked, budget, held, Some(hash));
+            if state.moved.as_ref().is_some_and(|(h, _)| h == hash) {
+                return state;
+            }
+        }
+        first
+    }
+
+    /// [`Self::apply_in_order`], where of the moves only `only` may apply (any, without it).
+    fn apply_moving(
+        &self,
+        order: &Order,
+        outranked: &BTreeMap<EntryHash, EntryHash>,
+        budget: &Budget,
+        held: &BTreeSet<EntryHash>,
+        only: Option<&EntryHash>,
     ) -> GroupState {
         let mut state = GroupState::default();
         state.log_level = budget.level();
@@ -944,6 +995,8 @@ impl GroupLog {
                 && !(self.moves(hash) && !left.get_or_init(leavers).contains(&entry.author))
             {
                 state.refuse(*hash, crate::state::NOT_A_MOVE);
+            } else if only.is_some_and(|only| only != hash) && Moved::of(&entry.body).is_some() {
+                state.refuse(*hash, crate::state::MOVED_BY_ONE_ABOVE);
             } else if outranked.contains_key(hash) {
                 state.refuse_kept(*hash, entry, OUTRANKED);
             } else {

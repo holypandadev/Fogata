@@ -35,8 +35,10 @@ use crate::{
 /// level seven lets a manager move a full log, and knows the step down its new log starts
 /// with. 4: what level seven no longer counts, only where its author saw the raise to seven.
 /// 5: at level seven, one member's share of a log. 6: at level seven, a manager moves a log
-/// that holds a member's share, not only a full one.
-pub(crate) const JUDGING: u32 = 6;
+/// that holds a member's share, not only a full one. 7: at level seven, what was signed off
+/// the raise to seven counts in its author's share, and of moves made apart the one by the
+/// member above applies.
+pub(crate) const JUDGING: u32 = 7;
 
 /// What [`Verdicts`] start with, and their format.
 /// The highest level a copy up to beta 14 judges at: a raise past it that such a copy

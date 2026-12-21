@@ -307,7 +307,7 @@ fn a_manager_moves_a_full_log_at_seven() {
 }
 
 /// Two managers move a full log at once, each on what it saw: every copy, given both in any
-/// order, applies the same one, the first in the order, follows to its new log, and never
+/// order, applies the same one, that of the member above, follows to its new log, and never
 /// applies the other.
 #[test]
 fn two_managers_moving_at_once_end_with_the_same_move() {
@@ -326,17 +326,40 @@ fn two_managers_moving_at_once_end_with_the_same_move() {
     all.reverse();
     fresh.insert_all(all);
     let won = anas.moved().map(|(h, _)| h).unwrap();
-    assert!(won == by_ana.hash() || won == by_bea.hash());
-    let (winner, loser) = if won == by_ana.hash() {
-        (&new_ana, &new_bea)
-    } else {
-        (&new_bea, &new_ana)
-    };
+    assert_eq!(won, by_ana.hash());
+    let (winner, loser) = (&new_ana, &new_bea);
     for copy in [&anas, &beas, &fresh] {
         assert_eq!(copy.moved().map(|(h, _)| h), Some(won));
         assert_eq!(copy.state().applied, anas.state().applied);
         copy.follows(winner).unwrap();
         assert!(copy.follows(loser).is_err());
+    }
+}
+
+/// A move signed long after another, on the entries the other was signed on, by a manager
+/// that came in later (first in the common order) but stands below: it never takes the group
+/// back from the log the members followed (audit 21-Dec, CS201). One by the first member
+/// does stand over a manager's.
+#[test]
+fn a_late_move_by_a_member_below_does_not_take_the_group_back() {
+    let (log, ana, bea, _) = full(Level::Seven);
+    for (first, late, late_wins) in [(&ana, &bea, false), (&bea, &ana, true)] {
+        let mut copy = log.clone();
+        let new = copy.new_log_for_move(&first.id, 40).unwrap();
+        let followed = copy.move_to(&first.id, &new, 41).unwrap();
+        // Written on what the late one had before it, and given to a copy that moved.
+        let mut stale = log.clone();
+        let other = stale.new_log_for_move(&late.id, 90_000).unwrap();
+        let moved = stale.move_to(&late.id, &other, 90_001).unwrap();
+        copy.insert(moved.clone()).unwrap();
+        let mut fresh = GroupLog::empty(log.group_id());
+        fresh.set_ceiling(log.fill().max_entries, CEILING.bytes);
+        fresh.insert_all(copy.entries().cloned().collect::<Vec<_>>());
+        let expected = if late_wins { &moved } else { &followed };
+        for at in [&copy, &fresh] {
+            assert_eq!(at.moved().map(|(h, _)| h), Some(expected.hash()));
+        }
+        copy.follows(if late_wins { &other } else { &new }).unwrap();
     }
 }
 

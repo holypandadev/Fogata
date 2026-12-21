@@ -72,6 +72,10 @@ pub const NOT_A_STEP_DOWN: &str = "only the first member steps down, at the star
 /// it saw it (not its first member, or not at five), or left the group anywhere in the log.
 pub const NOT_A_MOVE: &str = "its author could not move the group";
 
+/// Why, from level seven, a [`Moved`] is ignored where a member above its author moved the
+/// group too, apart from it.
+pub const MOVED_BY_ONE_ABOVE: &str = "a member above its author moved the group";
+
 /// Why, from level three, an invite that does not name who lets its device in is ignored.
 pub const INVITE_NAMES_NOBODY: &str = "an invite names who may let its device in";
 
@@ -209,8 +213,9 @@ pub enum Level {
     ///   [`crate::budget::RESERVE`] left under it) or holding as much as one member's share
     ///   of it (three quarters, which a member writing alone fills: see
     ///   [`crate::budget::nearly_full_for_move`]), a manager may write one too. Two moves
-    ///   made at once end as two made by first members do: the first in the order applies,
-    ///   the other never does. A manager's new log starts with its `Create`, which makes it
+    ///   apart from each other never both apply: that of the member higher on the ladder
+    ///   does (of one member's own, the first in the order), however late it was written,
+    ///   and the other never does. A manager's new log starts with its `Create`, which makes it
     ///   first, and a [`StepDown`] after the members it adds puts it back below the member
     ///   above it, so the new log has the ladder of the group it moved.
     Seven,
