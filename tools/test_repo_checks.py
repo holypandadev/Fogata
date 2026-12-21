@@ -581,6 +581,16 @@ class Toolchains(unittest.TestCase):
         self.assertIn("release-build.yml", named)
         self.assertEqual(set(named.values()), {pinned.group(1)}, named)
 
+    def test_the_release_builds_check_flutter_and_rust_against_their_commits(self):
+        text = (TOOLS.parent / ".github/workflows/release-build.yml").read_text()
+        for name in ("FLUTTER_COMMIT", "RUST_COMMIT"):
+            self.assertRegex(text, rf"(?m)^  {name}: [0-9a-f]{{40}}$")
+        for system in ("linux", "macos", "windows"):
+            with self.subTest(system=system):
+                job = re.search(rf"(?ms)^  {system}:\n(.*?)(?=^  \S|\Z)", text).group(1)
+                check = job.index('tools/check-toolchain.sh "$FLUTTER_COMMIT" "$RUST_COMMIT"')
+                self.assertLess(check, job.index(f"flutter build {system} --release"))
+
     def test_the_mac_builds_use_one_xcode(self):
         named = {}
         for name in ("ci.yml", "release-build.yml"):

@@ -795,6 +795,36 @@ class Toolchain(Sandbox):
         self.assertNotEqual(self.run_in(self.tmp, TOOLS / "toolchain.sh", "beos").returncode, 0)
 
 
+class CheckToolchain(Sandbox):
+    """tools/check-toolchain.sh, the release builds' Flutter and Rust against their commits."""
+
+    def test_another_commit_or_a_changed_file_is_refused(self):
+        root = self.tmp / "flutter"
+        write(root / "bin/tool", "as published\n")
+        git = ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t"]
+        subprocess.run(["git", "init", "-q", str(root)], check=True)
+        subprocess.run([*git, "add", "."], check=True)
+        subprocess.run([*git, "commit", "-q", "-m", "one"], check=True)
+        flutter = subprocess.run([*git, "rev-parse", "HEAD"], check=True, capture_output=True,
+                                 text=True).stdout.strip()
+        rust = "b" * 40
+        self.stand_in("flutter", f'echo \'{{\n  "frameworkRevision": "{flutter}",\n'
+                      f'  "flutterRoot": "{root}"\n}}\'')
+        self.stand_in("rustc", f'echo "rustc 9.9.9"; echo "commit-hash: {rust}"')
+
+        def check(*commits):
+            return self.run_in(self.tmp, TOOLS / "check-toolchain.sh", *commits,
+                               env={"RUNNER_OS": "Linux"})
+
+        self.assertEqual(check(flutter, rust).returncode, 0, check(flutter, rust).stdout)
+        self.assertIn("Flutter is", check("a" * 40, rust).stdout)
+        self.assertIn("Rust is", check(flutter, "a" * 40).stdout)
+        write(root / "bin/tool", "changed\n")
+        changed = check(flutter, rust)
+        self.assertEqual(changed.returncode, 1)
+        self.assertIn("not those of its commit", changed.stdout)
+
+
 class PreviousRelease(Sandbox):
     """tools/previous-release.sh and the record tools/beta/release.py reads."""
 

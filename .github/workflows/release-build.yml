@@ -56,6 +56,9 @@ defaults:
 env:
   # The same Flutter and Xcode as .github/workflows/ci.yml.
   FLUTTER_VERSION: 3.47.8
+  # The commits of that Flutter and of rust-toolchain.toml's Rust (tools/check-toolchain.sh).
+  FLUTTER_COMMIT: 737ba8f885dc774b53b442759999a312c9461e4e
+  RUST_COMMIT: 58cf8f9c35b355199727627d07ae34a4e2846d67
   XCODE_VERSION: "16.4"
   CARGO_TERM_COLOR: never
 
@@ -144,6 +147,9 @@ jobs:
 
       # release.py clears these for its own Linux build (BUILD_ENV_CLEARED): they change what
       # the compilers make, and its hardening checks would refuse what they drop.
+      - name: Check Flutter and Rust against their commits
+        run: tools/check-toolchain.sh "$FLUTTER_COMMIT" "$RUST_COMMIT"
+
       - name: Check the build's environment
         run: |
           for name in RUSTFLAGS CARGO_ENCODED_RUSTFLAGS RUSTC_WRAPPER CFLAGS CXXFLAGS LDFLAGS \
@@ -256,6 +262,9 @@ jobs:
           exit $LASTEXITCODE
 
       # What would drop the mitigations release.py checks every .exe and .dll for.
+      - name: Check Flutter and Rust against their commits
+        run: tools/check-toolchain.sh "$FLUTTER_COMMIT" "$RUST_COMMIT"
+
       - name: Check the build's environment
         shell: pwsh
         run: |
@@ -349,6 +358,9 @@ jobs:
         run: |
           rustup show active-toolchain || rustup toolchain install
           rustup target add aarch64-apple-darwin x86_64-apple-darwin
+
+      - name: Check Flutter and Rust against their commits
+        run: tools/check-toolchain.sh "$FLUTTER_COMMIT" "$RUST_COMMIT"
 
       - name: Check the build's environment
         run: |
