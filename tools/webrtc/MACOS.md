@@ -99,6 +99,14 @@ device module, desktop capture, audio processing...), not the C++ wrapper.
    has run there, so that the audio state restarts the echo controller only then (since
    8154.6). A module the application gives the factory stays on the network thread. Tested by
    `fogata_audio_device_thread_unittests`, which `build-macos.sh` builds and runs.
+15. `0015-end-what-lists-and-captures-the-screen-and-listens-to-coreaudio-safely` (second
+   audit of 21-Dec): the lists of screens and windows and their capturers end with what
+   owns them (each held the other for ever), with their sources and thumbnails held or
+   let go of as they do; pictures are copied by each buffer's own row length; frames'
+   times keep their precision; CoreAudio's and the audio engine's listeners no longer use
+   a module that ended, `Terminate` stops the engine whatever fails before, and the
+   microphone's block never writes past its buffer; and a device's name that was cut
+   within a character no longer ends the application.
 
 The macOS framework is all these patches are for: the iOS framework and WebRTC's own
 Objective-C tests, which still name the VideoToolbox codecs, are not built from them.
@@ -114,7 +122,7 @@ x64 (`args/common.gn`, `args/mac.gn`, macOS 12 and later), joins them with `lipo
 that the framework exports no class of a codec other than Opus and VP8 and names no source
 file of one (nor of the frame cryptor), makes
 `WebRTC.xcframework` with WebRTC's `LICENSE` and the licences of everything built in
-(`NOTICE.md`), and writes `~/webrtc-work/dist/fogata-libwebrtc.m160.8195.2/WebRTC.xcframework.zip`
+(`NOTICE.md`), and writes `~/webrtc-work/dist/fogata-libwebrtc.m160.8195.3/WebRTC.xcframework.zip`
 with its SHA-256.
 
 To change the port, fix it in `~/webrtc-work/webrtc/src`, build again with `--no-prepare`,

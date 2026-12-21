@@ -32,6 +32,6 @@ keep=()
 [[ ${KEEP_GOING:-0} == 1 ]] && keep=(-k 0)
 (cd "$src" && ninja -C "$out" -j "${JOBS:-8}" "${keep[@]}" libwebrtc libwebrtc_cpp_api_unittests)
 (cd "$out" && ./libwebrtc_cpp_api_unittests.exe \
-    --gtest_filter='Vp8SizeGate.*:CustomAudioTransport.*:VoiceEngineMuted.*:EchoRestart.*:EchoRoom.*:EchoCall*:PortableVector.*:SharedEncoder*:SharedEncodeSlots.*:ClosedConnection.*:AudioDeviceThread.*:CaptureConversion.*')
+    --gtest_filter='Vp8SizeGate.*:CustomAudioTransport.*:VoiceEngineMuted.*:EchoRestart.*:EchoRoom.*:EchoCall*:PortableVector.*:SharedEncoder*:SharedEncodeSlots.*:ClosedConnection.*:AudioDeviceThread.*:CaptureConversion.*:StatsCallback.*')
 python3 -I "$here/package.py" --os win --arch x64 --src "$src" --out "$out" \
     --into "$work/dist"

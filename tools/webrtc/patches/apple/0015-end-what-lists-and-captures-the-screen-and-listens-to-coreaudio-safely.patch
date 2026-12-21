@@ -1,0 +1,696 @@
+End what lists and captures the screen, and what listens to CoreAudio, safely
+
+Faults of the macOS framework's own parts (audit 21-Dec, WP202, WP206, WP207, WP209, WP210
+and WP211).
+
+Screens and windows. The native list and the native capturer each held a strong pointer to
+the object that owns them, so that neither ever ended: every list opened kept its thread,
+its capturer and its thumbnails. They hold it weakly now. As they now end, what still runs
+then is held or let go of on purpose: a source is held by the task that makes its
+thumbnail and by the object the application has (RTCDesktopSource), and told when its list
+has gone (Detach); the thumbnail is under a lock, as it is made on the list's thread and
+read on the main one; the application is told of a new thumbnail on the main thread; and a
+capturer whose last holder is its own capture thread ends on another, as its end waits
+for that thread.
+
+A picture is copied by each buffer's own row length. The width was rounded up to 16 or 32
+pixels, as if that were how a window's rows are padded: where it is not, the picture came
+out slanted, and where it was, with a band at its right. A buffer that could not be made
+was written to before the result was looked at. A frame's time was rounded in single
+precision, to steps of seconds after a few days up. The state of the capture is atomic.
+
+The audio engine. CoreAudio's and AVAudioEngine's listeners run on threads of theirs, and
+taking one out does not wait for a call under way: they used the module after its end. A
+list of the modules that listen, under a lock, is looked at first. The listener of the
+engine's configuration asks the engine it is told of, not the member another thread may
+be changing. Terminate gave up at the first listener it could not take out, leaving the
+engine running and the module initialized; it says so and goes on. The microphone's block
+refuses more frames than its buffer holds, and a conversion that failed, whose buffer
+still holds the sound before.
+
+Device lists. A name cut to the module's buffer within a character is no valid text, and
+the nil it gave ended the application where the devices are listed: what is left of the
+character goes. A device whose name cannot be read is left out, where it took the one's
+before. A data source CoreAudio gives no name for is no longer read.
+
+diff --git a/modules/audio_device/audio_engine_device.mm b/modules/audio_device/audio_engine_device.mm
+index 64ff995c43..033418ee88 100644
+--- a/modules/audio_device/audio_engine_device.mm
++++ b/modules/audio_device/audio_engine_device.mm
+@@ -24,6 +24,7 @@
+ #include <ios>
+ #include <sstream>
+ #include <optional>
++#include <set>
+ 
+ #include "api/array_view.h"
+ #include "api/audio/audio_processing_options_resolver.h"
+@@ -32,6 +33,7 @@
+ #include "modules/audio_device/fine_audio_buffer.h"
+ #include "rtc_base/checks.h"
+ #include "rtc_base/logging.h"
++#include "rtc_base/synchronization/mutex.h"
+ #include "rtc_base/thread.h"
+ #include "rtc_base/thread_annotations.h"
+ #include "rtc_base/time_utils.h"
+@@ -230,6 +232,42 @@ AVAudioVoiceProcessingOtherAudioDuckingLevel ToAVDuckingLevel(
+ }
+ #endif
+ 
++// Fogata: the modules CoreAudio and AVAudioEngine may tell things to, from threads of
++// theirs. Taking a listener out does not wait for a call under way, so each looks here
++// first, and holds the lock while it posts to the module's thread: a module out of the
++// list is touched by none.
++namespace {
++
++Mutex& ListeningMutex() {
++  static Mutex* const mutex = new Mutex();
++  return *mutex;
++}
++
++std::set<const void*>& Listening() {
++  static std::set<const void*>* const modules = new std::set<const void*>();
++  return *modules;
++}
++
++void StartListening(const void* module) {
++  MutexLock lock(&ListeningMutex());
++  Listening().insert(module);
++}
++
++void StopListening(const void* module) {
++  MutexLock lock(&ListeningMutex());
++  Listening().erase(module);
++}
++
++template <typename Post>
++void WhileListening(const void* module, Post post) {
++  MutexLock lock(&ListeningMutex());
++  if (Listening().count(module) != 0) {
++    post();
++  }
++}
++
++}  // namespace
++
+ AudioEngineDevice::AudioEngineDevice(const Environment& env, bool voice_processing_bypassed)
+     : task_queue_factory_(CreateDefaultTaskQueueFactory()), initialized_(false) {
+   LOGI() << "voice_processing_bypassed " << voice_processing_bypassed;
+@@ -269,6 +307,7 @@ AVAudioVoiceProcessingOtherAudioDuckingLevel ToAVDuckingLevel(
+ AudioEngineDevice::~AudioEngineDevice() {
+   RTC_DCHECK_RUN_ON(thread_);
+ 
++  StopListening(this);
+   safety_->SetNotAlive();
+ #if TARGET_OS_OSX
+   default_device_update_safety_->SetNotAlive();
+@@ -313,7 +352,7 @@ AVAudioVoiceProcessingOtherAudioDuckingLevel ToAVDuckingLevel(
+       SetPlayoutIsHeadphones(headphones);
+       continue;
+     }
+-    ptrThis->HandleDeviceListenerEvent(address.mSelector);
++    WhileListening(ptrThis, [&] { ptrThis->HandleDeviceListenerEvent(address.mSelector); });
+   }
+ 
+   return 0;
+@@ -460,6 +499,8 @@ AVAudioVoiceProcessingOtherAudioDuckingLevel ToAVDuckingLevel(
+   record_parameters_.reset(config.sampleRate, config.inputNumberOfChannels);
+ #endif
+ 
++  StartListening(this);
++
+ #if TARGET_OS_OSX
+   // Setting RunLoop to NULL here instructs HAL to manage its own thread for
+   // notifications. This was the default behaviour on OS X 10.5 and earlier,
+@@ -520,6 +561,7 @@ AVAudioVoiceProcessingOtherAudioDuckingLevel ToAVDuckingLevel(
+   if (!initialized_) {
+     return 0;
+   }
++  StopListening(this);
+ 
+ #if TARGET_OS_OSX
+   // Fogata (A4): no longer follows the output's data source.
+@@ -536,24 +578,24 @@ AVAudioVoiceProcessingOtherAudioDuckingLevel ToAVDuckingLevel(
+   err = AudioObjectRemovePropertyListener(kAudioObjectSystemObject, &propertyAddress,
+                                           &objectListenerProc, this);
+   if (err != noErr) {
++    // Fogata: said, and the rest goes on; the engine was left running.
+     LOGE() << "AudioObjectRemovePropertyListener failed with error: " << err;
+-    return kAudioEngineTerminateError;
+   }
+ 
+   propertyAddress.mSelector = kAudioHardwarePropertyDefaultOutputDevice;
+   err = AudioObjectRemovePropertyListener(kAudioObjectSystemObject, &propertyAddress,
+                                           &objectListenerProc, this);
+   if (err != noErr) {
++    // Fogata: said, and the rest goes on; the engine was left running.
+     LOGE() << "AudioObjectRemovePropertyListener failed with error: " << err;
+-    return kAudioEngineTerminateError;
+   }
+ 
+   propertyAddress.mSelector = kAudioHardwarePropertyDefaultInputDevice;
+   err = AudioObjectRemovePropertyListener(kAudioObjectSystemObject, &propertyAddress,
+                                           &objectListenerProc, this);
+   if (err != noErr) {
++    // Fogata: said, and the rest goes on; the engine was left running.
+     LOGE() << "AudioObjectRemovePropertyListener failed with error: " << err;
+-    return kAudioEngineTerminateError;
+   }
+ #endif
+ 
+@@ -2503,12 +2545,14 @@ AVAudioVoiceProcessingOtherAudioDuckingLevel ToAVDuckingLevel(
+                    ? AudioDeviceModule::SpeechActivityEvent::kStarted
+                    : AudioDeviceModule::SpeechActivityEvent::kEnded);
+ 
+-          thread_->PostTask(SafeTask(safety_, [this, rtc_event] {
+-            RTC_DCHECK_RUN_ON(thread_);  // Silence warning.
+-            if (this->observer_ != nullptr) {
+-              this->observer_->OnSpeechActivityEvent(rtc_event);
+-            }
+-          }));
++          WhileListening(this, [this, rtc_event] {
++            thread_->PostTask(SafeTask(safety_, [this, rtc_event] {
++              RTC_DCHECK_RUN_ON(thread_);  // Silence warning.
++              if (this->observer_ != nullptr) {
++                this->observer_->OnSpeechActivityEvent(rtc_event);
++              }
++            }));
++          });
+         };
+ 
+         BOOL set_listener_result = [InputNode(state) setMutedSpeechActivityEventListener:listener_block];
+@@ -2762,6 +2806,10 @@ AVAudioVoiceProcessingOtherAudioDuckingLevel ToAVDuckingLevel(
+         ^OSStatus(const AudioTimeStamp* timestamp, AVAudioFrameCount frameCount,
+                   const AudioBufferList* inputData) {
+           RTC_DCHECK(inputData->mNumberBuffers == 1);
++          // Fogata: more than the buffer holds would be written past its end.
++          if (converter_buffer_ == nil || frameCount > converter_buffer_.frameCapacity) {
++            return kAudioUnitErr_TooManyFramesToProcess;
++          }
+ 
+           AudioBufferList* converter_buffer_abl =
+               const_cast<AudioBufferList*>(converter_buffer_.audioBufferList);
+@@ -2777,6 +2825,10 @@ AVAudioVoiceProcessingOtherAudioDuckingLevel ToAVDuckingLevel(
+           OSStatus err = AudioConverterConvertComplexBuffer(converter_ref_, frameCount, inputData,
+                                                             converter_buffer_abl);
+           RTC_DCHECK(err == noErr);
++          // Fogata: not converted, the buffer still holds the sound before.
++          if (err != noErr) {
++            return err;
++          }
+ 
+           const int16_t* rtc_buffer = (int16_t*)converter_buffer_abl->mBuffers[0].mData;  // Float32
+           const int64_t capture_time_ns = timestamp->mHostTime * machTickUnitsToNanoseconds_;
+@@ -3168,11 +3220,14 @@ AVAudioVoiceProcessingOtherAudioDuckingLevel ToAVDuckingLevel(
+                         object:engine_device_
+                          queue:nil
+                     usingBlock:^(NSNotification* notification) {
++                      // Fogata: the engine that says so, not engine_device_, which is the
++                      // module's thread's.
++                      const bool running = [(AVAudioEngine*)notification.object isRunning];
+                       LOGI() << "AVAudioEngineConfigurationChangeNotification engineIsRunning: "
+-                             << engine_device_.running;
++                             << running;
+                       // Only re-configure if engine stopped.
+-                      if (!engine_device_.running) {
+-                        ReconfigureEngine();
++                      if (!running) {
++                        WhileListening(this, [this] { ReconfigureEngine(); });
+                       }
+                     }];
+ 
+diff --git a/modules/audio_device/mac/audio_device_utils_mac.cc b/modules/audio_device/mac/audio_device_utils_mac.cc
+index 736aca4928..b5cac77b2e 100644
+--- a/modules/audio_device/mac/audio_device_utils_mac.cc
++++ b/modules/audio_device/mac/audio_device_utils_mac.cc
+@@ -185,7 +185,7 @@ std::optional<std::string> TranslateDeviceSource(AudioObjectID device_id,
+   OSStatus result = AudioObjectGetPropertyData(
+       device_id, &property_address, 0 /* inQualifierDataSize */,
+       nullptr /* inQualifierData */, &translation_size, &translation);
+-  if (result) return std::nullopt;
++  if (result || source_name == nullptr) return std::nullopt;
+ 
+   std::string ret = CFStringRefToUTF8(source_name);
+   CFRelease(source_name);
+diff --git a/sdk/objc/api/peerconnection/RTCAudioDeviceModule.mm b/sdk/objc/api/peerconnection/RTCAudioDeviceModule.mm
+index 1f8cd4f141..f5f30774bb 100644
+--- a/sdk/objc/api/peerconnection/RTCAudioDeviceModule.mm
++++ b/sdk/objc/api/peerconnection/RTCAudioDeviceModule.mm
+@@ -195,6 +195,20 @@ int32_t OnEngineWillConnectOutput(AVAudioEngine *engine, AVAudioNode *src, AVAud
+   }
+ };
+ 
++// A device's name or id as text. A long one is cut to the module's buffer, maybe within a
++// character: what is left of it goes. Never nil, which ended the application where the devices
++// are listed.
++static NSString *DeviceText(const char *text) {
++  const size_t length = strlen(text);
++  for (size_t cut = 0; cut < 4 && cut <= length; cut++) {
++    NSString *read = [[NSString alloc] initWithBytes:text
++                                              length:length - cut
++                                            encoding:NSUTF8StringEncoding];
++    if (read != nil) return read;
++  }
++  return [[NSString alloc] initWithCString:text encoding:NSISOLatin1StringEncoding] ?: @"";
++}
++
+ @implementation RTC_OBJC_TYPE (RTCAudioDeviceModule) {
+   webrtc::Thread *_workerThread;
+   webrtc::scoped_refptr<webrtc::AudioDeviceModule> _native;
+@@ -727,9 +741,9 @@ - (void)setVoiceProcessingAGCEnabled:(BOOL)enabled {
+ 
+   if (count > 0) {
+     for (int i = 0; i < count; i++) {
+-      _native->PlayoutDeviceName(i, name, guid);
+-      NSString *strGUID = [[NSString alloc] initWithCString:guid encoding:NSUTF8StringEncoding];
+-      NSString *strName = [[NSString alloc] initWithCString:name encoding:NSUTF8StringEncoding];
++      if (_native->PlayoutDeviceName(i, name, guid) != 0) continue;
++      NSString *strGUID = DeviceText(guid);
++      NSString *strName = DeviceText(name);
+       RTC_OBJC_TYPE(RTCIODevice) *device =
+           [[RTC_OBJC_TYPE(RTCIODevice) alloc] initWithType:RTC_OBJC_TYPE(RTCIODeviceTypeOutput)
+                                                   deviceId:strGUID
+@@ -751,9 +765,9 @@ - (void)setVoiceProcessingAGCEnabled:(BOOL)enabled {
+ 
+   if (count > 0) {
+     for (int i = 0; i < count; i++) {
+-      _native->RecordingDeviceName(i, name, guid);
+-      NSString *strGUID = [[NSString alloc] initWithCString:guid encoding:NSUTF8StringEncoding];
+-      NSString *strName = [[NSString alloc] initWithCString:name encoding:NSUTF8StringEncoding];
++      if (_native->RecordingDeviceName(i, name, guid) != 0) continue;
++      NSString *strGUID = DeviceText(guid);
++      NSString *strName = DeviceText(name);
+       RTC_OBJC_TYPE(RTCIODevice) *device =
+           [[RTC_OBJC_TYPE(RTCIODevice) alloc] initWithType:RTC_OBJC_TYPE(RTCIODeviceTypeInput)
+                                                   deviceId:strGUID
+diff --git a/sdk/objc/components/capturer/RTCDesktopCapturer.mm b/sdk/objc/components/capturer/RTCDesktopCapturer.mm
+index 910b3a8d74..6394af9c92 100644
+--- a/sdk/objc/components/capturer/RTCDesktopCapturer.mm
++++ b/sdk/objc/components/capturer/RTCDesktopCapturer.mm
+@@ -57,6 +57,14 @@ - (instancetype)initWithDefaultScreen:(__weak id<RTC_OBJC_TYPE(RTCDesktopCapture
+ 
+ -(void)dealloc {
+     _nativeCapturer->Stop();
++    // The capture thread holds this object while it hands it a frame, and may be the last
++    // to: the native capturer, whose end waits for that thread, then ends elsewhere.
++    if (_nativeCapturer->OnCaptureThread()) {
++      auto *held = new std::shared_ptr<webrtc::ObjCDesktopCapturer>(std::move(_nativeCapturer));
++      dispatch_async(dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^{
++        delete held;
++      });
++    }
+     _nativeCapturer = nullptr;
+ }
+ 
+diff --git a/sdk/objc/components/capturer/RTCDesktopSource.mm b/sdk/objc/components/capturer/RTCDesktopSource.mm
+index 0b0c2a4021..7c43851a01 100644
+--- a/sdk/objc/components/capturer/RTCDesktopSource.mm
++++ b/sdk/objc/components/capturer/RTCDesktopSource.mm
+@@ -20,6 +20,8 @@
+ #import "RTCDesktopSource+Private.h"
+ 
+ @implementation RTC_OBJC_TYPE(RTCDesktopSource) {
++    // Held: the list may let go of it before this object goes.
++    std::shared_ptr<webrtc::MediaSource> _held;
+     NSString *_sourceId;
+     NSString *_name;
+     NSImage *_thumbnail;
+@@ -36,8 +38,10 @@ - (instancetype)initWithNativeSource:(webrtc::MediaSource*)nativeSource
+                           sourceType:(RTC_OBJC_TYPE(RTCDesktopSourceType)) sourceType {
+     if (self = [super init]) {
+         _nativeMediaSource = nativeSource;
++        _held = nativeSource->shared_from_this();
+         _sourceId = [NSString stringWithUTF8String:std::to_string(nativeSource->id()).c_str()];
+-        _name = [NSString stringWithUTF8String:nativeSource->name().c_str()];
++        // None for a title that is no valid text.
++        _name = [NSString stringWithUTF8String:nativeSource->name().c_str()] ?: @"";
+         _thumbnail = [self createThumbnailFromNativeSource:nativeSource->thumbnail()];
+         _sourceType = sourceType;
+     }
+@@ -58,7 +62,7 @@ -( NSImage *)UpdateThumbnail {
+ }
+ 
+ -(void)setName:(const char *) name {
+-    _name = [NSString stringWithUTF8String:name];
++    _name = [NSString stringWithUTF8String:name] ?: @"";
+ }
+ 
+ -(void)setThumbnail:(std::vector<unsigned char>) thumbnail {
+diff --git a/sdk/objc/native/src/objc_desktop_capture.h b/sdk/objc/native/src/objc_desktop_capture.h
+index a01c4c0497..851c5918f1 100644
+--- a/sdk/objc/native/src/objc_desktop_capture.h
++++ b/sdk/objc/native/src/objc_desktop_capture.h
+@@ -19,6 +19,8 @@
+ 
+ #import "base/RTCMacros.h"
+ 
++#include <atomic>
++
+ #include "api/video/i420_buffer.h"
+ #include "api/video/video_frame.h"
+ #include "modules/desktop_capture/desktop_capture_options.h"
+@@ -49,6 +51,9 @@ class ObjCDesktopCapturer : public DesktopCapturer::Callback {
+ 
+   virtual bool IsRunning();
+ 
++  // Whether the caller is the capture thread, on which this must not end.
++  bool OnCaptureThread() const { return thread_->IsCurrent(); }
++
+  protected:
+   virtual void OnCaptureResult(webrtc::DesktopCapturer::Result result,
+                                std::unique_ptr<webrtc::DesktopFrame> frame) override;
+@@ -57,10 +62,12 @@ class ObjCDesktopCapturer : public DesktopCapturer::Callback {
+   webrtc::DesktopCaptureOptions options_;
+   std::unique_ptr<webrtc::DesktopAndCursorComposer> capturer_;
+   std::unique_ptr<webrtc::Thread> thread_;
+-  CaptureState capture_state_ = CS_STOPPED;
++  // Set by who starts and stops, read on the capture thread.
++  std::atomic<CaptureState> capture_state_ = CS_STOPPED;
+   DesktopType type_;
+   webrtc::DesktopCapturer::SourceId source_id_;
+-  id<RTC_OBJC_TYPE(RTCDesktopCapturerPrivateDelegate)> delegate_;
++  // The object that owns this: a strong pointer back kept both for ever.
++  __weak id<RTC_OBJC_TYPE(RTCDesktopCapturerPrivateDelegate)> delegate_;
+   uint32_t capture_delay_ = 1000; // 1s
+   // When the next capture is due (WebRTC's clock, microseconds); 0 before the
+   // first. Used on thread_ only.
+diff --git a/sdk/objc/native/src/objc_desktop_capture.mm b/sdk/objc/native/src/objc_desktop_capture.mm
+index 3425322f51..44d8fe6274 100644
+--- a/sdk/objc/native/src/objc_desktop_capture.mm
++++ b/sdk/objc/native/src/objc_desktop_capture.mm
+@@ -137,26 +137,15 @@
+     }
+   }
+ 
+-  if (result == webrtc::DesktopCapturer::Result::ERROR_TEMPORARY) {
++  if (result != webrtc::DesktopCapturer::Result::SUCCESS || !frame) {
+     return;
+   }
+ 
+-  int width = frame->size().width();
+-  int height = frame->size().height();
+-  int real_width = width;
+-
+-  if (type_ == kWindow) {
+-    int multiple = 0;
+-#if defined(WEBRTC_ARCH_X86_FAMILY)
+-    multiple = 16;
+-#elif defined(WEBRTC_ARCH_ARM64)
+-    multiple = 32;
+-#endif
+-    // A multiple of $multiple must be used as the width of the src frame,
+-    // and the right black border needs to be cropped during conversion.
+-    if (multiple != 0 && (width % multiple) != 0) {
+-      width = (width / multiple + 1) * multiple;
+-    }
++  // Even, as the encoder takes it.
++  const int width = frame->size().width() & ~1;
++  const int height = frame->size().height() & ~1;
++  if (width < 2 || height < 2) {
++    return;
+   }
+ 
+   CVPixelBufferRef pixelBuffer = NULL;
+@@ -168,31 +157,25 @@
+                                      kCVPixelFormatType_32BGRA,
+                                      (__bridge CFDictionaryRef)(pixelAttributes),
+                                      &pixelBuffer);
+-  CVPixelBufferLockBaseAddress(pixelBuffer, 0);
+-  uint8_t *pxdata = (uint8_t *)CVPixelBufferGetBaseAddress(pixelBuffer);
+-  libyuv::ConvertToARGB(reinterpret_cast<uint8_t *>(frame->data()),
+-                        real_width * height * 4,
+-                        reinterpret_cast<uint8_t *>(pxdata),
+-                        width * 4,
+-                        0,
+-                        0,
+-                        width,
+-                        height,
+-                        real_width,
+-                        height,
+-                        libyuv::kRotate0,
+-                        libyuv::FOURCC_ARGB);
+-  CVPixelBufferUnlockBaseAddress(pixelBuffer, 0);
+-
+   if (res != kCVReturnSuccess) {
+     NSLog(@"Unable to create cvpixelbuffer %d", res);
+     return;
+   }
++  // By each one's own row length: a window's rows are padded, and taking the
++  // padding for a multiple of the width slanted a picture padded otherwise.
++  CVPixelBufferLockBaseAddress(pixelBuffer, 0);
++  libyuv::ARGBCopy(frame->data(),
++                   frame->stride(),
++                   static_cast<uint8_t *>(CVPixelBufferGetBaseAddress(pixelBuffer)),
++                   static_cast<int>(CVPixelBufferGetBytesPerRow(pixelBuffer)),
++                   width,
++                   height);
++  CVPixelBufferUnlockBaseAddress(pixelBuffer, 0);
+ 
+   RTC_OBJC_TYPE(RTCCVPixelBuffer) *rtcPixelBuffer =
+       [[RTC_OBJC_TYPE(RTCCVPixelBuffer) alloc] initWithPixelBuffer:pixelBuffer];
+   NSTimeInterval timeStampSeconds = CACurrentMediaTime();
+-  int64_t timeStampNs = lroundf(timeStampSeconds * NSEC_PER_SEC);
++  int64_t timeStampNs = llround(timeStampSeconds * NSEC_PER_SEC);
+   RTC_OBJC_TYPE(RTCVideoFrame) *videoFrame =
+       [[RTC_OBJC_TYPE(RTCVideoFrame) alloc] initWithBuffer:rtcPixelBuffer
+                                                   rotation:RTC_OBJC_TYPE(RTCVideoRotation_0)
+diff --git a/sdk/objc/native/src/objc_desktop_media_list.h b/sdk/objc/native/src/objc_desktop_media_list.h
+index a684c32af4..f73558641d 100644
+--- a/sdk/objc/native/src/objc_desktop_media_list.h
++++ b/sdk/objc/native/src/objc_desktop_media_list.h
+@@ -19,12 +19,16 @@
+ 
+ #import "base/RTCMacros.h"
+ 
++#include <memory>
++
+ #include "api/video/i420_buffer.h"
+ #include "api/video/video_frame.h"
+ #include "modules/desktop_capture/desktop_capture_options.h"
+ #include "modules/desktop_capture/desktop_capturer.h"
+ #include "modules/desktop_capture/desktop_frame.h"
++#include "rtc_base/synchronization/mutex.h"
+ #include "rtc_base/thread.h"
++#include "rtc_base/thread_annotations.h"
+ 
+ #include "objc_desktop_capture.h"
+ 
+@@ -32,7 +36,9 @@
+ 
+ namespace webrtc {
+ 
+-class MediaSource {
++class ObjCDesktopMediaList;
++
++class MediaSource : public std::enable_shared_from_this<MediaSource> {
+  public:
+   MediaSource( ObjCDesktopMediaList *mediaList, DesktopCapturer::Source src, DesktopType type)
+       : source(src), mediaList_(mediaList), type_(type) {}
+@@ -46,10 +52,16 @@ class MediaSource {
+   // source name
+   std::string name() const { return source.title; }
+ 
+-  // Returns the thumbnail of the source, jpeg format.
+-  std::vector<unsigned char> thumbnail() const { return thumbnail_; }
++  // Returns the thumbnail of the source, jpeg format. Made on the list's own
++  // thread and read on the main one.
++  std::vector<unsigned char> thumbnail() const {
++    MutexLock lock(&thumbnail_mutex_);
++    return thumbnail_;
++  }
+ 
+-  
++  // Its list is gone, or no longer has it: no thumbnail is made any more. On
++  // the main thread, as the list.
++  void Detach() { mediaList_ = nullptr; }
+ 
+   DesktopType type() const { return type_; }
+ 
+@@ -59,7 +71,8 @@ class MediaSource {
+                          std::unique_ptr<webrtc::DesktopFrame> frame);
+ 
+  private:
+-  std::vector<unsigned char> thumbnail_;
++  mutable Mutex thumbnail_mutex_;
++  std::vector<unsigned char> thumbnail_ RTC_GUARDED_BY(thumbnail_mutex_);
+   ObjCDesktopMediaList *mediaList_;
+   DesktopType type_;
+ };
+@@ -102,7 +115,9 @@ class ObjCDesktopMediaList {
+   std::unique_ptr<webrtc::DesktopCapturer> capturer_;
+   std::unique_ptr<webrtc::Thread> thread_;
+   std::vector<std::shared_ptr<MediaSource>> sources_;
+-  RTC_OBJC_TYPE(RTCDesktopMediaList)* objcMediaList_;
++  // The object that owns this: a strong pointer back kept both for ever, with
++  // the thread, the capturer and every thumbnail.
++  __weak RTC_OBJC_TYPE(RTCDesktopMediaList)* objcMediaList_;
+   DesktopType type_;
+ };
+ 
+diff --git a/sdk/objc/native/src/objc_desktop_media_list.mm b/sdk/objc/native/src/objc_desktop_media_list.mm
+index c22fe1d9f7..78c6568228 100644
+--- a/sdk/objc/native/src/objc_desktop_media_list.mm
++++ b/sdk/objc/native/src/objc_desktop_media_list.mm
+@@ -66,6 +66,9 @@
+ }
+ 
+ ObjCDesktopMediaList::~ObjCDesktopMediaList() {
++  for (const auto &source : sources_) {
++    source->Detach();
++  }
+   thread_->BlockingCall([this] {
+     capturer_.reset();
+   });
+@@ -75,6 +78,7 @@
+   if (force_reload) {
+     for (auto source : sources_) {
+       [objcMediaList_ mediaSourceRemoved:source.get()];
++      source->Detach();
+     }
+     sources_.clear();
+   }
+@@ -98,7 +102,8 @@
+   // Iterate through the old sources to find the removed sources.
+   for (size_t i = 0; i < sources_.size(); ++i) {
+     if (new_source_set.find(sources_[i]->id()) == new_source_set.end()) {
+-      [objcMediaList_ mediaSourceRemoved:(*(sources_.begin() + i)).get()];
++      [objcMediaList_ mediaSourceRemoved:sources_[i].get()];
++      sources_[i]->Detach();
+       sources_.erase(sources_.begin() + i);
+       --i;
+     }
+@@ -111,10 +116,10 @@
+     }
+     for (size_t i = 0; i < new_sources.size(); ++i) {
+       if (old_source_set.find(new_sources[i].id) == old_source_set.end()) {
+-        MediaSource *source = new MediaSource(this, new_sources[i], type_);
+-        sources_.insert(sources_.begin() + i, std::shared_ptr<MediaSource>(source));
+-        [objcMediaList_ mediaSourceAdded:source];
+-        GetThumbnail(source, true);
++        auto source = std::make_shared<MediaSource>(this, new_sources[i], type_);
++        sources_.insert(sources_.begin() + i, source);
++        [objcMediaList_ mediaSourceAdded:source.get()];
++        GetThumbnail(source.get(), true);
+       }
+     }
+   }
+@@ -160,18 +165,28 @@
+   if (!capturer_) {
+     return false;
+   }
+-  thread_->PostTask([this, source, notify] {
+-      if(capturer_->SelectSource(source->id())){
+-        callback_->SetCallback([&](webrtc::DesktopCapturer::Result result,
+-                             std::unique_ptr<webrtc::DesktopFrame> frame) {
+-          auto old_thumbnail = source->thumbnail();
+-          source->SaveCaptureResult(result, std::move(frame));
+-          if(old_thumbnail.size() != source->thumbnail().size() && notify) {
+-            [objcMediaList_ mediaSourceThumbnailChanged:source];
+-          }
++  // The source is held while it waits: the list may let go of it meanwhile. The
++  // object is told on the main thread, where the rest of it is used, and only if
++  // it is still there; it is never held on this list's thread, which would then
++  // end it, and with it itself.
++  std::shared_ptr<MediaSource> held = source->shared_from_this();
++  __weak RTC_OBJC_TYPE(RTCDesktopMediaList) *list = objcMediaList_;
++  thread_->PostTask([this, held, notify, list] {
++    if (!capturer_->SelectSource(held->id())) {
++      return;
++    }
++    callback_->SetCallback([held, notify, list](webrtc::DesktopCapturer::Result result,
++                                                std::unique_ptr<webrtc::DesktopFrame> frame) {
++      const size_t before = held->thumbnail().size();
++      held->SaveCaptureResult(result, std::move(frame));
++      if (notify && held->thumbnail().size() != before) {
++        dispatch_async(dispatch_get_main_queue(), ^{
++          [list mediaSourceThumbnailChanged:held.get()];
+         });
+-        capturer_->CaptureFrame();
+       }
++    });
++    capturer_->CaptureFrame();
++    callback_->SetCallback(nullptr);
+   });
+ 
+   return true;
+@@ -186,31 +201,16 @@
+ }
+ 
+ bool MediaSource::UpdateThumbnail() {
+-  return mediaList_->GetThumbnail(this, true);
++  return mediaList_ != nullptr && mediaList_->GetThumbnail(this, true);
+ }
+ 
+ void MediaSource::SaveCaptureResult(webrtc::DesktopCapturer::Result result,
+                                     std::unique_ptr<webrtc::DesktopFrame> frame) {
+-  if (result != webrtc::DesktopCapturer::Result::SUCCESS) {
++  if (result != webrtc::DesktopCapturer::Result::SUCCESS || !frame) {
+     return;
+   }
+-  int width = frame->size().width();
+-  int height = frame->size().height();
+-  int real_width = width;
+-
+-  if (type_ == kWindow) {
+-    int multiple = 0;
+-#if defined(WEBRTC_ARCH_X86_FAMILY)
+-    multiple = 16;
+-#elif defined(WEBRTC_ARCH_ARM64)
+-    multiple = 32;
+-#endif
+-    // A multiple of $multiple must be used as the width of the src frame,
+-    // and the right black border needs to be cropped during conversion.
+-    if (multiple != 0 && (width % multiple) != 0) {
+-      width = (width / multiple + 1) * multiple;
+-    }
+-  }
++  const int width = frame->size().width();
++  const int height = frame->size().height();
+ 
+   CVPixelBufferRef pixelBuffer = NULL;
+ 
+@@ -221,26 +221,20 @@
+                                      kCVPixelFormatType_32BGRA,
+                                      (__bridge CFDictionaryRef)(pixelAttributes),
+                                      &pixelBuffer);
+-  CVPixelBufferLockBaseAddress(pixelBuffer, 0);
+-  uint8_t *pxdata = (uint8_t *)CVPixelBufferGetBaseAddress(pixelBuffer);
+-  libyuv::ConvertToARGB(reinterpret_cast<uint8_t *>(frame->data()),
+-                        real_width * height * 4,
+-                        reinterpret_cast<uint8_t *>(pxdata),
+-                        width * 4,
+-                        0,
+-                        0,
+-                        width,
+-                        height,
+-                        real_width,
+-                        height,
+-                        libyuv::kRotate0,
+-                        libyuv::FOURCC_ARGB);
+-  CVPixelBufferUnlockBaseAddress(pixelBuffer, 0);
+-
+   if (res != kCVReturnSuccess) {
+     NSLog(@"Unable to create cvpixelbuffer %d", res);
+     return;
+   }
++  // By each one's own row length: a window's rows are padded, and taking the
++  // padding for a multiple of the width slanted a picture padded otherwise.
++  CVPixelBufferLockBaseAddress(pixelBuffer, 0);
++  libyuv::ARGBCopy(frame->data(),
++                   frame->stride(),
++                   static_cast<uint8_t *>(CVPixelBufferGetBaseAddress(pixelBuffer)),
++                   static_cast<int>(CVPixelBufferGetBytesPerRow(pixelBuffer)),
++                   width,
++                   height);
++  CVPixelBufferUnlockBaseAddress(pixelBuffer, 0);
+ 
+   CIImage *ciImage = [CIImage imageWithCVPixelBuffer:pixelBuffer];
+   CGRect outputSize = CGRectMake(0, 0, width, height);
+@@ -255,6 +249,7 @@
+                                      NSImageCompressionFactor : @1.0f
+                                    }];
+ 
++  MutexLock lock(&thumbnail_mutex_);
+   thumbnail_.resize(imageData.length);
+   const void *_Nullable rawData = [imageData bytes];
+   char *src = (char *)rawData;

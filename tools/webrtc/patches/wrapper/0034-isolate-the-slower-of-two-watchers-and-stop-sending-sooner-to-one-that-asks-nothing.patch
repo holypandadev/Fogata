@@ -1,0 +1,186 @@
+Isolate the slower of two watchers, and stop sending sooner to one that asks nothing
+
+Two faults of the shared screen's encoder (patch 0017; audit 21-Dec, WP201 and WP212).
+
+A watcher far slower than the others gets an encoder of its own, but only where there were
+at least two others: with two watchers, the most common room of three, the slower one set
+the picture of both for as long as the share lasted. With one other, that one is what it
+is compared with.
+
+A watcher that asks for no frame was given the images the others asked for until it was
+paused, 250 ms later, also when its screen had been taken away. It is given them for
+100 ms now. What it is not given is kept (16 images rather than 8), and it is given it all
+at once when it asks again within those 250 ms, so that it still needs no key frame. The
+time to the pause is as it was: shorter, a watcher in trouble would be paused again and
+again, which starts over the count that isolates it.
+
+diff --git a/src/internal/shared_encoder.cc b/src/internal/shared_encoder.cc
+index 56a208e82b..f44272cde6 100644
+--- a/src/internal/shared_encoder.cc
++++ b/src/internal/shared_encoder.cc
+@@ -54,8 +54,14 @@ using webrtc::VideoFrameType;
+ // than this apart are the same frame. Ids repeat every 4096 frames, which is
+ // over 30 s at 120 frames a second.
+ constexpr int64_t kSameFrameUs = 1000000;
+-// Encoded images a group keeps for members that skipped them.
+-constexpr size_t kCachedImages = 8;
++// Encoded images a group keeps for members that skipped them: over kPushForUs at
++// 60 frames a second, so that none is given away early to make room.
++constexpr size_t kCachedImages = 16;
++// A member that asks for nothing is given the images others asked for, each a
++// frame late, for this long (of frame time). Longer, and one whose screen was
++// taken away went on being sent it until it was paused (live_ms). What it is not
++// given is kept, and it gets it all the moment it asks again.
++constexpr int64_t kPushForUs = 100000;
+ // Frames a member asked for whose RTP timestamps it remembers.
+ constexpr size_t kAskedFrames = 32;
+ constexpr TimeDelta kKeyRequestWindow = TimeDelta::Seconds(10);
+@@ -899,6 +905,11 @@ class SharedEncodeGroup final : public EncodedImageCallback {
+     MutexLock lock(&mutex_);
+     for (Member* member : members_) {
+       if (member->id == member_id) {
++        const Cached* image = FindCached(seq);
++        if (image != nullptr && member->first_missed_us &&
++            image->key.timestamp_us - *member->first_missed_us >= kPushForUs) {
++          return;
++        }
+         if (member->in_sync &&
+             std::find(member->held.begin(), member->held.end(), seq) !=
+                 member->held.end()) {
+@@ -997,11 +1008,13 @@ class SharedEncodeGroup final : public EncodedImageCallback {
+     const Result result = member->callback->OnEncodedImage(
+         image, cached.info ? &*cached.info : nullptr);
+     if (result.error != Result::OK) {
+-      // Its connection did not send it: it is not sending now (stopped, or
+-      // not started). What it sends next must not refer to it, and it costs
+-      // the others no key frame until it asks again. It counts as a lost key
+-      // frame: a connection that keeps asking and refusing would otherwise
+-      // cost everyone a key frame every key_ms; it gets a group of its own.
++      // Its connection did not send it (VideoStreamEncoder answers OK to every
++      // image at M160, as it hands them on later; the interface lets it refuse):
++      // it is not sending now (stopped, or not started). What it sends next
++      // must not refer to it, and it costs the others no key frame until it
++      // asks again. It counts as a lost key frame: a connection that keeps
++      // asking and refusing would otherwise cost everyone a key frame every
++      // key_ms; it gets a group of its own.
+       Pause(member, /*resumable=*/false);
+       CountKeyRequest(member, env_.clock().CurrentTime());
+     }
+@@ -1196,7 +1209,9 @@ class SharedEncodeGroup final : public EncodedImageCallback {
+           others.push_back(other->rates->bitrate.get_sum_bps());
+         }
+       }
+-      if (others.size() < 2) {
++      // With one other, the slower of the two: it set the picture of both for as
++      // long as the share lasted.
++      if (others.empty()) {
+         member->low_since.reset();
+         continue;
+       }
+diff --git a/src/internal/shared_encoder.h b/src/internal/shared_encoder.h
+index 6d0dc189bc..5956750967 100644
+--- a/src/internal/shared_encoder.h
++++ b/src/internal/shared_encoder.h
+@@ -104,7 +104,8 @@ struct SharedEncodeConfig {
+   // did is paused: it gets nothing until a key frame once it asks again.
+   int live_ms = 250;
+   // A member whose bitrate stays under isolate_ratio times the median of the
+-  // others' (at least two others) for isolate_ms gets an encoder of its own.
++  // others' for isolate_ms gets an encoder of its own: with one other, less than
++  // isolate_ratio times that one's.
+   double isolate_ratio = 0.5;
+   int isolate_ms = 3000;
+   // So does a member that asks for a key frame this many times in 10 s.
+diff --git a/test/shared_encoder.test.cc b/test/shared_encoder.test.cc
+index 125a12d5a1..861f8cf351 100644
+--- a/test/shared_encoder.test.cc
++++ b/test/shared_encoder.test.cc
+@@ -737,16 +737,16 @@ TEST_F(SharedEncoderTest, APausedMemberStopsAndComesBackOnAKeyFrame) {
+     b->Ask(Frame(1, n));
+     NextFrame();
+   }
+-  for (int n = 10; n < 30; ++n) {
++  for (int n = 10; n < 40; ++n) {
+     a->Ask(Frame(1, n));  // b asks nothing: no bitrate, or network down.
+     NextFrame();
+   }
+   const auto while_silent = b->callback.images();
+-  // At most live_ms (250 ms) of frames pushed, then none.
++  // At most 100 ms of frames pushed, then none.
+   EXPECT_GE(while_silent.size(), 10u);
+-  EXPECT_LE(while_silent.size(), 10u + 250 / kFrameMs + 1);
++  EXPECT_LE(while_silent.size(), 10u + 100 / kFrameMs + 1);
+   ExpectContinuous(while_silent);
+-  for (int n = 30; n < 70; ++n) {
++  for (int n = 40; n < 80; ++n) {
+     a->Ask(Frame(1, n));
+     b->Ask(Frame(1, n));
+     NextFrame();
+@@ -852,6 +852,67 @@ TEST_F(SharedEncoderTest, ASlowMemberIsIsolated) {
+             "fake libvpx (shared)");
+ }
+ 
++TEST_F(SharedEncoderTest, TheSlowerOfTwoIsIsolated) {
++  auto a = NewWatcher(10);
++  auto b = NewWatcher(20);
++  a->Init(1280, 720, webrtc::VideoCodecMode::kRealtimeVideo, 3000000);
++  b->Init(1280, 720, webrtc::VideoCodecMode::kRealtimeVideo, 300000);
++  for (int n = 0; n < 4000 / kFrameMs; ++n) {
++    a->Ask(Frame(1, n));
++    b->Ask(Frame(1, n));
++    NextFrame();
++  }
++  auto encoders = inner_->Used();
++  ASSERT_EQ(encoders.size(), 2u);
++  EXPECT_EQ(encoders[0]->bitrate_bps, 3000000u);
++  EXPECT_EQ(encoders[1]->bitrate_bps, 300000u);
++  EXPECT_EQ(Keys(a->callback.images()), 1);
++  ExpectContinuous(a->callback.images());
++}
++
++TEST_F(SharedEncoderTest, TwoOfNearRatesStayTogether) {
++  auto a = NewWatcher(10);
++  auto b = NewWatcher(20);
++  a->Init(1280, 720, webrtc::VideoCodecMode::kRealtimeVideo, 3000000);
++  b->Init(1280, 720, webrtc::VideoCodecMode::kRealtimeVideo, 1600000);
++  for (int n = 0; n < 4000 / kFrameMs; ++n) {
++    a->Ask(Frame(1, n));
++    b->Ask(Frame(1, n));
++    NextFrame();
++  }
++  auto encoders = inner_->Used();
++  ASSERT_EQ(encoders.size(), 1u);
++  EXPECT_EQ(encoders[0]->bitrate_bps, 1600000u);
++}
++
++TEST_F(SharedEncoderTest, WhatAMemberMissedWhileSilentComesWhenItAsks) {
++  // b asks for nothing for longer than images are pushed and less than live_ms:
++  // it is given every image once it asks again, in order, with no key frame.
++  auto a = NewWatcher(10);
++  auto b = NewWatcher(20);
++  a->Init();
++  b->Init();
++  int n = 0;
++  for (; n < 10; ++n) {
++    a->Ask(Frame(1, n));
++    b->Ask(Frame(1, n));
++    NextFrame();
++  }
++  for (; n < 10 + 200 / kFrameMs; ++n) {
++    a->Ask(Frame(1, n));
++    NextFrame();
++  }
++  EXPECT_LT(b->callback.images().size(), static_cast<size_t>(n));
++  a->Ask(Frame(1, n));
++  b->Ask(Frame(1, n));
++  NextFrame();
++  const auto images = b->callback.images();
++  EXPECT_EQ(images.size(), static_cast<size_t>(n) + 1);
++  ExpectContinuous(images);
++  EXPECT_EQ(Keys(images), 1);
++  EXPECT_EQ(Keys(a->callback.images()), 1);
++}
++
+ TEST_F(SharedEncoderTest, ALossyMemberIsIsolated) {
+   auto a = NewWatcher(10);
+   auto b = NewWatcher(20);

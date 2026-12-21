@@ -1,0 +1,215 @@
+Keep a start the sound server's end undid, and call Windows' device listener under a lock
+
+Three faults of the audio device modules (audit 21-Dec, WP205 and WP208).
+
+PulseAudio (after patches 0006 and 0012). A start that failed because the sound server had
+just gone, before this module's thread was told so (LoseServer), was taken for any other
+that failed: it stopped the stream as if the voice engine had asked, which forgot that it
+was wanted (play_wanted_, rec_wanted_), and the server's return started nothing. The
+microphone or the speakers stayed off until the user did something. A start that fails now
+looks at the connection to the server itself (ServerGone): gone, what was wanted stays
+wanted and the start is told done, as one asked for a moment later is (patch 0012).
+
+The name of the device chosen is written by the list of devices, which gives up when the
+server does not answer. The buffer was not cleared, so that what it held before was taken
+for a name. It is cleared now, and with no name the default device is used.
+
+Windows. The listener of Windows' devices read its observer and called it from Windows'
+threads, while the observer was taken away on another: it could be called after it was
+gone. Both now hold a lock.
+
+diff --git a/modules/audio_device/linux/audio_device_pulse_linux.cc b/modules/audio_device/linux/audio_device_pulse_linux.cc
+index aceccfc5e4..8ce279e245 100644
+--- a/modules/audio_device/linux/audio_device_pulse_linux.cc
++++ b/modules/audio_device/linux/audio_device_pulse_linux.cc
+@@ -1197,9 +1197,7 @@ int32_t AudioDeviceLinuxPulse::StartRecording() {
+       MutexLock lock(&mutex_);
+       _startRec = false;
+     }
+-    StopRecording();
+-    RTC_LOG(LS_ERROR) << "failed to activate recording";
+-    return -1;
++    return RecordingNotStarted();
+   }
+ 
+   bool recording = false;
+@@ -1211,13 +1209,27 @@ int32_t AudioDeviceLinuxPulse::StartRecording() {
+     }
+   }
+   if (!recording) {
+-    StopRecording();
+-    return -1;
++    return RecordingNotStarted();
+   }
+ 
+   return 0;
+ }
+ 
++int32_t AudioDeviceLinuxPulse::RecordingNotStarted() {
++  RTC_LOG(LS_ERROR) << "failed to activate recording";
++  // Fogata, patch 0036: failed because the server has just gone, which this
++  // thread is still to be told: the start is kept for its return, and told done,
++  // as one asked for a moment later is (patch 0012). It was forgotten.
++  const Wanted wanted = rec_wanted_;
++  const bool kept = !restoring_ && ServerGone();
++  StopRecording();
++  if (!kept) {
++    return -1;
++  }
++  rec_wanted_ = wanted;
++  return 0;
++}
++
+ int32_t AudioDeviceLinuxPulse::StopRecording() {
+   RTC_DCHECK(thread_checker_.IsCurrent());
+   // Fogata: no longer wanted, unless the device stops it itself.
+@@ -1331,9 +1343,7 @@ int32_t AudioDeviceLinuxPulse::StartPlayout() {
+       MutexLock lock(&mutex_);
+       _startPlay = false;
+     }
+-    StopPlayout();
+-    RTC_LOG(LS_ERROR) << "failed to activate playout";
+-    return -1;
++    return PlayoutNotStarted();
+   }
+ 
+   bool playing = false;
+@@ -1345,13 +1355,25 @@ int32_t AudioDeviceLinuxPulse::StartPlayout() {
+     }
+   }
+   if (!playing) {
+-    StopPlayout();
+-    return -1;
++    return PlayoutNotStarted();
+   }
+ 
+   return 0;
+ }
+ 
++int32_t AudioDeviceLinuxPulse::PlayoutNotStarted() {
++  RTC_LOG(LS_ERROR) << "failed to activate playout";
++  // Fogata: as RecordingNotStarted.
++  const Wanted wanted = play_wanted_;
++  const bool kept = !restoring_ && ServerGone();
++  StopPlayout();
++  if (!kept) {
++    return -1;
++  }
++  play_wanted_ = wanted;
++  return 0;
++}
++
+ int32_t AudioDeviceLinuxPulse::StopPlayout() {
+   RTC_DCHECK(thread_checker_.IsCurrent());
+   // Fogata: no longer wanted, unless the device stops it itself.
+@@ -1512,6 +1534,17 @@ void AudioDeviceLinuxPulse::OnContextState() {
+   }
+ }
+ 
++bool AudioDeviceLinuxPulse::ServerGone() {
++  RTC_DCHECK(thread_checker_.IsCurrent());
++  if (!connected_ || _paMainloop == nullptr || _paContext == nullptr) {
++    return true;
++  }
++  PaLock();
++  const pa_context_state_t state = LATE(pa_context_get_state)(_paContext);
++  PaUnLock();
++  return !PA_CONTEXT_IS_GOOD(state);
++}
++
+ void AudioDeviceLinuxPulse::LoseServer() {
+   RTC_DCHECK(thread_checker_.IsCurrent());
+   RTC_LOG(LS_WARNING) << "PulseAudio sound server lost: connecting again";
+@@ -2799,9 +2832,15 @@ bool AudioDeviceLinuxPulse::PlayThreadProcess() {
+     // Set if not default device
+     if (_outputDeviceIndex > 0) {
+       // Get the playout device name
+-      _playDeviceName = new char[kAdmMaxDeviceNameSize];
++      // Fogata, patch 0036: empty, and then the default, when the server does not
++      // name it (the list is given up after a while); it was left unwritten.
++      _playDeviceName = new char[kAdmMaxDeviceNameSize]();
+       _deviceIndex = _outputDeviceIndex;
+       PlayoutDevices();
++      if (_playDeviceName[0] == '\0') {
++        delete[] _playDeviceName;
++        _playDeviceName = nullptr;
++      }
+     }
+ 
+     // Start muted only supported on 0.9.11 and up
+@@ -2994,9 +3033,14 @@ bool AudioDeviceLinuxPulse::RecThreadProcess() {
+     // Set if not default device
+     if (_inputDeviceIndex > 0) {
+       // Get the recording device name
+-      _recDeviceName = new char[kAdmMaxDeviceNameSize];
++      // Fogata: as _playDeviceName.
++      _recDeviceName = new char[kAdmMaxDeviceNameSize]();
+       _deviceIndex = _inputDeviceIndex;
+       RecordingDevices();
++      if (_recDeviceName[0] == '\0') {
++        delete[] _recDeviceName;
++        _recDeviceName = nullptr;
++      }
+     }
+ 
+     PaLock();
+diff --git a/modules/audio_device/linux/audio_device_pulse_linux.h b/modules/audio_device/linux/audio_device_pulse_linux.h
+index 794daca592..e0c3b2e0a0 100644
+--- a/modules/audio_device/linux/audio_device_pulse_linux.h
++++ b/modules/audio_device/linux/audio_device_pulse_linux.h
+@@ -234,6 +234,11 @@ class AudioDeviceLinuxPulse : public AudioDeviceGeneric {
+   // mainloop thread only posts there (PaContextStateCallbackHandler).
+   void OnContextState();
+   void LoseServer();
++  // Whether the server has gone, noticed (LoseServer) or not yet.
++  bool ServerGone();
++  // What a start that failed answers, stopped again.
++  int32_t RecordingNotStarted();
++  int32_t PlayoutNotStarted();
+   void TryAgainLater();
+   void Reconnect(int attempt);
+   void ServerBack();
+diff --git a/modules/audio_device/win/audio_device_core_win.cc b/modules/audio_device/win/audio_device_core_win.cc
+index bdff32c003..71e223c20f 100644
+--- a/modules/audio_device/win/audio_device_core_win.cc
++++ b/modules/audio_device/win/audio_device_core_win.cc
+@@ -4068,14 +4068,20 @@ int32_t AudioDeviceWindowsCore::SetObserver(AudioDeviceObserver* observer) {
+ }
+ 
+ void AudioDeviceWindowsCore::DeviceStateListener::SetObserver(AudioDeviceObserver *observer) {
++  MutexLock lock(&callback_mutex_);
+   callback_ = observer;
+ }
+ 
++void AudioDeviceWindowsCore::DeviceStateListener::TellObserver() {
++  MutexLock lock(&callback_mutex_);
++  if (callback_) callback_->OnDevicesUpdated();
++}
++
+ HRESULT AudioDeviceWindowsCore::DeviceStateListener::OnDeviceStateChanged(LPCWSTR pwstrDeviceId, DWORD dwNewState) {
+   RTC_DLOG(LS_INFO) << "AudioDeviceWindowsCore::OnDeviceStateChanged => " << pwstrDeviceId << ", NewState => " << dwNewState;
+   // Fogata, patch 0011: an endpoint came, went or changed its state.
+   MarkAudioDevicesChanged();
+-  if(callback_) callback_->OnDevicesUpdated();
++  TellObserver();
+   return S_OK;
+ }
+ 
+diff --git a/modules/audio_device/win/audio_device_core_win.h b/modules/audio_device/win/audio_device_core_win.h
+index ca9f8fae92..ac846216e2 100644
+--- a/modules/audio_device/win/audio_device_core_win.h
++++ b/modules/audio_device/win/audio_device_core_win.h
+@@ -80,8 +80,12 @@ class AudioDeviceWindowsCore : public AudioDeviceGeneric {
+     void SetObserver(AudioDeviceObserver *sink);
+ 
+    private:
++    void TellObserver();
+     LONG ref_count_ = 1;
+-    AudioDeviceObserver *callback_ = nullptr;
++    // Fogata, patch 0036: held as the observer is called, from Windows' threads,
++    // so that once SetObserver returns the one before is called no more.
++    Mutex callback_mutex_;
++    AudioDeviceObserver *callback_ RTC_GUARDED_BY(callback_mutex_) = nullptr;
+   };
+ 
+   static bool CoreAudioIsSupported();

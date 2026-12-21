@@ -86,7 +86,7 @@ muted state, of the echo controller made anew, of the arrays it hands across, of
 shared screen encoder and of a connection closed while another thread calls it, and writes
 into `<work>/dist`:
 
-    fogata-libwebrtc.m160.8195.2/libwebrtc-linux-x64-release.zip   (+ .sha256)
+    fogata-libwebrtc.m160.8195.3/libwebrtc-linux-x64-release.zip   (+ .sha256)
 
 laid out like webrtc-sdk's archives (`linux-x64-release/{lib,include,LICENSE,NOTICE.md}`),
 with `PATCHES.txt` beside them (below).
@@ -485,6 +485,12 @@ On a Mac, with the Objective-C SDK of webrtc-sdk moved to M160 (`patches/apple`)
    mute that came between the two kept a state from before the call at the next unmute;
    and an outcome told on another thread with no task queue to take it is dropped, not
    taken there.
+36. `0036-keep-a-start-the-sound-server-s-end-undid-and-call-windows-listeners-under-a-lock`
+   (second audit of 21-Dec, WP205 and WP208): a start of playout or recording that fails
+   because the PulseAudio server has just gone stays wanted and is done at its return, as
+   one asked for a moment later (0012); a device the server does not name in time is the
+   default one, not whatever the name's buffer held; and Windows' device listener calls
+   its observer under the lock it is taken away with.
 
 `patches/apple` (macOS only, after `patches/webrtc`): see `MACOS.md`.
 
@@ -638,6 +644,11 @@ On a Mac, with the Objective-C SDK of webrtc-sdk moved to M160 (`patches/apple`)
 33. builds against M160: `setMinDebugLogLevel` sets the debug output's severity in
     WebRTC's one logging configuration (M160 removed `LogMessage::LogToDebug`) when it is
     the first of the wrapper's logging calls; the plugin never calls it.
+34. the shared screen's encoder (patch 17) gives the slower of two watchers an encoder of
+    its own, as it did the slowest of three or more, and stops giving images to a watcher
+    that asks for none after 100 ms rather than 250; what it is not given is kept, and it
+    gets it all when it asks again before the pause, with no key frame. With its tests in
+    `test/shared_encoder.test.cc`.
 
 webrtc-sdk/webrtc's m150 branch carries much more (Apple audio engine, Android, H.265,
 per-track audio processing options, the frame cryptor for end-to-end encryption of

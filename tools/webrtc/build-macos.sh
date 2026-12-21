@@ -43,8 +43,20 @@ same_layout "$test_out"
 { cat "$here/args/common.gn"; grep -v '^rtc_include_tests' "$here/args/mac.gn"
   echo "target_cpu = \"$host_cpu\""; } > "$test_out/args.gn"
 (cd "$src" && gn gen "$test_out")
-(cd "$src" && nice -n 10 ninja -C "$test_out" -j "${JOBS:-8}" fogata_audio_device_thread_unittests)
+(cd "$src" && nice -n 10 ninja -C "$test_out" -j "${JOBS:-8}" fogata_audio_device_thread_unittests \
+    media:media_engine_unittest_bin media:webrtc_voice_engine_unittest_bin)
 "$test_out/fogata_audio_device_thread_unittests"
+# And those patches/apple 0001 adds of what is processed by the platform and what by WebRTC.
+run_added() {
+    local found
+    found=$(find "$test_out" -type f -name "$1" -perm -u+x | head -n 1)
+    [[ -n $found ]] || { echo "build-macos.sh: no $1 in $test_out" >&2; exit 1; }
+    "$found" --gtest_filter="$2" | tee "$test_out/$1.out"
+    # A filter that matches nothing passes.
+    ! grep -q '^\[  PASSED  \] 0 tests' "$test_out/$1.out"
+}
+run_added media_media_engine_unittest_bin '*'
+run_added media_webrtc_voice_engine_unittest_bin 'AudioProcessing*'
 
 joined=$work/out/mac-universal
 rm -rf "${joined:?}"
