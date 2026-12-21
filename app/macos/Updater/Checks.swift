@@ -91,3 +91,28 @@ enum Checks {
     return nil
   }
 }
+
+/// Whether a new version just put in place and opened came up.
+enum Watch {
+  enum Outcome { case up, down, unknown }
+
+  /// Looks every `pause` seconds, for `most` seconds at most: up once `mark` says so (the
+  /// mark it leaves as its core starts), down when no copy runs any more without it
+  /// (`running` asked twice, for one that starts itself again), unknown for one that still
+  /// runs then, which is left running.
+  static func newVersion(
+    mark: () -> Bool, running: () -> Bool, most: TimeInterval, pause: TimeInterval = 1
+  ) -> Outcome {
+    let end = Date().addingTimeInterval(most)
+    while Date() < end {
+      if mark() { return .up }
+      if !running() {
+        Thread.sleep(forTimeInterval: pause)
+        if mark() { return .up }
+        if !running() { return .down }
+      }
+      Thread.sleep(forTimeInterval: pause)
+    }
+    return mark() ? .up : .unknown
+  }
+}

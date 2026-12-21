@@ -24,7 +24,9 @@
 // its signature seals says (Checks.swift): Fogata applies the build rules of a release before
 // it downloads it, but anything that can write Fogata's container, Fogata included, could put
 // an older bundle of the same team there. If anything fails before the swap, the installed
-// version is opened again unchanged.
+// version is opened again unchanged. The version replaced stays aside until the new one says it
+// is up (a mark in Fogata's container, when Fogata left its note that it waits for one): a new
+// version that ends before that goes, and the one it replaced is put back and opened.
 
 import AppKit
 import Darwin
@@ -172,7 +174,9 @@ var scratch: URL?
 func giveUp(_ why: String) -> Never {
   say(why)
   if let scratch { try? files.removeItem(at: scratch) }
-  try? files.removeItem(at: staged)
+  // Only while it is where Fogata puts it, reached through no link: this helper is outside
+  // the sandbox, and what a link leads to is not Fogata's (audit 21-Dec, NA218).
+  if stagedInPlace() { try? files.removeItem(at: staged) }
   open(target)
   exit(1)
 }
@@ -274,8 +278,44 @@ do {
   try? files.moveItem(at: old, to: target)
   giveUp("cannot put the new version in place: \(error.localizedDescription)")
 }
+// Fogata's note that this install waits to know the new version is up, and the mark by which
+// that version says so (UPDATE_LOCK and STARTED_MARK in crates/fogata-core/src/updates/install.rs);
+// only read here. Without the note (an older version asked for this install) nothing is waited for.
+let updates = staged.deletingLastPathComponent()
+let watching = files.fileExists(atPath: updates.appendingPathComponent("Fogata.update.lock").path)
+let mark = updates.appendingPathComponent("Fogata.started").path
 open(target)
+if watching {
+  let outcome = Watch.newVersion(
+    mark: { files.fileExists(atPath: mark) },
+    running: {
+      // What is listed of the applications changes only as the main run loop turns.
+      RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+      return NSRunningApplication.runningApplications(
+        withBundleIdentifier: "dev.holypanda.fogata"
+      ).contains { app in !app.isTerminated && app.bundleURL.flatMap { real($0.path) } == targetReal }
+    }, most: 600)
+  if outcome == .down {
+    say("the new version ended before it was up; the one before is put back")
+    let failed = folder.appendingPathComponent("Fogata.failed.app")
+    do {
+      try files.moveItem(at: target, to: failed)
+      do {
+        try files.moveItem(at: old, to: target)
+      } catch {
+        try? files.moveItem(at: failed, to: target)
+        throw error
+      }
+      open(target)
+    } catch {
+      say("cannot put the version before back: \(error.localizedDescription)")
+    }
+    if stagedInPlace() { try? files.removeItem(at: staged) }
+    try? files.removeItem(at: folder)
+    exit(3)
+  }
+}
 try? files.removeItem(at: old)
-try? files.removeItem(at: staged)
+if stagedInPlace() { try? files.removeItem(at: staged) }
 try? files.removeItem(at: folder)
 exit(0)

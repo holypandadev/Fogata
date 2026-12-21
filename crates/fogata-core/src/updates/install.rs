@@ -33,7 +33,9 @@
 //!   new bundle to a folder of its own that nothing else can write, checks that copy's
 //!   signature (valid, for Fogata's identifier, by the team pinned in when it was built),
 //!   clears the quarantine the sandbox put on it, swaps it in and opens it. This process
-//!   stays a moment after opening the helper, so the helper finds it running.
+//!   stays a moment after opening the helper, so the helper finds it running. As on Windows,
+//!   the bundle replaced goes once the new version said it is up, with a mark in the data
+//!   folder's `updates`; one that ends before that is taken out and the old one put back.
 
 use std::{
     fs, io,
@@ -100,11 +102,12 @@ pub fn installer() -> Installer {
     }
 }
 
-/// The lock file beside the Windows install folder, held while an install works on it.
-#[cfg_attr(not(windows), allow(dead_code))]
+/// The lock file beside the Windows install folder, held while an install works on it; on
+/// macOS, in the data folder's `updates`, that an install waits for the mark after it.
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 const UPDATE_LOCK: &str = "Fogata.update.lock";
-/// The mark beside the Windows install folder that a version just put in place is up.
-#[cfg_attr(not(windows), allow(dead_code))]
+/// The mark, beside the lock, that a version just put in place is up.
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 const STARTED_MARK: &str = "Fogata.started";
 
 /// Says that this copy is up (its core started), for an install that is waiting to know it
@@ -142,13 +145,25 @@ fn note_up(dir: &Path) {
         mark_started(&parent).expect("the started mark");
         return;
     }
+    #[cfg(target_os = "macos")]
+    {
+        // Once: the lock goes with it, and a later start says nothing.
+        let updates = store::dir(dir);
+        match mark_started(&updates) {
+            Ok(true) => {
+                let _ = fs::remove_file(updates.join(UPDATE_LOCK));
+            }
+            Ok(false) => {}
+            Err(e) => tracing::warn!("cannot say the update started: {e}"),
+        }
+    }
     let _ = dir;
     note_started();
 }
 
 /// Writes the mark that the new version is up in `parent`, the install folder's, when an
 /// install holds the folder (its lock is there); whether it did.
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 fn mark_started(parent: &Path) -> io::Result<bool> {
     if fs::symlink_metadata(parent.join(UPDATE_LOCK)).is_err() {
         return Ok(false);
@@ -833,14 +848,24 @@ exit [int]($code | Select-Object -Last 1)
             let _ = std::fs::remove_file(&lock);
             bail!("the update's package holds no fogata.exe");
         }
-        store::note_installing(&store::dir(data), manifest.build)?;
-        super::leave_restart_note(data)?;
-        let spawned = swap(std::process::id(), app, &new, &old, &lock, &started).spawn();
-        if let Err(e) = spawned {
+        let updates = store::dir(data);
+        let begun = store::note_installing(&updates, manifest.build)
+            .and_then(|()| super::leave_restart_note(data))
+            .and_then(|()| {
+                swap(std::process::id(), app, &new, &old, &lock, &started)
+                    .spawn()
+                    .map(drop)
+                    .context("cannot start the step that puts the new version in place")
+            });
+        if begun.is_err() {
+            // Nothing of an install that did not begin stays: neither its folder, nor the
+            // lock that would refuse the next, nor the note that it did not take (audit
+            // 21-Dec, CO209).
+            store::forget_installed(&updates);
+            let _ = super::remove_tree(&new);
             let _ = std::fs::remove_file(&lock);
-            return Err(e).context("cannot start the step that puts the new version in place");
         }
-        Ok(())
+        begun
     }
     /// The swap run for real, by PowerShell, on folders in the temporary folder; the "copy"
     /// started is the system's hostname.exe, which ends at once. A new version that comes
@@ -1074,8 +1099,26 @@ mod macos {
             let _ = super::remove_tree(&staged);
             bail!("the update's package holds no application bundle");
         }
-        store::note_installing(&store::dir(data), manifest.build)?;
+        let updates = store::dir(data);
+        let _ = std::fs::remove_file(updates.join(super::STARTED_MARK));
+        let begun = begin(data, &updates, manifest.build, helper, &staged);
+        if begun.is_err() {
+            // Nothing of an install that did not begin stays (audit 21-Dec, CO209).
+            store::forget_installed(&updates);
+            let _ = std::fs::remove_file(updates.join(super::UPDATE_LOCK));
+            let _ = super::remove_tree(&staged);
+        }
+        begun?;
+        // The helper takes the id only of a process that is running when it looks.
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        Ok(())
+    }
+
+    /// Leaves the notes of an install and opens the updater inside Fogata.
+    fn begin(data: &Path, updates: &Path, build: u64, helper: &Path, staged: &Path) -> Result<()> {
+        store::note_installing(updates, build)?;
         super::leave_restart_note(data)?;
+        store::write_new(&updates.join(super::UPDATE_LOCK), b"")?;
         // Launch Services opens the helper as an application of its own, with its own
         // entitlements: it is not in this one's sandbox.
         let mut open = std::process::Command::new("/usr/bin/open");
@@ -1085,15 +1128,13 @@ mod macos {
         }
         open.arg("--args")
             .arg(std::process::id().to_string())
-            .arg(&staged);
+            .arg(staged);
         let status = open
             .status()
             .context("cannot open the updater inside Fogata")?;
         if !status.success() {
             bail!("the updater inside Fogata did not open ({status})");
         }
-        // The helper takes the id only of a process that is running when it looks.
-        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
         Ok(())
     }
 }

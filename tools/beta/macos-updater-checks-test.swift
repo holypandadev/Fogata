@@ -49,4 +49,28 @@ if Checks.build(7) != nil {
   print("FAIL: a number that is not a string read as a build")
   failed += 1
 }
+// A new version that says it is up, one that ends before that, one that starts itself again,
+// and one that runs on without a word.
+typealias Case = (name: String, up: Int?, runs: (Int) -> Bool, is: Watch.Outcome)
+let watched: [Case] = [
+  ("comes up", 3, { _ in true }, .up),
+  ("came up and was quit", 2, { $0 < 2 }, .up),
+  ("ends before it is up", nil, { $0 < 3 }, .down),
+  ("never started", nil, { _ in false }, .down),
+  ("starts itself again", 6, { $0 != 2 }, .up),
+  ("runs on without a word", nil, { _ in true }, .unknown),
+]
+for one in watched {
+  var looks = 0
+  let outcome = Watch.newVersion(
+    mark: { one.up.map { looks >= $0 } ?? false },
+    running: {
+      looks += 1
+      return one.runs(looks)
+    }, most: 0.5, pause: 0.01)
+  if outcome != one.is {
+    print("FAIL: a new version that \(one.name): \(outcome)")
+    failed += 1
+  }
+}
 exit(failed == 0 ? 0 : 1)
