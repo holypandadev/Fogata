@@ -47,8 +47,10 @@ pub(crate) struct Guarded<Req, Resp> {
     max_bytes: u64,
     known: Known,
     /// The peer of the connection this codec reads for, with what that connection's
-    /// requests hold while the peer is a stranger; none in a codec not given to one.
-    link: Option<(PeerId, Arc<Reading>)>,
+    /// requests, and apart its answers, hold while the peer is a stranger; none in a codec
+    /// not given to one. Apart: an answer read at once takes nothing from a request as
+    /// large as a message may be.
+    link: Option<(PeerId, Arc<Reading>, Arc<Reading>)>,
 }
 
 impl<Req, Resp> Guarded<Req, Resp> {
@@ -261,7 +263,11 @@ where
     /// One for each connection, counting what a stranger's requests on it hold.
     fn for_connection(&self, peer: &PeerId) -> Self {
         Self {
-            link: Some((*peer, Arc::new(Reading::new(MAX_STRANGER_LINK_BYTES)))),
+            link: Some((
+                *peer,
+                Arc::new(Reading::new(MAX_STRANGER_LINK_BYTES)),
+                Arc::new(Reading::new(MAX_STRANGER_LINK_BYTES)),
+            )),
             ..self.clone()
         }
     }
@@ -271,7 +277,7 @@ where
         T: AsyncRead + Unpin + Send,
     {
         let (reading, link) = match &self.link {
-            Some((peer, link)) if !self.known.has(peer) => (&STRANGERS, Some(link.clone())),
+            Some((peer, link, _)) if !self.known.has(peer) => (&STRANGERS, Some(link.clone())),
             _ => (&REQUESTS, None),
         };
         let (mut checked, _held) = read_checked(io, self.max_bytes, reading, link).await?;
@@ -283,7 +289,9 @@ where
         T: AsyncRead + Unpin + Send,
     {
         let (reading, link) = match &self.link {
-            Some((peer, link)) if !self.known.has(peer) => (&STRANGER_ANSWERS, Some(link.clone())),
+            Some((peer, _, link)) if !self.known.has(peer) => {
+                (&STRANGER_ANSWERS, Some(link.clone()))
+            }
             _ => (&ANSWERS, None),
         };
         let (mut checked, _held) = read_checked(io, self.max_bytes, reading, link).await?;
