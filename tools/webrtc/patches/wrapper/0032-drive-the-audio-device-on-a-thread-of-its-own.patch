@@ -841,9 +841,9 @@ index 0000000..d8edefe
 +
 +std::optional<webrtc::AudioDeviceModule::ProcessingTimeStats>
 +ThreadedAudioDeviceModule::GetAndResetCaptureProcessingTimeStats() {
-+  return Blocking([](webrtc::AudioDeviceModule* m) {
-+    return m->GetAndResetCaptureProcessingTimeStats();
-+  });
++  // Nothing in WebRTC M160 asks it; one that did would wait behind a device's
++  // start, as no other statistics read does (audit 21-Dec, MC103).
++  return std::nullopt;
 +}
 +
 +int32_t ThreadedAudioDeviceModule::SetObserver(
