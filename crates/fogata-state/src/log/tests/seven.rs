@@ -471,6 +471,81 @@ fn the_first_member_writes_again_a_removal_the_manager_that_moved_cannot() {
     );
 }
 
+/// A removal signed into the past by a manager that lost its place is not written again in
+/// the new log: Bea, taken out by Ana, signs Carlos's removal on what she saw before, and Ana
+/// moves the group. Before, the mover wrote it again as its own (audit 21-Dec, CS202).
+#[test]
+fn a_removal_by_one_that_lost_its_place_is_not_written_again() {
+    let (log, ana, bea, carlos) = full(Level::Seven);
+    let (mut anas, mut beas) = (log.clone(), log);
+    anas.remove(&ana.id, bea.key(), 50).unwrap();
+    let mut new = anas.new_log_for_move(&ana.id, 60).unwrap();
+    anas.move_to(&ana.id, &new, 61).unwrap();
+    beas.remove(&bea.id, carlos.key(), 40).unwrap();
+    anas.insert_all(beas.entries_in_order().into_iter().cloned());
+    assert!(anas.apart_from_move().removed.contains(&carlos.key()));
+    assert!(new.again_after_move(&ana.id, &anas, 62).unwrap().is_empty());
+    assert!(new.state().is_member(&carlos.key()));
+}
+
+/// A manager's move of a nearly full log to one that is not the group, by hand, does not stop
+/// the group for good: a member above it moves it again from where that one did, every copy
+/// applies that one, and the members follow it. Nobody else may (audit 21-Dec, CS203).
+#[test]
+fn a_member_above_moves_over_a_move_that_leads_nowhere() {
+    let (mut log, ana, bea, carlos) = full(Level::Seven);
+    let forged = Moved {
+        to: GroupId::random().unwrap(),
+        setup: [7; 32],
+    };
+    assert!(!log.may_move_over(&ana.key()), "nothing to move over");
+    log.append(&bea.id, forged.body(), 30).unwrap();
+    assert!(!log.may_move(&ana.key()));
+    assert!(log.may_move_over(&ana.key()));
+    for other in [&bea, &carlos] {
+        assert!(!log.may_move_over(&other.key()));
+        assert!(log.new_log_over_move(&other.id, 31).is_err());
+    }
+    let mut copy = log.clone();
+    let new = log.new_log_over_move(&ana.id, 31).unwrap();
+    let moved = log.move_over(&ana.id, &new, 32).unwrap();
+    copy.insert(moved.clone()).unwrap();
+    for at in [&log, &copy] {
+        assert_eq!(at.moved().map(|(h, _)| h), Some(moved.hash()));
+        at.follows(&new).unwrap();
+        assert!(!at.may_move_over(&ana.key()));
+    }
+    assert!(new.state().is_member(&carlos.key()));
+}
+
+/// A raise to seven that settles what counts in no share is never spare: a copy that lacks it
+/// is sent it, though it is past the ceiling. Before, copies that had it and copies that
+/// synced later could differ in what is past a share (audit 21-Dec, CS204).
+#[test]
+fn a_raise_to_seven_past_the_ceiling_reaches_copies_that_sync_later() {
+    let (mut log, ana, bea, _) = with_keys(Level::Six);
+    let stale = log.heads();
+    rename_by(&mut log, &bea, 30).unwrap();
+    log.raise_level(&bea.id, Level::Seven, 40).unwrap();
+    log.set_ceiling(log.fill().entries - 1, CEILING.bytes);
+    let later = log.clone();
+    // Ana's, apart from Bea's and on less: the order puts it second, past the ceiling.
+    let raise = Entry::sign(
+        &ana.id,
+        log.group_id(),
+        stale,
+        41,
+        Body::Level {
+            level: Level::Seven.number(),
+        },
+    );
+    log.insert(raise.clone()).unwrap();
+    assert!(log.full().budget.over.contains(&raise.hash()));
+    assert!(!log.spare().contains(&raise.hash()));
+    assert!(log.hashes_to_send().contains(&raise.hash()));
+    assert_ne!(log.needed_heads(), later.needed_heads());
+}
+
 /// A rotation's hybrid boxes are signed on the rotation itself, however many heads the log
 /// has: at seven, boxes not signed on their rotation count for nothing, and members that
 /// sync later could not read the epoch. Here 200 changes side by side leave more heads than

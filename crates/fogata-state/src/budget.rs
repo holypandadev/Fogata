@@ -345,6 +345,8 @@ pub(crate) struct Budget {
     /// [`Self::in_share`]). `None` while the log holds no such raise with every entry before
     /// it.
     before_seven: Option<Entries>,
+    /// The raises to seven that settle [`Self::before_seven`], past their author's run or not.
+    by_seven: Entries,
 }
 
 impl std::fmt::Debug for Budget {
@@ -368,9 +370,16 @@ impl Budget {
     }
 
     /// Notes `before`, the entries every raise to seven of the log is signed on (see
-    /// [`Self::before_seven`]), before any entry is placed.
-    pub(crate) fn set_before_seven(&mut self, before: Entries) {
+    /// [`Self::before_seven`]), and `by`, the raises that settle them, before any entry is placed.
+    pub(crate) fn set_before_seven(&mut self, before: Entries, by: Entries) {
         self.before_seven = Some(before);
+        self.by_seven = by;
+    }
+
+    /// Whether raise to seven `hash` is one of those that settle what counts in no share
+    /// ([`Self::before_seven`]): every copy needs it, past its author's run too.
+    pub(crate) fn settles_seven(&self, hash: &EntryHash) -> bool {
+        self.by_seven.contains(hash)
     }
 
     /// The level the order is worked out at.

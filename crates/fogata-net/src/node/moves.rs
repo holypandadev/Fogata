@@ -63,8 +63,9 @@ pub(super) struct Following {
     judging: bool,
     /// Members that gave nothing usable: asked again only once every other one was.
     tried: HashSet<PeerId>,
-    /// The new log is not the group as the move saw it: refused for good, and told once.
-    refused: bool,
+    /// The new log a move names is not the group as the move saw it: refused for good, and
+    /// told once. Another move that applies later is followed as any.
+    refused: Option<GroupId>,
     /// The heads of the old log and the new one (their digests) when this device last
     /// wrote again in the new log what was written apart from the move, as its first
     /// member: done again only once either changes (a member gone makes room, say).
@@ -137,6 +138,14 @@ pub(super) fn judge_start(old: &GroupLog, to: GroupId, entries: &[Vec<u8>]) -> S
 }
 
 impl super::GroupSlot {
+    /// Whether this device may move the group again, over a move that applies and was found
+    /// to lead to a log that is not the group (audit 21-Dec, CS203).
+    pub(super) fn moves_over(&self) -> bool {
+        self.following.refused.is_some()
+            && self.ctx.moved().map(|(_, m)| m.to) == self.following.refused
+            && self.ctx.log().may_move_over(&self.me)
+    }
+
     /// Judging the new log `peer` sent for this group ended with nothing (it failed): it
     /// may be asked for again, of another member first. `local` when it was the copy run
     /// here, which no member sent.
@@ -157,10 +166,14 @@ impl Node {
         keep: crate::KeepNewLog,
     ) -> Result<GroupId, String> {
         let slot = self.groups.get_mut(&group).ok_or("no such group")?;
-        let (new, moved) = slot.ctx.move_group(now_ms(), keep)?;
-        slot.following.followed = true;
+        let over = slot.moves_over();
+        let (new, moved) = slot.ctx.move_group(now_ms(), over, keep)?;
         let to = new.group_id();
-        slot.following.ours = Some(to);
+        slot.following = Following {
+            followed: true,
+            ours: Some(to),
+            ..Following::default()
+        };
         // The new group first: the old one, moved, then asks nobody for it.
         self.add_group(GroupSetup::Member(new.clone()));
         self.after_group_change(group, vec![moved], None);
@@ -234,6 +247,16 @@ impl Node {
         if self.stays_where_it_went(group, to) {
             return;
         }
+        if let Some(slot) = self.groups.get_mut(&group)
+            && slot.following.refused.is_some_and(|refused| refused != to)
+        {
+            // Another move applies now than the one refused.
+            slot.following = Following {
+                ours: slot.following.ours,
+                instead: slot.following.instead,
+                ..Following::default()
+            };
+        }
         let following = &self.groups[&group].following;
         match (following.ours, following.instead) {
             (Some(ours), instead) if ours != to && instead != Some(to) => {
@@ -266,7 +289,8 @@ impl Node {
         // Run another way (an invite to it, say), or at a start: judged as one a member sent
         // would be, and core told the group moved there once in a run (see
         // [`Self::start_judged`]). Not while it is only being joined.
-        if new.ctx.joining().is_some() || slot.following.refused || slot.following.judging {
+        if new.ctx.joining().is_some() || slot.following.refused.is_some() || slot.following.judging
+        {
             return;
         }
         // Run while this device leaves it: left, it is not followed again in this run.
@@ -405,7 +429,8 @@ impl Node {
             return;
         };
         let following = &slot.following;
-        if following.followed || following.refused || following.judging || following.waits {
+        if following.followed || following.refused.is_some() || following.judging || following.waits
+        {
             return;
         }
         if following
@@ -620,8 +645,8 @@ impl Node {
             StartVerdict::NotTheGroup(to) => {
                 // Judged for a move that still applies here.
                 let still = slot.ctx.moved().is_some_and(|(_, m)| m.to == to);
-                if still && !slot.following.refused {
-                    slot.following.refused = true;
+                if still && slot.following.refused != Some(to) {
+                    slot.following.refused = Some(to);
                     tracing::warn!(
                         "{group:?} moved to a log that is not the group as it was; staying"
                     );
@@ -1072,7 +1097,7 @@ mod tests {
         assert!(!runs(&bea_node, x, to).await);
         let (tried, refused) = inspect(&bea_node, move |n| {
             let f = &n.groups[&x].following;
-            (f.tried.contains(&ana_peer), f.refused)
+            (f.tried.contains(&ana_peer), f.refused.is_some())
         })
         .await;
         assert!(tried && !refused);
@@ -1113,7 +1138,7 @@ mod tests {
         bea_takes(&bea_node, x, ana_peer, answer).await;
         assert!(!runs(&bea_node, x, other.group_id()).await);
         let refused = inspect(&bea_node, move |n| {
-            let refused = n.groups[&x].following.refused;
+            let refused = n.groups[&x].following.refused.is_some();
             // Nothing more is asked.
             n.follow_moves();
             (refused, n.groups[&x].following.asking.is_none())
@@ -1504,7 +1529,8 @@ mod tests {
         })
         .await;
         for _ in 0..200 {
-            let refused = inspect(&bea_node, move |n| n.groups[&x].following.refused).await;
+            let refused =
+                inspect(&bea_node, move |n| n.groups[&x].following.refused.is_some()).await;
             if refused {
                 break;
             }
@@ -1512,7 +1538,7 @@ mod tests {
         }
         let (refused, followed) = inspect(&bea_node, move |n| {
             let f = &n.groups[&x].following;
-            (f.refused, f.followed)
+            (f.refused.is_some(), f.followed)
         })
         .await;
         assert!(refused && !followed);

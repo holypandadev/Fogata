@@ -284,14 +284,15 @@ impl GroupLog {
     /// needed.
     pub(crate) fn needed_cache(&self) -> &Arc<Needed> {
         self.cache.needed.get_or_init(|| {
-            let live = &self.full().budget.live;
+            let budget = &self.full().budget;
+            let live = |h: &EntryHash| budget.live.contains(h) || budget.settles_seven(h);
             let mut hashes = HashSet::new();
             let mut named = HashSet::new();
             let mut tips = Vec::new();
             for hash in self.full().order.hashes.iter().rev() {
                 let entry = &self.entries[hash];
                 let is_named = named.contains(hash);
-                if !is_named && !live.contains(hash) {
+                if !is_named && !live(hash) {
                     continue;
                 }
                 if !is_named {
@@ -749,9 +750,9 @@ impl GroupLog {
         }
         let mut budget = Budget::new(self.run_room, self.ceiling, level);
         if level >= Level::Seven
-            && let Some(before) = self.before_seven(before.iter().chain(&rest))
+            && let Some((before, by)) = self.before_seven(before.iter().chain(&rest))
         {
-            budget.set_before_seven(before);
+            budget.set_before_seven(before, by);
         }
         let mut ready: BTreeSet<(Reverse<u64>, EntryHash)> = BTreeSet::new();
         let key = |hash: &EntryHash, budget: &Budget| match level {
@@ -788,8 +789,16 @@ impl GroupLog {
     /// Raises to seven are judged on a group below seven, so none is signed on another:
     /// what one is signed on and another not was written apart from that other. A raise
     /// written later on entries from before only takes entries out of these, never in.
-    fn before_seven<'a>(&self, hashes: impl Iterator<Item = &'a EntryHash>) -> Option<Entries> {
-        let mut common: Option<BTreeSet<EntryHash>> = None;
+    ///
+    /// With them, the raises that settle them: each takes out some the others before it, by
+    /// how much they are signed on and then hash, leave. Those are never spare, so that a
+    /// copy that lacks one gets it with the next sync, and every copy settles the same
+    /// (audit 21-Dec, CS204); there are at most as many as entries they take out.
+    fn before_seven<'a>(
+        &self,
+        hashes: impl Iterator<Item = &'a EntryHash>,
+    ) -> Option<(Entries, Entries)> {
+        let mut raised: Vec<(BTreeSet<EntryHash>, EntryHash)> = Vec::new();
         for hash in hashes {
             let raises = matches!(self.entries[hash].body, Body::Level { level }
                 if Level::numbered(level) >= Some(Level::Seven));
@@ -800,12 +809,20 @@ impl GroupLog {
             if !seen.iter().all(|h| self.entries.contains_key(h)) {
                 continue;
             }
-            common = Some(match common {
-                None => seen,
-                Some(common) => common.intersection(&seen).copied().collect(),
-            });
+            raised.push((seen, *hash));
         }
-        common.map(|common| common.into_iter().collect())
+        raised.sort_by_key(|(seen, hash)| (seen.len(), *hash));
+        let mut raised = raised.into_iter();
+        let (mut common, first) = raised.next()?;
+        let mut by = vec![first];
+        for (seen, hash) in raised {
+            let before = common.len();
+            common.retain(|h| seen.contains(h));
+            if common.len() < before {
+                by.push(hash);
+            }
+        }
+        Some((common.into_iter().collect(), by.into_iter().collect()))
     }
 
     /// The levels the common order of `before` and `rest` may be worked out at, highest

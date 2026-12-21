@@ -218,7 +218,68 @@ impl GroupLog {
         identity: &DeviceIdentity,
         now_ms: u64,
     ) -> Result<GroupLog, StateError> {
-        let was = self.group_on(&self.heads());
+        self.new_log_on(identity, &self.heads(), now_ms)
+    }
+
+    /// Whether this device may move the group again over the move that applies, which this
+    /// copy found to lead to no log a member follows ([`NOT_THE_SAME_GROUP`]): from level
+    /// seven, a member above its author that could have moved the group where that one did.
+    /// Nothing else applies after a move, so without this a manager would stop a nearly full
+    /// group for good with a move to a log that is not it (audit 21-Dec, CS203).
+    pub fn may_move_over(&self, me: &DevicePublicKey) -> bool {
+        let Some((hash, _)) = self.moved() else {
+            return false;
+        };
+        let was = self.group_on(&self.entries[&hash].parents);
+        was.log_level >= Level::Seven
+            && self.state().is_member(me)
+            && was.is_manager(me)
+            && match (was.rank(me), was.rank(&self.entries[&hash].author)) {
+                (Some(mine), Some(theirs)) => mine < theirs,
+                _ => false,
+            }
+    }
+
+    /// What the move that applies was signed on, where this device moves over it
+    /// ([`Self::may_move_over`]).
+    fn over_moved(&self, me: &DevicePublicKey) -> Result<Vec<EntryHash>, StateError> {
+        self.moved()
+            .filter(|_| self.may_move_over(me))
+            .map(|(hash, _)| self.entries[&hash].parents.clone())
+            .ok_or(StateError::NotAllowed(crate::state::MOVED_AWAY))
+    }
+
+    /// [`Self::new_log_for_move`] over a move that leads nowhere ([`Self::may_move_over`]):
+    /// the group as that move saw it.
+    pub fn new_log_over_move(
+        &self,
+        identity: &DeviceIdentity,
+        now_ms: u64,
+    ) -> Result<GroupLog, StateError> {
+        self.new_log_on(identity, &self.over_moved(&identity.public_key())?, now_ms)
+    }
+
+    /// [`Self::move_to`] over a move that leads nowhere, to the log
+    /// [`Self::new_log_over_move`] wrote: the move of the member higher on the ladder is the
+    /// one that applies.
+    pub fn move_over(
+        &mut self,
+        identity: &DeviceIdentity,
+        new: &GroupLog,
+        now_ms: u64,
+    ) -> Result<Entry, StateError> {
+        let on = self.over_moved(&identity.public_key())?;
+        self.move_on(identity, on, new, now_ms)
+    }
+
+    /// [`Self::new_log_for_move`] of the group as the entries `on` make it.
+    fn new_log_on(
+        &self,
+        identity: &DeviceIdentity,
+        on: &[EntryHash],
+        now_ms: u64,
+    ) -> Result<GroupLog, StateError> {
+        let was = self.group_on(on);
         let me = identity.public_key();
         if was.log_level < Level::Five {
             return Err(StateError::NotAllowed("a group moves from level five"));
@@ -227,7 +288,7 @@ impl GroupLog {
             return Err(StateError::NotAllowed(crate::state::MOVED_AWAY));
         }
         let first = was.ladder.first() == Some(&me);
-        if !first && !self.may_move(&me) {
+        if !first && !self.may_move(&me) && !self.may_move_over(&me) {
             return Err(StateError::NotAllowed(crate::state::MOVED_NOT_FIRST));
         }
         let mut log = GroupLog::create(identity, &was.name, now_ms)?;
@@ -297,12 +358,22 @@ impl GroupLog {
         new: &GroupLog,
         now_ms: u64,
     ) -> Result<Entry, StateError> {
+        self.move_on(identity, self.heads(), new, now_ms)
+    }
+
+    /// [`Self::move_to`], signed on `heads`.
+    fn move_on(
+        &mut self,
+        identity: &DeviceIdentity,
+        heads: Vec<EntryHash>,
+        new: &GroupLog,
+        now_ms: u64,
+    ) -> Result<Entry, StateError> {
         let [setup] = new.heads()[..] else {
             return Err(StateError::NotAllowed("a new log starts with one head"));
         };
         let start = new.made_of(&new.before_and(&setup));
         let at = start.entries[&setup].time_ms;
-        let heads = self.heads();
         same_group(
             &self.group_on(&heads),
             &start.state(),
@@ -522,6 +593,13 @@ impl GroupLog {
             // The first member, and the remover, write only what the author cannot.
             let by = apart.removed_by.get(&member);
             let left = by == Some(&member);
+            // As for who was added: a removal by a device taken out itself, or no longer a
+            // manager here, was signed on what it saw before, maybe long after it lost its
+            // place (audit 21-Dec, CS202).
+            let stands = left
+                || by.is_some_and(|by| {
+                    !apart.removed.contains(by) && !out.contains(by) && state.is_manager(by)
+                });
             let writer = first_here
                 || by == Some(&me)
                 || (left && second_here && state.first() == Some(member));
@@ -530,7 +608,8 @@ impl GroupLog {
             } else {
                 writer && above(&me) && !above(&mover)
             };
-            if member != me && !out.contains(&member) && state.is_member(&member) && mine {
+            if member != me && !out.contains(&member) && state.is_member(&member) && mine && stands
+            {
                 written.push(self.remove(identity, member, now_ms)?);
             }
         }

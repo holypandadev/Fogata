@@ -292,20 +292,28 @@ impl GroupContext {
     /// Moves the group to a new log, as its first member or, from level seven, a manager of
     /// a full log (see
     /// [`GroupLog::new_log_for_move`]): returns the new log and the `Moved` entry written
-    /// here, signed on every entry this device has.
+    /// here, signed on every entry this device has. `over` a move found to lead to no log a
+    /// member follows, on what that one was signed on ([`GroupLog::may_move_over`]).
     pub(crate) fn move_group(
         &mut self,
         now_ms: u64,
+        over: bool,
         keep: crate::KeepNewLog,
     ) -> Result<(GroupLog, EntryHash), String> {
-        let new = (self.log)
-            .new_log_for_move(&self.identity, now_ms)
-            .map_err(|e| e.to_string())?;
+        let new = if over {
+            self.log.new_log_over_move(&self.identity, now_ms)
+        } else {
+            self.log.new_log_for_move(&self.identity, now_ms)
+        }
+        .map_err(|e| e.to_string())?;
         // On the disk before the move that points to it, which may go out at once.
         keep(&new)?;
-        let moved = (self.log)
-            .move_to(&self.identity, &new, now_ms)
-            .map_err(|e| e.to_string())?;
+        let moved = if over {
+            self.log.move_over(&self.identity, &new, now_ms)
+        } else {
+            self.log.move_to(&self.identity, &new, now_ms)
+        }
+        .map_err(|e| e.to_string())?;
         self.refresh();
         Ok((new, moved.hash()))
     }

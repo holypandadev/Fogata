@@ -542,6 +542,9 @@ pub struct GroupSummary {
     /// How full the log is, for a group judged at level five or higher (see
     /// [`GroupLog::fill`]); None below it, where no ceiling holds.
     pub fill: Option<fogata_state::LogFill>,
+    /// The group moved to a log that is not it, which no member follows, and this device may
+    /// move it again (see [`GroupLog::may_move_over`]).
+    pub moves_over: bool,
 }
 
 impl GroupSummary {
@@ -556,6 +559,7 @@ impl GroupSummary {
             banner: log.banner().map(fogata_state::GroupBanner::digest),
             level_ahead: log.level_ahead(),
             fill: (state.log_level >= fogata_state::Level::Five).then(|| log.fill()),
+            moves_over: false,
             state,
         }
     }

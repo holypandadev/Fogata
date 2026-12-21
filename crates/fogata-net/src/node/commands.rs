@@ -176,7 +176,10 @@ impl Node {
                 let summaries = self
                     .groups
                     .values()
-                    .map(|s| crate::GroupSummary::of(s.ctx.log()))
+                    .map(|s| crate::GroupSummary {
+                        moves_over: s.moves_over(),
+                        ..crate::GroupSummary::of(s.ctx.log())
+                    })
                     .collect();
                 let _ = reply.send(summaries);
             }
