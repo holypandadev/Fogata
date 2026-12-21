@@ -56,6 +56,8 @@ macro_rules! long_runs {
 }
 
 long_runs!(
+    update_wire,
+    release_files,
     entry,
     log,
     proof,

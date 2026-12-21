@@ -34,7 +34,7 @@ use std::{
 
 use fogata_crypto::DevicePublicKey;
 use fogata_update::{Artifact, Manifest, Signed, manifest::CHUNK};
-use futures::{AsyncReadExt as _, AsyncWriteExt as _};
+use futures::{AsyncRead, AsyncReadExt as _, AsyncWriteExt as _};
 use libp2p::{PeerId, Stream, StreamProtocol};
 use tokio::{
     io::AsyncWriteExt as _,
@@ -443,7 +443,7 @@ enum Request {
     Unknown,
 }
 
-async fn read_request(stream: &mut Stream) -> io::Result<Request> {
+async fn read_request<S: AsyncRead + Unpin>(stream: &mut S) -> io::Result<Request> {
     Ok(match read_u8(stream).await? {
         ASK => {
             let have = read_u64(stream).await?;
@@ -562,7 +562,12 @@ pub async fn ask(
         BUSY => return Err(FetchError::Busy),
         _ => return Err(FetchError::Io(io::ErrorKind::InvalidData.into())),
     }
-    let len = read_u32(&mut stream).await? as usize;
+    read_offer(&mut stream).await.map(Some)
+}
+
+/// A release offered, as read from its stream after [`RELEASE`].
+async fn read_offer<S: AsyncRead + Unpin>(stream: &mut S) -> Result<Offer, FetchError> {
+    let len = read_u32(stream).await? as usize;
     if len > fogata_update::manifest::MAX_MANIFEST {
         return Err(FetchError::Io(io::ErrorKind::InvalidData.into()));
     }
@@ -572,19 +577,60 @@ pub async fn ask(
     idle(stream.read_exact(&mut key)).await?;
     let mut signature = [0u8; 64];
     idle(stream.read_exact(&mut signature)).await?;
-    let count = read_u8(&mut stream).await?;
+    let count = read_u8(stream).await?;
     let mut platforms = Vec::new();
     for _ in 0..count {
-        platforms.push(read_name(&mut stream).await?);
+        platforms.push(read_name(stream).await?);
     }
-    Ok(Some(Offer {
+    Ok(Offer {
         signed: Signed {
             body,
             key,
             signature,
         },
         platforms,
-    }))
+    })
+}
+
+/// What a device asks for a release, and what it is offered, read from any bytes: the first
+/// says which (crate::fuzzing).
+#[cfg(feature = "fuzzing")]
+pub(crate) async fn read_any(data: &[u8]) {
+    let Some((&which, rest)) = data.split_first() else {
+        return;
+    };
+    let mut from = futures::io::Cursor::new(rest);
+    if which % 2 == 0 {
+        let _ = read_request(&mut from).await;
+    } else if let Ok(offer) = read_offer(&mut from).await
+        && let Ok(manifest) = offer.signed.verify(&[])
+    {
+        let _ = manifest.check();
+    }
+}
+
+/// [`read_any`]'s seeds: each request, and an offer of `signed`.
+#[cfg(feature = "fuzzing")]
+pub(crate) fn any_seeds(signed: &Signed) -> Vec<Vec<u8>> {
+    let build = 7u64.to_be_bytes();
+    let mut ask = [&[0, ASK][..], &build].concat();
+    put_name(&mut ask, "linux-x64");
+    let mut fetch = [&[0, FETCH][..], &build].concat();
+    put_name(&mut fetch, "linux-x64");
+    fetch.extend_from_slice(&3u32.to_be_bytes());
+    let have = [&[0, HAVE][..], &build].concat();
+    let len = (signed.body.len() as u32).to_be_bytes();
+    let mut offer = [
+        &[1][..],
+        &len,
+        &signed.body,
+        &signed.key,
+        &signed.signature,
+        &[1],
+    ]
+    .concat();
+    put_name(&mut offer, "linux-x64");
+    vec![ask, fetch, have, offer]
 }
 
 /// Tells `peer` that this device has `build`.
@@ -795,25 +841,25 @@ fn put_name(out: &mut Vec<u8>, name: &str) {
     out.extend_from_slice(name);
 }
 
-async fn read_u8(stream: &mut Stream) -> io::Result<u8> {
+async fn read_u8<S: AsyncRead + Unpin>(stream: &mut S) -> io::Result<u8> {
     let mut b = [0u8; 1];
     idle(stream.read_exact(&mut b)).await?;
     Ok(b[0])
 }
 
-async fn read_u32(stream: &mut Stream) -> io::Result<u32> {
+async fn read_u32<S: AsyncRead + Unpin>(stream: &mut S) -> io::Result<u32> {
     let mut b = [0u8; 4];
     idle(stream.read_exact(&mut b)).await?;
     Ok(u32::from_be_bytes(b))
 }
 
-async fn read_u64(stream: &mut Stream) -> io::Result<u64> {
+async fn read_u64<S: AsyncRead + Unpin>(stream: &mut S) -> io::Result<u64> {
     let mut b = [0u8; 8];
     idle(stream.read_exact(&mut b)).await?;
     Ok(u64::from_be_bytes(b))
 }
 
-async fn read_name(stream: &mut Stream) -> io::Result<String> {
+async fn read_name<S: AsyncRead + Unpin>(stream: &mut S) -> io::Result<String> {
     let len = read_u8(stream).await? as usize;
     if len > MAX_PLATFORM {
         return Err(io::ErrorKind::InvalidData.into());

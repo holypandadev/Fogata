@@ -1034,6 +1034,68 @@ pub fn sample_log_at_three() -> (GroupLog, Entry) {
     (log, unnamed)
 }
 
+/// A group raised to level seven, where every entry that came with the levels after three is
+/// (audit 21-Dec, RT205): the members' hybrid keys, a rotation and a removal with the boxes
+/// of the new epoch for them, the raise itself, and entries apart from it.
+pub fn sample_log_at_seven() -> GroupLog {
+    let (me, bea, cid) = (device(0), device(1), device(2));
+    let mut t = NOW_MS - 100_000;
+    let mut tick = || {
+        t += 1000;
+        t
+    };
+    let mut log = GroupLog::create(&me, "level seven", tick()).expect("created");
+    for (who, name) in [(&bea, "Bea"), (&cid, "Cid")] {
+        log.add(&me, who.public_key(), name, tick()).expect("added");
+    }
+    let mut before = Vec::new();
+    use fogata_state::Level;
+    for level in [
+        Level::Two,
+        Level::Three,
+        Level::Four,
+        Level::Five,
+        Level::Six,
+        Level::Seven,
+    ] {
+        if level > log.level() {
+            before = log.heads();
+            log.raise_level(&me, level, tick()).expect("raised");
+        }
+    }
+    for who in [&me, &bea, &cid] {
+        log.publish_pq_key(who, tick()).expect("published");
+    }
+    log.rotate(&me, tick()).expect("rotated");
+    let apart = Entry::sign(
+        &bea,
+        log.group_id(),
+        before,
+        tick(),
+        Body::Rename {
+            name: "apart from the raise".into(),
+        },
+    );
+    log.insert(apart).expect("apart");
+    log.remove(&me, cid.public_key(), tick()).expect("removed");
+    log
+}
+
+/// What this device reads of the update protocol from another ([`crate::updates`]).
+pub fn update_wire(data: &[u8]) {
+    thread_local! {
+        static RUNTIME: tokio::runtime::Runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .expect("a runtime");
+    }
+    RUNTIME.with(|r| r.block_on(crate::updates::read_any(data)));
+}
+
+pub fn update_wire_seeds(signed: &fogata_update::manifest::Signed) -> Vec<Vec<u8>> {
+    crate::updates::any_seeds(signed)
+}
+
 /// The entries of `log`, encoded, in order.
 pub fn encoded(log: &GroupLog) -> Vec<Vec<u8>> {
     log.entries_in_order()
@@ -1357,6 +1419,7 @@ pub fn log_seeds() -> Vec<Vec<u8>> {
     let (three, unnamed) = sample_log_at_three();
     let mut at_three = encoded(&three);
     at_three.push(unnamed.encode());
+    let at_seven = encoded(&sample_log_at_seven());
     vec![
         framed(&all),
         framed(&all.iter().rev().cloned().collect::<Vec<_>>()),
@@ -1364,6 +1427,8 @@ pub fn log_seeds() -> Vec<Vec<u8>> {
         framed(&encoded(&stranger)),
         framed(&at_three),
         framed(&at_three.iter().rev().cloned().collect::<Vec<_>>()),
+        framed(&at_seven),
+        framed(&at_seven.iter().rev().cloned().collect::<Vec<_>>()),
     ]
 }
 

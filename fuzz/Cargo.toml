@@ -199,3 +199,17 @@ path = "fuzz_targets/transfer_wire.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "update_wire"
+path = "fuzz_targets/update_wire.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "release_files"
+path = "fuzz_targets/release_files.rs"
+test = false
+doc = false
+bench = false

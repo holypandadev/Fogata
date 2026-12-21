@@ -23,10 +23,10 @@ use fogata_friends::{
     Introduction, Profile, RunKeys, TransferCode, run_start,
 };
 pub use fogata_media::fuzzing::{parts, turn};
-use fogata_net::fuzzing::{device, encoded, framed, sample_log};
+use fogata_net::fuzzing::{device, encoded, framed, sample_log, sample_log_at_seven};
 pub use fogata_net::fuzzing::{
     friend_wire, log, member_wire, node_friend, node_join, node_request, room_event, sealed_name,
-    typing,
+    typing, update_wire,
 };
 use fogata_proto::{DirectFile, DirectFileKind, DirectPayload, WireVideo, WireVoice};
 use fogata_state::{Body, Entry, GroupBanner, GroupPicture, Ticket};
@@ -56,6 +56,16 @@ pub struct Target {
 
 /// Every target. `fuzz/fuzz_targets/` has one file for each, of the same name.
 pub const TARGETS: &[Target] = &[
+    Target {
+        name: "update_wire",
+        run: update_wire,
+        seeds: || fogata_net::fuzzing::update_wire_seeds(&sample_release()),
+    },
+    Target {
+        name: "release_files",
+        run: release_files,
+        seeds: release_files_seeds,
+    },
     Target {
         name: "entry",
         run: entry,
@@ -201,6 +211,7 @@ fn entry_seeds() -> Vec<Vec<u8>> {
     let log = sample_log();
     let me = device(0);
     let mut out = encoded(&log);
+    out.extend(encoded(&sample_log_at_seven()));
     out.push(log.issue_ticket(&me, NOW_MS).expect("a ticket").encode());
     for body in [
         Body::Unknown {
@@ -212,6 +223,124 @@ fn entry_seeds() -> Vec<Vec<u8>> {
         out.push(Entry::sign(&me, log.group_id(), log.heads(), NOW_MS, body).encode());
     }
     out
+}
+
+/// A release signed as one is.
+fn sample_release() -> fogata_update::manifest::Signed {
+    use fogata_update::manifest::{Artifact, Manifest, Signed};
+    let now = NOW_MS / 1000;
+    let manifest = Manifest {
+        format: 1,
+        product: fogata_update::PRODUCT.into(),
+        channel: fogata_update::CHANNEL.into(),
+        build: 7,
+        version: "0.1.0-beta.7".into(),
+        min_build: 3,
+        published: now,
+        expires: now + 86_400,
+        notes: "What changed.".into(),
+        artifacts: [(
+            "linux-x64".to_string(),
+            Artifact::of("fogata.pack", b"a package"),
+        )]
+        .into(),
+    };
+    Signed::sign(&manifest, &device(0)).expect("signed")
+}
+
+/// Files of a release and of a recovery copy that others make, read by the first byte: a
+/// manifest and its signature file (cut at the second byte's place), a package unpacked in a
+/// folder of its own, `SHA256SUMS`, and a recovery copy's header (audit 21-Dec, RT205).
+pub fn release_files(data: &[u8]) {
+    let Some((&which, rest)) = data.split_first() else {
+        return;
+    };
+    match which % 4 {
+        0 => {
+            let (len, rest) = rest.split_at(rest.len().min(4));
+            let len = len.try_into().map_or(0, u32::from_be_bytes) as usize;
+            let (body, signature) = rest.split_at(rest.len().min(len));
+            if let Ok(signed) =
+                fogata_update::manifest::Signed::from_files(body.to_vec(), signature)
+            {
+                let key = *device(0).public_key().as_bytes();
+                let trusted = [fogata_update::ReleaseKey::release(key)];
+                if let Ok(manifest) = signed.verify(&trusted) {
+                    let _ = manifest.check();
+                    let _ = manifest.current(NOW_MS / 1000);
+                }
+            }
+        }
+        1 => {
+            static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let dest =
+                std::env::temp_dir().join(format!("fogata-fuzz-pack-{}-{n}", std::process::id()));
+            let unpacked = fogata_update::pack::extract(&mut &*rest, &dest, 1 << 20);
+            if let Ok(unpacked) = unpacked {
+                assert!(unpacked.bytes <= 1 << 20);
+            }
+            let _ = std::fs::remove_dir_all(&dest);
+        }
+        2 => {
+            if let Ok(text) = std::str::from_utf8(rest)
+                && let Ok(files) = fogata_update::sums::read(text)
+            {
+                let again = fogata_update::sums::write(&files).expect("written again");
+                assert_eq!(
+                    fogata_update::sums::read(&again).expect("reads back"),
+                    files
+                );
+            }
+        }
+        _ => {
+            let _ = fogata_crypto::recovery::header_len(rest);
+            if let Ok(header) = fogata_crypto::recovery::CopyHeader::decode(rest) {
+                assert!(rest.starts_with(&header.encode()));
+            }
+        }
+    }
+}
+
+fn release_files_seeds() -> Vec<Vec<u8>> {
+    let signed = sample_release();
+    let mut manifest = vec![0];
+    manifest.extend_from_slice(&(signed.body.len() as u32).to_be_bytes());
+    manifest.extend_from_slice(&signed.body);
+    manifest.extend_from_slice(signed.signature_file().as_bytes());
+    let dir = std::env::temp_dir().join(format!(
+        "fogata-fuzz-pack-seed-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("lib")).expect("a folder");
+    std::fs::write(dir.join("fogata"), b"a program").expect("a file");
+    std::fs::write(dir.join("lib/one.so"), b"a library").expect("a file");
+    let mut package = vec![1];
+    fogata_update::pack::write(&dir, &mut package).expect("packed");
+    let _ = std::fs::remove_dir_all(&dir);
+    let sums = fogata_update::sums::write(&[
+        ("fogata.zip".into(), [7; 32]),
+        ("fogata.flatpak".into(), [8; 32]),
+    ])
+    .expect("sums");
+    let header = |pq_ciphertext| {
+        let header = fogata_crypto::recovery::CopyHeader {
+            fingerprint: [3; fogata_crypto::recovery::FINGERPRINT_LEN],
+            ephemeral: [4; 32],
+            day: 20_000,
+            pq_ciphertext,
+        };
+        [&[3][..], &header.encode()].concat()
+    };
+    vec![
+        manifest,
+        package,
+        [&[2][..], sums.as_bytes()].concat(),
+        header(None),
+        header(Some(Box::new([5; fogata_crypto::PQ_CIPHERTEXT_LEN]))),
+    ]
 }
 
 /// The group keys of the runs' proofs.
