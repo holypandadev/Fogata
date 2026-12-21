@@ -1,5 +1,5 @@
 # WebRTC for macOS built by Fogata (tools/webrtc/build-macos.sh, see tools/webrtc/MACOS.md):
-# webrtc-sdk's Objective-C SDK on WebRTC M159 (branch-head 8154), VP8 and Opus as the only
+# webrtc-sdk's Objective-C SDK on WebRTC M160 (branch-head 8195), VP8 and Opus as the only
 # codecs, VP8 pictures larger than 8K refused before they are decoded. It takes the
 # place of webrtc-sdk's WebRTC-SDK pod of the same name once the Podfile names this file.
 #
@@ -10,21 +10,21 @@
 # archives are too. Wherever it comes from, it must have the SHA-256 below.
 Pod::Spec.new do |s|
   s.name = 'WebRTC-SDK'
-  s.version = '160.8195.1'
-  s.summary = 'WebRTC M159 for macOS, built by Fogata.'
+  s.version = '160.8195.2'
+  s.summary = 'WebRTC M160 for macOS, built by Fogata.'
   s.homepage = 'https://webrtc.googlesource.com/src'
   s.license = { :type => 'BSD-3-Clause', :file => 'WebRTC.xcframework/LICENSE' }
   s.author = 'The WebRTC project authors'
 
-  sha256 = 'f6a6648e810d4168c89434bad639aee2bcc3ca3c01b742b2297d51b5c37f6d94'
+  sha256 = '2fc355ece3efb6355e4a54875ae97bb6d0c71bda486f7ace2824f0cc35a012aa'
   local = ENV['FOGATA_WEBRTC_XCFRAMEWORK'].to_s
   if local.empty?
     store = ENV['FOGATA_LIBWEBRTC_DIR'].to_s
     store = File.join(Dir.home, 'fogata-libwebrtc') if store.empty?
-    local = File.join(store, 'fogata-libwebrtc.m160.8195.1', 'WebRTC.xcframework.zip')
+    local = File.join(store, 'fogata-libwebrtc.m160.8195.2', 'WebRTC.xcframework.zip')
   end
   published = 'https://github.com/holypandadev/fogata-libwebrtc/releases/download/' \
-              'fogata-libwebrtc.m160.8195.1/WebRTC.xcframework.zip'
+              'fogata-libwebrtc.m160.8195.2/WebRTC.xcframework.zip'
   url = File.exist?(File.expand_path(local)) ? "file://#{File.expand_path(local)}" : published
   s.source = { :http => url, :sha256 => sha256 }
 
