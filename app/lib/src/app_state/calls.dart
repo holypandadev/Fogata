@@ -209,6 +209,9 @@ extension _Calls on AppState {
     final me = contacts.profile?.person.id;
     if (me == null) return;
     if (call?.group == group) return;
+    // A room no longer shown (left, or a call answered meanwhile) starts no call, and ends
+    // none: the one going on is the one shown. Audit 21-Dec, BA101.
+    if (roomState.roomGroup != group) return;
     // The settings' microphone test gives the microphone up first, and starts no more.
     final stopping = micTest.block();
     await _endCall(starting: true);

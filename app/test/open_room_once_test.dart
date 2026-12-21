@@ -23,7 +23,16 @@ class FakeCore implements RustLibApi {
     required String voice,
   }) {
     joined.add(groupId);
+    asked.add('join $groupId');
     return (joins[groupId] = Completer()).future;
+  }
+
+  /// Every join and leave asked, in turn.
+  final asked = <String>[];
+
+  @override
+  Future<void> crateApiAppLeaveRoom({required String groupId}) async {
+    asked.add('leave $groupId');
   }
 
   @override
@@ -48,6 +57,7 @@ void main() {
   setUp(() {
     core.joins.clear();
     core.joined.clear();
+    core.asked.clear();
   });
 
   test('a room opened again while it opens is opened once', () async {
@@ -123,5 +133,37 @@ void main() {
     core.joins['g']!.complete();
     await Future.wait([h, g]);
     expect(state.roomState.roomGroup, 'g');
+  });
+
+  test('a room left while it is still being opened is not entered '
+      '(audit 21-Dec BA102)', () async {
+    final slow = SlowStop();
+    final state = fakeRoom(people: 2)..soundServer = () async => false;
+    state.callState.call = slow;
+    final a = state.openRoom('a').catchError((_) {});
+    await pumpEventQueue();
+    expect(state.roomState.roomGroup, 'a');
+    // Left while the call this device was in still ends: no join goes out after.
+    final left = state.leaveRoom().catchError((_) {});
+    slow.stopped.complete();
+    await Future.wait([a, left]);
+    expect(core.joined, isEmpty);
+    expect(state.roomState.roomGroup, isNull);
+  });
+
+  test('a room left while its join is on its way is left after it '
+      '(audit 21-Dec BA102)', () async {
+    final state = fakeRoom(people: 2)..soundServer = () async => false;
+    final h = state.openRoom('h').catchError((_) {});
+    await pumpEventQueue();
+    expect(core.asked, ['join h']);
+    final left = state.leaveRoom().catchError((_) {});
+    await pumpEventQueue();
+    // The leave waits for the join already sent, so the core ends out of the room.
+    expect(core.asked, ['join h']);
+    core.joins['h']!.complete();
+    await Future.wait([h, left]);
+    expect(core.asked, ['join h', 'leave h']);
+    expect(state.roomState.roomGroup, isNull);
   });
 }

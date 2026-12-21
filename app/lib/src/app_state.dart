@@ -34,13 +34,7 @@ import 'theme.dart';
 import 'typing.dart';
 import 'update.dart';
 import 'window.dart'
-    show
-        askAttention,
-        followAway,
-        markTray,
-        newWhileHidden,
-        relabelTray,
-        windowAway;
+    show askAttention, followAway, markTray, newWhileHidden, relabelTray;
 import 'state/piece.dart';
 import 'state/account_move.dart';
 import 'state/call_state.dart';
@@ -1368,6 +1362,7 @@ class AppState extends ChangeNotifier {
       say(l10n.appBothIn(room));
       return;
     }
+    await _supersedeRoomOpens();
     callState.callEnding = null;
     final group = await attempt(() => api.startCall(deviceId: friend));
     await refreshCalls();
@@ -1399,6 +1394,7 @@ class AppState extends ChangeNotifier {
     if (!_answering.add(c.groupId)) return;
     final bool ok;
     try {
+      await _supersedeRoomOpens();
       if (micOff != null) prefs.joinWithMic = !micOff;
       callState.callEnding = null;
       callState.hush(c.groupId);
@@ -1927,6 +1923,15 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  /// Tells a room's open still on its way that something else has the window now (the room
+  /// left, a call answered or made): it enters nothing more and starts no call. Waits for a
+  /// join it already sent, so that what comes next (leaving, answering, ringing) reaches the
+  /// core after it. Audit 21-Dec, BA101, BA102.
+  Future<void> _supersedeRoomOpens() async {
+    _roomOpens++;
+    await _roomTurn;
+  }
+
   Future<void> _openRoom(String group, String? voice, int asked) async {
     final joinsBefore = _roomJoins;
     // A direct call hangs up: this device is in one room at a time.
@@ -2058,6 +2063,7 @@ class AppState extends ChangeNotifier {
   Future<void> leaveRoom() async {
     final group = roomState.roomGroup;
     if (group == null) return;
+    await _supersedeRoomOpens();
     await _endCall();
     if (await succeeds(() => api.leaveRoom(groupId: group))) {
       _play(UiSound.leave);
