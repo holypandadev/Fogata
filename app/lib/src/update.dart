@@ -51,6 +51,16 @@ class Updates extends Piece {
   /// A newer version is here, checked, and can be installed.
   bool get ready => status?.state == api.UiUpdateState.ready;
 
+  /// The newer version was put in place and this one started again all the same: the start
+  /// does not install it by itself once more, or it could go round for ever, but whoever
+  /// wants to can (audit 21-Dec, CO205).
+  bool get tookNot =>
+      failed && status?.failureKind == api.UiUpdateFailure.didNotTake;
+
+  /// The restart button is there: the version is ready, or one that did not take can be
+  /// tried again.
+  bool get canInstall => ready || tookNot;
+
   /// A newer version is being installed: restart was pressed ([installing]), or the core
   /// says so. It was ready, and its restart pill stays, busy.
   bool get underWay =>
@@ -60,7 +70,7 @@ class Updates extends Piece {
   /// yet: on its way, or getting it failed ([failed]). Not one being installed
   /// ([underWay]), which was ready and is not "on its way" again.
   bool get requiredNotReady =>
-      (status?.required_ ?? false) && !ready && !underWay;
+      (status?.required_ ?? false) && !canInstall && !underWay;
 
   /// Getting or installing the newer version failed; the core tries again by itself.
   bool get failed => status?.state == api.UiUpdateState.failed;
@@ -137,7 +147,9 @@ class UpdatePill extends StatelessWidget {
       if (updates.requiredNotReady) {
         return _RequiredPill(updates: updates, status: status);
       }
-      if (!updates.ready && !updates.underWay) return const SizedBox.shrink();
+      if (!updates.canInstall && !updates.underWay) {
+        return const SizedBox.shrink();
+      }
       final c = context.fg;
       final version = status.releaseVersion ?? '';
       final required = status.required_;
@@ -332,7 +344,7 @@ class GroupUpdateNote extends StatelessWidget {
                 ],
               ),
             ),
-            if (updates.ready || updates.underWay) ...[
+            if (updates.canInstall || updates.underWay) ...[
               const SizedBox(width: 10),
               FgButton(
                 key: const ValueKey('group-update-restart'),

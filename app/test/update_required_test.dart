@@ -106,6 +106,32 @@ void main() {
     expect(_again, findsNothing);
   });
 
+  testWidgets('a version that did not take can be installed again', (
+    tester,
+  ) async {
+    for (final required in [true, false]) {
+      final updates = Updates()
+        ..take(
+          _status(
+            api.UiUpdateState.failed,
+            required: required,
+            failure: api.UiUpdateFailure.didNotTake,
+          ),
+        );
+      final before = core.installs;
+      final quit = quitApplication;
+      quitApplication = () async {};
+      addTearDown(() => quitApplication = quit);
+      await _show(tester, updates);
+      expect(updates.ready, isFalse, reason: 'the splash leaves it alone');
+      await tester.tap(find.byKey(const ValueKey('update-restart')));
+      await tester.pump();
+      expect(core.installs, before + 1);
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(minutes: 6));
+    }
+  });
+
   testWidgets('an update that is not required and failed shows nothing', (
     tester,
   ) async {

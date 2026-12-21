@@ -455,6 +455,8 @@ impl Updater {
                 Ok(()) => phase.installed = Some(Instant::now()),
                 Err(e) => {
                     phase.installing = false;
+                    // Nothing was put in place: not one that did not take at the next start.
+                    store::forget_installed(&self.dir);
                     let kind = match e.downcast_ref::<install::CannotInstall>() {
                         Some(_) => FailKind::CannotInstall,
                         None => FailKind::Install,
@@ -1798,6 +1800,29 @@ mod tests {
         let _ = std::fs::remove_dir_all(&data);
     }
 
+    /// A build that was put in place and did not take is not installed again by itself, but is
+    /// when asked for (audit 21-Dec, CO205).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_build_that_did_not_take_can_be_tried_again() {
+        let key = DeviceIdentity::generate().unwrap();
+        let (updater, node, data) = quiet_updater("took-not", &key).await;
+        ready(&updater, &key, 7).await;
+        store::note_installing(&store::dir(&data), 7).unwrap();
+        updater.load().await;
+        let kind = |updater: &Updater| match updater.status().state {
+            UpdateState::Failed { kind, .. } => Some(kind),
+            _ => None,
+        };
+        assert_eq!(kind(&updater), Some(FailKind::DidNotTake));
+        // Asked for: on to installing, which a test build cannot do.
+        let e = updater.install().await.unwrap_err();
+        assert!(!e.to_string().contains("not here"), "{e:#}");
+        assert_ne!(kind(&updater), Some(FailKind::DidNotTake));
+        assert!(store::installed(&store::dir(&data)).is_none());
+        node.shutdown().await.unwrap();
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
     /// An install that went through but was not followed by the application quitting does
     /// not say "installing" for ever: past a while it can be tried again.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1825,7 +1850,10 @@ mod tests {
             "{:?}",
             updater.status().state
         );
-        // Tried again: on to installing (which a test build cannot do).
+        // Tried again: on to installing (which a test build cannot do). It failed here, so the
+        // next start does not take it for one that was put in place and did not take.
+        let dir = store::dir(&data);
+        store::note_installing(&dir, 7).unwrap();
         let e = updater.install().await.unwrap_err();
         assert!(
             e.downcast_ref::<install::CannotInstall>().is_some(),
