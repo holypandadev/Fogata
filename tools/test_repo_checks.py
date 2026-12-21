@@ -392,6 +392,21 @@ class WebrtcStable(unittest.TestCase):
         self.assertEqual(level, "error", text)
         self.assertIn(f"for {fix_days + 1} days", text)
 
+    def test_releases_that_name_no_webrtc_commit_compare_nothing(self):
+        # Audit 21-Dec, RT105.
+        pins = (156, "8078", self.COMMIT)
+        nameless = self.stable(156, days_ago=1)
+        del nameless["hashes"]
+        # None of the milestone names a commit: nothing was compared, so not "ok".
+        level, text = self.verdict(pins, nameless)
+        self.assertEqual(level, "warning", text)
+        self.assertIn("could not be compared", text)
+        # The newest names none, an older one another commit, and the log cannot be read:
+        # a warning that says so, not a crash.
+        level, text = self.verdict(pins, nameless, self.stable(156, "4" * 40, 10))
+        self.assertEqual(level, "warning", text)
+        self.assertIn("ships ?", text)
+
     def test_a_pin_ahead_of_chrome_is_not_behind(self):
         pins = (156, "8078", self.COMMIT)
         old = "3" * 40
@@ -739,6 +754,21 @@ class Workflows(unittest.TestCase):
         self.assertNotIn("actions/checkout", job)
         self.assertNotIn("tools/", job)
         self.assertIn("actions/attest-build-provenance@", job)
+
+    def test_the_release_builds_linux_with_the_ubuntu_ci_tested(self):
+        # The release's Linux bundle is built from the Ubuntu snapshot CI's linux and
+        # linux-checks jobs built and tested the commit with (audit 21-Dec, RT104).
+        workflows = TOOLS.parent / ".github/workflows"
+        snapshot = re.compile(r"CI_APT_SNAPSHOT: (\S+)")
+
+        def job(name, text):
+            return re.search(rf"(?ms)^  {name}:\n.*?(?=^  \S|\Z)", text).group(0)
+
+        ci = (workflows / "ci.yml").read_text()
+        release = (workflows / "release-build.yml").read_text()
+        tested = {snapshot.search(job(name, ci)).group(1) for name in ("linux", "linux-checks")}
+        self.assertEqual(len(tested), 1, tested)
+        self.assertEqual(snapshot.findall(job("linux", release)), list(tested))
 
     def test_the_lab_checks_are_ci_linux_checks_and_never_ci_yml(self):
         # lab.yml runs ci.yml's linux-checks on every push to a lab/ branch: the same job and

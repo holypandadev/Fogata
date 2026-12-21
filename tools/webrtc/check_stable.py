@@ -121,7 +121,7 @@ def verdict(pins, releases, branches, now_ms, branch_log=None):
                     return "warning", (
                         f"no {stable['platform']} Stable release of M{milestone} read ships "
                         f"pins.sh's WebRTC {commit[:12]} ({where} ships "
-                        f"{webrtc(stable)[:12]}), and branch-head {branch}'s log cannot be "
+                        f"{(webrtc(stable) or '?')[:12]}), and branch-head {branch}'s log cannot be "
                         "read: a merge Chrome has not shipped yet, or one it skipped")
                 if commit not in log:
                     return "error", (f"pins.sh's WebRTC {commit[:12]} is not on branch-head "
@@ -137,6 +137,11 @@ def verdict(pins, releases, branches, now_ms, branch_log=None):
                             f"Chrome {latest['version']} ({latest['platform']} Stable) ships "
                             f"WebRTC {webrtc(latest)[:12]} of branch-head {branch}; pins.sh "
                             f"has {commit[:12]}: newer merges to take")
+        if milestone == shipped and not same:
+            # Nothing to compare with: chromiumdash names no WebRTC commit of the milestone
+            # (audit 21-Dec, RT105).
+            return "warning", (f"no {stable['platform']} Stable release of M{milestone} read "
+                               "names its WebRTC commit: pins.sh's could not be compared")
         return "ok", f"M{milestone} (branch-head {branch}) is what {where} ships, or newer"
     behind = shipped - milestone
     text = (f"pins.sh has M{milestone} (branch-head {branch}); {where} is M{shipped} "

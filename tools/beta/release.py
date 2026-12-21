@@ -476,7 +476,9 @@ def check_webrtc_current(check, found=None):
         return
     try:
         findings = found() if found else load_check_stable().check()
-    except (OSError, ValueError, KeyError) as e:
+    # Whatever chromiumdash's answer makes it do (a field missing, of another type), the
+    # check stops with its message, not a traceback (audit 21-Dec, RT105).
+    except Exception as e:
         fail(f"cannot ask chromiumdash how far the WebRTC pins are behind Chrome: {e} (or "
              "give --no-webrtc-check, if you know why)")
     late = [f"{platform}: {text}" for platform, level, text in findings if level == "error"]

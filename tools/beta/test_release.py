@@ -1103,7 +1103,10 @@ class WebrtcCurrent(unittest.TestCase):
     def test_only_a_late_move_or_no_answer_refuses_a_release(self):
         self.check([("Linux", "ok", "up to date"), ("Mac", "warning", "for 3 days")])
         for findings, says in [([("Windows", "error", "past the 7 days")], "past the 7 days"),
-                               (OSError("offline"), "cannot ask chromiumdash")]:
+                               (OSError("offline"), "cannot ask chromiumdash"),
+                               # An answer missing a field (audit 21-Dec, RT105).
+                               (TypeError("'NoneType' object is not subscriptable"),
+                                "cannot ask chromiumdash")]:
             with self.subTest(says=says), self.assertRaises(SystemExit) as stop:
                 self.check(findings)
             self.assertIn(says, str(stop.exception))
