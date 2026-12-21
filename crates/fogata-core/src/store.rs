@@ -76,8 +76,10 @@ pub(crate) const LAYOUT_FILE: &str = "layout";
 /// or written in another form), not for new files an older build leaves alone (those are
 /// read with care: `levels.json`, `.bak` and `.damaged` copies). A folder of a layout above
 /// this build's is refused rather than misread: an older build installed over a newer one
-/// by hand. A folder with no marker is of layout 1, from before there was one.
-pub(crate) const LAYOUT: u32 = 1;
+/// by hand. A folder with no marker is of layout 1, from before there was one. 2: kept files
+/// sealed in form 7, which builds up to beta 14 took for plain ones and sealed again
+/// (audit 21-Dec, CO203).
+pub(crate) const LAYOUT: u32 = 2;
 
 /// The layout the data folder `dir` says it has: 1 with no marker (from before there was
 /// one), `None` when the marker does not read (cut short).

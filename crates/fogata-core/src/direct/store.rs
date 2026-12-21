@@ -1347,7 +1347,13 @@ impl DirectStore {
                 let Some(id) = file_id_of(&path) else {
                     continue;
                 };
+                // The part of a download being sealed as it comes need not read whole yet (one
+                // taken up again with nothing added does not): wrapped as a plain file it would
+                // be lost (audit 21-Dec, CS205).
+                let part_sealed =
+                    path.extension().is_some_and(|e| e == "part") && starts_sealed(&path);
                 if path.is_file()
+                    && !part_sealed
                     && open_kept(&path, &id, Some(key))
                         .is_ok_and(|(kept, _)| matches!(kept, Kept::Plain(_)))
                 {
@@ -2012,6 +2018,15 @@ const OPEN_DIR: &str = "open";
 
 /// How long the copy of a damaged journal stays, if nothing rewrites the chat meanwhile.
 const DAMAGED_KEPT: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+
+/// Whether the file at `path` starts as a sealed one does.
+fn starts_sealed(path: &Path) -> bool {
+    let mut start = [0u8; fogata_crypto::at_rest::HEADER_LEN];
+    fs::File::open(path)
+        .and_then(|mut file| file.read_exact(&mut start))
+        .is_ok()
+        && sealed_form(&start).is_some()
+}
 
 /// The id of an attachment kept at `path`: its name up to the ending, in hex. None for a
 /// temporary file of one being kept ([`temp_next_to`]).
@@ -4781,6 +4796,25 @@ mod tests {
         reader.read_to_end(&mut back).unwrap();
         assert_eq!(back, b"an older picture");
         assert!(store.plain_files().is_empty());
+        // The sealed part of a download taken up again with nothing added does not read whole:
+        // it is not taken for a plain file (audit 21-Dec, CS205).
+        let part = old_path.with_extension("part");
+        let context = kept_context(&old.id);
+        let key = store.key().unwrap();
+        let mut writer = SealWriter::new(key, &context, fs::File::create(&part).unwrap()).unwrap();
+        writer
+            .write_all(&vec![7; 3 * fogata_crypto::at_rest::CHUNK])
+            .unwrap();
+        drop(writer);
+        let again = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&part)
+            .unwrap();
+        let again = fogata_crypto::at_rest::StreamFile::new(again, part.clone());
+        drop(SealWriter::resume(key, &context, again, |_| ()).unwrap());
+        assert!(store.plain_files().is_empty());
+        fs::remove_file(&part).unwrap();
         // A plain file that only starts like a sealed one is still read as it is.
         let tricky_bytes = b" fogata\x03 and then anything".to_vec();
         let tricky = Attachment {

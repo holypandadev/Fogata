@@ -359,8 +359,10 @@ impl Core {
         text: &str,
         files: Vec<Attachment>,
     ) -> Result<()> {
-        let now = now_ms();
         let direct = &self.inner.direct;
+        // Its timer and where the message goes are the chat's to say.
+        direct.read_again(&friend).await;
+        let now = now_ms();
         let saved = {
             let mut chats = direct.lock();
             let default_timer = chats.settings.timer_ms;

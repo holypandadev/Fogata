@@ -888,6 +888,25 @@ impl Chats {
         kept
     }
 
+    /// Reads the chat with `friend` again if it could not be read, before something is worked
+    /// out on what it holds (where a message goes, how long it lasts, whether it was taken
+    /// out here): whether it reads now (audit 21-Dec, CO202).
+    async fn read_again(&self, friend: &DevicePublicKey) -> bool {
+        let tried = {
+            let chats = self.lock();
+            let Some(entry) = chats.chats.get(friend) else {
+                return true;
+            };
+            // Read here if it was not yet: that is what finds out.
+            let _ = entry.chat.is_empty();
+            if !self.store.refuses_writes(friend) {
+                return true;
+            }
+            self.save(friend, entry, &[], None)
+        };
+        tried.await.unwrap_or(false)
+    }
+
     /// Counts a write of records asked for now, with the chats held; what is returned
     /// counts it done.
     fn count(&self) -> impl FnOnce() + Send + 'static + use<> {
@@ -1061,9 +1080,7 @@ fn readmit(
             return false;
         }
         let (mut chat, mut ended_ms) = (loaded.chat, loaded.ended_ms);
-        for record in kept.iter().chain(records) {
-            record.apply(&mut chat, &mut ended_ms);
-        }
+        take_apart(&mut chat, &mut ended_ms, kept.iter().chain(records));
         tracing::info!("a chat that could not be read reads again");
         let entry = state.chats.entry(*friend).or_default();
         entry.chat = Held::here(chat, loaded.altered);
@@ -1083,6 +1100,39 @@ fn readmit(
         }
     }
     rewrite(store, state, friend)
+}
+
+/// Takes into `chat`, just read, what `records` say was done while an empty chat stood in
+/// for it. What they number (an item's place, what was read) counts from that empty chat, so
+/// it is worked out again on this one: an item goes after everything here, as when it
+/// arrives, unless it is here already or was taken out here, and what this device wrote
+/// counts everything as read, as writing does. A pin of a message that is not here goes
+/// (audit 21-Dec, CO202).
+fn take_apart<'a>(
+    chat: &mut Chat,
+    ended_ms: &mut Option<u64>,
+    records: impl Iterator<Item = &'a Record>,
+) {
+    for record in records {
+        match record {
+            Record::Item { item } => {
+                let known = chat.contains(&item.id) || chat.forgot(&item.id);
+                let pins_nothing = item
+                    .pin_target()
+                    .is_some_and(|t| !chat.get(t).is_some_and(Item::is_message));
+                if known || pins_nothing {
+                    continue;
+                }
+                if let Some(added) = chat.add(item.clone())
+                    && added.mine
+                {
+                    chat.read_up_to(added.seq);
+                }
+            }
+            Record::Read { .. } => {}
+            other => other.apply(chat, ended_ms),
+        }
+    }
 }
 
 /// Keeps a chat's summary beside its journal, just written as `summary` says. One that
@@ -3405,13 +3455,70 @@ mod tests {
         write(&chats, &friend, [nth(15, now + 15, Vec::new())]);
         chats.settle();
         assert!(!chats.store.refuses_writes(&friend));
-        let held = view(&chats, &friend, Pick::Newest(50)).items.len();
-        assert_eq!(held, 11);
+        let held = view(&chats, &friend, Pick::Newest(50)).items;
+        assert_eq!(held.len(), 11);
+        // In the order they came, after its history (audit 21-Dec, CO202).
+        let texts: Vec<String> = {
+            let state = chats.lock();
+            let chat = &state.chats[&friend].chat;
+            let mut items: Vec<&Item> = chat.items().iter().collect();
+            items.sort_by_key(|i| i.seq);
+            assert!(chat.items().iter().zip(&items).all(|(a, b)| a.id == b.id));
+            (items.iter())
+                .map(|i| match &i.body {
+                    Body::Message { text, .. } => text.clone(),
+                    _ => String::new(),
+                })
+                .collect()
+        };
+        let expected: Vec<String> = (0..5)
+            .chain(10..16)
+            .map(|n| format!("message {n}"))
+            .collect();
+        assert_eq!(texts, expected);
         drop(chats);
         let chats = Chats::open(&dir, Some(key), Arc::new(Writer::start().unwrap()));
         assert_eq!(view(&chats, &friend, Pick::Newest(50)).items.len(), 11);
         drop(chats);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// What came to an empty chat that stood in for one that could not be read is worked out
+    /// again on that one: the friend's messages after what it holds and not read, one taken
+    /// out here not back, one here already once, a pin of nothing gone (audit 21-Dec, CO202).
+    #[test]
+    fn what_came_to_a_stand_in_is_worked_out_again_on_the_chat() {
+        let theirs = |n: u64| Item {
+            mine: false,
+            ..nth(n, 1_000 + n, Vec::new())
+        };
+        let mut chat = Chat::default();
+        for n in [1, 2, 4, 5] {
+            chat.add(theirs(n)).unwrap();
+        }
+        chat.read_up_to(chat.last_seq());
+        let gone = theirs(4).id;
+        chat.remove(&[gone]);
+        chat.forget([gone]);
+        // Numbered from an empty chat.
+        let mut stand_in = Chat::default();
+        let mut records: Vec<Record> = [4, 5, 7, 8]
+            .map(|n| Record::Item {
+                item: stand_in.add(theirs(n)).unwrap(),
+            })
+            .into();
+        records.push(Record::Read { seq: 4 });
+        let mut ended = None;
+        take_apart(&mut chat, &mut ended, records.iter());
+        let ids: Vec<ItemId> = chat.items().iter().map(|i| i.id).collect();
+        assert_eq!(ids, [1, 2, 5, 7, 8].map(|n| theirs(n).id));
+        assert_eq!(chat.unread(), 2);
+        // One of this device's own reads it all, as writing it does.
+        let own = Record::Item {
+            item: Chat::default().add(nth(9, 2_000, Vec::new())).unwrap(),
+        };
+        take_apart(&mut chat, &mut ended, [&own].into_iter());
+        assert_eq!(chat.unread(), 0);
     }
 
     /// A message of this device's own that a chat which could not be read refused is undone,

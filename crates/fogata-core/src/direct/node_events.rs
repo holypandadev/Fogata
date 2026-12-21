@@ -157,6 +157,10 @@ pub(crate) async fn on_messages(
     let mut news = Vec::new();
     let mut pins = false;
     let mut undone = false;
+    if inner.direct.lock().by_group.get(&group) != Some(&from) {
+        return;
+    }
+    let reads = inner.direct.read_again(&from).await;
     let saved = {
         let direct = &inner.direct;
         let mut chats = direct.lock();
@@ -216,6 +220,11 @@ pub(crate) async fn on_messages(
                 // deletion is kept, and it is confirmed whether or not the message is here.
                 DirectPayload::Unsend { id, target, .. } => {
                     takes_unsends.insert(from);
+                    // The message may be in the chat, which cannot be read now: not confirmed,
+                    // so the friend asks again.
+                    if !reads {
+                        continue;
+                    }
                     receipt.push(id);
                     if entry
                         .chat
