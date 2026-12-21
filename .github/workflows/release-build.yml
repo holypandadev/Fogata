@@ -365,6 +365,9 @@ jobs:
           FOGATA_MACOS_TEAM: ${{ needs.source.outputs.macos_team }}
         run: |
           (cd app && flutter pub get && flutter build macos --release)
+          # CocoaPods writes the lock again when what it installed is not what it names: the
+          # release is made of what is in the repository or not at all (audit 21-Dec, RT206).
+          git diff --exit-code -- app/macos/Podfile.lock app/pubspec.lock
           tools/beta/macos-updater.sh --team "$FOGATA_MACOS_TEAM"
 
       - name: Record the toolchain

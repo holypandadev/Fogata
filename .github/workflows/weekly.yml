@@ -30,7 +30,7 @@ on:
   workflow_dispatch:
     inputs:
       fuzz_minutes:
-        description: Minutes for each fuzz target (25 targets, 4 at a time)
+        description: Minutes for each fuzz target (26 targets, 4 at a time)
         default: "8"
       old_tag:
         description: Release tag to test against (by default the last one before this commit)
@@ -214,8 +214,8 @@ jobs:
           key: ${{ steps.apt-kept.outputs.key }}
       - name: Install the Rust of rust-toolchain.toml
         run: rustup show active-toolchain || rustup toolchain install
-      # The last release tag before this commit (on a release's own commit, the one before
-      # it), or the one asked for.
+      # The last release's tag (on a release's own commit, the one before it), or the one
+      # asked for.
       - name: Find the previous release
         id: tag
         env:
@@ -225,7 +225,7 @@ jobs:
           if [[ -n $ASKED ]]; then
               tag=$ASKED
           else
-              tag=$(git describe --tags --abbrev=0 --match 'v*' "$(git rev-parse HEAD)^")
+              tag=$(tools/last-release-tag.sh)
           fi
           git rev-parse --verify "refs/tags/$tag^{commit}"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"

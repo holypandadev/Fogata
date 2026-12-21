@@ -88,7 +88,8 @@ def verdict(pins, releases, branches, now_ms, branch_log=None):
     Stable releases of one platform as chromiumdash gives them (newest first), and
     `branches`, {milestone: WebRTC branch}, at `now_ms`. `branch_log()` gives the commits of
     pins.sh's branch-head, newest first, or None when they cannot be read; asked only when
-    no release ships pins.sh's commit. Level is "ok", "warning" or "error"."""
+    no release ships pins.sh's commit. Level is "ok", "warning", "unknown" (nothing could be
+    compared: a warning here, but a release is not made on it) or "error"."""
     milestone, branch, commit = pins
     # The newest milestone read, and its newest release: Stable can go back to the older
     # milestone for a while after the new one first shipped.
@@ -118,7 +119,7 @@ def verdict(pins, releases, branches, now_ms, branch_log=None):
             if not ours:
                 log = branch_log() if branch_log else None
                 if log is None:
-                    return "warning", (
+                    return "unknown", (
                         f"no {stable['platform']} Stable release of M{milestone} read ships "
                         f"pins.sh's WebRTC {commit[:12]} ({where} ships "
                         f"{(webrtc(stable) or '?')[:12]}), and branch-head {branch}'s log cannot be "
@@ -140,7 +141,7 @@ def verdict(pins, releases, branches, now_ms, branch_log=None):
         if milestone == shipped and not same:
             # Nothing to compare with: chromiumdash names no WebRTC commit of the milestone
             # (audit 21-Dec, RT105).
-            return "warning", (f"no {stable['platform']} Stable release of M{milestone} read "
+            return "unknown", (f"no {stable['platform']} Stable release of M{milestone} read "
                                "names its WebRTC commit: pins.sh's could not be compared")
         return "ok", f"M{milestone} (branch-head {branch}) is what {where} ships, or newer"
     behind = shipped - milestone
@@ -206,8 +207,9 @@ def fetch(path):
 def main():
     worst = "ok"
     for _, level, text in check():
-        print(text if level == "ok" else f"::{level}::{text}")
-        if level == "error" or (level == "warning" and worst == "ok"):
+        shown = "warning" if level == "unknown" else level
+        print(text if level == "ok" else f"::{shown}::{text}")
+        if level == "error" or (shown == "warning" and worst == "ok"):
             worst = level
     sys.exit(1 if worst == "error" else 0)
 

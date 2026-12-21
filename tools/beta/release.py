@@ -313,10 +313,13 @@ def runs_of(workflow, commit, gh):
     """The runs on GitHub of `workflow` (its file name) for `commit`, newest first, or None
     when GitHub cannot be asked."""
     runs = gh("run", "list", "--repo", GITHUB_REPO, "--workflow", workflow, "--limit",
-              str(RUNS_SEARCHED), "--json", "databaseId,headSha,status,conclusion")
+              str(RUNS_SEARCHED), "--json", "databaseId,headSha,status,conclusion,event")
     if not isinstance(runs, list):
         return None
-    return [run for run in runs if isinstance(run, dict) and run.get("headSha") == commit]
+    # A pull request's run names its head commit but builds it merged into the base, which
+    # is another tree (audit 21-Dec, RT207).
+    return [run for run in runs if isinstance(run, dict) and run.get("headSha") == commit
+            and run.get("event") != "pull_request"]
 
 
 def records_folder(repo=REPO):
@@ -437,6 +440,40 @@ def record_tag(path):
     return None
 
 
+# What decides the archives of Fogata's libwebrtc and the ones the application takes: the
+# `paths` of .github/workflows/libwebrtc.yml, which builds them again and compares.
+LIBWEBRTC_PATHS = ("tools/webrtc", ".github/workflows/libwebrtc.yml",
+                   "app/third_party/flutter_webrtc/third_party/libwebrtc_version.ini",
+                   "app/macos/WebRTC-SDK.podspec")
+
+
+def same_libwebrtc(old, new, repo=REPO):
+    """Whether commits `old` and `new` have the same LIBWEBRTC_PATHS; False when `old` is
+    not here."""
+    result = subprocess.run(["git", "-C", str(repo), "diff", "--quiet", old, new, "--",
+                             *LIBWEBRTC_PATHS], capture_output=True)
+    return result.returncode == 0
+
+
+def libwebrtc_rebuilt(commit, gh=ask_github, same=same_libwebrtc):
+    """(True, how) when a run of the libwebrtc workflow built again, byte for byte, the
+    archives this commit takes (at a commit with the same sources, scripts and hashes), else
+    (False, why) (audit 21-Dec, RT204)."""
+    runs = gh("run", "list", "--repo", GITHUB_REPO, "--workflow", "libwebrtc.yml", "--limit",
+              str(RUNS_SEARCHED), "--json", "databaseId,headSha,status,conclusion")
+    if not isinstance(runs, list):
+        return False, "GitHub cannot be asked whether libwebrtc was built again the same"
+    for run in runs:
+        if (isinstance(run, dict) and run.get("headSha")
+                and (run.get("status"), run.get("conclusion")) == ("completed", "success")
+                and same(run["headSha"], commit)):
+            return True, (f"libwebrtc was built again the same (run {run.get('databaseId')}, "
+                          f"at {run['headSha'][:12]})")
+    return False, ("no run of the libwebrtc workflow that passed has this commit's sources, "
+                   "scripts and hashes: gh workflow run libwebrtc.yml --ref <branch>, and "
+                   "fetch the branch it ran on")
+
+
 def check_commit_tested(commit, ci_check, previous_check, records, gh=ask_github):
     """Stops unless the commit passed CI and the test against the last release; a check left
     out by its flag is said loudly."""
@@ -481,6 +518,12 @@ def check_webrtc_current(check, found=None):
     except Exception as e:
         fail(f"cannot ask chromiumdash how far the WebRTC pins are behind Chrome: {e} (or "
              "give --no-webrtc-check, if you know why)")
+    # Nothing could be compared: not known to be current, so no release on it (audit 21-Dec,
+    # RT203).
+    unknown = [f"{platform}: {text}" for platform, level, text in findings if level == "unknown"]
+    if unknown:
+        fail("cannot tell how far the WebRTC pins are behind Chrome: " + "; ".join(unknown) +
+             " (try again later, or give --no-webrtc-check, if you know why)")
     late = [f"{platform}: {text}" for platform, level, text in findings if level == "error"]
     for platform, level, text in findings:
         if level != "error":
@@ -1265,6 +1308,11 @@ def main():
     check_commit_tested(commit, not args.no_ci_check, not args.no_previous_check,
                         records_folder())
     check_webrtc_current(not args.no_webrtc_check)
+    if not args.no_webrtc_check:
+        ok, how = libwebrtc_rebuilt(commit)
+        if not ok:
+            fail(f"{how} (or give --no-webrtc-check, if you know why)")
+        print(how)
     if not release_keys_named() and not args.allow_no_keys:
         fail("RELEASE_KEYS in crates/fogata-update/src/lib.rs names no key: no build takes "
              "releases. Add the key (fogata release keygen prints the line) and build again")

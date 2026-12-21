@@ -807,6 +807,7 @@ class PreviousRelease(Sandbox):
                       'exit "${TEST_EXIT:-0}"; fi')
         self.repo_dir = self.repo({
             "tools/previous-release.sh": (TOOLS / "previous-release.sh").read_text(),
+            "tools/last-release-tag.sh": (TOOLS / "last-release-tag.sh").read_text(),
             "Cargo.toml": "[workspace]\n",
         })
         self.old = self.git(self.repo_dir, "rev-parse", "HEAD")
@@ -837,6 +838,25 @@ class PreviousRelease(Sandbox):
         self.assertEqual(calls[1], "cargo test --locked -p fogata-core --test previous_release "
                          f"-- --ignored in repo old={self.tmp / 'target'}/release/fogata")
         self.assertEqual(self.git(self.repo_dir, "worktree", "list").count("\n"), 0)
+
+    def test_the_last_release_is_taken_whatever_line_it_is_on(self):
+        # Audit 21-Dec, RT202: releases built on commits that are not in main's history, one
+        # of two digits, this commit's own tag, and a final version after its betas.
+        tree = self.git(self.repo_dir, "rev-parse", "HEAD^{tree}").strip()
+
+        def tag_aside(tag):
+            aside = self.git(self.repo_dir, "commit-tree", tree, "-m", tag).strip()
+            self.git(self.repo_dir, "tag", tag, aside)
+
+        def last():
+            return self.run_in(self.repo_dir, "tools/last-release-tag.sh").stdout.strip()
+
+        tag_aside("v0.1.0-beta.9")
+        tag_aside("v0.1.0-beta.12")
+        self.git(self.repo_dir, "tag", "v0.1.0-beta.13")
+        self.assertEqual(last(), "v0.1.0-beta.12")
+        tag_aside("v0.1.0")
+        self.assertEqual(last(), "v0.1.0")
 
     def test_a_failure_or_no_test_run_records_no_pass(self):
         for env in ({"TEST_EXIT": "101"}, {"TEST_SAYS": "test result: ok. 0 passed; 0 failed"}):

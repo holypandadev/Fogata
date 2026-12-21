@@ -965,7 +965,7 @@ class Tested(unittest.TestCase):
         if args[:2] == ("run", "list"):
             # Only what gh 2.46 has: --repo, --workflow, --limit, --json.
             self.assertEqual(args[args.index("--repo") + 1], "holypandadev/Fogata")
-            self.assertEqual(args[args.index("--json") + 1], "databaseId,headSha,status,conclusion")
+            self.assertEqual(args[args.index("--json") + 1], "databaseId,headSha,status,conclusion,event")
             self.assertNotIn("--commit", args)
             return self.runs[args[args.index("--workflow") + 1]]
         if args[:2] == ("run", "view"):
@@ -998,6 +998,31 @@ class Tested(unittest.TestCase):
         self.runs["weekly.yml"] = [self.run_of(5, conclusion="failure")]
         self.jobs["5"] = [{"name": "fuzz", "conclusion": "failure"}, self.passed_against()]
         self.check()
+
+    def test_a_pull_request_run_is_no_run_of_the_commit(self):
+        # Audit 21-Dec, RT207: it builds the commit merged into the base.
+        self.runs["weekly.yml"] = [self.run_of(5)]
+        self.jobs["5"] = [self.passed_against()]
+        self.runs["ci.yml"] = [{**self.run_of(7), "event": "pull_request"}]
+        self.refused("tools/ci.sh has no record")
+        self.runs["ci.yml"].append({**self.run_of(6), "event": "push"})
+        self.check()
+
+    def test_libwebrtc_built_again_the_same_is_asked_for(self):
+        # Audit 21-Dec, RT204.
+        runs = [self.run_of(3, conclusion="failure"), self.run_of(2, commit="e" * 40)]
+        asked = []
+
+        def same(old, new):
+            asked.append((old, new))
+            return old == "e" * 40
+
+        ok, how = release.libwebrtc_rebuilt(self.COMMIT, lambda *_: runs, same)
+        self.assertTrue(ok, how)
+        self.assertEqual(asked, [("e" * 40, self.COMMIT)])
+        self.assertFalse(
+            release.libwebrtc_rebuilt(self.COMMIT, lambda *_: runs, lambda *_: False)[0])
+        self.assertFalse(release.libwebrtc_rebuilt(self.COMMIT, lambda *_: None, same)[0])
 
     def test_only_a_test_against_the_last_release_counts(self):
         self.runs["ci.yml"] = [self.run_of(7)]
@@ -1103,6 +1128,9 @@ class WebrtcCurrent(unittest.TestCase):
     def test_only_a_late_move_or_no_answer_refuses_a_release(self):
         self.check([("Linux", "ok", "up to date"), ("Mac", "warning", "for 3 days")])
         for findings, says in [([("Windows", "error", "past the 7 days")], "past the 7 days"),
+                               # Nothing could be compared (audit 21-Dec, RT203).
+                               ([("Linux", "ok", "fine"), ("Mac", "unknown", "no commit")],
+                                "no commit"),
                                (OSError("offline"), "cannot ask chromiumdash"),
                                # An answer missing a field (audit 21-Dec, RT105).
                                (TypeError("'NoneType' object is not subscriptable"),

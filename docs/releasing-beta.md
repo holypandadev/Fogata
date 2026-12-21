@@ -219,7 +219,8 @@ it was not tried for real.
    tools/previous-release.sh            # or: tools/previous-release.sh v0.1.0-beta.1
    ```
 
-   It builds the command line of the last release tag before the commit (or the tag given)
+   It builds the command line of the last release (the newest tag that is not of the commit
+   itself, `tools/last-release-tag.sh`; or the tag given)
    in a worktree of its own, with its target folder in `~/fogata-previous-target`, runs
    `cargo test -p fogata-core --test previous_release -- --ignored` against it, and writes
    `<git dir>/fogata-ci/<commit>.previous-release`, which says `result: pass` only when a

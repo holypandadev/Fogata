@@ -4,8 +4,8 @@
 #
 #     tools/previous-release.sh [<tag>]
 #
-# Builds the command line of <tag> (by default the last release tag before the commit
-# checked out: on a release's own commit, the one before it) in a worktree and a target
+# Builds the command line of <tag> (by default the last release's: the newest tag but one of
+# the commit checked out itself, whatever line it is on, tools/last-release-tag.sh) in a worktree and a target
 # folder of its own, then runs crates/fogata-core/tests/previous_release.rs of this checkout
 # against it: what this version writes to a group, the last release must take in. It writes
 # the record tools/beta/release.py looks for, <git dir>/fogata-ci/<commit>.previous-release,
@@ -24,7 +24,7 @@ if [[ -n $changes ]]; then
     echo "$changes" >&2
     exit 1
 fi
-tag=${1:-$(git describe --tags --abbrev=0 --match 'v*' "$sha^")}
+tag=${1:-$(tools/last-release-tag.sh "$sha")}
 tagged=$(git rev-parse --verify "refs/tags/$tag^{commit}")
 records="$(cd "$(git rev-parse --git-common-dir)" && pwd -P)/fogata-ci"
 mkdir -p "$records"

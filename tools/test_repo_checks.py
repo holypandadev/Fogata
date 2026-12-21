@@ -332,7 +332,7 @@ class WebrtcStable(unittest.TestCase):
     def test_how_far_behind_decides(self):
         pins = (156, "8078", self.COMMIT)
         self.assertEqual(self.verdict(pins, self.stable(156))[0], "ok")
-        self.assertEqual(self.verdict(pins, self.stable(156, "2" * 40))[0], "warning")
+        self.assertEqual(self.verdict(pins, self.stable(156, "2" * 40))[0], "unknown")
         self.assertEqual(self.verdict(pins, self.stable(157))[0], "warning")
         level, text = self.verdict(pins, self.stable(158))
         self.assertEqual(level, "error")
@@ -400,21 +400,21 @@ class WebrtcStable(unittest.TestCase):
         del nameless["hashes"]
         # None of the milestone names a commit: nothing was compared, so not "ok".
         level, text = self.verdict(pins, nameless)
-        self.assertEqual(level, "warning", text)
+        self.assertEqual(level, "unknown", text)
         self.assertIn("could not be compared", text)
         # The newest names none, an older one another commit, and the log cannot be read:
         # a warning that says so, not a crash.
         level, text = self.verdict(pins, nameless, self.stable(156, "4" * 40, 10))
-        self.assertEqual(level, "warning", text)
+        self.assertEqual(level, "unknown", text)
         self.assertIn("ships ?", text)
 
     def test_a_pin_ahead_of_chrome_is_not_behind(self):
         pins = (156, "8078", self.COMMIT)
         old = "3" * 40
         # pins.sh takes a merge no Stable release ships yet, and the branch-head's log cannot
-        # be read: a warning, never a failure.
+        # be read: nothing is known, which fails no weekly run.
         level, text = self.verdict(pins, self.stable(156, old, 1), self.stable(156, old, 60))
-        self.assertEqual(level, "warning", text)
+        self.assertEqual(level, "unknown", text)
         self.assertIn("has not shipped yet", text)
         # The log says pins.sh's commit is the newer: up to date.
         log = lambda: [self.COMMIT, old]  # noqa: E731
