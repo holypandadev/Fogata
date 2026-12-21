@@ -131,8 +131,16 @@ void main() {
     expect(await updates.install(), isNull);
     expect(updates.installing, isTrue);
     expect(quits, 1);
+    // The core says it installs; once it waited as long, it says the install failed,
+    // with no event: the pill is free again (audit 21-Dec UI102).
+    updates.take(_status(api.UiUpdateState.installing));
+    core.now = _status(
+      api.UiUpdateState.failed,
+      failure: api.UiUpdateFailure.cannotInstall,
+    );
     await Future<void>.delayed(const Duration(milliseconds: 100));
     expect(updates.installing, isFalse);
+    expect(updates.underWay, isFalse);
   });
 
   testWidgets('a required update being installed keeps its restart pill '

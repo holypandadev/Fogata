@@ -109,6 +109,9 @@ class Updates extends Piece {
     _quitting = Timer(quitWait, () {
       installing = false;
       changed();
+      // The core gave up waiting too and says so only when asked: its "installing" left
+      // as it was would keep the pill busy (audit 21-Dec, UI102).
+      unawaited(refresh());
     });
     unawaited(quitApplication());
     return null;
