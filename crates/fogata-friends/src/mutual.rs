@@ -12,7 +12,9 @@
 //! the other. It learns nothing of keys it does not know. How often a friend may ask is
 //! bounded by the device answering (fogata-net: once an hour, and 4,096 keys a day).
 
-use curve25519_dalek::{RistrettoPoint, Scalar, ristretto::CompressedRistretto};
+use curve25519_dalek::{
+    RistrettoPoint, Scalar, ristretto::CompressedRistretto, traits::IsIdentity as _,
+};
 use fogata_crypto::{DevicePublicKey, random_bytes};
 use sha2::{Digest, Sha512};
 
@@ -46,9 +48,13 @@ fn random_scalar() -> Result<Scalar, FriendError> {
     Ok(Scalar::from_bytes_mod_order_wide(&random_wide()?))
 }
 
+/// A point another device sent. The identity is none: raised to any secret it stays the
+/// identity, so an answer made of it would show every friend as in common (audit 21-Dec,
+/// CS210).
 fn decompress(point: &Point) -> Result<RistrettoPoint, FriendError> {
     CompressedRistretto(*point)
         .decompress()
+        .filter(|point| !point.is_identity())
         .ok_or(FriendError::Malformed)
 }
 
@@ -126,6 +132,9 @@ impl MutualAsk {
         let mut theirs = std::collections::HashSet::with_capacity(answer.hidden.len());
         for point in &answer.hidden {
             theirs.insert((decompress(point)? * self.secret).compress().0);
+        }
+        if answer.doubled.contains(&[0; 32]) {
+            return Err(FriendError::Malformed);
         }
         let mut out = Vec::new();
         for (key, point) in self.sent.iter().zip(&answer.doubled) {
@@ -214,6 +223,15 @@ mod tests {
         let mut answer = mutual_answer(&points, &keys(2)).unwrap();
         answer.doubled.pop();
         assert_eq!(ask.finish(&answer), Err(FriendError::Malformed));
+        // The identity, which every key raised to it matches (audit 21-Dec, CS210).
+        let forged = MutualAnswer {
+            doubled: vec![[0; 32]; points.len()],
+            hidden: vec![[0; 32]],
+        };
+        assert_eq!(ask.finish(&forged), Err(FriendError::Malformed));
+        let mut half = mutual_answer(&points, &[]).unwrap();
+        half.doubled[0] = [0; 32];
+        assert_eq!(ask.finish(&half), Err(FriendError::Malformed));
         let mut not_a_point = [0xFFu8; 32];
         not_a_point[31] = 0x7F;
         assert_eq!(

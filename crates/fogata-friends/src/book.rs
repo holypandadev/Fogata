@@ -277,7 +277,13 @@ impl FriendBook {
         secret: FriendSecret,
         now_ms: u64,
     ) {
-        if self.friends.contains_key(&device) || device == self.profile.device {
+        if device == self.profile.device {
+            return;
+        }
+        if let Some(friend) = self.friends.get_mut(&device) {
+            // It keeps the request's secret in place of this device's ([`Self::
+            // request_received`]): this device's own is told again (audit 21-Dec, CS212).
+            friend.delivered = false;
             return;
         }
         self.outgoing.insert(
@@ -793,6 +799,13 @@ mod tests {
             book.request_received(intro(&bea, "Bea", 2), 4),
             RequestOutcome::AlreadyFriend
         );
+        assert!(!book.friends[&bea.public_key()].delivered);
+
+        // Nor does one sent to a friend leave them with the request's secret for good: this
+        // device's own is told again (audit 21-Dec, CS212).
+        book.set_delivered(&bea.public_key());
+        let secret = FriendSecret::generate().unwrap();
+        book.request_sent_with(bea.public_key(), "Bea", secret, 5);
         assert!(!book.friends[&bea.public_key()].delivered);
 
         // Declined requests are forgotten.

@@ -228,7 +228,7 @@ pub(super) struct FriendContext {
     pub(super) requesting: HashMap<PeerId, (CodeRequester, CodeStart)>,
     /// Runs of the code shown here waiting for their last message, when each began, and the
     /// message that opened it.
-    pub(super) inviting: HashMap<PeerId, (CodeInviter, Instant, CodeStart)>,
+    pub(super) inviting: HashMap<PeerId, (CodeInviter, Instant)>,
     /// Friends recognised on a connection, by transport identity.
     pub(super) online: HashMap<PeerId, DevicePublicKey>,
     pub(super) targets: HashMap<PeerId, Target>,
@@ -848,6 +848,9 @@ impl Node {
             }
             Command::ShowCode(secrets) => {
                 let f = self.friends.as_mut().expect("checked above");
+                // Runs of a code shown before end with it: their end is not this one's
+                // (audit 21-Dec, CS209).
+                f.inviting.clear();
                 f.code = Some(ShownCode {
                     secrets,
                     expires_ms: now + CODE_LIFETIME_MS,
@@ -1192,7 +1195,7 @@ impl Node {
                 self.on_friend_code_start_request(peer, local, remote, now, gate, spake)
             }
             FriendRequest::CodeFinish { sealed } => {
-                self.on_friend_code_finish_request(peer, sealed)
+                self.on_friend_code_finish_request(peer, now, sealed)
             }
             FriendRequest::Accept { mac, sealed } => {
                 self.on_friend_accept_request(peer, local, remote, now, mac, sealed)
@@ -1407,22 +1410,15 @@ impl Node {
         };
         let start = CodeStart { gate, spake };
         // Only runs that end badly count: a last message that does not open, or none in
-        // time. A device that sends its first message again, byte for byte, while its run is
-        // still open (the answer was lost, the connection dropped) starts it again for free:
-        // the message commits to one guess, which it tests again. Another message replaces
-        // the open run and counts it as failed, or each would be a guess for nothing.
-        let began = match f.inviting.remove(&peer) {
-            Some((_, began, open)) if open == start => Some(began),
-            Some(_) => {
-                code.failed += 1;
-                None
-            }
-            None => None,
-        };
+        // time. A device that starts its run again while it is open (the answer was lost, the
+        // connection dropped) does so for free, with the same first message or a new one, as
+        // versions up to beta 14 send: its gate, checked above, already says that it knows
+        // the stretched code, so it guesses nothing (audit 21-Dec, CS211).
+        let began = f.inviting.remove(&peer).map(|(_, began)| began);
         let expired = f
             .inviting
             .iter()
-            .filter(|(_, (_, at, _))| at.elapsed() >= CODE_RUN)
+            .filter(|(_, (_, at))| at.elapsed() >= CODE_RUN)
             .map(|(p, _)| *p)
             .collect::<Vec<_>>();
         for gone in expired {
@@ -1446,7 +1442,7 @@ impl Node {
             Ok((inviter, reply)) => {
                 // A run started again keeps the time it began: it is still one run.
                 let began = began.unwrap_or_else(Instant::now);
-                f.inviting.insert(peer, (inviter, began, start));
+                f.inviting.insert(peer, (inviter, began));
                 FriendResponse::CodeReply {
                     spake: reply.spake,
                     sealed: reply.sealed,
@@ -1457,14 +1453,23 @@ impl Node {
     }
 
     /// Takes the end of a run of the friend code, and its friend request.
-    fn on_friend_code_finish_request(&mut self, peer: PeerId, sealed: Vec<u8>) -> FriendResponse {
+    fn on_friend_code_finish_request(
+        &mut self,
+        peer: PeerId,
+        now: u64,
+        sealed: Vec<u8>,
+    ) -> FriendResponse {
         // Kept, as checked above.
         let Some(f) = self.friends.as_mut() else {
             return FriendResponse::Refused;
         };
-        let Some((inviter, ..)) = f.inviting.remove(&peer) else {
+        let Some((inviter, began)) = f.inviting.remove(&peer) else {
             return FriendResponse::Refused;
         };
+        // A run ends in its time, while its code is shown (audit 21-Dec, CS209).
+        if f.code.as_ref().is_none_or(|c| now > c.expires_ms) || began.elapsed() >= CODE_RUN {
+            return FriendResponse::Refused;
+        }
         match inviter.finish(&sealed) {
             Ok(intro) => {
                 f.code = None;
@@ -1772,6 +1777,8 @@ impl Node {
         };
         // Both may have removed the other at once.
         let mut changed = f.book.departed(&device);
+        // A request between the two goes too, and is saved as gone (audit 21-Dec, CS212).
+        changed |= f.book.incoming.contains_key(&device) || f.book.outgoing.contains_key(&device);
         match f.book.removed_by(&device, now) {
             Ok(true) => {
                 changed = true;
@@ -2935,8 +2942,9 @@ mod tests {
         node.shutdown().await.unwrap();
     }
 
-    /// Every guess of a code counts. A run opened again with another message replaces the open
-    /// one as a failed run, so three of them end the code; a gate the code did not make counts
+    /// Every guess of a code counts. A run opened again with another message costs nothing (its
+    /// gate says it knows the code), and one that ends with nonsense does: three of them end
+    /// the code, and none after a new code is shown counts against that one; a gate the code did not make counts
     /// on a budget of its own, by place: ten from one place stop the answers there, and the
     /// code ends only after [`MAX_WRONG_GATES_IN_ALL`] from every place together.
     #[tokio::test(flavor = "multi_thread")]
@@ -2994,11 +3002,23 @@ mod tests {
                 assert!(!replied(n, PeerId::random(), true));
             }
             let after_junk = shown(n) && replied(n, PeerId::random(), false);
-            // The same device opening its run again with new messages: the third
-            // replacement ends the code.
+            // The same device opening its run again with new messages, as versions up to beta
+            // 14 do when an answer is lost, goes on being answered (audit 21-Dec, CS211).
             let bea = PeerId::random();
+            let again = (0..2 * MAX_FAILED_RUNS).all(|_| replied(n, bea, false)) && shown(n);
+            // A run of the code shown before does not end the next one's (CS209).
+            let junk = |n: &mut Node, peer: PeerId| {
+                let sealed = vec![1; 64];
+                n.on_friend_request(peer, FriendRequest::CodeFinish { sealed });
+            };
+            n.on_friend_command(Command::ShowCode(secrets.clone()));
+            let runs_let_go = n.friends.as_ref().unwrap().inviting.is_empty();
             let runs: Vec<bool> = (0..=MAX_FAILED_RUNS)
-                .map(|_| replied(n, bea, false))
+                .map(|_| {
+                    let answered = replied(n, bea, false);
+                    junk(n, bea);
+                    answered
+                })
                 .collect();
             let ended = !shown(n);
             // A code shown again: past ten wrong gates from one place, its wrong gates count
@@ -3015,13 +3035,14 @@ mod tests {
             for _ in MAX_WRONG_GATES..MAX_WRONG_GATES_IN_ALL {
                 replied(n, PeerId::random(), true);
             }
-            (after_junk, runs, ended, one_place, elsewhere, shown(n))
+            let first = (after_junk, again, runs_let_go);
+            (first, runs, ended, one_place, elsewhere, shown(n))
         })
         .await;
         assert_eq!(
             answers,
             (
-                true,
+                (true, true, true),
                 vec![true, true, true, false],
                 true,
                 (true, true),
