@@ -184,6 +184,15 @@ impl Reading {
         }
     }
 
+    /// Takes `bytes` while nothing at all is held.
+    fn take_first(&self, bytes: usize) -> bool {
+        bytes <= self.max
+            && self
+                .held
+                .compare_exchange(0, bytes, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+    }
+
     fn give_back(&self, bytes: usize) {
         self.held.fetch_sub(bytes, Ordering::AcqRel);
     }
@@ -212,24 +221,45 @@ struct Held<'a> {
     /// count apart.
     also: Vec<Arc<Reading>>,
     bytes: usize,
+    /// Of `bytes`, those held outside `reading`, which was full (see [`Self::grow`]).
+    apart: usize,
 }
 
 impl Held<'_> {
-    /// Holds `more` bytes more, unless that passes what may be read at once.
+    /// Holds `more` bytes more, unless that passes what may be read at once. The first
+    /// [`READ_STEP`] of a stranger's message is held even with the strangers' budget full,
+    /// while its network (its connection, with no network known) holds nothing else: what
+    /// strangers have to say first (a challenge, a hello, a proof) fits in it, so a few
+    /// hosts that fill the budget no longer keep everyone else from being verified (audit
+    /// 21-Dec, NW201). The connections open to strangers bound what is held so.
     fn grow(&mut self, more: usize) -> io::Result<()> {
+        let mut also = self.also.as_slice();
+        let mut apart = 0;
         if !self.reading.take(more) {
-            return Err(too_many());
+            let first = self.bytes == 0 && more <= READ_STEP;
+            match also.split_last() {
+                Some((source, rest)) if first && source.take_first(more) => {
+                    apart = more;
+                    also = rest;
+                }
+                _ => return Err(too_many()),
+            }
         }
-        for (i, other) in self.also.iter().enumerate() {
+        for (i, other) in also.iter().enumerate() {
             if !other.take(more) {
-                self.reading.give_back(more);
-                for taken in &self.also[..i] {
+                if apart == 0 {
+                    self.reading.give_back(more);
+                } else if let Some(source) = self.also.last() {
+                    source.give_back(more);
+                }
+                for taken in &also[..i] {
                     taken.give_back(more);
                 }
                 return Err(too_many());
             }
         }
         self.bytes += more;
+        self.apart += apart;
         Ok(())
     }
 }
@@ -243,7 +273,7 @@ fn too_many() -> io::Error {
 
 impl Drop for Held<'_> {
     fn drop(&mut self) {
-        self.reading.give_back(self.bytes);
+        self.reading.give_back(self.bytes - self.apart);
         for other in &self.also {
             other.give_back(self.bytes);
         }
@@ -268,6 +298,7 @@ where
         reading,
         also,
         bytes: 0,
+        apart: 0,
     };
     // Read so far: `bytes[..filled]`; the rest is room made, zeroed once when made. A
     // stream that sends a byte at a time costs a byte at a time, not a new part each read.
@@ -707,6 +738,45 @@ mod tests {
         drop(read);
         drop(stalled);
         assert_eq!(STRANGER_ANSWERS.held(), 0);
+    }
+
+    /// With the strangers' budget full, held by a few networks, a small message from another
+    /// network is still read, one at a time for each, and a large one is not (audit 21-Dec,
+    /// NW201).
+    #[test]
+    fn a_small_message_is_read_with_the_strangers_budget_full() {
+        use futures::FutureExt as _;
+        let waker = futures::task::noop_waker();
+        let mut cx = std::task::Context::from_waker(&waker);
+        let known = Known::default();
+        let reading = Reading::new(MAX_STRANGER_BYTES);
+        assert!(reading.take(MAX_STRANGER_BYTES));
+        let peer = PeerId::random();
+        let link = || Arc::new(Reading::new(MAX_STRANGER_LINK_BYTES));
+        for source in [Some("198.51.100.4".parse().unwrap()), None] {
+            known.set_source(peer, source);
+            let parts = known.stranger_parts(&peer, &link());
+            let mut io = Stalls { left: 10 };
+            let mut read = read_checked(&mut io, 4 << 20, &reading, parts.clone()).boxed();
+            assert!(read.poll_unpin(&mut cx).is_pending());
+            // A second one beside it waits for the budget as before.
+            let mut io = Stalls { left: 10 };
+            let second = read_checked(&mut io, 4 << 20, &reading, parts.clone())
+                .boxed()
+                .poll_unpin(&mut cx);
+            assert!(matches!(second, std::task::Poll::Ready(Err(_))));
+            drop(read);
+            // Larger than the first step: refused past it.
+            let mut io = Stalls {
+                left: READ_STEP + 1,
+            };
+            let large = read_checked(&mut io, 4 << 20, &reading, parts.clone())
+                .boxed()
+                .poll_unpin(&mut cx);
+            assert!(matches!(large, std::task::Poll::Ready(Err(_))));
+            assert!(parts.iter().all(|p| p.held() == 0));
+            assert_eq!(reading.held(), MAX_STRANGER_BYTES);
+        }
     }
 
     /// Strangers from one network hold a part of the strangers' budget at most, whatever
