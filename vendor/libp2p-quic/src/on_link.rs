@@ -102,6 +102,10 @@ pub(crate) const LINGER: Duration = Duration::from_millis(3500);
 /// How long after its last connection ended, or its last reply to a dial, an address still
 /// needs no turn (see the module's notes).
 pub(crate) const ANSWERED_FOR: Duration = Duration::from_secs(10);
+/// How long after its last connection ended, or its last reply to a dial, an address of the
+/// device's networks counts as one a host was at lately: its unproven handshakes take retry
+/// places of their own while the send queue is crowded (`KNOWN_RETRIES` in `transport.rs`).
+pub(crate) const KNOWN_FOR: Duration = Duration::from_secs(10 * 60);
 /// Addresses that answered, kept at most; the one that answered longest ago goes first.
 /// Only addresses on the device's links are noted.
 const MAX_ANSWERED: usize = 256;
@@ -270,6 +274,12 @@ impl Room {
             .is_some_and(|(open, since)| *open > 0 || since.elapsed() < ANSWERED_FOR)
     }
 
+    fn knew(&self, ip: &IpAddr) -> bool {
+        self.answered
+            .get(ip)
+            .is_some_and(|(open, since)| *open > 0 || since.elapsed() < KNOWN_FOR)
+    }
+
     fn share(&mut self, part: Part) -> &mut Share {
         match part {
             Part::Vouched => &mut self.vouched,
@@ -320,6 +330,12 @@ impl DialRoom {
     /// Whether `ip` has a connection open, or answered within [`ANSWERED_FOR`].
     pub(crate) fn answers(&self, ip: &IpAddr) -> bool {
         self.lock().answers(ip)
+    }
+
+    /// Whether `ip` has a connection open, or answered within [`KNOWN_FOR`]: a host was
+    /// there lately. Among the [`MAX_ANSWERED`] addresses that answered last.
+    pub(crate) fn knew(&self, ip: &IpAddr) -> bool {
+        self.lock().knew(ip)
     }
 
     /// Notes that `ip` set up a connection, until the returned guard is dropped with it.
