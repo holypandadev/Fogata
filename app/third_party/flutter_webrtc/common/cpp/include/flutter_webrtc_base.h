@@ -251,7 +251,6 @@ class FlutterWebRTCBase {
   // mute's silence: fogata_denoise.h), set as libwebrtc starts. Never freed: libwebrtc
   // keeps a plain pointer to it for as long as the factory lives and cannot be given none.
   FogataCaptureProcessing* capture_processing_ = nullptr;
-  std::map<int64_t, std::shared_ptr<FlutterVideoRenderer>> renders_;
   std::map<std::string, std::shared_ptr<FlutterRTCDataChannelObserver>>
       data_channel_observers_;
   std::map<std::string, std::shared_ptr<FlutterPeerConnectionObserver>>

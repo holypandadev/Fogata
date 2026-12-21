@@ -74,6 +74,17 @@ FlutterWebRTC::~FlutterWebRTC() {
     std::cerr << "[FlutterWebRTC] a connection's addition was still running after "
               << kWorkerWaitLimit.count() << " ms; what it holds is kept" << std::endl;
   }
+  // Fogata: a connection still open as the application quits is closed, and told of its
+  // observer no more, before the observer goes with this: libwebrtc kept a plain pointer
+  // to it and still called it (audit 21-Dec, NA216).
+  for (auto& [uuid, observer] : peerconnection_observers_) {
+    auto open = peerconnections_.find(uuid);
+    if (open == peerconnections_.end() || !open->second.get()) continue;
+    open->second->Close();
+    open->second->DeRegisterRTCPeerConnectionObserver();
+    std::lock_guard<std::mutex> guard(factory_lock_);
+    factory_->Delete(open->second);
+  }
 }
 
 void FlutterWebRTC::AskCameraAccess(std::function<void()> then) {
@@ -335,6 +346,10 @@ void FlutterWebRTC::DispatchMethodCall(
     const EncodableMap constraints = findMap(params, "constraints");
 
     GetDisplayMedia(constraints, std::move(result));
+  } else if (method_call.method_name().compare("fogataForgetSources") == 0) {
+    // Fogata: the screens and windows listed for the picker, with their pictures.
+    ForgetDesktopSources();
+    result->Success();
   } else if (method_call.method_name().compare("getDesktopSources") == 0) {
     // types: ["screen", "window"]
     if (!method_call.arguments()) {
@@ -412,7 +427,7 @@ void FlutterWebRTC::DispatchMethodCall(
     counts[EncodableValue("capturers")] = count(video_capturers_.size());
     counts[EncodableValue("stoppers")] = count(track_stoppers_.size());
     counts[EncodableValue("closers")] = count(track_closers_.size());
-    counts[EncodableValue("renderers")] = count(renders_.size());
+    counts[EncodableValue("renderers")] = count(RendererCount());
     counts[EncodableValue("dataChannels")] = count(data_channel_observers_.size());
     result->Success(EncodableValue(counts));
   } else if (method_call.method_name().compare("fogataScreenFps") == 0) {
@@ -1094,9 +1109,23 @@ void FlutterWebRTC::DispatchMethodCall(
       return;
     }
 
-    auto audioTrack = static_cast<RTCAudioTrack*>(track);
-    audioTrack->SetVolume(volume.value());
-
+    // Fogata: a received track's in the sender lane, as it waits for libwebrtc's threads,
+    // which another connection's close can hold (audit 21-Dec, NA219).
+    const std::string owner = findString(params, "peerConnectionId");
+    RTCPeerConnection* pc = owner.empty() ? nullptr : PeerConnectionForId(owner);
+    if (pc != nullptr) {
+      const double level = volume.value();
+      OnConnectionLane(
+          "setVolume", owner, pc, held,
+          [level](RTCPeerConnection*, RTCMediaTrack* lent,
+                  std::unique_ptr<MethodResultProxy> answer) {
+            static_cast<RTCAudioTrack*>(lent)->SetVolume(level);
+            answer->Success();
+          },
+          std::move(result));
+      return;
+    }
+    static_cast<RTCAudioTrack*>(track)->SetVolume(volume.value());
     result->Success();
   } else if (method_call.method_name().compare("getLocalDescription") == 0) {
     if (!method_call.arguments()) {
@@ -1186,13 +1215,6 @@ void FlutterWebRTC::DispatchMethodCall(
     if (received)
       received_in_streams_.Add(streamId, trackId);
     MediaStreamAddTrack(stream, track, std::move(result));
-    std::string kind = track->kind().std_string();
-    for (int i = 0; i < renders_.size(); i++) {
-      FlutterVideoRenderer* renderer = renders_.at(i).get();
-      if (renderer->CheckMediaStream(streamId) && 0 == kind.compare("video")) {
-        renderer->SetVideoTrack(static_cast<RTCVideoTrack*>(track.get()));
-      }
-    }
   } else if (method_call.method_name().compare("mediaStreamRemoveTrack") == 0) {
     if (!method_call.arguments()) {
       result->Error("Bad Arguments", "Null constraints arguments received");
@@ -1224,13 +1246,6 @@ void FlutterWebRTC::DispatchMethodCall(
     // longer noted with the stream.
     received_in_streams_.Remove(streamId, trackId);
     MediaStreamRemoveTrack(stream, track, std::move(result));
-
-    for (int i = 0; i < renders_.size(); i++) {
-      FlutterVideoRenderer* renderer = renders_.at(i).get();
-      if (renderer->CheckVideoTrack(streamId)) {
-        renderer->SetVideoTrack(nullptr);
-      }
-    }
   } else if (method_call.method_name().compare("addTrack") == 0) {
     if (!method_call.arguments()) {
       result->Error("Bad Arguments", "Null constraints arguments received");
@@ -1435,14 +1450,21 @@ void FlutterWebRTC::DispatchMethodCall(
       return;
     }
     const std::string rtpReceiverId = findString(params, "rtpReceiverId");
-    auto receiver = GetRtpReceiverById(pc, rtpReceiverId);
-    if (receiver == nullptr) {
-      result->Error("rtpReceiverFlushJitterBuffer",
-                    "rtpReceiverFlushJitterBuffer() receiver is null");
-      return;
-    }
-    receiver->FlushJitterBuffer();
-    result->Success();
+    // Fogata: in the sender lane, as setVolume.
+    OnConnectionLane(
+        "rtpReceiverFlushJitterBuffer", peerConnectionId, pc, nullptr,
+        [this, rtpReceiverId](RTCPeerConnection* connection, RTCMediaTrack*,
+                              std::unique_ptr<MethodResultProxy> answer) {
+          auto receiver = GetRtpReceiverById(connection, rtpReceiverId);
+          if (receiver == nullptr) {
+            answer->Error("rtpReceiverFlushJitterBuffer",
+                          "rtpReceiverFlushJitterBuffer() receiver is null");
+            return;
+          }
+          receiver->FlushJitterBuffer();
+          answer->Success();
+        },
+        std::move(result));
   } else if (method_call.method_name().compare("rtpSenderSetStreams") == 0) {
     if (!method_call.arguments()) {
       result->Error("Bad Arguments", "Null constraints arguments received");
@@ -1959,6 +1981,7 @@ void FlutterWebRTC::DispatchMethodCall(
       RTCLoggingSeverity severity = str2LogSeverity(severityStr);
       initLoggerCallback(severity);
     }
+    result->Success();
   } else {
     result->NotImplemented();
   }

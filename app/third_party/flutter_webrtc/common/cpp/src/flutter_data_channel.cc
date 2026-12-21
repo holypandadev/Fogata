@@ -1,5 +1,7 @@
 #include "flutter_data_channel.h"
 
+#include "flutter_utf8_sanitize.h"
+
 #include <vector>
 
 namespace flutter_webrtc_plugin {
@@ -64,7 +66,7 @@ void FlutterDataChannel::CreateDataChannel(
   EncodableMap params;
   params[EncodableValue("id")] = EncodableValue(init.id);
   params[EncodableValue("label")] =
-      EncodableValue(data_channel->label().std_string());
+      EncodableValue(SanitizeUtf8ForFlutter(data_channel->label().std_string()));
   params[EncodableValue("flutterId")] = EncodableValue(uuid);
   result->Success(EncodableValue(params));
 }

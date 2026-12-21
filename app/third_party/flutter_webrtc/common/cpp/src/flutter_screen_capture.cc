@@ -376,6 +376,16 @@ void FlutterScreenCapture::StopSoundOf(RTCDesktopCapturer* capturer) {
   }
 }
 
+void FlutterScreenCapture::ForgetDesktopSources() {
+  sources_.clear();
+  if (medialist_.empty()) return;
+  // A list's end waits for its own thread: on the capture worker, as a capturer's.
+  auto lists = std::make_shared<std::map<DesktopType, scoped_refptr<RTCDesktopMediaList>>>(
+      std::move(medialist_));
+  medialist_.clear();
+  base_->capture_worker_.Post(std::string(), [lists]() { lists->clear(); });
+}
+
 void FlutterScreenCapture::GetDesktopSourceThumbnail(
     std::string source_id,
     int width,

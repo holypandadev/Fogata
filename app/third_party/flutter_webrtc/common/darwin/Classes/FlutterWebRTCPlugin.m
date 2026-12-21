@@ -1244,7 +1244,6 @@ static void FlutterWebRTCApplyFieldTrials(void) {
           shouldCallResult = NO;
           stopHandler(^{
             NSLog(@"video capturer stopped, trackID = %@", videoTrack.trackId);
-            self.videoCapturer = nil;
             result(nil);
           });
           [self.videoCapturerStopHandlers removeObjectForKey:videoTrack.trackId];
@@ -2222,6 +2221,10 @@ static void FlutterWebRTCApplyFieldTrials(void) {
                         answer(@{@"transceivers" : transceivers});
                       }
                    result:result];
+  } else if ([@"fogataForgetSources" isEqualToString:call.method]) {
+    // Fogata: the screens and windows listed for the picker, with their pictures.
+    [self fogataForgetSources];
+    result(nil);
   } else if ([@"getDesktopSources" isEqualToString:call.method]) {
     NSDictionary* argsMap = call.arguments;
     [self getDesktopSources:argsMap result:result];
@@ -2293,6 +2296,7 @@ static void FlutterWebRTCApplyFieldTrials(void) {
     NSString* severityStr = argsMap[@"severity"];
     RTCLoggingSeverity severity = [self str2LogSeverity:severityStr];
     [self initLoggerCallback:severity];
+    result(nil);
 #if TARGET_OS_IOS
   } else if ([@"startRecordToFile" isEqualToString:call.method]){
 

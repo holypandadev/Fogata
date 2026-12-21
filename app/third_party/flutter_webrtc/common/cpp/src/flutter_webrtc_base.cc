@@ -3,6 +3,7 @@
 #include "flutter_data_channel.h"
 #include "flutter_peerconnection.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -619,7 +620,8 @@ scoped_refptr<RTCMediaConstraints> FlutterWebRTCBase::ParseMediaConstraints(
 
 bool FlutterWebRTCBase::CreateIceServers(const EncodableList& iceServersArray,
                                          IceServer* ice_servers) {
-  size_t size = iceServersArray.size();
+  // Fogata: as many as the library's array holds.
+  size_t size = std::min(iceServersArray.size(), size_t(kMaxIceServerSize));
   for (size_t i = 0; i < size; i++) {
     IceServer& ice_server = ice_servers[i];
     EncodableMap iceServerMap = GetValue<EncodableMap>(iceServersArray[i]);

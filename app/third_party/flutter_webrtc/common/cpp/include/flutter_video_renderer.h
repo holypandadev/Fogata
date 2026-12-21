@@ -99,6 +99,9 @@ class FlutterVideoRendererManager {
   void VideoRendererDispose(int64_t texture_id,
                             std::unique_ptr<MethodResultProxy> result);
 
+  // Fogata: how many there are, for fogataCounts.
+  size_t RendererCount() const { return renderers_.size(); }
+
  private:
   FlutterWebRTCBase* base_;
   std::map<int64_t, scoped_refptr<FlutterVideoRenderer>> renderers_;

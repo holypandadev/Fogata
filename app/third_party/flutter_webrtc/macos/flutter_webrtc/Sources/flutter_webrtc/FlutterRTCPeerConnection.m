@@ -677,7 +677,7 @@ static os_unfair_lock gRemoteLock = OS_UNFAIR_LOCK_INIT;
   // FogataAudioLanes.h), as each waits for WebRTC's signalling thread.
   __weak RTCPeerConnection* weakConnection = peerConnection;
   __weak RTCDataChannel* weakChannel = dataChannel;
-  NSString* label = dataChannel.label;
+  NSString* label = dataChannel.label ?: @"";
   dispatch_async(dispatch_get_main_queue(), ^{
     // What this block holds goes to the release queue after it, never out here.
     NSMutableArray* held = [NSMutableArray new];

@@ -40,6 +40,10 @@ class FlutterScreenCapture : public MediaListObserver,
   void UpdateDesktopSources(const EncodableList& types,
                             std::unique_ptr<MethodResultProxy> result);
 
+  // Fogata: lets go of the lists and of the pictures of every window in them, once nothing
+  // is shared from them (audit 21-Dec, NA219).
+  void ForgetDesktopSources();
+
   void GetDesktopSourceThumbnail(std::string source_id,
                                  int width,
                                  int height,

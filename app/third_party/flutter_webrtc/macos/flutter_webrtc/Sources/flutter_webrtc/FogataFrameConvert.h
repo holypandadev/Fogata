@@ -20,6 +20,15 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
+// The largest picture drawn from a video track: 8K (7680 by 4320 pixels, the largest
+// screen shared as captured), and no side longer than 8192. Each picture gets a buffer of
+// width * height * 4 bytes, and a peer can send frames up to the codec's 16383 by 16383,
+// a gigabyte each.
+static inline BOOL FogataFrameSizeAllowed(CGFloat width, CGFloat height) {
+  return width > 0 && height > 0 && width <= 8192 && height <= 8192 &&
+         width * height <= 7680.0 * 4320.0;
+}
+
 // A buffer for an NV12 frame's U and V planes, kept by its owner from frame to frame and
 // grown as needed. Starts zeroed; `FogataScratchFree` lets it go.
 typedef struct {

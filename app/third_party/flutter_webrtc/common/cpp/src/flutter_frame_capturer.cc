@@ -75,6 +75,8 @@ bool FlutterFrameCapturer::SaveFrame() {
 
   int width = frame_->width();
   int height = frame_->height();
+  // Fogata: no larger than what is drawn (flutter_video_renderer.h).
+  if (!FrameSizeAllowed(width, height)) return false;
   const int bytes_per_pixel = 4;
   std::vector<uint8_t> pixels(static_cast<size_t>(width) * height *
                               bytes_per_pixel);

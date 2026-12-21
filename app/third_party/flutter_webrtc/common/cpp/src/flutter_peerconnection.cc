@@ -1,5 +1,7 @@
 #include "flutter_peerconnection.h"
 
+#include "flutter_utf8_sanitize.h"
+
 #include "base/scoped_ref_ptr.h"
 #include "flutter_data_channel.h"
 #include "flutter_frame_capturer.h"
@@ -1636,7 +1638,7 @@ void FlutterPeerConnectionObserver::OnDataChannel(
   params[EncodableValue("event")] = "didOpenDataChannel";
   params[EncodableValue("id")] = EncodableValue(channel_id);
   params[EncodableValue("label")] =
-      EncodableValue(data_channel->label().std_string());
+      EncodableValue(SanitizeUtf8ForFlutter(data_channel->label().std_string()));
   params[EncodableValue("flutterId")] = EncodableValue(channel_uuid);
   event_channel_->Success(EncodableValue(params));
 }

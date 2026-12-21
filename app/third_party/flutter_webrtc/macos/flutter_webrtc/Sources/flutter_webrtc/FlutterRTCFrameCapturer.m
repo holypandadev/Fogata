@@ -5,6 +5,7 @@
 #endif
 
 #import "FlutterRTCFrameCapturer.h"
+#import "FogataFrameConvert.h"
 
 @import CoreImage;
 @import CoreVideo;
@@ -34,7 +35,8 @@
 }
 
 - (void)renderFrame:(nullable RTCVideoFrame*)frame {
-  if (_gotFrame || frame == nil)
+  // Fogata: nor one too large to draw.
+  if (_gotFrame || frame == nil || !FogataFrameSizeAllowed(frame.width, frame.height))
     return;
   _gotFrame = true;
   id<RTCVideoFrameBuffer> buffer = frame.buffer;

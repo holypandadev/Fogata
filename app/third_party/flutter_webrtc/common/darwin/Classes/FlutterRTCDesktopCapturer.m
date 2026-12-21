@@ -370,6 +370,14 @@ NSMutableDictionary<NSString*, FlutterScreenCaptureKitCapturer*>* _refreshable =
 #endif
 }
 
+// Fogata: lets go of the lists and of the pictures of every window in them, once nothing is
+// shared from them (audit 21-Dec, NA219).
+- (void)fogataForgetSources {
+  _captureSources = nil;
+  _screen = nil;
+  _window = nil;
+}
+
 - (void)getDesktopSourceThumbnail:(NSDictionary*)argsMap result:(FlutterResult)result {
 #if TARGET_OS_OSX
   NSLog(@"getDesktopSourceThumbnail");

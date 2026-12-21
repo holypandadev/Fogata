@@ -371,6 +371,23 @@ sends sound (see "The microphone's processing while a screen's sound goes out").
   reaches libwebrtc as its `DISABLED`: the size and the frame rate stay whatever the
   network or the processor. macOS already took the name.
 
+## A share through the portal that never begins (Linux)
+
+A start of a share under Wayland was not always answered, and the application then waited
+for ever: the portal closing the session before the share ran, or never answering a request
+(its backend crashed), left it so. `linux/portal_screen_capturer.cc`:
+
+- A session closed while the start is pending answers it as failed ("the system closed the
+  session"). `CreateSession` and `SelectSources` are given 30 s to be answered; `Start`,
+  which waits for the person in the system's dialog, has no limit.
+- PipeWire going away while the screen is captured (its connection's error, or the stream
+  unconnected after it ran) ends the share, told as any capture that ends by itself.
+- What the portal offers (its kinds of source, its cursor modes) is asked for again once it
+  has answered a request, if it could not be read at first: a portal still starting gave
+  none, and windows or the pointer were left out of the share.
+- `common/cpp/test/portal_session_test.cc` (new, in `run_tests.sh`): the plugin's own code
+  against a portal the test plays on a bus of its own.
+
 ## Sound of a shared screen (Linux)
 
 The package's loopback capture records everything the default output plays, so the
@@ -393,7 +410,9 @@ others in a call would hear their own voices back. Instead:
   goes away. For tests, `FOGATA_SCREEN_SOUND_FROM` names the one program whose sound is
   taken (debug builds), judged once the output's executable is known; with `FOGATA_CALL_LOG` set each decision (node, process,
   executable, client's process, `node.link-group`, taken or not and why) goes to standard
-  error as `[ScreenSound]`.
+  error as `[ScreenSound]`. A server that goes away during a share (PipeWire restarted)
+  is connected to again every second until it is back, and its outputs linked as at first:
+  the sound was lost for the rest of the share.
 - `linux/screen_sound_node.h` (new): an output that passes on sound from elsewhere is
   never linked, as it may carry this application's own call played into a sink it reads
   from (the others then heard themselves): a loopback (`pw-loopback`, PipeWire's or
@@ -1221,6 +1240,34 @@ each dispose returns at once while a capturer's stop, a closer and a track's las
 take 800 ms; with the releases held the capture still stops, and the answer comes once they
 are let through.
 
+## Two cameras asked for (macOS)
+
+- `FlutterRTCMediaStream.m`: opening a camera stopped the one already open, whichever track
+  it belonged to, and a track kept its camera only while that was the plugin's last one.
+  Each track now holds its own and stops it alone. A camera or a sound device the system
+  gives no name for is listed with an empty one; it stopped the application.
+
+## The screens and windows listed, let go of (all platforms)
+
+The picker's list kept a picture of every window open, for as long as the application ran.
+
+- The method `fogataForgetSources` (`desktopCapturer.forgetSources()`) lets go of the lists
+  and their pictures. The application calls it when the picker closes with nothing chosen
+  and when a share ends. On Linux and Windows the lists end on the capture worker, as each
+  waits for a thread of its own.
+
+## Small answers and limits (all platforms)
+
+- `flutter_media_stream.cc`: a sound device libwebrtc cannot name is left out of the list
+  (its name was read from memory never written).
+- `flutter_webrtc.cc`: `setVolume` and `rtpReceiverFlushJitterBuffer` run in the sender
+  lane; `setLogSeverity` is answered (on macOS too), as it never was. As the plugin goes,
+  the connections still open are closed and told to forget their observers first.
+- `flutter_webrtc_base.cc`: no more ICE servers are read than the library's list holds (8).
+- `flutter_peerconnection.cc`, `flutter_data_channel.cc`, `FlutterRTCPeerConnection.m`: a
+  data channel's label that is no valid text is cleaned before Dart reads it.
+- `windows/flutter_webrtc_plugin.cc`: every answer is given on the platform thread.
+
 ## Window sharing (macOS)
 
 The package shared a window with WebRTC's own capturer, which takes one still picture
@@ -1236,6 +1283,8 @@ through ScreenCaptureKit like a display, at the asked frame rate:
 - `FlutterRTCDesktopCapturer.m` (both copies, identical): uses it for windows. On macOS 12,
   where a screen still goes through WebRTC's own capturer, the screen picked is the one
   captured; the package always took the default one.
+- `FlutterScreenCaptureKitCapturer.m`: a screen picked that is no longer connected is a
+  share that does not start; the main screen was shared in its place.
 
 ## A candidate that is none (macOS)
 
@@ -1784,6 +1833,9 @@ sends one, at once, where the statistics read every 2 s show only the last frame
   decoder refuses such keyframes before decoding them, a stand-in's buffer gives the size
   refused (`refusedSize`, read by name so WebRTC-SDK's builds, which lack it, still work):
   it is taken as the frame's size, so the stand-in is dropped and told the same way.
+- The still taken of a track (`flutter_frame_capturer.cc`, `FlutterRTCFrameCapturer.m`) and
+  the platform view (`FlutterRTCVideoPlatformView.m`) take no larger picture either; on
+  macOS the limit is `FogataFrameSizeAllowed` in `FogataFrameConvert.h`.
 
 ## The renderer's picture buffer (Linux, Windows)
 

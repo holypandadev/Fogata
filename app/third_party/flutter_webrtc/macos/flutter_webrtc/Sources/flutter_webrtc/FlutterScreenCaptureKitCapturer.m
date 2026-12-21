@@ -285,6 +285,9 @@
         return display;
       }
     }
+    // Fogata: the screen picked is gone (unplugged). The package shared the main one in its
+    // place, which nobody chose (audit 21-Dec, NA213).
+    return nil;
   }
 
   CGDirectDisplayID mainDisplay = CGMainDisplayID();

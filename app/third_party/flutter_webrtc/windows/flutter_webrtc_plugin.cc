@@ -60,7 +60,10 @@ class FlutterWebRTCPluginImpl : public FlutterWebRTCPlugin {
     // handle method call and forward to webrtc native sdk.
     auto method_call_proxy = MethodCallProxy::Create(method_call);
     webrtc_->HandleMethodCall(*method_call_proxy.get(),
-                              MethodResultProxy::Create(std::move(result)));
+                              // Fogata: answered on the platform thread, whichever thread the
+                              // answer comes on, as on Linux (audit 21-Dec, NA216).
+                              MethodResultProxy::Create(std::move(result),
+                                                        task_runner_.get()));
   }
 
  private:

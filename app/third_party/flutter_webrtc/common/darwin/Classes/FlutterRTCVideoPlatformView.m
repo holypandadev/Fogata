@@ -5,6 +5,8 @@
 #import <WebRTC/RTCI420Buffer.h>
 #import <WebRTC/RTCYUVHelper.h>
 
+#import "FogataFrameConvert.h"
+
 @implementation FlutterRTCVideoPlatformView {
   AVSampleBufferDisplayLayer* _videoLayer;
   dispatch_queue_t _sampleBufferQueue;
@@ -67,7 +69,8 @@
 }
 
 - (void)renderFrame:(nullable RTC_OBJC_TYPE(RTCVideoFrame) *)frame {
-  if (!frame) {
+  // Fogata: nor one too large to draw, as the other renderer.
+  if (!frame || !FogataFrameSizeAllowed(frame.width, frame.height)) {
     return;
   }
 

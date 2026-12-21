@@ -381,14 +381,18 @@ scoped_refptr<RTCAudioTrack> FlutterMediaStream::GetUserAudio(
   // Selecting audio input device by sourceId and audio output device by
   // deviceId
 
-  char strRecordingName[256];
-  char strRecordingGuid[256];
+  // Fogata: empty where the audio device names none (no input, or the sound server away),
+  // which was read as whatever was on the stack (audit 21-Dec, NA207).
+  char strRecordingName[RTCAudioDevice::kAdmMaxDeviceNameSize + 1] = {0};
+  char strRecordingGuid[RTCAudioDevice::kAdmMaxGuidSize + 1] = {0};
   int playout_devices = base->audio_device_->PlayoutDevices();
   int recording_devices = base->audio_device_->RecordingDevices();
 
   for (uint16_t i = 0; i < recording_devices; i++) {
-    base->audio_device_->RecordingDeviceName(i, strRecordingName,
-                                             strRecordingGuid);
+    if (base->audio_device_->RecordingDeviceName(i, strRecordingName,
+                                                 strRecordingGuid) != 0) {
+      continue;
+    }
     if (sourceId != "" &&
         sourceId == SanitizeDeviceIdFromAudioBuffers(strRecordingName,
                                                      strRecordingGuid)) {
@@ -405,6 +409,7 @@ scoped_refptr<RTCAudioTrack> FlutterMediaStream::GetUserAudio(
     // Fogata: the system's default, which on Windows need not be the first listed.
     const uint16_t place =
         DefaultAudioPlace(base->audio_device_.get(), true, recording_devices);
+    strRecordingName[0] = strRecordingGuid[0] = 0;
     base->audio_device_->RecordingDeviceName(place, strRecordingName,
                                              strRecordingGuid);
     sourceId =
@@ -412,10 +417,13 @@ scoped_refptr<RTCAudioTrack> FlutterMediaStream::GetUserAudio(
     base->SelectRecordingDevice(place, sourceId);
   }
 
-  char strPlayoutName[256];
-  char strPlayoutGuid[256];
+  char strPlayoutName[RTCAudioDevice::kAdmMaxDeviceNameSize + 1] = {0};
+  char strPlayoutGuid[RTCAudioDevice::kAdmMaxGuidSize + 1] = {0};
   for (uint16_t i = 0; i < playout_devices; i++) {
-    base->audio_device_->PlayoutDeviceName(i, strPlayoutName, strPlayoutGuid);
+    if (base->audio_device_->PlayoutDeviceName(i, strPlayoutName,
+                                               strPlayoutGuid) != 0) {
+      continue;
+    }
     if (deviceId != "" &&
         deviceId ==
             SanitizeDeviceIdFromAudioBuffers(strPlayoutName, strPlayoutGuid)) {
@@ -789,12 +797,14 @@ void FlutterMediaStream::SelectAudioOutput(
   std::shared_ptr<MethodResultProxy> answer(std::move(result));
   FlutterWebRTCBase* base = base_;
   base->devices_worker_.Post("selectAudioOutput", [base, device_id, answer]() {
-    char deviceName[256];
-    char deviceGuid[256];
+    char deviceName[RTCAudioDevice::kAdmMaxDeviceNameSize + 1] = {0};
+    char deviceGuid[RTCAudioDevice::kAdmMaxGuidSize + 1] = {0};
     int playout_devices = base->audio_device_->PlayoutDevices();
     bool found = false;
     for (uint16_t i = 0; i < playout_devices; i++) {
-      base->audio_device_->PlayoutDeviceName(i, deviceName, deviceGuid);
+      if (base->audio_device_->PlayoutDeviceName(i, deviceName, deviceGuid) != 0) {
+        continue;
+      }
       std::string cur_device_id =
           SanitizeDeviceIdFromAudioBuffers(deviceName, deviceGuid);
       if (device_id != "" && device_id == cur_device_id) {
@@ -826,12 +836,14 @@ void FlutterMediaStream::SelectAudioInput(
   std::shared_ptr<MethodResultProxy> answer(std::move(result));
   FlutterWebRTCBase* base = base_;
   base->audio_worker_.Post("selectAudioInput", [base, device_id, answer]() {
-    char deviceName[256];
-    char deviceGuid[256];
+    char deviceName[RTCAudioDevice::kAdmMaxDeviceNameSize + 1] = {0};
+    char deviceGuid[RTCAudioDevice::kAdmMaxGuidSize + 1] = {0};
     int playout_devices = base->audio_device_->RecordingDevices();
     bool found = false;
     for (uint16_t i = 0; i < playout_devices; i++) {
-      base->audio_device_->RecordingDeviceName(i, deviceName, deviceGuid);
+      if (base->audio_device_->RecordingDeviceName(i, deviceName, deviceGuid) != 0) {
+        continue;
+      }
       std::string cur_device_id =
           SanitizeDeviceIdFromAudioBuffers(deviceName, deviceGuid);
       if (device_id != "" && device_id == cur_device_id) {

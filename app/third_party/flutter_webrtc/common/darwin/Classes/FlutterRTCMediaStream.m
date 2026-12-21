@@ -597,11 +597,8 @@ typedef void (^NavigatorUserMediaSuccessCallback)(RTCMediaStream* mediaStream);
 
   if (videoDevice) {
     RTCVideoSource* videoSource = [self.peerConnectionFactory videoSource];
-#if TARGET_OS_OSX
-    if (self.videoCapturer) {
-      [self.videoCapturer stopCapture];
-    }
-#endif
+    // Fogata: the camera already open is left to its own track's stop. The package stopped
+    // it here, and the call that kept it went on with no picture (audit 21-Dec, NA214).
       
     VideoProcessingAdapter *videoProcessingAdapter = [[VideoProcessingAdapter alloc] initWithRTCVideoSource:videoSource];
     self.videoCapturer = [[RTCCameraVideoCapturer alloc] initWithDelegate:videoProcessingAdapter];
@@ -645,9 +642,12 @@ typedef void (^NavigatorUserMediaSuccessCallback)(RTCMediaStream* mediaStream);
                                                                         trackId:trackUUID];
     LocalVideoTrack *localVideoTrack = [[LocalVideoTrack alloc] initWithTrack:videoTrack videoProcessing:videoProcessingAdapter];
       
-    __weak RTCCameraVideoCapturer* capturer = self.videoCapturer;
-    self.videoCapturerStopHandlers[videoTrack.trackId] = ^(CompletionHandler handler) {
-      NSLog(@"Stop video capturer, trackID %@", videoTrack.trackId);
+    // Fogata: held until its track stops, also once another camera is the plugin's own.
+    RTCCameraVideoCapturer* capturer = self.videoCapturer;
+    __weak FlutterWebRTCPlugin* plugin = self;
+    self.videoCapturerStopHandlers[trackUUID] = ^(CompletionHandler handler) {
+      NSLog(@"Stop video capturer, trackID %@", trackUUID);
+      if (plugin.videoCapturer == capturer) plugin.videoCapturer = nil;
       [capturer stopCaptureWithCompletionHandler:handler];
     };
 
@@ -823,7 +823,8 @@ typedef void (^NavigatorUserMediaSuccessCallback)(RTCMediaStream* mediaStream);
       if ([FogataPlayout isOwnDevice:device.deviceId]) continue;
       [sources addObject:@{
         @"deviceId" : device.deviceId,
-        @"label" : device.name,
+        // Fogata: none where the system gave no text WebRTC could read (audit 21-Dec, NA209).
+        @"label" : device.name ?: @"",
         @"kind" : @"audioinput",
       }];
     }
@@ -833,7 +834,8 @@ typedef void (^NavigatorUserMediaSuccessCallback)(RTCMediaStream* mediaStream);
       if ([FogataPlayout isOwnDevice:device.deviceId]) continue;
       [sources addObject:@{
         @"deviceId" : device.deviceId,
-        @"label" : device.name,
+        // Fogata: none where the system gave no text WebRTC could read (audit 21-Dec, NA209).
+        @"label" : device.name ?: @"",
         @"kind" : @"audiooutput",
       }];
     }

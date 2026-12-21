@@ -12,15 +12,8 @@
 #import "FogataFrameConvert.h"
 #import <os/lock.h>
 
-// The largest picture drawn from a video track: 8K (7680 by 4320 pixels, the largest
-// screen shared as captured), and no side longer than 8192. Each picture gets a buffer of
-// width * height * 4 bytes, and a peer can send frames up to the codec's 16383 by 16383,
-// a gigabyte each; larger frames are dropped, and the first of each track is told
-// (event "fogataFrameTooLarge", with its width and height).
-static BOOL FrameSizeAllowed(CGFloat width, CGFloat height) {
-  return width > 0 && height > 0 && width <= 8192 && height <= 8192 &&
-         width * height <= 7680.0 * 4320.0;
-}
+// Frames too large to draw (FogataFrameSizeAllowed) are dropped, and the first of each track
+// is told (event "fogataFrameTooLarge", with its width and height).
 
 @implementation FlutterRTCVideoRenderer {
   CGSize _renderSize;
@@ -210,7 +203,7 @@ static BOOL FrameSizeAllowed(CGFloat width, CGFloat height) {
       height = (int)size.height;
     }
   }
-  if (!FrameSizeAllowed(width, height)) {
+  if (!FogataFrameSizeAllowed(width, height)) {
     os_unfair_lock_lock(&_lock);
     BOOL tell = _videoTrack != nil && !_toldTooLarge;
     BOOL first = !_loggedTooLarge;
