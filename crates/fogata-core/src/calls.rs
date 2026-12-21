@@ -84,6 +84,10 @@ pub const RING_MS: u64 = 30_000;
 /// The one called gives up waiting a little later, in case the caller's "stop" is lost.
 const RING_GRACE_MS: u64 = 10_000;
 
+/// How long the room of a call just answered has to show who is in it before this device
+/// counts as alone there. The one that rang was in it already.
+const SEEN_MS: u64 = 5_000;
+
 /// How long the last one left in a call waits for the others to come back, and how long
 /// someone who left can come back by calling one who is still in it.
 pub const ALONE_MS: u64 = 60_000;
@@ -658,8 +662,9 @@ impl Core {
         tell_capable(&self.inner, group, with).await;
         // The one that rang may be gone from its room by now, without a word that reached
         // this device: then this one waits there alone, and not for ever (audit 21-Dec,
-        // CO210).
-        check_alone(&self.inner, group).await;
+        // CO210). Not looked at right now: the room takes a moment to show who is in it, and
+        // meanwhile this device would seem to wait alone, and take a ring from someone else.
+        check_alone_later(&self.inner, group);
         self.inner.emit(CoreEvent::CallsChanged);
         Ok(())
     }
@@ -2093,6 +2098,23 @@ fn name_of(
         .unwrap_or_else(|| device.short_fingerprint())
 }
 
+/// [`check_alone`] once the room of a call just answered had [`SEEN_MS`] to show who is in it,
+/// if it is still that call.
+fn check_alone_later(inner: &Arc<Inner>, group: GroupId) {
+    let serial = move |inner: &Inner| inner.lock().calls.get(&group).map(|c| c.serial);
+    let answered = serial(inner);
+    let weak = Arc::downgrade(inner);
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(SEEN_MS)).await;
+        if let Some(inner) = weak.upgrade()
+            && answered.is_some()
+            && serial(&inner) == answered
+        {
+            check_alone(&inner, group).await;
+        }
+    });
+}
+
 /// Notes whether this device is the only one left in the call, and ends it when nobody
 /// came back in [`ALONE_MS`].
 async fn check_alone(inner: &Arc<Inner>, group: GroupId) {
@@ -3455,8 +3477,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
-    /// Ana answers a call whose room Bea is gone from by then: her wait alone there starts at
-    /// once, so the call ends on its own (audit 21-Dec, CO210).
+    /// Ana answers a call whose room Bea is gone from by then: her wait alone there starts
+    /// soon, so the call ends on its own (audit 21-Dec, CO210).
     #[tokio::test(flavor = "multi_thread")]
     async fn a_call_answered_in_an_empty_room_does_not_wait_for_ever() {
         let base = std::env::temp_dir().join(format!("fogata-call-empty-{}", std::process::id()));
@@ -3478,8 +3500,17 @@ mod tests {
         )
         .await;
         ana.accept_call(group).await.unwrap();
-        let alone = |inner: &Inner| inner.lock().calls.get(&group).map(|c| c.alone_since);
-        assert!(matches!(alone(&ana.inner), Some(Some(_))));
+        // Not at once, as the room of any call just answered still shows nobody: a ring from
+        // someone else meanwhile hears this device is busy.
+        let busy = || ana.inner.lock().calls.get(&group).map(CallEntry::busy);
+        assert_eq!(busy(), Some(true));
+        for _ in 0..200 {
+            if busy() == Some(false) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(busy(), Some(false));
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -3923,12 +3954,6 @@ mod tests {
         on_joined(&ana.inner, group, bea.public_key(), "Bea").await;
         let phase = ana.inner.lock().calls.get(&group).map(|c| c.phase);
         assert_eq!(phase, Some(CallPhase::Connected));
-        // As with Bea in the room, which this test's node does not have: the wait alone
-        // starts as she leaves, not before.
-        if let Some(call) = ana.inner.lock().calls.get_mut(&group) {
-            call.alone_since = None;
-            call.heard = true;
-        }
         on_left(&ana.inner, group, bea.public_key()).await;
         let alone = ana
             .inner
