@@ -10,6 +10,7 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:fogata/src/app_state.dart';
 import 'package:fogata/src/call.dart';
 import 'package:fogata/src/rust/api/types.dart';
+import 'package:fogata/src/rust/frb_generated.dart';
 
 import 'call_net.dart';
 import 'fake_time.dart';
@@ -70,9 +71,24 @@ const _bridge = UiMediaBridge(
   password: 'p',
 );
 
+/// The core, as far as a call the room makes asks it: the media bridge, given when the test
+/// says. A call with none does not start (audit 21-Dec, BA104).
+class _Core implements RustLibApi {
+  Completer<UiMediaBridge> bridge = Completer();
+
+  @override
+  Future<UiMediaBridge> crateApiAppMediaBridge() => bridge.future;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) =>
+      throw UnimplementedError('${invocation.memberName}');
+}
+
 void main() {
   final messenger =
       TestWidgetsFlutterBinding.ensureInitialized().defaultBinaryMessenger;
+  final core = _Core();
+  setUpAll(() => RustLib.initMock(api: core));
   var textures = 0;
   final sent = <(String, String)>[];
 
@@ -226,9 +242,14 @@ void main() {
       );
       await pumpEventQueue();
       expect(state.signalsKeptFor('g'), 1);
-      await state.startCallForTests('g');
+      // Handed to the call as it is made, while it still waits for its media bridge.
+      core.bridge = Completer();
+      final starting = state.startCallForTests('g');
+      await pumpEventQueue();
       expect(state.signalsKeptFor('g'), 0);
       expect(state.call?.signalsWaiting, 1);
+      core.bridge.completeError(StateError('the test ends here'));
+      await starting;
       await state.endCallForTests();
       await events.close();
     },
