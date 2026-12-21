@@ -5,13 +5,20 @@
 # builds: the same sources give the same archive. Nothing here publishes anything; a release
 # of holypandadev/fogata-libwebrtc is made by hand from the artifact.
 #
-#   runs on a push to a branch named lab/webrtc-*, or: gh workflow run libwebrtc.yml --ref <branch>
+#   runs on a push to a lab/ branch that changes the build (tools/webrtc), this workflow,
+#   or what names the archives (the ini, the podspec): the commit that takes a new library
+#   is compared too, not only the one that built it (audit 21-Dec, RT103); or by hand:
+#   gh workflow run libwebrtc.yml --ref <branch>
 name: libwebrtc
 
 on:
   push:
-    branches: ["lab/webrtc-*"]
-    paths: ["tools/webrtc/**", ".github/workflows/libwebrtc.yml"]
+    branches: ["lab/**"]
+    paths:
+      - "tools/webrtc/**"
+      - ".github/workflows/libwebrtc.yml"
+      - "app/third_party/flutter_webrtc/third_party/libwebrtc_version.ini"
+      - "app/macos/WebRTC-SDK.podspec"
   workflow_dispatch:
 
 permissions:
