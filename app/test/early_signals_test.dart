@@ -122,6 +122,27 @@ void main() {
     expect(taken, contains('a=end-of-candidates'));
   });
 
+  test('a description whose lines end in a bare line feed is looked at too '
+      '(audit 21-Dec, MC201)', () {
+    const sdp =
+        'v=0\nm=video 9 UDP/TLS/RTP/SAVPF 96\na=rtpmap:96 VP8/90000\n'
+        'a=fmtp:96 x-google-min-bitrate=9000;x-google-start-bitrate=90000\n'
+        'a=candidate:1 1 udp 1 leak.example.local 50000 typ host\n';
+    final taken = peerBitrates(sdp);
+    expect(taken, isNot(contains('leak.example')));
+    expect(taken, isNot(contains('min-bitrate')));
+    expect(taken, contains('x-google-start-bitrate=$maxStartKbps'));
+  });
+
+  test('an ice signal with nothing in it never reaches the plugin as nulls '
+      '(audit 21-Dec, NA201)', () {
+    expect(iceCandidate({'t': 'ice'}), isNull);
+    expect(iceCandidate({'t': 'ice', 'candidate': '', 'mid': '0'}), isNull);
+    final bare = iceCandidate({'t': 'ice', 'candidate': 'candidate:1'})!;
+    expect(bare.sdpMid, '');
+    expect(bare.sdpMLineIndex, 0);
+  });
+
   test('candidates too long or for no channel of a call are dropped', () {
     const line =
         'candidate:842163049 1 udp 1677729535 192.0.2.7 50000 typ srflx raddr 0.0.0.0 '

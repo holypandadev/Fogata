@@ -263,11 +263,8 @@ extension _Signalling on Call {
           _trace('candidate from ${_short(from)} not a relay address: dropped');
           return;
         }
-        final candidate = RTCIceCandidate(
-          message['candidate'] as String?,
-          message['mid'] as String?,
-          message['index'] as int?,
-        );
+        final candidate = iceCandidate(message);
+        if (candidate == null) return;
         if (peer._described && peer.connection != null) {
           if (peer._candidates++ >= CallPeer.maxCandidates) return;
           await peer.connection!.addCandidate(candidate);

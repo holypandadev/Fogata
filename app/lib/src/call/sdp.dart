@@ -268,7 +268,9 @@ const maxStartKbps = 2 * cameraStartKbps;
 /// bridge goes ([relayCandidate]).
 @visibleForTesting
 String peerBitrates(String sdp) {
-  final lines = sdp.split('\r\n');
+  // As WebRTC reads them: split at `\r\n` alone, a description whose lines end in a bare
+  // line feed would be one line here, and nothing in it looked at.
+  final lines = _sdpLines(sdp);
   final out = <String>[];
   for (final line in lines) {
     if (line.startsWith('a=candidate:') && !relayCandidate(line.substring(2))) {
@@ -459,6 +461,20 @@ bool relayCandidate(String? candidate) {
         final n = int.tryParse(b);
         return n != null && n >= 0 && n <= 255 && '$n' == b;
       });
+}
+
+/// The candidate an `ice` signal carries, as the plugin takes it; null when it carries none
+/// (no more candidates: nothing to add). The channel's name is never null: the macOS plugin
+/// takes no null there.
+@visibleForTesting
+RTCIceCandidate? iceCandidate(Map<String, dynamic> message) {
+  final candidate = message['candidate'] as String?;
+  if (candidate == null || candidate.isEmpty) return null;
+  return RTCIceCandidate(
+    candidate,
+    message['mid'] as String? ?? '',
+    message['index'] as int? ?? 0,
+  );
 }
 
 /// A candidate sent alone: its line no longer than [maxCandidateBytes], and the channel
