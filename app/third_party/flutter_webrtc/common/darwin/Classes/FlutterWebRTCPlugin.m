@@ -457,23 +457,30 @@ static void FlutterWebRTCApplyFieldTrials(void) {
 }
 
 -(void) initLoggerCallback:(RTCLoggingSeverity)severity {
-  if(loggerCallback == nil) {
+  // Fogata: the logger takes its severity as it starts, so it is told it before, and starts
+  // again for another one. It was told after: every line down to information was handed over,
+  // whatever was asked. Asked for none, it does not run.
+  if (loggerCallback == nil) {
     loggerCallback = [RTC_OBJC_TYPE(RTCCallbackLogger) new];
-    // Fogata: with FOGATA_WEBRTC_LOG set, libwebrtc's log also goes to standard error.
-    const BOOL toStderr = getenv("FOGATA_WEBRTC_LOG") != NULL;
-    // The logger is an ivar and keeps this block, so a strong self would be a
-    // retain cycle that keeps the plugin alive after its engine is gone.
-    __weak FlutterWebRTCPlugin* weakSelf = self;
-    [loggerCallback start:^(NSString *logMessage) {
-      if (toStderr) fprintf(stderr, "%s\n", logMessage.UTF8String);
-      postEvent(weakSelf.eventSink, @{
-        @"event" : @"onLogData",
-        @"data" : logMessage
-      });
-    }];
+  } else {
+    [loggerCallback stop];
   }
-
   loggerCallback.severity = severity;
+  if (severity == RTCLoggingSeverityNone) {
+    return;
+  }
+  // Fogata: with FOGATA_WEBRTC_LOG set, libwebrtc's log also goes to standard error.
+  const BOOL toStderr = getenv("FOGATA_WEBRTC_LOG") != NULL;
+  // The logger is an ivar and keeps this block, so a strong self would be a
+  // retain cycle that keeps the plugin alive after its engine is gone.
+  __weak FlutterWebRTCPlugin* weakSelf = self;
+  [loggerCallback start:^(NSString *logMessage) {
+    if (toStderr) fprintf(stderr, "%s\n", logMessage.UTF8String);
+    postEvent(weakSelf.eventSink, @{
+      @"event" : @"onLogData",
+      @"data" : logMessage
+    });
+  }];
 }
 
 -(RTCLoggingSeverity)str2LogSeverity:(NSString*)str {
