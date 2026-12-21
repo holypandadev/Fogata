@@ -146,7 +146,9 @@ QUIC in 4.2 and the bounds of incoming connections in 3.2, says why):
    apps). There, and everywhere, `KNOWN_RETRIES` (16) of the places are kept for addresses
    that had a connection, or replied to a dial, within `on_link::KNOWN_FOR` (10 minutes):
    forged addresses take the other places, and take these only by forging the addresses
-   of the device's own peers, a few of each at most; a new peer of the network that never
+   of the device's own peers, a few of each at most (addresses the node only vouches for,
+   as anyone who answers mDNS can have it do, take half of them at most,
+   `VOUCHED_RETRIES`); a table that was refused is asked for again five minutes later; a new peer of the network that never
    connected can still be kept out over QUIC while it lasts on Android (TCP and
    connections already open are untouched). Below that queue, handshakes are answered as upstream does. Earlier attempts each slowed the network lab's
    `dht-liars` past its limit (whose public hosts share one network with the devices, so
@@ -158,8 +160,9 @@ QUIC in 4.2 and the bounds of incoming connections in 3.2, says why):
    `the_send_queue_is_read`,
    `retries_to_unproven_addresses_of_the_link_are_bounded_and_come_back`,
    `one_address_takes_a_few_retry_places_only`,
-   `addresses_known_lately_keep_retry_places_of_their_own`, and in `src/neighbours.rs`
-   `the_table_is_read`, `only_a_known_neighbour_sends_at_once`, `the_kernel_answers`
+   `addresses_known_lately_keep_retry_places_of_their_own`,
+   `addresses_only_vouched_for_leave_places_to_those_that_answered`, and in `src/neighbours.rs`
+   `a_refused_table_is_asked_for_again_later`, `the_table_is_read`, `only_a_known_neighbour_sends_at_once`, `the_kernel_answers`
    (Linux). A send queue that
    cannot be read (a system policy that refuses `SIOCOUTQ` on UDP sockets) counts as
    crowded, and is said once in the log.

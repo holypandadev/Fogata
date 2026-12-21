@@ -358,7 +358,7 @@ fn link_turn(
     answers: bool,
     queued: Option<usize>,
     knows: impl FnOnce() -> bool,
-    knew: impl FnOnce() -> bool,
+    knew: impl FnOnce() -> on_link::Knew,
     retries: &mut LinkRetries,
     ip: IpAddr,
     now: Instant,
@@ -379,6 +379,11 @@ fn link_turn(
 /// again) still gets a retry and comes back with its proof.
 const KNOWN_RETRIES: usize = 16;
 
+/// Fogata: of [`KNOWN_RETRIES`], those that addresses only vouched for may take: anyone on
+/// the network has the node vouch for addresses, by answering mDNS as from them, so these
+/// leave the rest to addresses where a host did answer (audit 21-Dec, NW208).
+const VOUCHED_RETRIES: usize = KNOWN_RETRIES / 2;
+
 /// Fogata: retry packets one address of the device's own networks may be sent within
 /// [`on_link::LINGER`]: a host that is there comes back with the proof after one, so a few
 /// cover a lost packet, and one address (forged or not) cannot take every place of
@@ -391,18 +396,20 @@ const LINK_RETRIES_PER_ADDRESS: usize = 3;
 #[derive(Debug, Default)]
 struct LinkRetries {
     sent: VecDeque<(Instant, IpAddr)>,
-    /// The same, to addresses a host was at lately: [`KNOWN_RETRIES`] at most.
+    /// The same, to addresses a host was at lately: [`KNOWN_RETRIES`] at most, with those
+    /// only vouched for, [`VOUCHED_RETRIES`] at most.
     known: VecDeque<(Instant, IpAddr)>,
+    vouched: VecDeque<(Instant, IpAddr)>,
     /// Whether the bound was said in the log since it was last free.
     said: bool,
 }
 
 impl LinkRetries {
     /// Takes a place for a retry packet sent to `ip` `now`, if one is free: one of
-    /// [`KNOWN_RETRIES`] when a host was there lately (`knew`), and when those are taken, or
-    /// it was not, one of the others.
-    fn take(&mut self, ip: IpAddr, knew: bool, now: Instant) -> bool {
-        for sent in [&mut self.sent, &mut self.known] {
+    /// [`KNOWN_RETRIES`] when a host was there lately or the node vouches for it (`knew`),
+    /// and when those are taken, or neither, one of the others.
+    fn take(&mut self, ip: IpAddr, knew: on_link::Knew, now: Instant) -> bool {
+        for sent in [&mut self.sent, &mut self.known, &mut self.vouched] {
             while sent
                 .front()
                 .is_some_and(|(at, _)| now.saturating_duration_since(*at) >= on_link::LINGER)
@@ -412,12 +419,21 @@ impl LinkRetries {
         }
         let to =
             |sent: &VecDeque<(Instant, IpAddr)>| sent.iter().filter(|(_, to)| *to == ip).count();
-        if to(&self.sent) + to(&self.known) >= LINK_RETRIES_PER_ADDRESS {
+        if to(&self.sent) + to(&self.known) + to(&self.vouched) >= LINK_RETRIES_PER_ADDRESS {
             return false;
         }
-        if knew && self.known.len() < KNOWN_RETRIES {
-            self.known.push_back((now, ip));
-            return true;
+        if self.known.len() + self.vouched.len() < KNOWN_RETRIES {
+            match knew {
+                on_link::Knew::Host => {
+                    self.known.push_back((now, ip));
+                    return true;
+                }
+                on_link::Knew::Vouched if self.vouched.len() < VOUCHED_RETRIES => {
+                    self.vouched.push_back((now, ip));
+                    return true;
+                }
+                _ => {}
+            }
         }
         if self.sent.len() >= LINK_RETRIES - KNOWN_RETRIES {
             // Handshakes from the local network go unanswered while this lasts: said once
@@ -1162,7 +1178,7 @@ fn socketaddr_to_multiaddr(socket_addr: &SocketAddr, version: ProtocolVersion) -
 mod tests {
     use futures::future::poll_fn;
 
-    use super::*;
+    use super::{on_link::Knew, *};
 
     #[test]
     fn multiaddr_to_udp_conversion() {
@@ -1547,7 +1563,7 @@ mod tests {
                 answers,
                 queued,
                 || false,
-                || false,
+                || Knew::No,
                 &mut LinkRetries::default(),
                 ip,
                 now,
@@ -1581,7 +1597,7 @@ mod tests {
                 false,
                 crowded_queue,
                 || false,
-                || false,
+                || Knew::No,
                 &mut retries,
                 at,
                 now,
@@ -1593,7 +1609,7 @@ mod tests {
             false,
             crowded_queue,
             || false,
-            || false,
+            || Knew::No,
             &mut retries,
             ip,
             now,
@@ -1611,7 +1627,7 @@ mod tests {
             false,
             crowded_queue,
             || true,
-            || false,
+            || Knew::No,
             &mut retries,
             ip,
             now,
@@ -1623,7 +1639,7 @@ mod tests {
             false,
             Some(0),
             || panic!("asked"),
-            || false,
+            || Knew::No,
             &mut retries,
             ip,
             now,
@@ -1645,24 +1661,24 @@ mod tests {
         let mut retries = LinkRetries::default();
         let start = Instant::now();
         for i in 0..LINK_RETRIES - KNOWN_RETRIES {
-            assert!(retries.take(host(i), false, start));
+            assert!(retries.take(host(i), Knew::No, start));
         }
         assert!(
-            !retries.take(host(1000), false, start + Duration::from_secs(1)),
+            !retries.take(host(1000), Knew::No, start + Duration::from_secs(1)),
             "past the bound"
         );
         assert!(
-            retries.take(host(1000), false, start + on_link::LINGER),
+            retries.take(host(1000), Knew::No, start + on_link::LINGER),
             "a place back after LINGER"
         );
         for i in 1..LINK_RETRIES - KNOWN_RETRIES {
             assert!(
-                retries.take(host(1000 + i), false, start + on_link::LINGER),
+                retries.take(host(1000 + i), Knew::No, start + on_link::LINGER),
                 "every place back"
             );
         }
         assert!(
-            !retries.take(host(2000), false, start + on_link::LINGER),
+            !retries.take(host(2000), Knew::No, start + on_link::LINGER),
             "and no more than the bound"
         );
     }
@@ -1673,17 +1689,36 @@ mod tests {
         let mut retries = LinkRetries::default();
         let start = Instant::now();
         for _ in 0..LINK_RETRIES_PER_ADDRESS {
-            assert!(retries.take(host(1), false, start));
+            assert!(retries.take(host(1), Knew::No, start));
         }
-        assert!(!retries.take(host(1), false, start), "past its share");
+        assert!(!retries.take(host(1), Knew::No, start), "past its share");
         assert!(
-            retries.take(host(2), false, start),
+            retries.take(host(2), Knew::No, start),
             "another still gets one"
         );
         assert!(
-            retries.take(host(1), false, start + on_link::LINGER),
+            retries.take(host(1), Knew::No, start + on_link::LINGER),
             "its places back after LINGER"
         );
+    }
+
+    /// Addresses the node only vouches for (anyone can have it do so) take half the places
+    /// kept for known ones, and leave the rest (audit 21-Dec, NW208).
+    #[test]
+    fn addresses_only_vouched_for_leave_places_to_those_that_answered() {
+        let mut retries = LinkRetries::default();
+        let start = Instant::now();
+        for i in 0..LINK_RETRIES - KNOWN_RETRIES {
+            assert!(retries.take(host(i), Knew::No, start));
+        }
+        for i in 0..VOUCHED_RETRIES {
+            assert!(retries.take(host(1000 + i), Knew::Vouched, start));
+        }
+        assert!(!retries.take(host(1500), Knew::Vouched, start));
+        for i in 0..KNOWN_RETRIES - VOUCHED_RETRIES {
+            assert!(retries.take(host(2000 + i), Knew::Host, start));
+        }
+        assert!(!retries.take(host(2500), Knew::Host, start));
     }
 
     /// Addresses a host was at lately have retry places of their own, which a crowd of
@@ -1694,29 +1729,29 @@ mod tests {
         let mut retries = LinkRetries::default();
         let start = Instant::now();
         for i in 0..LINK_RETRIES - KNOWN_RETRIES {
-            assert!(retries.take(host(i), false, start));
+            assert!(retries.take(host(i), Knew::No, start));
         }
         assert!(
-            !retries.take(host(500), false, start),
+            !retries.take(host(500), Knew::No, start),
             "the others' are taken"
         );
         for i in 0..KNOWN_RETRIES {
             assert!(
-                retries.take(host(1000 + i), true, start),
+                retries.take(host(1000 + i), Knew::Host, start),
                 "a known one, {i}"
             );
         }
-        assert!(!retries.take(host(2000), true, start), "every place taken");
+        assert!(!retries.take(host(2000), Knew::Host, start), "every place taken");
         let mut retries = LinkRetries::default();
         for _ in 0..LINK_RETRIES_PER_ADDRESS {
-            assert!(retries.take(host(1), true, start));
+            assert!(retries.take(host(1), Knew::Host, start));
         }
-        assert!(!retries.take(host(1), true, start), "past its share");
+        assert!(!retries.take(host(1), Knew::Host, start), "past its share");
         for i in 0..KNOWN_RETRIES - LINK_RETRIES_PER_ADDRESS {
-            assert!(retries.take(host(10 + i), true, start));
+            assert!(retries.take(host(10 + i), Knew::Host, start));
         }
         assert!(
-            retries.take(host(100), true, start),
+            retries.take(host(100), Knew::Host, start),
             "its own taken, a known one takes another place"
         );
         assert_eq!(retries.sent.len(), 1);

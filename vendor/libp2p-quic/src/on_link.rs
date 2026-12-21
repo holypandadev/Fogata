@@ -357,6 +357,16 @@ impl Room {
     }
 }
 
+/// What is known of a host at an address (see [`DialRoom::knew`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Knew {
+    No,
+    /// The node vouches for it now.
+    Vouched,
+    /// A host was there lately, or a proven peer's address.
+    Host,
+}
+
 impl DialRoom {
     fn lock(&self) -> MutexGuard<'_, Room> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
@@ -374,9 +384,15 @@ impl DialRoom {
     /// on the same network, never connected yet, is answered too while a host of the network
     /// forges first packets where the neighbours cannot be read (Android; audit 21-Dec,
     /// NW105).
-    pub(crate) fn knew(&self, ip: &IpAddr) -> bool {
+    pub(crate) fn knew(&self, ip: &IpAddr) -> Knew {
         let lately = self.lock().knew(ip);
-        lately || is_proven(ip) || vouches().holds_any(ip, Instant::now())
+        if lately || is_proven(ip) {
+            Knew::Host
+        } else if vouches().holds_any(ip, Instant::now()) {
+            Knew::Vouched
+        } else {
+            Knew::No
+        }
     }
 
     /// Notes that `ip` set up a connection, until the returned guard is dropped with it.
@@ -1030,10 +1046,10 @@ mod tests {
             ]));
         }
         assert!(!room.lock().knew(&peer), "pushed out of the answered table");
-        assert!(room.knew(&peer));
-        assert!(!room.knew(&other));
+        assert_eq!(room.knew(&peer), Knew::Host);
+        assert_eq!(room.knew(&other), Knew::No);
         set_proven([]);
-        assert!(!room.knew(&peer));
+        assert_eq!(room.knew(&peer), Knew::No);
     }
 
     /// An address the node vouches for (a peer mDNS found there, being dialled) counts as
@@ -1042,10 +1058,10 @@ mod tests {
     fn an_address_vouched_for_is_known_before_it_connects() {
         let room = DialRoom::default();
         let found = IpAddr::from([10, 9, 8, 1]);
-        assert!(!room.knew(&found));
+        assert_eq!(room.knew(&found), Knew::No);
         vouch(found, Some(PeerId::random()));
-        assert!(room.knew(&found));
-        assert!(!room.knew(&IpAddr::from([10, 9, 8, 2])));
+        assert_eq!(room.knew(&found), Knew::Vouched);
+        assert_eq!(room.knew(&IpAddr::from([10, 9, 8, 2])), Knew::No);
     }
 
     #[test]

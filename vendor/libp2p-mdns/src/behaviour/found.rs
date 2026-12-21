@@ -44,6 +44,11 @@ struct Address {
 }
 
 impl Peer {
+    /// Whether a connection was made to it at an address told here.
+    fn reached(&self) -> bool {
+        self.addresses.values().any(|a| a.reached)
+    }
+
     fn expires(&self) -> Option<Instant> {
         self.addresses.values().map(|a| a.expires).max()
     }
@@ -59,7 +64,8 @@ impl Discovered {
     /// (or later, if it was known until later). Returns whether the address is new, and the
     /// addresses of the peers dropped to make room for it: past [`MAX_PEERS_PER_SOURCE`],
     /// the one of the same source that expires first; past [`MAX_PEERS`], that of the
-    /// source with the most peers, so that one source cannot push out the others.
+    /// source with the most peers, so that one source cannot push out the others. One
+    /// reached goes only when every other of them was.
     ///
     /// For a peer already known, only its source adds addresses freely. Another address
     /// adds only addresses of its own (the same computer answering from a second
@@ -106,7 +112,11 @@ impl Discovered {
             Some(from)
         } else if self.peers.len() >= MAX_PEERS {
             let mut counts: HashMap<IpAddr, usize> = HashMap::new();
-            for p in self.peers.values() {
+            // Peers reached are not among those that make room: a neighbour that answers
+            // from many made-up addresses, one peer from each, would otherwise make the
+            // address of a real one that has two the one with the most.
+            let any = self.peers.values().any(|p| !p.reached());
+            for p in self.peers.values().filter(|p| !any || !p.reached()) {
                 *counts.entry(p.from).or_default() += 1;
             }
             counts.into_iter().max_by_key(|(_, n)| *n).map(|(ip, _)| ip)
@@ -118,7 +128,7 @@ impl Discovered {
                 .peers
                 .iter()
                 .filter(|(_, p)| p.from == source)
-                .min_by_key(|(_, p)| p.expires())
+                .min_by_key(|(_, p)| (p.reached(), p.expires()))
                 .map(|(id, _)| *id);
             if let Some(gone) = first.and_then(|id| self.peers.remove_entry(&id)) {
                 dropped.extend(gone.1.addresses.into_keys().map(|a| (gone.0, a)));
@@ -140,8 +150,10 @@ impl Discovered {
         let Some(known) = self.peers.get_mut(peer) else {
             return;
         };
+        // As mDNS tells them, addresses end in the peer's id; a dial's may or may not.
         let address = without_peer(address);
-        if let Some(at) = known.addresses.get_mut(&address) {
+        let told = (known.addresses.iter_mut()).find(|(told, _)| without_peer(told) == address);
+        if let Some((_, at)) = told {
             at.reached = true;
             known.from = at.told_by;
         }
@@ -369,6 +381,40 @@ mod tests {
         }
         assert!(found.addresses(&friend).contains(&real));
         assert_eq!(found.source(&friend), Some(honest));
+    }
+
+    /// Addresses as mDNS tells them, with the peer's id at their end, and a dial that says
+    /// them with it or without: reached all the same (audit 21-Dec, NW205). A peer reached
+    /// makes no room for made-up ones, from one address or from many.
+    #[test]
+    fn a_peer_reached_at_an_address_with_its_id_is_kept() {
+        for dialled_with_id in [true, false] {
+            let mut found = Discovered::default();
+            let later = Instant::now() + Duration::from_secs(60);
+            let honest: IpAddr = [192, 168, 1, 20].into();
+            let neighbour: IpAddr = [192, 168, 1, 66].into();
+            let friend = PeerId::random();
+            let made_up = with_peer(address_at("192.168.1.66", 0), friend);
+            found.insert(friend, made_up, later, neighbour);
+            let plain = address_at("192.168.1.20", 0);
+            let real = with_peer(plain.clone(), friend);
+            assert!(found.insert(friend, real.clone(), later, honest).0);
+            let dialled = if dialled_with_id { &real } else { &plain };
+            found.reached(&friend, dialled);
+            assert_eq!(found.source(&friend), Some(honest));
+            // A second peer of the honest address, and one from each of many made-up ones.
+            found.insert(PeerId::random(), address(7), later, honest);
+            let long = later + Duration::from_secs(60);
+            for i in 0..2 * MAX_PEERS {
+                let from = [10, 0, (i / 256) as u8, (i % 256) as u8].into();
+                found.insert(PeerId::random(), address(i), long, from);
+            }
+            // And made-up ones that answer as the honest address.
+            for i in 0..2 * MAX_PEERS_PER_SOURCE {
+                found.insert(PeerId::random(), address(i), long, honest);
+            }
+            assert!(found.addresses(&friend).contains(&real));
+        }
     }
 
     #[test]

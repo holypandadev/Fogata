@@ -62,23 +62,32 @@ fn cached(
     Some(found)
 }
 
+/// How long a table that was refused is left alone.
+const REFUSED_FOR: Duration = Duration::from_secs(5 * 60);
+
+/// Whether the table is asked for at `now`, last refused at `refused`.
+fn may_ask(refused: Option<Instant>, now: Instant) -> bool {
+    refused.is_none_or(|at| now.saturating_duration_since(at) >= REFUSED_FOR)
+}
+
 /// Whether the kernel holds a link-layer address for `ip` that a packet leaves with at once:
 /// reachable, stale, waiting to be checked or being checked, set by hand, or needing none.
 /// False where the table cannot be read.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub(crate) fn known(ip: IpAddr) -> bool {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    // A table refused once is not asked for again: a system that keeps it from the app
-    // would log every refusal.
-    static REFUSED: AtomicBool = AtomicBool::new(false);
-    if REFUSED.load(Ordering::Relaxed) {
+    // A table refused is not asked for again for a while: a system that keeps it from the
+    // app would log every refusal, and one refused once for want of a descriptor, say, is
+    // read again later (audit 21-Dec, NW208).
+    static REFUSED: Mutex<Option<Instant>> = Mutex::new(None);
+    let refused = || REFUSED.lock().unwrap_or_else(|e| e.into_inner());
+    if !may_ask(*refused(), Instant::now()) {
         return false;
     }
     static READING: Mutex<Reading> = Mutex::new([None, None]);
     match cached(&READING, ip, Instant::now(), || table(ip)) {
         Some(found) => found,
         None => {
-            if !REFUSED.swap(true, Ordering::Relaxed) {
+            if refused().replace(Instant::now()).is_none() {
                 tracing::info!(
                     "the kernel's table of neighbours cannot be read: handshakes from the \
                      local network take retry places while the send queue is crowded"
@@ -413,5 +422,14 @@ mod tests {
         assert!(table("192.0.2.1".parse().unwrap()).is_some());
         assert!(table("2001:db8::1".parse().unwrap()).is_some());
         assert!(!known("192.0.2.1".parse().unwrap()));
+    }
+
+    /// A table refused once is asked for again after a while, not at once.
+    #[test]
+    fn a_refused_table_is_asked_for_again_later() {
+        let now = Instant::now();
+        assert!(may_ask(None, now));
+        assert!(!may_ask(Some(now), now + REFUSED_FOR / 2));
+        assert!(may_ask(Some(now), now + REFUSED_FOR));
     }
 }
