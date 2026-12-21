@@ -3,6 +3,7 @@
 #endif
 
 #include "flutter_frame_capturer.h"
+#include "flutter_video_renderer.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <chrono>
