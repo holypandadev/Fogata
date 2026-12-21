@@ -237,6 +237,44 @@ void NoServer() {
   pwfake::SetReachable(true);
 }
 
+// The server goes away and comes back (PipeWire restarted, as after an update): the capture
+// connects again by itself and links what the new server tells of (audit 21-Dec, NA215); one
+// stopped while there is no server is let go of at once.
+void Restarted() {
+  PipeWireAppsCapturer capture;
+  Check(capture.Start(nullptr), "the capture starts before a restart");
+  pw_core* old = pwfake::NewestCore();
+  pwfake::SetReachable(false);
+  pwfake::Post(old, [old] { pwfake::LoseConnection(old); });
+  std::this_thread::sleep_for(std::chrono::milliseconds(200));
+  pwfake::SetReachable(true);
+  pw_core* core = old;
+  uint32_t node = SPA_ID_INVALID;
+  for (int i = 0; i < 1000 && node == SPA_ID_INVALID; i++) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    core = pwfake::NewestCore();
+    if (core != old && core != nullptr) node = pwfake::StreamNode(core);
+  }
+  Check(node != SPA_ID_INVALID, "connected again after a restart");
+  if (node == SPA_ID_INVALID) return;
+  const uint32_t in = Inputs(core);
+  pwfake::Post(core, [core] {
+    Stereo(core, 40, 30);
+    pwfake::NodeInfo(core, 40,
+                     {{PW_KEY_APP_PROCESS_ID, "5151"}, {PW_KEY_APP_PROCESS_BINARY, "player"}});
+  });
+  pwfake::Drain(core);
+  Expect(core, {{41, in + 1}, {42, in + 2}}, "a player after a restart");
+  pwfake::SetReachable(false);
+  pwfake::Post(core, [core] { pwfake::LoseConnection(core); });
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  const auto start = std::chrono::steady_clock::now();
+  capture.Stop();
+  Check(std::chrono::steady_clock::now() - start < std::chrono::milliseconds(500),
+        "stopped at once while there is no server");
+  pwfake::SetReachable(true);
+}
+
 // The server's events keep coming on PipeWire's thread (outputs, their properties and
 // ports, outputs going) while the platform thread stops the capture at any moment of
 // them, as a share that ends while applications come and go.
@@ -282,6 +320,7 @@ int main() {
   Outputs();
   OneProgram();
   NoServer();
+  Restarted();
   Races();
   if (failures == 0) std::printf("screen_sound_capture_test: ok\n");
   return failures == 0 ? 0 : 1;

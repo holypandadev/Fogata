@@ -9,14 +9,18 @@
 #include <unistd.h>
 
 #include <atomic>
+#include <chrono>
 #include <climits>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <iostream>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -141,6 +145,7 @@ struct PipeWireAppsCapturer::State {
   spa_hook registry_listener{};
   pw_stream* stream = nullptr;
   spa_hook stream_listener{};
+  spa_hook core_listener{};
   uint32_t node = SPA_ID_INVALID;
 
   std::map<uint32_t, Node> nodes;
@@ -156,6 +161,12 @@ struct PipeWireAppsCapturer::State {
   std::vector<int16_t> pending;
   // Fogata: set by Quiet, read on PipeWire's thread: no sound is fed from then on.
   std::atomic<bool> quiet{false};
+  // Whether the connection was lost, and the thread that makes it again (Keep).
+  std::mutex keep_lock;
+  std::condition_variable keep_wake;
+  bool lost = false;
+  bool closing = false;
+  std::thread keeper;
   // Teardown's, which Close and the destructor may run on two threads.
   std::mutex close_lock;
 };
@@ -427,6 +438,21 @@ void OnProcess(void* data) {
   pw_stream_queue_buffer(s->stream, buffer);
 }
 
+// An error of the connection itself (id PW_ID_CORE), such as EPIPE as the server goes away.
+void OnCoreError(void* data, uint32_t id, int, int, const char* message) {
+  if (id != PW_ID_CORE) return;
+  auto s = static_cast<State*>(data);
+  std::cerr << "[ScreenSound] connection lost: " << (message ? message : "") << "\n";
+  {
+    std::lock_guard<std::mutex> guard(s->keep_lock);
+    s->lost = true;
+  }
+  s->keep_wake.notify_one();
+}
+
+// How long after a failed connection another is tried.
+constexpr std::chrono::milliseconds kConnectAgain{1000};
+
 void Teardown(State* s) {
   if (s->loop == nullptr) return;
   pw_thread_loop_lock(s->loop);
@@ -445,6 +471,7 @@ void Teardown(State* s) {
     s->registry = nullptr;
   }
   if (s->core != nullptr) {
+    spa_hook_remove(&s->core_listener);
     pw_core_disconnect(s->core);
     s->core = nullptr;
   }
@@ -456,17 +483,16 @@ void Teardown(State* s) {
   }
   pw_thread_loop_destroy(s->loop);
   s->loop = nullptr;
+  // All of the server's, told again by the next connection.
+  s->node = SPA_ID_INVALID;
+  s->nodes.clear();
+  s->clients.clear();
+  s->ports.clear();
+  s->pending.clear();
 }
 
-}  // namespace
-
-PipeWireAppsCapturer::PipeWireAppsCapturer() : state_(std::make_unique<State>()) {}
-
-PipeWireAppsCapturer::~PipeWireAppsCapturer() {
-  Stop();
-}
-
-bool PipeWireAppsCapturer::Start(scoped_refptr<RTCAudioSource> source) {
+// Connects to the server and listens to every other application's output.
+bool Connect(State* s) {
   static const bool initialized = (pw_init(nullptr, nullptr), true);
   (void)initialized;
   static pw_registry_events registry_events = [] {
@@ -483,8 +509,6 @@ bool PipeWireAppsCapturer::Start(scoped_refptr<RTCAudioSource> source) {
     e.process = OnProcess;
     return e;
   }();
-  State* s = state_.get();
-  s->source = source;
   s->loop = pw_thread_loop_new("fogata-screen-sound", nullptr);
   if (s->loop == nullptr) return false;
   s->context = pw_context_new(pw_thread_loop_get_loop(s->loop), nullptr, 0);
@@ -499,6 +523,13 @@ bool PipeWireAppsCapturer::Start(scoped_refptr<RTCAudioSource> source) {
     Teardown(s);
     return false;
   }
+  static const pw_core_events core_events = [] {
+    pw_core_events e{};
+    e.version = PW_VERSION_CORE_EVENTS;
+    e.error = OnCoreError;
+    return e;
+  }();
+  pw_core_add_listener(s->core, &s->core_listener, &core_events, s);
   // Not linked by the session manager: this capture links itself to each
   // application's output.
   s->stream = pw_stream_new(
@@ -533,6 +564,40 @@ bool PipeWireAppsCapturer::Start(scoped_refptr<RTCAudioSource> source) {
   return true;
 }
 
+// Connects again when the server went away (PipeWire restarted, as after an update), until
+// it is back or the capture stops: the share went on without its sound (audit 21-Dec, NA215).
+void Keep(State* s) {
+  std::unique_lock<std::mutex> guard(s->keep_lock);
+  for (;;) {
+    s->keep_wake.wait(guard, [s] { return s->closing || s->lost; });
+    if (s->closing) return;
+    s->lost = false;
+    guard.unlock();
+    Teardown(s);
+    const bool back = Connect(s);
+    guard.lock();
+    if (back) continue;
+    s->lost = true;
+    s->keep_wake.wait_for(guard, kConnectAgain, [s] { return s->closing; });
+  }
+}
+
+}  // namespace
+
+PipeWireAppsCapturer::PipeWireAppsCapturer() : state_(std::make_unique<State>()) {}
+
+PipeWireAppsCapturer::~PipeWireAppsCapturer() {
+  Stop();
+}
+
+bool PipeWireAppsCapturer::Start(scoped_refptr<RTCAudioSource> source) {
+  State* s = state_.get();
+  s->source = source;
+  if (!Connect(s)) return false;
+  s->keeper = std::thread([s] { Keep(s); });
+  return true;
+}
+
 void PipeWireAppsCapturer::Stop() {
   Quiet();
   Close();
@@ -544,6 +609,12 @@ void PipeWireAppsCapturer::Quiet() {
 
 void PipeWireAppsCapturer::Close() {
   std::lock_guard<std::mutex> once(state_->close_lock);
+  {
+    std::lock_guard<std::mutex> guard(state_->keep_lock);
+    state_->closing = true;
+  }
+  state_->keep_wake.notify_one();
+  if (state_->keeper.joinable()) state_->keeper.join();
   Teardown(state_.get());
 }
 

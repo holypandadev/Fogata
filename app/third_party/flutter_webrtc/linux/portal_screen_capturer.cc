@@ -91,6 +91,11 @@ struct PortalScreenCapturer::State {
   // object it answers on.
   guint request_signal = 0;
   std::string request;
+  // Ends the capture when that answer does not come in its time (0 when it is not timed).
+  guint request_timer = 0;
+  // A property of the portal was not told in time: asked again once it answers
+  // (CreateSession).
+  bool property_missed = false;
   uint32_t node = 0;
   // What the dialog offered (kMonitor, kWindow) and what was chosen, as the
   // portal tells it (0 for a portal older than version 3, which does not).
@@ -104,6 +109,7 @@ struct PortalScreenCapturer::State {
   pw_core* core = nullptr;
   pw_stream* stream = nullptr;
   spa_hook stream_listener{};
+  spa_hook core_listener{};
   spa_video_info_raw format{};
   // When the next frame is due, on the monotonic clock.
   int64_t next_frame_ns = 0;
@@ -186,6 +192,7 @@ void ReadProperty(const StatePtr& s,
                   std::function<void(const StatePtr&, uint32_t)> then) {
   struct Read {
     StatePtr state;
+    std::string name;
     uint32_t otherwise;
     std::function<void(const StatePtr&, uint32_t)> then;
   };
@@ -195,10 +202,17 @@ void ReadProperty(const StatePtr& s,
       G_DBUS_CALL_FLAGS_NONE, kPropertyTimeoutMs, nullptr,
       [](GObject* source, GAsyncResult* result, gpointer data) {
         std::unique_ptr<Read> read(static_cast<Read*>(data));
+        GError* error = nullptr;
         GVariant* reply =
-            g_dbus_connection_call_finish(G_DBUS_CONNECTION(source), result, nullptr);
+            g_dbus_connection_call_finish(G_DBUS_CONNECTION(source), result, &error);
         uint32_t found = read->otherwise;
-        if (reply != nullptr) {
+        if (reply == nullptr) {
+          // Told, as what is offered then is less: screens only, or no pointer.
+          std::cerr << "[PortalScreenCapturer] " << read->name
+                    << " not told: " << (error != nullptr ? error->message : "") << "\n";
+          if (error != nullptr) g_error_free(error);
+          read->state->property_missed = true;
+        } else {
           GVariant* value = nullptr;
           g_variant_get(reply, "(v)", &value);
           if (value != nullptr && g_variant_is_of_type(value, G_VARIANT_TYPE_UINT32)) {
@@ -210,7 +224,7 @@ void ReadProperty(const StatePtr& s,
         if (read->state->stopped) return;
         read->then(read->state, found);
       },
-      new Read{s, otherwise, std::move(then)});
+      new Read{s, name, otherwise, std::move(then)});
 }
 
 // Asks the portal for a session, then for what to share.
@@ -229,6 +243,7 @@ void ClosePipeWire(const StatePtr& s) {
     s->stream = nullptr;
   }
   if (s->core != nullptr) {
+    spa_hook_remove(&s->core_listener);
     pw_core_disconnect(s->core);
     s->core = nullptr;
   }
@@ -242,6 +257,13 @@ void ClosePipeWire(const StatePtr& s) {
   s->loop = nullptr;
 }
 
+// The request's answer came, or is no longer waited for.
+void EndTimer(const StatePtr& s) {
+  if (s->request_timer == 0) return;
+  g_source_remove(s->request_timer);
+  s->request_timer = 0;
+}
+
 // Stops the capture without waiting, on the GLib main thread: no frame goes on from
 // now (the one being given, if any, is the last), and the portal's session and any
 // request still open are closed (asynchronous calls). The PipeWire stream is left to
@@ -250,6 +272,7 @@ void QuietState(const StatePtr& s) {
   if (s->stopped) return;
   s->stopped = true;
   s->quiet = true;
+  EndTimer(s);
   if (s->bus != nullptr && s->closed_signal != 0) {
     g_dbus_connection_signal_unsubscribe(s->bus, s->closed_signal);
     s->closed_signal = 0;
@@ -304,6 +327,7 @@ struct Pending {
 // answer came, or the capture stopped).
 void Forget(const std::shared_ptr<Pending>& pending) {
   const StatePtr& s = pending->state;
+  EndTimer(s);
   if (s->request_signal == 0 || s->request_signal != pending->subscription) return;
   g_dbus_connection_signal_unsubscribe(s->bus, s->request_signal);
   s->request_signal = 0;
@@ -344,12 +368,23 @@ void OnCalled(GObject* source, GAsyncResult* result, gpointer data) {
   Fail(pending->state, message);
 }
 
+// How long the portal has to answer a request that asks the person nothing: only the call's
+// reply has D-Bus's 25 s, and a portal that gave it and then no answer left the share
+// starting for good (audit 21-Dec, NA206).
+#ifdef FOGATA_PORTAL_ANSWER_MS
+constexpr guint kAnswerTimeoutMs = FOGATA_PORTAL_ANSWER_MS;  // tests
+#else
+constexpr guint kAnswerTimeoutMs = 30000;
+#endif
+
 // Calls [method] of the ScreenCast interface with [parameters] (whose options hold
-// [token] as their handle_token) and runs [then] with the request's response.
+// [token] as their handle_token) and runs [then] with the request's response. [timed]
+// unless its answer waits for the person (the dialog).
 void Ask(const StatePtr& s,
          const char* method,
          GVariant* parameters,
          const std::string& token,
+         bool timed,
          std::function<void(const StatePtr&, uint32_t, GVariant*)> then) {
   auto pending = std::make_shared<Pending>();
   pending->state = s;
@@ -363,6 +398,22 @@ void Ask(const StatePtr& s,
       new std::shared_ptr<Pending>(pending),
       [](gpointer data) { delete static_cast<std::shared_ptr<Pending>*>(data); });
   s->request_signal = pending->subscription;
+  EndTimer(s);
+  if (timed) {
+    s->request_timer = g_timeout_add_full(
+        G_PRIORITY_DEFAULT, kAnswerTimeoutMs,
+        [](gpointer data) -> gboolean {
+          auto pending = *static_cast<std::shared_ptr<Pending>*>(data);
+          pending->state->request_timer = 0;
+          if (pending->done) return G_SOURCE_REMOVE;
+          pending->done = true;
+          // Closes the request too (QuietState).
+          Fail(pending->state, pending->method + ": the portal did not answer");
+          return G_SOURCE_REMOVE;
+        },
+        new std::shared_ptr<Pending>(pending),
+        [](gpointer data) { delete static_cast<std::shared_ptr<Pending>*>(data); });
+  }
   g_dbus_connection_call(s->bus, kPortal, kPortalPath, kScreenCast, method,
                          parameters, G_VARIANT_TYPE("(o)"),
                          G_DBUS_CALL_FLAGS_NONE, -1, nullptr, OnCalled,
@@ -472,13 +523,30 @@ gboolean OnStreamFailed(gpointer data) {
   return G_SOURCE_REMOVE;
 }
 
-void OnStateChanged(void* data, pw_stream_state, pw_stream_state state,
-                    const char* error) {
-  if (state != PW_STREAM_STATE_ERROR) return;
-  std::cerr << "[PortalScreenCapturer] stream error: " << (error ? error : "") << "\n";
-  auto s = static_cast<PortalScreenCapturer::State*>(data);
-  // The stream can only be stopped from outside PipeWire's thread.
+// Runs on PipeWire's thread; the stream can only be stopped from outside it.
+void StreamLost(PortalScreenCapturer::State* s, const char* why) {
+  // As it is let go of (ClosePipeWire) it is told too: nothing failed then.
+  if (s->quiet) return;
+  std::cerr << "[PortalScreenCapturer] stream error: " << (why ? why : "") << "\n";
   g_idle_add(OnStreamFailed, new std::weak_ptr<PortalScreenCapturer::State>(s->self));
+}
+
+// A stream whose server goes away (PipeWire restarted, as after an update) becomes
+// unconnected, not an error: the share stayed on with its last picture (audit 21-Dec,
+// NA215).
+void OnStateChanged(void* data, pw_stream_state old, pw_stream_state state,
+                    const char* error) {
+  const bool gone =
+      state == PW_STREAM_STATE_UNCONNECTED && old != PW_STREAM_STATE_UNCONNECTED;
+  if (state != PW_STREAM_STATE_ERROR && !gone) return;
+  StreamLost(static_cast<PortalScreenCapturer::State*>(data),
+             gone ? "no longer connected" : error);
+}
+
+// An error of the connection itself (id PW_ID_CORE), such as EPIPE as the server goes away.
+void OnCoreError(void* data, uint32_t id, int, int, const char* message) {
+  if (id != PW_ID_CORE) return;
+  StreamLost(static_cast<PortalScreenCapturer::State*>(data), message);
 }
 
 bool StartStream(const StatePtr& s, int fd, uint32_t node) {
@@ -505,6 +573,13 @@ bool StartStream(const StatePtr& s, int fd, uint32_t node) {
     pw_thread_loop_unlock(s->loop);
     return false;
   }
+  static const pw_core_events core_events = [] {
+    pw_core_events e{};
+    e.version = PW_VERSION_CORE_EVENTS;
+    e.error = OnCoreError;
+    return e;
+  }();
+  pw_core_add_listener(s->core, &s->core_listener, &core_events, s.get());
   s->stream = pw_stream_new(
       s->core, "Fogata screen",
       pw_properties_new(PW_KEY_MEDIA_TYPE, "Video", PW_KEY_MEDIA_CATEGORY,
@@ -583,6 +658,11 @@ void OnClosed(GDBusConnection*, const gchar*, const gchar*, const gchar*,
   StatePtr s = *static_cast<StatePtr*>(data);
   if (s->stopped) return;
   s->session.clear();
+  if (s->started) {
+    // Before the share began: that is its answer (audit 21-Dec, NA206).
+    Fail(s, "the system closed the session");
+    return;
+  }
   auto ended = s->ended;
   StopState(s);
   if (ended) ended();
@@ -600,6 +680,24 @@ std::string SessionHandle(GVariant* results) {
   return handle;
 }
 
+// Reads what the portal can share and whether it can draw the pointer: screens and windows
+// in one dialog, where the system offers both.
+void ReadOffered(const StatePtr& s,
+                 std::function<void(const StatePtr&, uint32_t, uint32_t)> then) {
+  ReadProperty(s, "AvailableSourceTypes", kMonitor,
+               [then](const StatePtr& s, uint32_t sources) {
+    ReadProperty(s, "AvailableCursorModes", kCursorHidden,
+                 [sources, then](const StatePtr& s, uint32_t cursors) {
+      uint32_t types = sources & (kMonitor | kWindow);
+      if (types == 0) types = kMonitor;
+      const uint32_t cursor_mode = s->cursor && (cursors & kCursorEmbedded) != 0
+                                       ? kCursorEmbedded
+                                       : kCursorHidden;
+      then(s, types, cursor_mode);
+    });
+  });
+}
+
 void StartCast(const StatePtr& s) {
   const std::string token = Token();
   GVariantBuilder options;
@@ -607,7 +705,7 @@ void StartCast(const StatePtr& s) {
   g_variant_builder_add(&options, "{sv}", "handle_token",
                         g_variant_new_string(token.c_str()));
   Ask(s, "Start", g_variant_new("(osa{sv})", s->session.c_str(), "", &options),
-      token, [](const StatePtr& s, uint32_t response, GVariant* results) {
+      token, /*timed=*/false, [](const StatePtr& s, uint32_t response, GVariant* results) {
         if (response == 1) {
           Fail(s, "cancelled");
           return;
@@ -642,6 +740,7 @@ void StartCast(const StatePtr& s) {
 }
 
 void SelectSources(const StatePtr& s, uint32_t types, uint32_t cursor_mode) {
+  s->types = types;
   const std::string token = Token();
   GVariantBuilder options;
   g_variant_builder_init(&options, G_VARIANT_TYPE_VARDICT);
@@ -653,7 +752,7 @@ void SelectSources(const StatePtr& s, uint32_t types, uint32_t cursor_mode) {
                         g_variant_new_uint32(cursor_mode));
   Ask(s, "SelectSources",
       g_variant_new("(oa{sv})", s->session.c_str(), &options), token,
-      [](const StatePtr& s, uint32_t response, GVariant*) {
+      /*timed=*/true, [](const StatePtr& s, uint32_t response, GVariant*) {
         if (response != 0) {
           Fail(s, response == 1 ? "cancelled" : "no source was chosen");
           return;
@@ -705,19 +804,7 @@ void PortalScreenCapturer::Start(bool cursor,
           return;
         }
         s->bus = bus;
-        // Screens and windows in one dialog, where the system offers both.
-        ReadProperty(s, "AvailableSourceTypes", kMonitor,
-                     [](const StatePtr& s, uint32_t sources) {
-          ReadProperty(s, "AvailableCursorModes", kCursorHidden,
-                       [sources](const StatePtr& s, uint32_t cursors) {
-            uint32_t types = sources & (kMonitor | kWindow);
-            if (types == 0) types = kMonitor;
-            const uint32_t cursor_mode = s->cursor && (cursors & kCursorEmbedded) != 0
-                                             ? kCursorEmbedded
-                                             : kCursorHidden;
-            CreateSession(s, types, cursor_mode);
-          });
-        });
+        ReadOffered(s, CreateSession);
       },
       new StatePtr(s));
 }
@@ -781,18 +868,25 @@ void CreateSession(const StatePtr& s, uint32_t types, uint32_t cursor_mode) {
   predicted.replace(predicted.find("/request/"), 9, "/session/");
   s->session = predicted;
   Ask(s, "CreateSession", g_variant_new("(a{sv})", &options), token,
-      [types, cursor_mode](const StatePtr& s, uint32_t response, GVariant* results) {
+      /*timed=*/true, [types, cursor_mode](const StatePtr& s, uint32_t response, GVariant* results) {
         const std::string handle = response == 0 ? SessionHandle(results) : "";
         if (handle.empty()) {
           Fail(s, "the portal made no screen cast session");
           return;
         }
         s->session = handle;
-        s->types = types;
         s->closed_signal = g_dbus_connection_signal_subscribe(
             s->bus, kPortal, kSession, "Closed", handle.c_str(), nullptr,
             G_DBUS_SIGNAL_FLAGS_NO_MATCH_RULE, OnClosed, new StatePtr(s),
             [](gpointer data) { delete static_cast<StatePtr*>(data); });
+        // A portal that was only starting tells now what it offers, which it did not in
+        // the time given before (audit 21-Dec, NA219).
+        if (s->property_missed) {
+          ReadOffered(s, [](const StatePtr& s, uint32_t types, uint32_t cursor_mode) {
+            SelectSources(s, types, cursor_mode);
+          });
+          return;
+        }
         SelectSources(s, types, cursor_mode);
       });
 }

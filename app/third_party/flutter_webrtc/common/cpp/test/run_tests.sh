@@ -92,6 +92,17 @@ env -u FOGATA_SCREEN_SOUND_FROM -u FOGATA_CALL_LOG TSAN_OPTIONS="halt_on_error=1
   "$here/silent_input_test.cc" "$here/pipewire_fake.cc" "$root/linux/silent_input.cc" \
   -lpthread -o "$out/silent_input_test"
 TSAN_OPTIONS="halt_on_error=1 exitcode=66" "$out/silent_input_test"
+# A shared screen's start through a portal the test plays on a bus of its own (dbus-daemon),
+# whose requests are waited for half a second instead of 30: AddressSanitizer (GLib keeps
+# what it made, so no leaks are looked for).
+"${CXX:-clang++}" -std=c++17 -g -O1 -Wall -fsanitize=address -DHAVE_PIPEWIRE \
+  -DFOGATA_PORTAL_ANSWER_MS=500 -I"$root/linux" \
+  $(pkg-config --cflags libpipewire-0.3 gio-2.0 gio-unix-2.0 gtk+-3.0) \
+  "$here/portal_session_test.cc" "$root/linux/portal_screen_capturer.cc" \
+  "$root/linux/desktop_session.cc" \
+  $(pkg-config --libs libpipewire-0.3 gio-2.0 gio-unix-2.0 gtk+-3.0) \
+  -lpthread -o "$out/portal_session_test"
+ASAN_OPTIONS="detect_leaks=0" "$out/portal_session_test"
 # An event channel (EventChannelProxyImpl in flutter_common.cc), with Flutter's own channel
 # and codec: libwebrtc's thread sends while the platform thread listens and cancels.
 "${CXX:-clang++}" -std=c++17 -g -O1 -Wall -fsanitize=thread \
