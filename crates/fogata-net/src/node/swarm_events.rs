@@ -271,6 +271,8 @@ impl Node {
                 address,
             },
         );
+        // Where its messages count against strangers' budget, while it is one.
+        self.known.set_source(peer, self.peer_ip(&peer));
 
         let dialled = self.dialled_here(peer, connection);
         if dialled {
@@ -321,6 +323,7 @@ impl Node {
         remaining: u32,
     ) {
         let closed = self.connections.remove(&connection);
+        self.known.set_source(peer, self.peer_ip(&peer));
         self.closing.remove(&connection);
         // libp2p fails what was on its way on it; this also lets go of one that went on
         // another connection because this one had just closed.

@@ -26,10 +26,11 @@
 //! included (audit 21-Dec, NW101).
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     io,
+    net::IpAddr,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, Weak,
         atomic::{AtomicUsize, Ordering},
     },
 };
@@ -68,21 +69,67 @@ impl<Req, Resp> Guarded<Req, Resp> {
 }
 
 /// The peers proven members or friends here, kept by the node for the codecs, which read
-/// requests from others from a budget of their own (see the module).
+/// requests from others from a budget of their own (see the module); and the network each
+/// peer talks from, each network of strangers holding a part of their budget at most
+/// ([`MAX_STRANGER_SOURCE_BYTES`]).
 #[derive(Clone, Default)]
-pub(crate) struct Known(Arc<Mutex<HashSet<PeerId>>>);
+pub(crate) struct Known(Arc<Mutex<KnownPeers>>);
+
+#[derive(Default)]
+pub(crate) struct KnownPeers {
+    proven: HashSet<PeerId>,
+    /// The network each peer with a direct connection talks from (an IPv4 address, an IPv6
+    /// /64).
+    sources: HashMap<PeerId, IpAddr>,
+    /// What strangers from each network hold, while one of theirs is read.
+    readings: HashMap<IpAddr, Weak<Reading>>,
+}
 
 impl Known {
     pub(crate) fn add(&self, peer: PeerId) {
-        crate::locked(&self.0).insert(peer);
+        crate::locked(&self.0).proven.insert(peer);
     }
 
     pub(crate) fn remove(&self, peer: &PeerId) {
-        crate::locked(&self.0).remove(peer);
+        crate::locked(&self.0).proven.remove(peer);
     }
 
     fn has(&self, peer: &PeerId) -> bool {
-        crate::locked(&self.0).contains(peer)
+        crate::locked(&self.0).proven.contains(peer)
+    }
+
+    /// Notes that `peer` talks from `ip` (a direct connection of its own), or from no
+    /// network known (`None`: it has none left, or only through a relay).
+    pub(crate) fn set_source(&self, peer: PeerId, ip: Option<IpAddr>) {
+        let mut known = crate::locked(&self.0);
+        match ip {
+            Some(ip) => {
+                known.sources.insert(peer, crate::strangers::network_of(ip));
+            }
+            None => {
+                known.sources.remove(&peer);
+            }
+        }
+    }
+
+    /// What a stranger's message on `link` holds besides the strangers' budget: its
+    /// connection's part, and its network's while it talks from one known (audit 21-Dec,
+    /// NW102: one host with a few connections held all of it, and the others' messages
+    /// waited).
+    fn stranger_parts(&self, peer: &PeerId, link: &Arc<Reading>) -> Vec<Arc<Reading>> {
+        let mut known = crate::locked(&self.0);
+        let mut parts = vec![link.clone()];
+        known.readings.retain(|_, r| r.strong_count() > 0);
+        if let Some(source) = known.sources.get(peer).copied() {
+            let reading = known
+                .readings
+                .get(&source)
+                .and_then(Weak::upgrade)
+                .unwrap_or_else(|| Arc::new(Reading::new(MAX_STRANGER_SOURCE_BYTES)));
+            known.readings.insert(source, Arc::downgrade(&reading));
+            parts.push(reading);
+        }
+        parts
     }
 }
 
@@ -96,6 +143,11 @@ pub(crate) const MAX_READING_BYTES: usize = 64 << 20;
 /// send is small (a challenge, a hello, a friend request), and a whole message still fits.
 pub(crate) const MAX_STRANGER_BYTES: usize = 16 << 20;
 pub(crate) const MAX_STRANGER_LINK_BYTES: usize = 4 << 20;
+/// Most bytes of strangers' messages being read at once from one network (an IPv4 address,
+/// an IPv6 /64), whatever peers and connections they come on: half the strangers' budget,
+/// so that one host no longer keeps the others' messages out, while a whole message and
+/// another still fit (a joining device's profile, then its next request).
+pub(crate) const MAX_STRANGER_SOURCE_BYTES: usize = MAX_STRANGER_BYTES / 2;
 
 /// The room a message is first given: a message takes room as it comes, never all its limit
 /// up front, so a stream that sends little holds little. Room doubles as it fills.
@@ -156,47 +208,57 @@ static STRANGER_ANSWERS: Reading = Reading::new(MAX_STRANGER_BYTES);
 /// message is decoded or refused.
 struct Held<'a> {
     reading: &'a Reading,
-    /// What the message's connection holds too, when it counts apart.
-    link: Option<Arc<Reading>>,
+    /// What the message's connection, and the network it comes from, hold too, when they
+    /// count apart.
+    also: Vec<Arc<Reading>>,
     bytes: usize,
 }
 
 impl Held<'_> {
     /// Holds `more` bytes more, unless that passes what may be read at once.
     fn grow(&mut self, more: usize) -> io::Result<()> {
-        let taken = self.reading.take(more);
-        if !taken || self.link.as_ref().is_some_and(|link| !link.take(more)) {
-            if taken {
+        if !self.reading.take(more) {
+            return Err(too_many());
+        }
+        for (i, other) in self.also.iter().enumerate() {
+            if !other.take(more) {
                 self.reading.give_back(more);
+                for taken in &self.also[..i] {
+                    taken.give_back(more);
+                }
+                return Err(too_many());
             }
-            return Err(io::Error::new(
-                io::ErrorKind::OutOfMemory,
-                "too many messages being read at once",
-            ));
         }
         self.bytes += more;
         Ok(())
     }
 }
 
+fn too_many() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::OutOfMemory,
+        "too many messages being read at once",
+    )
+}
+
 impl Drop for Held<'_> {
     fn drop(&mut self) {
         self.reading.give_back(self.bytes);
-        if let Some(link) = &self.link {
-            link.give_back(self.bytes);
+        for other in &self.also {
+            other.give_back(self.bytes);
         }
     }
 }
 
 /// Reads a whole message of up to `max_bytes`, refusing one of more data items than one per
 /// 32 bytes of that, for the inner codec to decode; and one that would make the messages
-/// being read at once hold more than `reading` allows, or than `link` does. What it holds is
+/// being read at once hold more than `reading` allows, or than any of `also` does. What it holds is
 /// given back once what is returned with it is dropped.
 async fn read_checked<'a, T>(
     io: &mut T,
     max_bytes: u64,
     reading: &'a Reading,
-    link: Option<Arc<Reading>>,
+    also: Vec<Arc<Reading>>,
 ) -> io::Result<(futures::io::Cursor<Vec<u8>>, Held<'a>)>
 where
     T: AsyncRead + Unpin + Send,
@@ -204,7 +266,7 @@ where
     let max = usize::try_from(max_bytes).unwrap_or(usize::MAX);
     let mut held = Held {
         reading,
-        link,
+        also,
         bytes: 0,
     };
     // Read so far: `bytes[..filled]`; the rest is room made, zeroed once when made. A
@@ -276,11 +338,13 @@ where
     where
         T: AsyncRead + Unpin + Send,
     {
-        let (reading, link) = match &self.link {
-            Some((peer, link, _)) if !self.known.has(peer) => (&STRANGERS, Some(link.clone())),
-            _ => (&REQUESTS, None),
+        let (reading, also) = match &self.link {
+            Some((peer, link, _)) if !self.known.has(peer) => {
+                (&STRANGERS, self.known.stranger_parts(peer, link))
+            }
+            _ => (&REQUESTS, Vec::new()),
         };
-        let (mut checked, _held) = read_checked(io, self.max_bytes, reading, link).await?;
+        let (mut checked, _held) = read_checked(io, self.max_bytes, reading, also).await?;
         self.inner.read_request(protocol, &mut checked).await
     }
 
@@ -288,13 +352,13 @@ where
     where
         T: AsyncRead + Unpin + Send,
     {
-        let (reading, link) = match &self.link {
+        let (reading, also) = match &self.link {
             Some((peer, _, link)) if !self.known.has(peer) => {
-                (&STRANGER_ANSWERS, Some(link.clone()))
+                (&STRANGER_ANSWERS, self.known.stranger_parts(peer, link))
             }
-            _ => (&ANSWERS, None),
+            _ => (&ANSWERS, Vec::new()),
         };
-        let (mut checked, _held) = read_checked(io, self.max_bytes, reading, link).await?;
+        let (mut checked, _held) = read_checked(io, self.max_bytes, reading, also).await?;
         self.inner.read_response(protocol, &mut checked).await
     }
 
@@ -439,7 +503,7 @@ mod tests {
             &mut futures::io::Cursor::new(message.clone()),
             4 << 20,
             &reading,
-            None,
+            Vec::new(),
         ))
         .unwrap();
         assert_eq!(checked.into_inner(), message);
@@ -451,7 +515,7 @@ mod tests {
             &mut futures::io::Cursor::new(message),
             1000,
             &reading,
-            None,
+            Vec::new(),
         ))
         .unwrap();
         assert_eq!(checked.into_inner().len(), 1000);
@@ -467,7 +531,7 @@ mod tests {
         let mut streams: Vec<_> = (0..2).map(|_| Stalls { left: READ_STEP }).collect();
         let mut stalled: Vec<_> = streams
             .iter_mut()
-            .map(|io| read_checked(io, 4 << 20, &reading, None).boxed())
+            .map(|io| read_checked(io, 4 << 20, &reading, Vec::new()).boxed())
             .collect();
         for read in &mut stalled {
             assert!(read.poll_unpin(&mut cx).is_pending());
@@ -475,7 +539,7 @@ mod tests {
         assert_eq!(reading.held(), 4 * READ_STEP);
         // Another fails at once rather than hold more.
         let mut more = Stalls { left: 10 };
-        let refused = read_checked(&mut more, 4 << 20, &reading, None)
+        let refused = read_checked(&mut more, 4 << 20, &reading, Vec::new())
             .boxed()
             .poll_unpin(&mut cx);
         match refused {
@@ -491,7 +555,7 @@ mod tests {
             &mut futures::io::Cursor::new(vec![0x40; 100]),
             4 << 20,
             &reading,
-            None,
+            Vec::new(),
         ));
         assert!(read.is_ok());
     }
@@ -529,7 +593,8 @@ mod tests {
             rooms: Vec::new(),
         };
         let (checked, held) =
-            futures::executor::block_on(read_checked(&mut io, 8 << 20, &reading, None)).unwrap();
+            futures::executor::block_on(read_checked(&mut io, 8 << 20, &reading, Vec::new()))
+                .unwrap();
         assert_eq!(checked.into_inner().len(), len);
         // Room was made where a read was given no less than the one before.
         let made = 1 + io.rooms.windows(2).filter(|w| w[1] >= w[0]).count();
@@ -642,6 +707,78 @@ mod tests {
         drop(read);
         drop(stalled);
         assert_eq!(STRANGER_ANSWERS.held(), 0);
+    }
+
+    /// Strangers from one network hold a part of the strangers' budget at most, whatever
+    /// peers and connections they come on; one from another network is still read (audit
+    /// 21-Dec, NW102).
+    #[test]
+    fn one_network_of_strangers_holds_a_part_of_their_budget() {
+        use futures::FutureExt as _;
+        let waker = futures::task::noop_waker();
+        let mut cx = std::task::Context::from_waker(&waker);
+        let known = Known::default();
+        let reading = Reading::new(MAX_STRANGER_BYTES);
+        let host: IpAddr = "203.0.113.9".parse().unwrap();
+        let (a, b, c, other) = (
+            PeerId::random(),
+            PeerId::random(),
+            PeerId::random(),
+            PeerId::random(),
+        );
+        for peer in [a, b, c] {
+            known.set_source(peer, Some(host));
+        }
+        known.set_source(other, Some("198.51.100.4".parse().unwrap()));
+        let link = || Arc::new(Reading::new(MAX_STRANGER_LINK_BYTES));
+        // Two peers of the host, each on a connection of its own, fill the host's part.
+        let mut streams: Vec<_> = (0..2)
+            .map(|_| Stalls {
+                left: MAX_STRANGER_SOURCE_BYTES / 4,
+            })
+            .collect();
+        let mut stalled = Vec::new();
+        for (io, peer) in streams.iter_mut().zip([a, b]) {
+            let mut read =
+                read_checked(io, 4 << 20, &reading, known.stranger_parts(&peer, &link())).boxed();
+            assert!(read.poll_unpin(&mut cx).is_pending());
+            stalled.push(read);
+        }
+        assert_eq!(reading.held(), MAX_STRANGER_SOURCE_BYTES);
+        // A third of its peers, on a third connection, is refused.
+        let mut more = Stalls { left: 10 };
+        let refused = read_checked(
+            &mut more,
+            4 << 20,
+            &reading,
+            known.stranger_parts(&c, &link()),
+        )
+        .boxed()
+        .poll_unpin(&mut cx);
+        assert!(matches!(
+            refused,
+            std::task::Poll::Ready(Err(ref e)) if e.kind() == io::ErrorKind::OutOfMemory
+        ));
+        // Nothing it took is kept.
+        assert_eq!(reading.held(), MAX_STRANGER_SOURCE_BYTES);
+        // A stranger elsewhere is still read.
+        let mut io = Stalls { left: 10 };
+        let mut read = read_checked(
+            &mut io,
+            4 << 20,
+            &reading,
+            known.stranger_parts(&other, &link()),
+        )
+        .boxed();
+        assert!(read.poll_unpin(&mut cx).is_pending());
+        drop(read);
+        drop(stalled);
+        assert_eq!(reading.held(), 0);
+        // Once nothing of the host's is read, its part goes.
+        known.set_source(a, None);
+        let parts = known.stranger_parts(&a, &link());
+        assert_eq!(parts.len(), 1);
+        assert!(crate::locked(&known.0).readings.is_empty());
     }
 
     #[test]

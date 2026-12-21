@@ -947,7 +947,7 @@ fn public_network(remote_addr: &Multiaddr) -> Option<std::net::IpAddr> {
 }
 
 /// The address a limit per address counts by: an IPv4 address, or an IPv6 address's /64.
-fn network_of(ip: std::net::IpAddr) -> std::net::IpAddr {
+pub(crate) fn network_of(ip: std::net::IpAddr) -> std::net::IpAddr {
     match ip {
         std::net::IpAddr::V6(v6) => {
             let s = v6.segments();
