@@ -49,12 +49,14 @@ impl Node {
             .iter()
             .filter(|(_, device)| self.still_known(device))
             .map(|(ip, _)| *ip);
-        self.wanted.set_known(
-            connected
-                .chain(remembered)
-                .filter_map(addr::ip)
-                .chain(came_from),
-        );
+        let known: Vec<std::net::IpAddr> = connected
+            .chain(remembered)
+            .filter_map(addr::ip)
+            .chain(came_from)
+            .collect();
+        // The QUIC listener keeps retry places for them too (audit 21-Dec, NW105).
+        libp2p::quic::on_link::set_proven(known.iter().copied());
+        self.wanted.set_known(known);
     }
 
     /// Members and friends online stay wanted while they are, whether or not they said

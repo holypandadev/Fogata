@@ -127,6 +127,34 @@ pub fn vouch(ip: IpAddr, peer: Option<PeerId>) {
     vouches().vouch((ip, peer), Instant::now());
 }
 
+/// Addresses of proven peers kept at most (see [`set_proven`]).
+pub const MAX_PROVEN: usize = 1024;
+
+/// Notes the addresses the node's proven peers (members and friends) are connected from,
+/// came from or were reached at, replacing those noted before, [`MAX_PROVEN`] at most:
+/// their unproven handshakes take the retry places kept for addresses a host was at lately
+/// whatever other hosts answered since. The table of addresses that answered holds the
+/// newest [`MAX_ANSWERED`], so a host of the network that answers from many addresses would
+/// otherwise push theirs out (audit 21-Dec, NW105).
+pub fn set_proven(ips: impl IntoIterator<Item = IpAddr>) {
+    let set: std::collections::HashSet<IpAddr> = ips.into_iter().take(MAX_PROVEN).collect();
+    *proven().lock().unwrap_or_else(PoisonError::into_inner) = set;
+}
+
+/// The addresses of [`set_proven`], in this process.
+fn proven() -> &'static Mutex<std::collections::HashSet<IpAddr>> {
+    static PROVEN: OnceLock<Mutex<std::collections::HashSet<IpAddr>>> = OnceLock::new();
+    PROVEN.get_or_init(Mutex::default)
+}
+
+/// Whether `ip` is among the addresses of [`set_proven`].
+fn is_proven(ip: &IpAddr) -> bool {
+    proven()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .contains(ip)
+}
+
 /// Whether the node vouched for `peer` at `ip` within [`VOUCHED_FOR`].
 fn vouched(ip: IpAddr, peer: Option<PeerId>) -> bool {
     vouches().holds(&(ip, peer), Instant::now())
@@ -333,9 +361,10 @@ impl DialRoom {
     }
 
     /// Whether `ip` has a connection open, or answered within [`KNOWN_FOR`]: a host was
-    /// there lately. Among the [`MAX_ANSWERED`] addresses that answered last.
+    /// there lately. Among the [`MAX_ANSWERED`] addresses that answered last, or among
+    /// those of proven peers ([`set_proven`]).
     pub(crate) fn knew(&self, ip: &IpAddr) -> bool {
-        self.lock().knew(ip)
+        self.lock().knew(ip) || is_proven(ip)
     }
 
     /// Notes that `ip` set up a connection, until the returned guard is dropped with it.
@@ -970,6 +999,31 @@ mod tests {
 
     /// An address that set up a connection needs no turn while it is open and for a while
     /// after it ended.
+    /// A proven peer's address counts as one a host was at lately, however many other
+    /// addresses answered since (audit 21-Dec, NW105).
+    #[test]
+    fn a_proven_peers_address_is_not_pushed_out() {
+        let room = DialRoom::default();
+        let peer = IpAddr::from([10, 9, 9, 1]);
+        let other = IpAddr::from([10, 9, 9, 2]);
+        room.replied(peer);
+        set_proven([peer]);
+        // A host of the network answers from more addresses than are kept.
+        for i in 0..=MAX_ANSWERED {
+            room.replied(IpAddr::from([
+                172,
+                16,
+                (i / 250) as u8,
+                (i % 250) as u8 + 1,
+            ]));
+        }
+        assert!(!room.lock().knew(&peer), "pushed out of the answered table");
+        assert!(room.knew(&peer));
+        assert!(!room.knew(&other));
+        set_proven([]);
+        assert!(!room.knew(&peer));
+    }
+
     #[test]
     fn an_address_that_answered_needs_no_turn() {
         let room = DialRoom::default();
