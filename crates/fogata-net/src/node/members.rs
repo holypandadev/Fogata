@@ -863,7 +863,7 @@ impl Node {
         };
         // Shares' messages kept on disk that cannot be read back: the room this device
         // would give is not the one it lists (see `room_snapshot`); others are asked.
-        let Some((messages, more)) = self.room_snapshot(group, from) else {
+        let Some((messages, more)) = self.room_part_for(group, peer, from) else {
             return MemberResponse::Refused;
         };
         self.charge_served(device, messages.iter().map(wire_bytes).sum());

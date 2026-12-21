@@ -115,7 +115,19 @@ const STARTED_MARK: &str = "Fogata.started";
 /// install folder while an install holds it. Nothing elsewhere, nor when no install runs.
 pub fn note_started() {
     #[cfg(windows)]
-    windows::note_started();
+    if let Err(e) = mark_started_by(&installer()) {
+        tracing::warn!("cannot say the update started: {e}");
+    }
+}
+
+/// Writes the mark that this copy is up beside the folder it is installed in, when it
+/// installs itself by swapping it (Windows) and an install holds it; whether it did.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn mark_started_by(installer: &Installer) -> io::Result<bool> {
+    match installer {
+        Installer::Folder { dir } => dir.parent().map_or(Ok(false), mark_started),
+        _ => Ok(false),
+    }
 }
 
 /// Says that this copy is up as its core starts in the data folder `dir`, before anything
@@ -146,19 +158,24 @@ fn note_up(dir: &Path) {
         return;
     }
     #[cfg(target_os = "macos")]
-    {
-        // Once: the lock goes with it, and a later start says nothing.
-        let updates = store::dir(dir);
-        match mark_started(&updates) {
-            Ok(true) => {
-                let _ = fs::remove_file(updates.join(UPDATE_LOCK));
-            }
-            Ok(false) => {}
-            Err(e) => tracing::warn!("cannot say the update started: {e}"),
-        }
+    if let Err(e) = mark_in_updates(dir) {
+        tracing::warn!("cannot say the update started: {e}");
     }
     let _ = dir;
     note_started();
+}
+
+/// On macOS, writes the mark in the updates folder of the data folder `dir`, where the
+/// helper that swapped the bundle waits for it, when an install holds it; whether it did.
+/// Once: the lock goes with it, and a later start says nothing.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn mark_in_updates(dir: &Path) -> io::Result<bool> {
+    let updates = store::dir(dir);
+    let marked = mark_started(&updates)?;
+    if marked {
+        let _ = fs::remove_file(updates.join(UPDATE_LOCK));
+    }
+    Ok(marked)
 }
 
 /// Writes the mark that the new version is up in `parent`, the install folder's, when an
@@ -640,16 +657,6 @@ mod windows {
                 here.display(),
                 dir.display()
             ))
-        }
-    }
-
-    /// See [`super::note_started`].
-    pub(super) fn note_started() {
-        if let Installer::Folder { dir } = installer()
-            && let Some(parent) = dir.parent()
-            && let Err(e) = super::mark_started(parent)
-        {
-            tracing::warn!("cannot say the update started: {e}");
         }
     }
 
@@ -1222,6 +1229,25 @@ mod tests {
         fs::remove_dir_all(&root).unwrap();
     }
 
+    /// On macOS the first start says it is up in the data folder's own updates folder, once
+    /// (audit 21-Dec, CO212).
+    #[test]
+    fn a_first_start_on_macos_says_it_is_up_once() {
+        let data = std::env::temp_dir().join(format!("fogata-up-mac-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&data);
+        let updates = crate::updates::store::dir(&data);
+        fs::create_dir_all(&updates).unwrap();
+        assert!(!super::mark_in_updates(&data).unwrap());
+        fs::write(updates.join(super::UPDATE_LOCK), b"").unwrap();
+        assert!(super::mark_in_updates(&data).unwrap());
+        assert!(updates.join(super::STARTED_MARK).is_file());
+        assert!(!updates.join(super::UPDATE_LOCK).exists());
+        fs::remove_file(updates.join(super::STARTED_MARK)).unwrap();
+        assert!(!super::mark_in_updates(&data).unwrap());
+        assert!(!updates.join(super::STARTED_MARK).exists());
+        fs::remove_dir_all(&data).unwrap();
+    }
+
     /// Called by [`super::note_starting`].
     pub(super) fn seen(dir: &Path) {
         if let Some((watched, seen)) = WATCHED.lock().unwrap().as_mut()
@@ -1271,6 +1297,16 @@ mod tests {
         // While one holds the lock, the new version says it is up.
         fs::write(root.join(super::UPDATE_LOCK), b"").unwrap();
         assert!(super::mark_started(&root).unwrap());
+        assert!(root.join(super::STARTED_MARK).is_file());
+        // As the copy installed there says it (Windows): beside its folder, not in it. One
+        // that installs another way says nothing there.
+        fs::remove_file(root.join(super::STARTED_MARK)).unwrap();
+        let folder = super::Installer::Folder {
+            dir: root.join("Fogata"),
+        };
+        assert!(!super::mark_started_by(&super::Installer::Flatpak).unwrap());
+        assert!(!root.join(super::STARTED_MARK).exists());
+        assert!(super::mark_started_by(&folder).unwrap());
         assert!(root.join(super::STARTED_MARK).is_file());
         fs::remove_dir_all(&root).unwrap();
     }

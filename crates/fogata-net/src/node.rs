@@ -940,6 +940,8 @@ struct GroupSlot {
     /// room they belong to, their id, when they came and the event as sent (see
     /// `room::RECENT`).
     recent: BTreeMap<VoiceRoomId, VecDeque<RecentEvent>>,
+    /// The rooms' events being given to a member in parts (see `Node::room_part_for`).
+    room_parts: HashMap<PeerId, room::RoomParts>,
     /// Room events asked for by id, and when (see `room::ASK_IDS_AGAIN`).
     asked_ids: HashMap<[u8; 16], Instant>,
     /// When a full list of recent events, all of them missing here, last made this device
@@ -1075,6 +1077,7 @@ impl GroupSlot {
             roster_refused: HashSet::new(),
             roster_heard: HashSet::new(),
             recent: BTreeMap::new(),
+            room_parts: HashMap::new(),
             asked_ids: HashMap::new(),
             recent_resync: None,
             last_lookup: None,

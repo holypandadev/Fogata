@@ -708,6 +708,7 @@ enum Command {
         reply: tokio::sync::oneshot::Sender<Result<(), String>>,
     },
     DropGroup(GroupId),
+    DropCall(GroupId),
     /// Stops running the new log `to` that `from` moved to, which waits for the person
     /// after all (see [`NodeHandle::hold_move`]).
     HoldMove {
@@ -948,6 +949,7 @@ impl fmt::Debug for Command {
             Command::AddDirect(_) => "AddDirect",
             Command::SendDirect { .. } => "SendDirect",
             Command::DropGroup(_) => "DropGroup",
+            Command::DropCall(_) => "DropCall",
             Command::HoldMove { .. } => "HoldMove",
             Command::MoveGroup { .. } => "MoveGroup",
             Command::GiveEntries { .. } => "GiveEntries",
@@ -1235,6 +1237,11 @@ impl NodeHandle {
     /// Stops running a group without leaving it, as when a call ends.
     pub async fn drop_group(&self, group: GroupId) -> Result<(), NetError> {
         self.tell(Command::DropGroup(group)).await
+    }
+
+    /// Stops running a call's group ([`Self::add_call`]); any other group goes on.
+    pub async fn drop_call(&self, group: GroupId) -> Result<(), NetError> {
+        self.tell(Command::DropCall(group)).await
     }
 
     /// Sends a step of a direct call to a friend connected now; fails when it is not.

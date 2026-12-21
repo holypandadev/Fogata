@@ -88,6 +88,10 @@ pub(crate) const PREVIEWS_KIB: u32 = 48 * 1024;
 /// (`files::fetch_to_memory`, about 12 minutes for 10 MiB) holds this much, and the
 /// others' previews go on in the rest. A preview is at most 10 MiB, so each still goes.
 pub(crate) const PREVIEW_SHARE_KIB: u32 = PREVIEWS_KIB / 4;
+/// Most previews read at once from one holder.
+const PREVIEWS_PER_HOLDER: u32 = 4;
+/// How long a holder a preview failed from is asked after the others.
+const PREVIEW_FAILED_FOR: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 
 /// [`Core::fetch_to_play`]'s fetch: the video at its place in `dir`, unless it is there
 /// already. Given up, and what came of it removed, once this device is in no room of
@@ -669,7 +673,7 @@ impl Core {
         let entry = self.room_file(group, file).await?;
         anyhow::ensure!(entry.info.size <= max_bytes, "too big for a preview");
         let mut last = anyhow::anyhow!("nobody connected has it");
-        for holder in preview_order(&entry) {
+        for holder in preview_order(&entry, &self.previews_failed()) {
             let Ok(Some(peer)) = self.inner.node.member_peer(holder).await else {
                 continue;
             };
@@ -679,10 +683,22 @@ impl Core {
             match files::fetch_to_memory(&self.inner.node, group, peer, file, entry.info.size).await
             {
                 Ok(bytes) => return Ok(bytes),
-                Err(e) => last = e.into(),
+                Err(e) => {
+                    last = e.into();
+                    let mut failed =
+                        (self.inner.previews_failed.lock()).unwrap_or_else(|e| e.into_inner());
+                    failed.insert(holder, std::time::Instant::now());
+                }
             }
         }
         Err(last)
+    }
+
+    /// The holders a preview failed from in the last [`PREVIEW_FAILED_FOR`].
+    fn previews_failed(&self) -> HashSet<DevicePublicKey> {
+        let mut failed = (self.inner.previews_failed.lock()).unwrap_or_else(|e| e.into_inner());
+        failed.retain(|_, at| at.elapsed() < PREVIEW_FAILED_FOR);
+        failed.keys().copied().collect()
     }
 
     /// Holds the memory of a preview of `size` bytes among the previews being fetched
@@ -715,7 +731,11 @@ impl Core {
                 })
                 .clone()
         };
-        let own = share.acquire_many_owned(kib.min(PREVIEW_SHARE_KIB)).await?;
+        // Each takes a fourth of that part at least: more small ones at once from a holder
+        // on a slow connection would all come too slowly, and fail together (audit 21-Dec,
+        // NW210).
+        let part = kib.clamp(PREVIEW_SHARE_KIB / PREVIEWS_PER_HOLDER, PREVIEW_SHARE_KIB);
+        let own = share.acquire_many_owned(part).await?;
         let all = self.inner.previews.acquire_many(kib).await?;
         Ok((own, all))
     }
@@ -730,21 +750,20 @@ impl Core {
 /// The holders of `entry` a preview asks, in turn: the device that shared it first, then
 /// the others. Any participant may say it has a file, so one that says so of every file
 /// would otherwise be asked first for each, by the order of its key (audit 21-Dec, NW104).
-fn preview_order(entry: &fogata_net::RoomFile) -> Vec<DevicePublicKey> {
+/// Those a preview `failed` from lately come last: with the sharer away, one that says it has
+/// every file and gives none cost each preview its whole wait (NW210).
+fn preview_order(
+    entry: &fogata_net::RoomFile,
+    failed: &HashSet<DevicePublicKey>,
+) -> Vec<DevicePublicKey> {
     let sharer = entry
         .holders
         .contains(&entry.shared_by)
         .then_some(entry.shared_by);
-    sharer
-        .into_iter()
-        .chain(
-            entry
-                .holders
-                .iter()
-                .copied()
-                .filter(|h| *h != entry.shared_by),
-        )
-        .collect()
+    let others = (entry.holders.iter().copied()).filter(|h| *h != entry.shared_by);
+    let mut order: Vec<DevicePublicKey> = sharer.into_iter().chain(others).collect();
+    order.sort_by_key(|holder| failed.contains(holder));
+    order
 }
 
 #[cfg(test)]
@@ -778,10 +797,19 @@ mod tests {
             holders: holders.iter().copied().collect(),
         };
         assert_eq!(
-            preview_order(&entry(&sorted)),
+            preview_order(&entry(&sorted), &HashSet::new()),
             [sorted[2], sorted[0], sorted[1]]
         );
-        assert_eq!(preview_order(&entry(&sorted[..2])), [sorted[0], sorted[1]]);
+        let none = HashSet::new();
+        assert_eq!(
+            preview_order(&entry(&sorted[..2]), &none),
+            [sorted[0], sorted[1]]
+        );
+        // One a preview failed from lately comes last (NW210).
+        assert_eq!(
+            preview_order(&entry(&sorted[..2]), &HashSet::from([sorted[0]])),
+            [sorted[1], sorted[0]]
+        );
     }
 
     /// Previews being fetched hold their memory together: past what they may take, the
@@ -810,6 +838,18 @@ mod tests {
                 .is_err(),
             "a member's second 10 MB preview did not wait"
         );
+        // Small ones of one member: a few at once, the next waits.
+        let mut few = Vec::new();
+        for _ in 0..PREVIEWS_PER_HOLDER {
+            few.push(core.preview_turn(&sharers[5], 1000).await.unwrap());
+        }
+        assert!(
+            tokio::time::timeout(wait, core.preview_turn(&sharers[5], 1000))
+                .await
+                .is_err(),
+            "a fifth small preview from one holder did not wait"
+        );
+        drop(few);
         let mut held = vec![first];
         for sharer in &sharers[1..4] {
             held.push(core.preview_turn(sharer, ten).await.unwrap());

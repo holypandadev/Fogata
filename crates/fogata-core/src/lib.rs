@@ -754,6 +754,8 @@ struct Inner {
     /// The memory previews being fetched may hold together, in KiB (see
     /// `Core::fetch_preview`).
     previews: tokio::sync::Semaphore,
+    /// The holders a preview failed from, and when (see `downloads::preview_order`).
+    previews_failed: Mutex<HashMap<DevicePublicKey, std::time::Instant>>,
     /// The part of it each sharer's previews may hold, by sharer (see
     /// `downloads::PREVIEW_SHARE_KIB`); one whose previews hold none is let go of.
     preview_shares: Mutex<HashMap<DevicePublicKey, Arc<tokio::sync::Semaphore>>>,
@@ -1243,6 +1245,7 @@ impl Core {
             copies,
             copying: Mutex::new(HashMap::new()),
             previews: tokio::sync::Semaphore::new(downloads::PREVIEWS_KIB as usize),
+            previews_failed: Mutex::default(),
             preview_shares: Default::default(),
             state: Mutex::new(State {
                 meta,

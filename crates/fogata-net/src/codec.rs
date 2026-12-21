@@ -83,6 +83,8 @@ pub(crate) struct KnownPeers {
     sources: HashMap<PeerId, IpAddr>,
     /// What strangers from each network hold, while one of theirs is read.
     readings: HashMap<IpAddr, Weak<Reading>>,
+    /// What each proven peer's requests, and its answers, hold while one is read.
+    proven_readings: HashMap<(PeerId, bool), Weak<Reading>>,
 }
 
 impl Known {
@@ -112,6 +114,23 @@ impl Known {
         }
     }
 
+    /// What a proven peer's message holds besides the budget of members and friends: its own
+    /// part, for its requests and its answers (`answer`) each, whatever connections they
+    /// come on (audit 21-Dec, NW206: one member with 16 streams stalled held all of it, and
+    /// every other's messages were refused).
+    fn proven_part(&self, peer: &PeerId, answer: bool) -> Vec<Arc<Reading>> {
+        let mut known = crate::locked(&self.0);
+        known.proven_readings.retain(|_, r| r.strong_count() > 0);
+        let key = (*peer, answer);
+        let reading = known
+            .proven_readings
+            .get(&key)
+            .and_then(Weak::upgrade)
+            .unwrap_or_else(|| Arc::new(Reading::new(MAX_PROVEN_BYTES)));
+        known.proven_readings.insert(key, Arc::downgrade(&reading));
+        vec![reading]
+    }
+
     /// What a stranger's message on `link` holds besides the strangers' budget: its
     /// connection's part, and its network's while it talks from one known (audit 21-Dec,
     /// NW102: one host with a few connections held all of it, and the others' messages
@@ -137,6 +156,10 @@ impl Known {
 /// answers each (see the module): sixteen whole logs at once, far more than honest devices
 /// send one device together, and a bound on what streams that stall make it hold.
 pub(crate) const MAX_READING_BYTES: usize = 64 << 20;
+
+/// Most bytes of one member's or friend's requests being read at once, and of its answers:
+/// a quarter of all, four whole logs at once.
+pub(crate) const MAX_PROVEN_BYTES: usize = MAX_READING_BYTES / 4;
 
 /// Most bytes of requests being read at once from peers that are neither members nor
 /// friends here, all streams together, and from one connection of theirs: what strangers
@@ -227,8 +250,9 @@ struct Held<'a> {
 
 impl Held<'_> {
     /// Holds `more` bytes more, unless that passes what may be read at once. The first
-    /// [`READ_STEP`] of a stranger's message is held even with the strangers' budget full,
-    /// while its network (its connection, with no network known) holds nothing else: what
+    /// [`READ_STEP`] of a message is held even with its budget full, while its sender (a
+    /// proven peer; a stranger's network, or its connection with no network known) holds
+    /// nothing else: what
     /// strangers have to say first (a challenge, a hello, a proof) fits in it, so a few
     /// hosts that fill the budget no longer keep everyone else from being verified (audit
     /// 21-Dec, NW201). The connections open to strangers bound what is held so.
@@ -373,7 +397,8 @@ where
             Some((peer, link, _)) if !self.known.has(peer) => {
                 (&STRANGERS, self.known.stranger_parts(peer, link))
             }
-            _ => (&REQUESTS, Vec::new()),
+            Some((peer, ..)) => (&REQUESTS, self.known.proven_part(peer, false)),
+            None => (&REQUESTS, Vec::new()),
         };
         let (mut checked, _held) = read_checked(io, self.max_bytes, reading, also).await?;
         self.inner.read_request(protocol, &mut checked).await
@@ -387,7 +412,8 @@ where
             Some((peer, _, link)) if !self.known.has(peer) => {
                 (&STRANGER_ANSWERS, self.known.stranger_parts(peer, link))
             }
-            _ => (&ANSWERS, Vec::new()),
+            Some((peer, ..)) => (&ANSWERS, self.known.proven_part(peer, true)),
+            None => (&ANSWERS, Vec::new()),
         };
         let (mut checked, _held) = read_checked(io, self.max_bytes, reading, also).await?;
         self.inner.read_response(protocol, &mut checked).await
@@ -777,6 +803,44 @@ mod tests {
             assert!(parts.iter().all(|p| p.held() == 0));
             assert_eq!(reading.held(), MAX_STRANGER_BYTES);
         }
+    }
+
+    /// One member's or friend's messages hold a part of the budget of them all at most,
+    /// whatever connections they come on, its requests and its answers apart; another's are
+    /// still read (audit 21-Dec, NW206).
+    #[test]
+    fn one_proven_peer_holds_a_part_of_the_budget() {
+        use futures::FutureExt as _;
+        let waker = futures::task::noop_waker();
+        let mut cx = std::task::Context::from_waker(&waker);
+        let known = Known::default();
+        let reading = Reading::new(MAX_READING_BYTES);
+        let (one, other) = (PeerId::random(), PeerId::random());
+        let mut streams: Vec<_> = (0..16)
+            .map(|_| Stalls {
+                left: (2 << 20) + 1,
+            })
+            .collect();
+        let mut reads: Vec<_> = streams
+            .iter_mut()
+            .map(|io| read_checked(io, 4 << 20, &reading, known.proven_part(&one, false)).boxed())
+            .collect();
+        let refused = reads
+            .iter_mut()
+            .filter_map(|read| read.poll_unpin(&mut cx).is_ready().then_some(()))
+            .count();
+        assert_eq!(refused, 12, "of sixteen, four whole messages are held");
+        assert_eq!(reading.held(), MAX_PROVEN_BYTES);
+        for (peer, answer) in [(other, false), (one, true)] {
+            let mut io = Stalls {
+                left: (2 << 20) + 1,
+            };
+            let part = known.proven_part(&peer, answer);
+            let mut read = read_checked(&mut io, 4 << 20, &reading, part).boxed();
+            assert!(read.poll_unpin(&mut cx).is_pending());
+        }
+        drop(reads);
+        assert_eq!(reading.held(), 0);
     }
 
     /// Strangers from one network hold a part of the strangers' budget at most, whatever

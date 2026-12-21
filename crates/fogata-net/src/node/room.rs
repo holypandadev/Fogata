@@ -736,12 +736,16 @@ impl Node {
         // A share kept on disk come again as the same message (in a room's answer, asked
         // for again): its record stays there, rather than in memory to be written again at
         // the next slot. The room takes it as before.
+        // One in a file found damaged, or given up since, is not there any more: the message
+        // that came takes its place (audit 21-Dec, NW209).
+        let spill = self.room_spill.as_ref();
         let on_disk = match &event.input {
             RoomInput::Share(info) => tracker
                 .share_record_of(&info.id, &event.sender)
                 .filter(|kept| {
-                    matches!(kept, Kept::Spilled { message_id, .. }
-                        if *message_id == event.message_id)
+                    matches!(kept, Kept::Spilled { message_id, file, .. }
+                        if *message_id == event.message_id
+                            && spill.is_some_and(|s| !s.lost() && s.generation() == *file))
                 })
                 .cloned()
                 .map(|kept| (info.id, kept)),
@@ -887,6 +891,7 @@ impl Node {
                     .flat_map(|device| tracker.drop_device(device))
                     .collect()
             } else {
+                slot.recent.remove(&voice);
                 slot.rooms
                     .remove(&voice)
                     .map(|mut tracker| tracker.close())
@@ -1160,6 +1165,7 @@ impl Node {
     /// group keeps messages there: an answer without them would be another room than the
     /// one this device lists, so the member asks the others (it asks again later, and is
     /// answered once those shares are gone: stopped, or their holders left).
+    #[cfg(test)]
     pub(super) fn room_snapshot(
         &self,
         group: GroupId,
@@ -1169,6 +1175,32 @@ impl Node {
             return Some((Vec::new(), None));
         };
         rooms_part(slot.rooms.values(), self.room_spill.as_ref(), from)
+    }
+
+    /// [`Self::room_snapshot`] for `peer`, whose further parts go on in the list its first
+    /// one began, whatever left the room or came into it between them: the parts are cut by
+    /// place, and a list made again for each had others at those places, so the asker missed
+    /// some (audit 21-Dec, NW207). What came meanwhile reaches it as it happens.
+    pub(super) fn room_part_for(
+        &mut self,
+        group: GroupId,
+        peer: PeerId,
+        from: u32,
+    ) -> Option<(Vec<WireMessage>, Option<u32>)> {
+        let Some(slot) = self.groups.get_mut(&group) else {
+            return Some((Vec::new(), None));
+        };
+        slot.room_parts
+            .retain(|_, begun| begun.at.elapsed() < ROOM_PARTS_FOR);
+        let begun = (slot.room_parts.remove(&peer)).filter(|_| from > 0);
+        let spill = self.room_spill.as_ref();
+        let ids = begun.map(|begun| begun.ids);
+        let (part, more, ids) = rooms_part_of(slot.rooms.values(), spill, from, ids)?;
+        if more.is_some() {
+            let at = Instant::now();
+            slot.room_parts.insert(peer, RoomParts { at, ids });
+        }
+        Some((part, more))
     }
 
     /// The message of a room event as sent, read back from disk if it went there; none when
@@ -1381,11 +1413,33 @@ impl Node {
 /// and where the next part starts if more are left (see `Node::room_snapshot`), shares'
 /// messages on disk read back from `spill`; none when the file was found damaged and the
 /// rooms have messages there.
+#[cfg(test)]
 fn rooms_part<'a>(
     trackers: impl Iterator<Item = &'a fogata_state::RoomTracker<Kept>>,
     spill: Option<&Spill>,
     from: u32,
 ) -> Option<(Vec<WireMessage>, Option<u32>)> {
+    rooms_part_of(trackers, spill, from, None).map(|(part, more, _)| (part, more))
+}
+
+/// How long the list of a room given in parts is kept for the next one to be asked for.
+const ROOM_PARTS_FOR: Duration = Duration::from_secs(60);
+
+/// The ids of the events of a room being given to a member in parts, in their order.
+pub(super) struct RoomParts {
+    at: Instant,
+    ids: Vec<[u8; 16]>,
+}
+
+/// [`rooms_part`] over the events of `ids`, in that order, those gone since left out; over
+/// every event kept now when there are none. The ids come back with it.
+#[allow(clippy::type_complexity)]
+fn rooms_part_of<'a>(
+    trackers: impl Iterator<Item = &'a fogata_state::RoomTracker<Kept>>,
+    spill: Option<&Spill>,
+    from: u32,
+    ids: Option<Vec<[u8; 16]>>,
+) -> Option<(Vec<WireMessage>, Option<u32>, Vec<[u8; 16]>)> {
     let (mut joins, mut rest) = (Vec::new(), Vec::new());
     for tracker in trackers {
         let (j, r) = tracker.snapshot_parts();
@@ -1401,20 +1455,37 @@ fn rooms_part<'a>(
     if all.iter().any(unreadable) {
         return None;
     }
+    let id_of = |kept: &Kept| match kept {
+        Kept::Inline(wire) => message_id(wire),
+        Kept::Spilled { message_id, .. } => *message_id,
+    };
+    let (all, ids): (Vec<Option<&Kept>>, _) = match ids {
+        Some(ids) => {
+            let now: HashMap<[u8; 16], &Kept> =
+                all.iter().map(|kept| (id_of(kept), *kept)).collect();
+            (ids.iter().map(|id| now.get(id).copied()).collect(), ids)
+        }
+        None => {
+            let ids = all.iter().map(|kept| id_of(kept)).collect();
+            (all.into_iter().map(Some).collect(), ids)
+        }
+    };
     // A message on disk takes what it took in memory, so the parts end at the same events.
     let sizes: Vec<usize> = all
         .iter()
         .map(|kept| match kept {
-            Kept::Inline(wire) => wire_size(wire),
-            Kept::Spilled { size, .. } => *size,
+            Some(Kept::Inline(wire)) => wire_size(wire),
+            Some(Kept::Spilled { size, .. }) => *size,
+            None => 0,
         })
         .collect();
     let (part, more) = part_of(&sizes, from);
     let part = all[part]
         .iter()
+        .flatten()
         .map(|kept| read_kept(kept, spill))
         .collect::<Option<Vec<WireMessage>>>()?;
-    Some((part, more))
+    Some((part, more, ids))
 }
 
 /// The message of a room event as sent, read back from `spill` if it went there.
@@ -1644,6 +1715,47 @@ mod tests {
             from = more;
         }
         parts
+    }
+
+    /// A room given in parts while a file of it is taken back and another shared between them:
+    /// the asker misses none of those that stay (audit 21-Dec, NW207).
+    #[test]
+    fn a_room_that_changes_between_parts_is_given_whole() {
+        let mut n = 0;
+        let mut tracker = room_of_videos(&mut n, 60, 60_000);
+        let at = |tracker: &RoomTracker<Kept>, from, ids| {
+            rooms_part_of(std::iter::once(tracker), None, from, ids).unwrap()
+        };
+        let (first, more, ids) = at(&tracker, 0, None);
+        let mut given: HashSet<Vec<u8>> = first.into_iter().map(|w| w.message_id).collect();
+        assert!(more.is_some());
+        // The first file goes.
+        let (id, sender) = {
+            let mut shares = tracker.share_records().map(|(id, sender, ..)| (id, sender));
+            shares.next().unwrap()
+        };
+        tracker.apply(
+            RoomEvent {
+                room: tracker.room().unwrap().id,
+                sender,
+                timestamp_ms: 5_000,
+                message_id: [200; 16],
+                input: fogata_state::RoomInput::Unshare(id),
+            },
+            Kept::Inline(Arc::new(record(200, 200))),
+            5_000,
+        );
+        assert_eq!(tracker.share_records().count(), 59);
+        let (mut from, mut ids) = (more, Some(ids));
+        while let Some(start) = from {
+            let (part, more, same) = at(&tracker, start, ids);
+            given.extend(part.into_iter().map(|w| w.message_id));
+            (from, ids) = (more, Some(same));
+        }
+        for kept in tracker.snapshot() {
+            let id = read_kept(&kept, None).unwrap().message_id;
+            assert!(given.contains(&id), "an event was skipped");
+        }
     }
 
     /// The same messages, byte for byte, in the same parts.
@@ -2258,6 +2370,8 @@ mod tests {
                 sent,
                 GroupPayload::RoomShare { video: Some(v), .. } if v.thumb == picture(3)
             ));
+            let again = n.groups[&group].rooms[&voice].share_record(&[5; 32]);
+            let again = n.read_kept(again.unwrap()).unwrap();
             // The file damaged under the device: the room is no longer given, rather than
             // given without the shares it cannot read back.
             let len = std::fs::metadata(&spill_file).unwrap().len();
@@ -2279,6 +2393,15 @@ mod tests {
             n.fit_room_shares();
             assert_eq!(n.room_spill.as_ref().map(Spill::generation), Some(1));
             assert!(n.room_snapshot(group, 0).is_none());
+            // A share that comes again takes the place of its lost message (audit 21-Dec,
+            // NW209): before, the record that cannot be read was put back.
+            let sealed = SealedMessage::try_from(&again).unwrap();
+            let payload = GroupPayload::decode(&sealed.open(&keys).unwrap()).unwrap();
+            n.apply_room(group, &sealed, payload, again, None, false);
+            assert!(matches!(
+                n.groups[&group].rooms[&voice].share_record(&[5; 32]),
+                Some(Kept::Inline(_))
+            ));
             // Another room shown: the first one's pictures are no longer kept read.
             let other: VoiceRoomId = [5; 8];
             n.show_pictures(group, other, &mut []);

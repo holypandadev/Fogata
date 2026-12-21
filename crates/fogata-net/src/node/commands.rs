@@ -265,6 +265,12 @@ impl Node {
                 let _ = reply.send(self.send_direct(group, to, payloads));
             }
             Command::DropGroup(group) => self.drop_group(group),
+            // Only what `add_call` added: never a group that runs here for another reason.
+            Command::DropCall(group) => {
+                if self.groups.get(&group).is_some_and(|slot| slot.call) {
+                    self.drop_group(group);
+                }
+            }
             Command::HoldMove { from, to } => self.hold_move(from, to),
             Command::MoveGroup { group, keep, reply } => {
                 let _ = reply.send(self.move_group(group, keep));

@@ -16,7 +16,10 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    sync::{Arc, Weak},
+    sync::{
+        Arc, Weak,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Duration,
 };
 
@@ -172,6 +175,8 @@ pub struct CallView {
 }
 
 pub(crate) struct CallEntry {
+    /// Which call of this run it is: one that rings again after it ended is another.
+    serial: u64,
     with: DevicePublicKey,
     outgoing: bool,
     phase: CallPhase,
@@ -223,8 +228,10 @@ pub(crate) struct CallEntry {
 
 impl CallEntry {
     fn new(with: DevicePublicKey, outgoing: bool, phase: CallPhase, log: GroupLog) -> Self {
+        static SERIAL: AtomicU64 = AtomicU64::new(0);
         let now = now_ms();
         Self {
+            serial: SERIAL.fetch_add(1, Ordering::Relaxed),
             with,
             outgoing,
             phase,
@@ -649,6 +656,10 @@ impl Core {
             bail!("that call no longer rings");
         }
         tell_capable(&self.inner, group, with).await;
+        // The one that rang may be gone from its room by now, without a word that reached
+        // this device: then this one waits there alone, and not for ever (audit 21-Dec,
+        // CO210).
+        check_alone(&self.inner, group).await;
         self.inner.emit(CoreEvent::CallsChanged);
         Ok(())
     }
@@ -1573,8 +1584,8 @@ async fn join_call_room(inner: &Inner, group: GroupId) -> Result<()> {
 }
 
 /// The call's group from a ring (`new_call`) or an invitation: one that fits
-/// ([`ring_fits`]), and readable here. Never one of this device's own groups: hanging up
-/// would stop running it.
+/// ([`ring_fits`]), and readable here. Never one of this device's own groups, nor one it is
+/// joining: hanging up would stop running it (audit 21-Dec, CO210).
 fn ring_log(
     inner: &Inner,
     group: GroupId,
@@ -1583,7 +1594,10 @@ fn ring_log(
     entries: &[Vec<u8>],
     new_call: bool,
 ) -> Option<GroupLog> {
-    if inner.store.group_name(&group).is_some() || inner.direct.is_chat_group(&group) {
+    if inner.store.group_name(&group).is_some()
+        || inner.direct.is_chat_group(&group)
+        || inner.lock().joining.contains_key(&group)
+    {
         return None;
     }
     let decoded: Vec<Entry> = entries
@@ -2288,7 +2302,7 @@ async fn let_go(inner: &Inner, group: GroupId) {
             let _ = inner.node.leave_room(group).await;
         }
         inner.in_media_room(group, false);
-        let _ = inner.node.drop_group(group).await;
+        let _ = inner.node.drop_call(group).await;
     })
     .await;
 }
@@ -2388,9 +2402,14 @@ async fn ended(inner: &Inner, group: GroupId, ending: Ending, reason: CallEnd) {
     inner.emit(CoreEvent::CallsChanged);
 }
 
-/// Ends the call with `reason` after `after_ms` if it is still in `phase`; a caller that
-/// gave up tells the friend.
+/// Ends the call with `reason` after `after_ms` if it is still in `phase`, and the same call:
+/// one that ended and rang again since has a wait of its own (audit 21-Dec, CO210). A caller
+/// that gave up tells the friend.
 fn expire(inner: Weak<Inner>, group: GroupId, after_ms: u64, phase: CallPhase, reason: CallEnd) {
+    let began = |inner: &Inner| inner.lock().calls.get(&group).map(|c| c.serial);
+    let Some(serial) = inner.upgrade().and_then(|inner| began(&inner)) else {
+        return;
+    };
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(after_ms)).await;
         let Some(inner) = inner.upgrade() else {
@@ -2398,7 +2417,8 @@ fn expire(inner: Weak<Inner>, group: GroupId, after_ms: u64, phase: CallPhase, r
         };
         meanwhile("expiring", group).await;
         // Taken at once: an answer that comes as the friend is told leaves it ended.
-        let Some(ending) = take_call(&inner, group, |c| c.phase == phase) else {
+        let Some(ending) = take_call(&inner, group, |c| c.phase == phase && c.serial == serial)
+        else {
             return;
         };
         if phase == CallPhase::Ringing {
@@ -3435,6 +3455,34 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    /// Ana answers a call whose room Bea is gone from by then: her wait alone there starts at
+    /// once, so the call ends on its own (audit 21-Dec, CO210).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_call_answered_in_an_empty_room_does_not_wait_for_ever() {
+        let base = std::env::temp_dir().join(format!("fogata-call-empty-{}", std::process::id()));
+        let (ana, mut events_a, bea, _events_b) = ana_and_bea(&base).await;
+        // Bea rings from a call she is not in the room of.
+        let mut log = GroupLog::create(&bea.inner.identity, "Call", now_ms()).unwrap();
+        log.add(&bea.inner.identity, ana.me(), "Ana", now_ms())
+            .unwrap();
+        let group = log.group_id();
+        let entries = log.entries_in_order().iter().map(|e| e.encode()).collect();
+        let call = CallEntry::new(ana.me(), true, CallPhase::Ringing, log);
+        bea.inner.lock().calls.insert(group, call);
+        let ring = CallSignal::Ring { log: entries };
+        send(&bea.inner, ana.me(), group, ring).await.unwrap();
+        wait_for(
+            &mut events_a,
+            "Bea's ring",
+            |e| matches!(e, CoreEvent::CallIncoming { group: g, .. } if *g == group),
+        )
+        .await;
+        ana.accept_call(group).await.unwrap();
+        let alone = |inner: &Inner| inner.lock().calls.get(&group).map(|c| c.alone_since);
+        assert!(matches!(alone(&ana.inner), Some(Some(_))));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     /// Bea hangs up, and her word comes before the room here shows her leave it; Ana then
     /// hangs up too: the call is over, noted at once, with no call left to go back to.
     #[tokio::test(flavor = "multi_thread")]
@@ -3875,6 +3923,12 @@ mod tests {
         on_joined(&ana.inner, group, bea.public_key(), "Bea").await;
         let phase = ana.inner.lock().calls.get(&group).map(|c| c.phase);
         assert_eq!(phase, Some(CallPhase::Connected));
+        // As with Bea in the room, which this test's node does not have: the wait alone
+        // starts as she leaves, not before.
+        if let Some(call) = ana.inner.lock().calls.get_mut(&group) {
+            call.alone_since = None;
+            call.heard = true;
+        }
         on_left(&ana.inner, group, bea.public_key()).await;
         let alone = ana
             .inner
@@ -3925,6 +3979,73 @@ mod tests {
                 assert_eq!(phase, None, "the call ended as declined");
             }
         }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// A ring under the id of a group this device is joining is refused, whoever made it: the
+    /// end of that call would have stopped the join. A call that ends lets go only of a group
+    /// that runs as a call (audit 21-Dec, CO210).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_ring_never_takes_a_group_being_joined() {
+        let base = std::env::temp_dir().join(format!("fogata-call-joining-{}", std::process::id()));
+        let (ana, bea) = ana_alone(&base);
+        let mut log = GroupLog::create(&bea, "Call", now_ms()).unwrap();
+        log.add(&bea, ana.me(), "Ana", now_ms()).unwrap();
+        let group = log.group_id();
+        let entries: Vec<Vec<u8>> = log.entries_in_order().iter().map(|e| e.encode()).collect();
+        let ring = || {
+            ring_log(
+                &ana.inner,
+                group,
+                bea.public_key(),
+                ana.me(),
+                &entries,
+                true,
+            )
+        };
+        assert!(ring().is_some());
+        ana.inner.lock().joining.insert(group, "Friends".into());
+        assert!(ring().is_none());
+        let setup = fogata_net::GroupSetup::Member(log);
+        ana.inner.node.add_group(setup).await.unwrap();
+        let_go(&ana.inner, group).await;
+        assert!(
+            ana.inner.node.rooms(group).await.is_ok(),
+            "the group stopped"
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// The wait of a ring that ended does not end the next ring of the same call (audit
+    /// 21-Dec, CO210).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_old_ring_s_wait_leaves_the_next_ring_be() {
+        let base = std::env::temp_dir().join(format!("fogata-call-waits-{}", std::process::id()));
+        let (ana, bea) = ana_alone(&base);
+        let mut log = GroupLog::create(&bea, "Call", now_ms()).unwrap();
+        log.add(&bea, ana.me(), "Ana", now_ms()).unwrap();
+        let group = log.group_id();
+        let incoming = || CallEntry::new(bea.public_key(), false, CallPhase::Incoming, log.clone());
+        let wait = |ms| {
+            let weak = Arc::downgrade(&ana.inner);
+            expire(weak, group, ms, CallPhase::Incoming, CallEnd::Missed);
+        };
+        let rings = || ana.inner.lock().calls.contains_key(&group);
+        ana.inner.lock().calls.insert(group, incoming());
+        wait(300);
+        // It ended, and the friend rings again.
+        ana.inner.lock().calls.insert(group, incoming());
+        tokio::time::sleep(Duration::from_millis(900)).await;
+        assert!(rings(), "the first ring's wait ended the second");
+        // Its own does.
+        wait(0);
+        for _ in 0..100 {
+            if !rings() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(!rings());
         let _ = std::fs::remove_dir_all(&base);
     }
 
