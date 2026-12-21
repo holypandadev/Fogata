@@ -1369,7 +1369,8 @@ class AppState extends ChangeNotifier {
     // Gone already when the friend's own call crossed it and was answered instead. The
     // friend's call that rang here is answered instead of ringing back.
     final call = callState.callIn(group);
-    if (group == null || call == null) return;
+    if (group == null || call == null) return _afterCutShort();
+    _cutShort = null;
     final answered = call.phase == UiCallPhase.connected;
     if (answered) _play(UiSound.join);
     await _enterCall(group, answered: answered);
@@ -1404,7 +1405,8 @@ class AppState extends ChangeNotifier {
     } finally {
       _answering.remove(c.groupId);
     }
-    if (!ok) return;
+    if (!ok) return _afterCutShort();
+    _cutShort = null;
     _play(UiSound.join);
     await _enterCall(c.groupId, answered: true);
   }
@@ -1932,6 +1934,53 @@ class AppState extends ChangeNotifier {
     await _roomTurn;
   }
 
+  /// The room open that something else took the window from before it was done: whether its
+  /// room was entered, and where the window was before it. Until what took over is done:
+  /// a call that could not be answered or made leaves the window on that room, which the core
+  /// may not be in (audit 21-Dec, BA201).
+  ({bool entered, Screen page, String? selected, bool camera})? _cutShort;
+
+  /// After a call that could not be answered or made: a room open it cut short leaves the
+  /// window on a room not entered, or entered with no call, so the window goes back to the
+  /// room the core is in, with its call, or out of the room.
+  Future<void> _afterCutShort() async {
+    final was = _cutShort;
+    _cutShort = null;
+    if (was == null) return;
+    await refreshGroups();
+    await _backToJoined(
+      was.entered ? Screen.room : was.page,
+      was.entered ? contacts.joinedGroup?.id : was.selected,
+      camera: was.camera,
+    );
+  }
+
+  /// Shows the room the core is in, in its page if the window was at a room ([page]), and
+  /// starts its call again; none, and the window leaves the room.
+  Future<void> _backToJoined(
+    Screen page,
+    String? selected, {
+    required bool camera,
+  }) async {
+    final back = contacts.joinedGroup?.id;
+    roomState.room = null;
+    roomState.roomGroup = back;
+    roomState.roomVoice = back == null
+        ? firstRoom
+        : contacts.joinedVoice(back) ?? firstRoom;
+    if (back != null && page == Screen.room) {
+      nav.selectedGroup = selected;
+    } else {
+      _goBack();
+    }
+    notifyListeners();
+    if (back != null) {
+      callState.joinWithCamera = camera;
+      await refreshRoom();
+      await _startCall(back);
+    }
+  }
+
   Future<void> _openRoom(String group, String? voice, int asked) async {
     final joinsBefore = _roomJoins;
     // A direct call hangs up: this device is in one room at a time.
@@ -1946,8 +1995,6 @@ class AppState extends ChangeNotifier {
     final before = contacts.voiceRoom(group, target)?.room;
     final alreadyIn = contacts.joinedVoice(group) == target;
     // Where the window was, to go back to if the new room does not take this device.
-    final fromGroup = roomState.roomGroup;
-    final fromVoice = roomState.roomVoice;
     final fromPage = nav.page;
     final fromSelected = nav.selectedGroup;
     // Another voice room of the same group: what was seen in the last one goes, once in.
@@ -1986,17 +2033,18 @@ class AppState extends ChangeNotifier {
         // Signals kept until now were for a call this device is no longer in.
         _forgetSignalsBefore();
         // Another room was opened meanwhile: it is the one to enter.
-        if (asked != _roomOpens) return;
-        joined = await succeeds(
-          () => api.joinRoom(groupId: group, voice: target),
-        );
-        if (joined && asked == _roomOpens) {
-          if (otherVoice) roomState.memories.remove(group);
-          _play(UiSound.join);
+        if (asked == _roomOpens) {
+          joined = await succeeds(
+            () => api.joinRoom(groupId: group, voice: target),
+          );
+          // Full, for one: the core said no before leaving the room this device was in,
+          // which goes on as it was, with its call.
+          if (joined && asked == _roomOpens) {
+            if (otherVoice) roomState.memories.remove(group);
+            _play(UiSound.join);
+          }
+          await refreshGroups();
         }
-        // Full, for one: the core said no before leaving the room this device was in,
-        // which goes on as it was, with its call.
-        await refreshGroups();
         if (joined) {
           _lastJoined = '$group\n$target';
           _roomJoins++;
@@ -2006,26 +2054,24 @@ class AppState extends ChangeNotifier {
       turn.complete();
     }
     // Another room was opened meanwhile: it has the window, and the call.
-    if (asked != _roomOpens) return;
+    if (asked != _roomOpens) {
+      final before = _cutShort;
+      _cutShort = (
+        entered: joined,
+        page: before?.page ?? fromPage,
+        selected: before?.selected ?? fromSelected,
+        camera: camera || (before?.camera ?? false),
+      );
+      return;
+    }
+    final cut = _cutShort;
+    _cutShort = null;
     if (joining && !joined) {
-      final back =
-          fromGroup != null && contacts.joinedVoice(fromGroup) == fromVoice
-          ? fromGroup
-          : null;
-      roomState.room = null;
-      roomState.roomGroup = back;
-      roomState.roomVoice = back == null ? firstRoom : fromVoice;
-      if (back != null && fromPage == Screen.room) {
-        nav.selectedGroup = fromSelected;
-      } else {
-        _goBack();
-      }
-      notifyListeners();
-      if (back != null) {
-        callState.joinWithCamera = camera;
-        await refreshRoom();
-        await _startCall(back);
-      }
+      await _backToJoined(
+        cut?.page ?? fromPage,
+        cut?.selected ?? fromSelected,
+        camera: camera || (cut?.camera ?? false),
+      );
       return;
     }
     if (joined) {
@@ -2065,6 +2111,13 @@ class AppState extends ChangeNotifier {
     if (group == null) return;
     await _supersedeRoomOpens();
     await _endCall();
+    // Left before it was entered: the core is in the room before it, whose call ended.
+    final cut = _cutShort;
+    _cutShort = null;
+    final still = contacts.joinedGroup?.id;
+    if (cut != null && !cut.entered && still != null && still != group) {
+      await succeeds(() => api.leaveRoom(groupId: still));
+    }
     if (await succeeds(() => api.leaveRoom(groupId: group))) {
       _play(UiSound.leave);
     }

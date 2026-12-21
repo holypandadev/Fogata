@@ -149,6 +149,37 @@ void main() {
     await Future.wait([a, left]);
     expect(core.joined, isEmpty);
     expect(state.roomState.roomGroup, isNull);
+    // Out of the room it was in too, whose call ended to open the other.
+    expect(core.asked, ['leave g', 'leave a']);
+  });
+
+  test('a call that cannot be answered while a room opens leaves the window on '
+      'the room this device is in (audit 21-Dec BA201)', () async {
+    final slow = SlowStop();
+    final state = fakeRoom(people: 2)..soundServer = () async => false;
+    state.callState.call = slow;
+    final a = state.openRoom('a').catchError((_) {});
+    await pumpEventQueue();
+    expect(state.roomState.roomGroup, 'a');
+    // The core's side says no to the answer, as with no core.
+    final answered = state
+        .acceptCall(
+          const UiCall(
+            groupId: 'c',
+            with_: me,
+            outgoing: false,
+            phase: UiCallPhase.incoming,
+            sinceMs: 0,
+            members: [me],
+            adding: [],
+            away: [],
+          ),
+        )
+        .catchError((_) {});
+    slow.stopped.complete();
+    await Future.wait([a, answered]);
+    expect(core.joined, isEmpty);
+    expect(state.roomState.roomGroup, 'g');
   });
 
   test('a room left while its join is on its way is left after it '
