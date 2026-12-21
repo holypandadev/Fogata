@@ -174,6 +174,12 @@ class DesktopCapturerNative extends DesktopCapturer {
     return response['result'] as bool;
   }
 
+  @override
+  Future<void> forgetSources() async {
+    _sources.clear();
+    await WebRTC.invokeMethod<void, dynamic>('fogataForgetSources');
+  }
+
   Future<Uint8List?> getThumbnail(DesktopCapturerSourceNative source) async {
     final response = await WebRTC.invokeMethod(
       'getDesktopSourceThumbnail',

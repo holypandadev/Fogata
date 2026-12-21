@@ -89,6 +89,9 @@ class _Engine {
   /// Held until completed: choosing an input other than the silent one.
   Completer<void>? holdMic;
 
+  /// Held until completed: starting the shared screen's sound.
+  Completer<void>? holdScreen;
+
   /// Held until completed: the list of devices.
   Completer<void>? holdSources;
 
@@ -141,6 +144,7 @@ class _Engine {
       case 'fogataScreenSound':
         asked.add('screen sound ${args!['on'] == true ? 'on' : 'off'}');
         await holdSilence?.future;
+        if (args['on'] == true) await holdScreen?.future;
         return true;
     }
     return null;
@@ -241,6 +245,27 @@ void main() {
     await pumpEventQueue();
     expect(engine.asked.length, after);
   });
+
+  // Audit 21-Dec, NA208: what turned it off found nothing to stop, and the sound of the
+  // screen went on being taken.
+  for (final what in ['the sound is turned off', 'the share stops']) {
+    test('the screen\'s sound still starting as $what is let go of', () async {
+      pinnedHost = HostSystem.macos;
+      engine.holdScreen = Completer();
+      final call = _sharing();
+      final on = call.setShareSound(true);
+      await _until(() => engine.asked.contains('screen sound on'));
+      if (what == 'the share stops') call.sharing = false;
+      final off = call.setShareSound(what == 'the share stops');
+      await pumpEventQueue();
+      engine.holdScreen!.complete();
+      await Future.wait([on, off]);
+      expect(
+        engine.asked.where((a) => a.startsWith('screen sound')).last,
+        'screen sound off',
+      );
+    });
+  }
 
   test('a silent input gone with the sound server is made and chosen '
       'again', () async {

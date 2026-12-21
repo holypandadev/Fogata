@@ -623,6 +623,9 @@ class Call extends ChangeNotifier {
 
   MediaStream? _cameraStream;
 
+  /// The camera being opened ([_openCamera]): one at a time.
+  Future<void>? _cameraOpening;
+
   /// The screen or window shared, when it was picked from Fogata's own list (not the
   /// system's dialog), and the frame rate it is captured at.
   DesktopCapturerSource? _source;
@@ -1138,6 +1141,7 @@ class Call extends ChangeNotifier {
       _ownSound = false;
       await _letGo('the screen sound', () => _takeSound(false));
     }
+    if (_source != null) await _letGo('the screens listed', forgetScreens);
     // Made ready by start(), which may still be at it.
     await _letGo('the own pictures', () async {
       await _rendering;
@@ -1355,8 +1359,9 @@ class Call extends ChangeNotifier {
       if (want && !_ownSound) {
         _soundOf = window;
         _ownSound = await _takeSound(true, window: window);
-        // The call ended while it started: [_stop] found nothing to stop then.
-        if (_ownSound && _closed) {
+        // The call ended, the share stopped or its sound was turned off while it started:
+        // what did so found nothing to stop then (audit 21-Dec, NA208).
+        if (_ownSound && !(sharing && shareSound && !_closed)) {
           _ownSound = false;
           await _takeSound(false);
         }
@@ -2279,6 +2284,16 @@ class Call extends ChangeNotifier {
     ];
   }
 
+  /// Lets the plugin forget what [screens] listed, with the pictures of the windows, once
+  /// nothing is shared from it: the picker closed with nothing chosen, or the share over.
+  static Future<void> forgetScreens() async {
+    try {
+      await desktopCapturer.forgetSources();
+    } catch (e) {
+      _trace('screens listed: $e');
+    }
+  }
+
   Future<void> shareScreen(DesktopCapturerSource? source) =>
       _whileOpening(() async {
         // Another capture in place of the one shared: not a share that stops.
@@ -2287,6 +2302,7 @@ class Call extends ChangeNotifier {
           await _shareScreen(source);
         } finally {
           _replacing = false;
+          if (source != null && !sharing) await forgetScreens();
         }
       });
 
@@ -2373,6 +2389,7 @@ class Call extends ChangeNotifier {
     // of ([_whileOpening]).
     final stream = _screenStream;
     _screenStream = null;
+    final listed = _source != null;
     // The capture let go of may still end by itself meanwhile (its track stopped last):
     // that end would stop a share begun after this one.
     stream?.getVideoTracks().firstOrNull?.onEnded = null;
@@ -2413,6 +2430,8 @@ class Call extends ChangeNotifier {
             _letGoOfScreen(track.stop),
         ]);
         await _letGoOfScreen(stream.dispose);
+        // Another share may have begun meanwhile, from a list of its own.
+        if (listed && !_replacing && !sharing) await forgetScreens();
       });
     }
     if (was) onSound?.call(UiSound.shareStop);

@@ -67,4 +67,8 @@ abstract class DesktopCapturer {
 
   /// Updates the list of screen sources of the specified types
   Future<bool> updateSources({required List<SourceType> types});
+
+  /// Fogata: lets go of the sources listed, with the pictures of the windows, once nothing
+  /// is shared from them. One of them can no longer be shared after it.
+  Future<void> forgetSources() async {}
 }

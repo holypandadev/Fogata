@@ -394,11 +394,12 @@ Future<void> _toggleScreen(BuildContext context, Call call) async {
   } catch (_) {
     sources = const [];
   }
+  // One screen is shared without asking.
   if (sources.length <= 1) {
     await call.shareScreen(sources.firstOrNull);
     return;
   }
-  if (!context.mounted) return;
+  if (!context.mounted) return Call.forgetScreens();
   final c = context.fg;
   final chosen = await showFgDialog<DesktopCapturerSource>(
     context,
@@ -489,7 +490,11 @@ Future<void> _toggleScreen(BuildContext context, Call call) async {
       ],
     ),
   );
-  if (chosen != null) await call.shareScreen(chosen);
+  if (chosen != null) {
+    await call.shareScreen(chosen);
+  } else {
+    await Call.forgetScreens();
+  }
 }
 
 /// While someone has left a direct call: how long the last one left waits for the others.

@@ -653,27 +653,35 @@ extension _LocalMedia on Call {
 
   Future<MediaStream> _getMic() => openMicStream(input);
 
-  Future<void> _openCamera() => _whileOpening(() async {
+  /// Opens the camera, one opening at a time: asked again while the system's question is
+  /// open (camera off and on), it is the same opening, not a second one whose end stopped
+  /// the first (audit 21-Dec, NA214).
+  Future<void> _openCamera() => _cameraOpening ??= _whileOpening(() async {
     // The settings' preview gives the camera up first.
     await cameraPreview.stop();
-    final MediaStream stream;
-    try {
-      stream = await openCameraStream(cameraId);
-    } catch (e) {
-      _trace('camera: $e');
-      camera = false;
-      _report(cameraFailure(e));
-      return;
+    while (!_closed && camera && _cameraStream == null) {
+      final id = cameraId;
+      final MediaStream stream;
+      try {
+        stream = await openCameraStream(id);
+      } catch (e) {
+        _trace('camera: $e');
+        // Another was chosen meanwhile: that one is tried.
+        if (id != cameraId) continue;
+        camera = false;
+        _report(cameraFailure(e));
+        return;
+      }
+      if (_closed || !camera || id != cameraId) {
+        await Call._free(stream);
+        continue;
+      }
+      _cameraStream = stream;
+      _cameraLines = 0;
+      _cameraWidth = 0;
+      localCamera.srcObject = stream;
     }
-    if (_closed || !camera || _cameraStream != null) {
-      await Call._free(stream);
-      return;
-    }
-    _cameraStream = stream;
-    _cameraLines = 0;
-    _cameraWidth = 0;
-    localCamera.srcObject = stream;
-  });
+  }).whenComplete(() => _cameraOpening = null);
 
   /// Takes the microphone out of the call at once, and has the plugin close it apart
   /// ([_letMicGo]): from here on nothing sends its track, and an unmute opens another
