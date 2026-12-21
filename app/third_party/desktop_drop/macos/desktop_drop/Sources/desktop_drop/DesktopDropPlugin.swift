@@ -29,6 +29,13 @@ public class DesktopDropPlugin: NSObject, FlutterPlugin {
       
       channel.setMethodCallHandler(instance.handle(_:result:))
       
+    // Fogata: the copies the last runs' drops of promised files left: nothing took them away
+    // (audit 21-Dec, NA217). Those of this run stay, as they are sent from there. Only in the
+    // application's own container: outside the sandbox the folder is every application's.
+    if ProcessInfo.processInfo.environment["APP_SANDBOX_CONTAINER_ID"] != nil {
+      try? FileManager.default.removeItem(at: DropTarget.promised)
+    }
+
     let d = DropTarget(frame: vc.view.bounds, channel: channel)
     d.autoresizingMask = [.width, .height]
 
@@ -104,9 +111,13 @@ class DropTarget: NSView {
     channel.invokeMethod("exited", arguments: nil)
   }
 
+  /// Where promised files are copied, in a folder of each drop's.
+  static let promised = FileManager.default.temporaryDirectory
+    .appendingPathComponent("Drops", isDirectory: true)
+
   /// Create a per-drop destination for promised files (avoids name collisions).
   private func uniqueDropDestination() -> URL {
-    let base = FileManager.default.temporaryDirectory.appendingPathComponent("Drops", isDirectory: true)
+    let base = DropTarget.promised
     let formatter = DateFormatter()
     formatter.locale = Locale(identifier: "en_US_POSIX")
     formatter.dateFormat = "yyyyMMdd_HHmmss_SSS'Z'"
@@ -125,7 +136,6 @@ class DropTarget: NSView {
 
   override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
     let pb = sender.draggingPasteboard
-    let dest = uniqueDropDestination()
     var items: [[String: Any]] = []
     var seen = Set<String>()
     let group = DispatchGroup()
@@ -176,6 +186,8 @@ class DropTarget: NSView {
       // 3) Handle file promises (e.g., VS Code, browsers, Mail)
       if let receivers = pb.readObjects(forClasses: [NSFilePromiseReceiver.self], options: nil) as? [NSFilePromiseReceiver],
          !receivers.isEmpty {
+        // Fogata: made only for a drop of promised files.
+        let dest = uniqueDropDestination()
         for r in receivers {
           group.enter()
           r.receivePromisedFiles(atDestination: dest, options: [:], operationQueue: self.workQueue) { url, error in

@@ -125,9 +125,16 @@ Changed, each place marked `Fogata:` in the code:
 
 - `windows/desktop_drop_plugin.cpp`: a dropped file's path is read into a buffer as long as
   the path. The package's had room for 260 characters, with twice that given as its size, and
-  a longer path was written past its end.
+  a longer path was written past its end. A drag's source is told what is done with it:
+  files are copied (or linked, where it allows no copy), and nothing else is taken nor told
+  to the application. The package left the source's own choice, and one that allowed a move
+  could delete what nobody took.
+- `linux/desktop_drop_plugin.cc`: an answer of no length that holds no data is taken as
+  none given.
+- `macos/.../DesktopDropPlugin.swift`: the folder promised files are copied to is made only
+  for a drop of them, and what earlier runs left there is deleted at start.
 
-Nothing else is changed: macOS, Android and the web are as published.
+Nothing else is changed: Android and the web are as published.
 
 From 0.8.0 to 0.8.4, taken as published: `rawText` on `DropDoneEvent` and
 `DropDoneDetails`, `lib/src/events.dart` exported, Android's Gradle set-up for both kinds of

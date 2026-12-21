@@ -511,7 +511,9 @@ void on_drag_data_received(GtkWidget *widget, GdkDragContext *drag_context,
                            guint time, gpointer user_data) {
   auto *channel = static_cast<FlMethodChannel *>(user_data);
   const GdkAtom target = gtk_selection_data_get_target(sdata);
-  const gboolean given = gtk_selection_data_get_length(sdata) >= 0;
+  // Nor when it gave an answer with no data in it (audit 21-Dec, NA217).
+  const gboolean given = gtk_selection_data_get_length(sdata) >= 0 &&
+                         gtk_selection_data_get_data(sdata) != nullptr;
   g_autofree gchar *data =
       given ? g_strndup(reinterpret_cast<const gchar *>(gtk_selection_data_get_data(sdata)),
                         gtk_selection_data_get_length(sdata))

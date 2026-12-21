@@ -104,7 +104,23 @@ namespace {
         HWND window_handle_;
         LONG ref_count_;
         bool need_revoke_ole_initialize_;
+        // Fogata: whether what is dragged over the window holds files, the only thing taken.
+        bool files_ = false;
     };
+
+    // Fogata: what a drag's source is told is done with it: files are copied, or linked where
+    // that is all it allows, and nothing else is taken. Left as the source gave it, a source
+    // that allowed a move could delete what nobody took (audit 21-Dec, NA217).
+    DWORD EffectOf(bool files, DWORD allowed) {
+        if (!files) return DROPEFFECT_NONE;
+        if (allowed & DROPEFFECT_COPY) return DROPEFFECT_COPY;
+        return allowed & DROPEFFECT_LINK;
+    }
+
+    bool HasFiles(IDataObject *data) {
+        FORMATETC files = {CF_HDROP, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+        return data != nullptr && data->QueryGetData(&files) == S_OK;
+    }
 
     class DesktopDropPlugin : public flutter::Plugin {
 
@@ -177,6 +193,12 @@ namespace {
     }
 
     HRESULT DesktopDropTarget::DragEnter(IDataObject *pDataObj, DWORD grfKeyState, POINTL pt, DWORD *pdwEffect) {
+        files_ = HasFiles(pDataObj);
+        *pdwEffect = EffectOf(files_, *pdwEffect);
+        if (*pdwEffect == DROPEFFECT_NONE) {
+            files_ = false;
+            return 0;
+        }
         POINT point = {pt.x, pt.y};
         ScreenToClient(window_handle_, &point);
         channel_->InvokeMethod("entered", std::make_unique<flutter::EncodableValue>(
@@ -189,6 +211,8 @@ namespace {
     }
 
     HRESULT DesktopDropTarget::DragOver(DWORD grfKeyState, POINTL pt, DWORD *pdwEffect) {
+        *pdwEffect = EffectOf(files_, *pdwEffect);
+        if (!files_) return 0;
         POINT point = {pt.x, pt.y};
         ScreenToClient(window_handle_, &point);
         channel_->InvokeMethod("updated", std::make_unique<flutter::EncodableValue>(
@@ -201,11 +225,16 @@ namespace {
     }
 
     HRESULT DesktopDropTarget::DragLeave() {
+        if (!files_) return 0;
+        files_ = false;
         channel_->InvokeMethod("exited", std::make_unique<flutter::EncodableValue>());
         return 0;
     }
 
     HRESULT DesktopDropTarget::Drop(IDataObject *pDataObj, DWORD grfKeyState, POINTL pt, DWORD *pdwEffect) {
+        *pdwEffect = EffectOf(files_, *pdwEffect);
+        if (!files_) return 0;
+        files_ = false;
 
         flutter::EncodableList list = {};
 
@@ -230,7 +259,6 @@ namespace {
                         wide.resize(DragQueryFileW(reinterpret_cast<HDROP>(data), i, wide.data(), length + 1));
                         if (wide.empty()) continue;
                         std::string path = ws2s(wide);
-                        std::cout << "done: " << path << std::endl;
                         list.push_back(flutter::EncodableValue(path));
                     }
                     GlobalUnlock(stgmed.hGlobal);
