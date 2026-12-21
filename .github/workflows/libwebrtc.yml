@@ -90,10 +90,8 @@ jobs:
           "adding Windows 11 SDK $build to $vs"
           $p = Start-Process -Wait -PassThru "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\setup.exe" -ArgumentList "modify --installPath `"$vs`" --add Microsoft.VisualStudio.Component.Windows11SDK.$build --quiet --norestart --nocache"
           "installer exit $($p.ExitCode)"
-          if (-not (Test-Path "C:\Program Files (x86)\Windows Kits\10\Include\$want.0\um")) {
-            "trying winget"
-            winget install --id "Microsoft.WindowsSDK.$want" --silent --accept-package-agreements --accept-source-agreements --disable-interactivity
-          }
+          # No other source: a package of whatever version is newest (winget's) would go
+          # into the archive every Windows build links (audit 21-Dec, RT102).
           Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\Include"
           if (-not (Test-Path "C:\Program Files (x86)\Windows Kits\10\Include\$want.0\um")) { throw "no SDK $want.0" }
       - name: Build, test and pack

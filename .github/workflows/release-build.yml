@@ -327,7 +327,7 @@ jobs:
         run: |
           version=$(sed -n 's/^COCOAPODS: \([0-9.]*\)$/\1/p' app/macos/Podfile.lock)
           [[ -n $version ]] || { echo "::error::Podfile.lock names no CocoaPods version"; exit 1; }
-          gem install --user-install --no-document cocoapods -v "$version"
+          tools/install-cocoapods.sh "$version"
           bin=$RUNNER_TEMP/cocoapods-bin
           mkdir -p "$bin"
           printf '#!/bin/sh\nexec "%s/bin/pod" _%s_ "$@"\n' "$(ruby -e 'print Gem.user_dir')" "$version" > "$bin/pod"

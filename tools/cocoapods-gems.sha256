@@ -1,0 +1,7 @@
+# The gem files tools/install-cocoapods.sh installs, by their SHA-256 (as rubygems.org
+# gives it): the CocoaPods of app/macos/Podfile.lock and what the macOS runners' Ruby
+# lacks of what it needs. Moved with Podfile.lock's CocoaPods.
+4bb1b5c420691e60cf36fa227dec6bc48c096c34c97bb7aa512ea7f3246fc12b  cocoapods-core-1.16.2.gem
+e49f44ae2b4f47c6a3abd544ae77fe4157802794e32f19b8e773cbc4dcec4169  escape-0.0.4.gem
+9075e52e0f9270b552a90b24fcc6219ad149b0d15eae1bc364ecd0ac8984f5c9  ruby-macho-2.5.1.gem
+0ff1c860f32df3db8b16df09b58da1a6bb2a12fe55f6d5e8be994a74fadd1e5e  cocoapods-1.16.2.gem
