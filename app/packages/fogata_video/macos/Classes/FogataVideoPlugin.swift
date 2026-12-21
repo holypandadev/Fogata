@@ -75,27 +75,33 @@ public class FogataVideoPlugin: NSObject, FlutterPlugin {
       // The file is opened and checked away from the main thread, which a file that is
       // slow to open (on a network share) would otherwise hold up. Not the kind of video
       // its name says, or not there: no player.
+      let deadline = DispatchTime.now() + FogataVideoPlugin.probeTime
+      // Answered as no player once far past its time: opening the file can itself hang
+      // (audit 21-Dec, NA211). On the main thread only.
+      var answered = false
+      DispatchQueue.main.asyncAfter(deadline: deadline + .seconds(3)) {
+        if answered { return }
+        answered = true
+        result(nil)
+      }
       DispatchQueue.global(qos: .userInitiated).async {
         var opened = OpenedVideo(path: path, heads: heads)
         // A codec the chat does not offer, or pictures too large: no player. Its tracks are read here, away from
         // the main thread, within the time a reading gets.
+        var item: AVPlayerItem?
         if let video = opened {
-          let asset = video.asset()
-          if !FogataVideoPlugin.loaded(
-            asset, keys: ["tracks"], by: .now() + FogataVideoPlugin.probeTime,
-            cancel: asset.cancelLoading) || !codecsAllowed(asset)
-          {
-            opened = nil
-          }
-          withExtendedLifetime(asset) {}
+          item = FogataVideoPlugin.playable(video.asset(), by: deadline)
+          if item == nil { opened = nil }
         }
         DispatchQueue.main.async { [self] in
           FogataVideoPlugin.inFlight -= 1
-          guard let opened = opened else {
+          if answered { return }
+          answered = true
+          guard let opened = opened, let item = item else {
             result(nil)
             return
           }
-          let player = VideoPlayer(video: opened, textures: textures)
+          let player = VideoPlayer(video: opened, item: item, textures: textures)
           // The output chosen in the application's settings, by its Core Audio id; the
           // system's default when there is none or no such output is connected.
           if let output = output, FogataVideoPlugin.outputConnected(uid: output) {
@@ -198,6 +204,34 @@ public class FogataVideoPlugin: NSObject, FlutterPlugin {
     return keys.allSatisfy { value.statusOfValue(forKey: $0, error: nil) == .loaded }
   }
 
+  /// What a player plays of `asset`, all it needs of the file read by `deadline`; nil when
+  /// it is not, or holds a codec the chat does not offer or pictures too large. Away from
+  /// the main thread: the player read the file again there, and a slow one held the window
+  /// up (audit 21-Dec, NA211).
+  static func playable(_ asset: AVURLAsset, by deadline: DispatchTime) -> AVPlayerItem? {
+    guard loaded(asset, keys: ["tracks", "duration"], by: deadline, cancel: asset.cancelLoading),
+      codecsAllowed(asset)
+    else { return nil }
+    let item = AVPlayerItem(asset: asset)
+    // The output hands over pictures as they are stored; phones store upright videos as
+    // sideways pictures and a rotation (the track's preferred transform). A composition
+    // made from the asset's own properties turns them as the file says.
+    if let track = asset.tracks(withMediaType: .video).first {
+      guard
+        loaded(
+          track,
+          keys: [
+            "preferredTransform", "naturalSize", "nominalFrameRate", "minFrameDuration",
+            "timeRange", "segments", "formatDescriptions",
+          ], by: deadline, cancel: asset.cancelLoading)
+      else { return nil }
+      if !track.preferredTransform.isIdentity {
+        item.videoComposition = AVMutableVideoComposition(propertiesOf: asset)
+      }
+    }
+    return item
+  }
+
   /// The picture a reading gives, set on the generator's thread before it signals.
   final class Picture: @unchecked Sendable {
     var image: CGImage?
@@ -271,18 +305,8 @@ final class VideoPlayer: NSObject, FlutterTexture {
   /// The file it plays, kept while it plays: its asset holds it only weakly.
   private let video: OpenedVideo
 
-  init(video: OpenedVideo, textures: FlutterTextureRegistry) {
+  init(video: OpenedVideo, item: AVPlayerItem, textures: FlutterTextureRegistry) {
     self.video = video
-    let asset = video.asset()
-    let item = AVPlayerItem(asset: asset)
-    // The output hands over pictures as they are stored; phones store upright videos as
-    // sideways pictures and a rotation (the track's preferred transform). A composition
-    // made from the asset's own properties turns them as the file says.
-    if let track = asset.tracks(withMediaType: .video).first,
-      !track.preferredTransform.isIdentity
-    {
-      item.videoComposition = AVMutableVideoComposition(propertiesOf: asset)
-    }
     output = AVPlayerItemVideoOutput(pixelBufferAttributes: [
       kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
       kCVPixelBufferMetalCompatibilityKey as String: true,

@@ -181,7 +181,12 @@ struct Probes {
       waiting;
   std::map<int, flutter::EncodableValue> done;
   // Openings for a player: the file opened and checked, or none, and where its sound goes.
-  std::map<int, std::pair<std::unique_ptr<HeldVideo>, std::wstring>> opened;
+  struct Opened {
+    std::unique_ptr<HeldVideo> video;
+    std::wstring output;
+    Turns turns;
+  };
+  std::map<int, Opened> opened;
   // Openings whose thread has not come back yet, and the most at once: a file that never
   // opens (on a network share that hangs) holds its thread.
   int opening = 0;
@@ -194,9 +199,10 @@ class Player {
  public:
   // `output` is the output device chosen in the application, as the voice engine names
   // it; empty for the system's default. `video` was opened and checked (HeldVideo::Hold).
-  Player(std::unique_ptr<HeldVideo> video, std::wstring output,
+  // `turns` is how its pictures are stored turned.
+  Player(std::unique_ptr<HeldVideo> video, std::wstring output, Turns turns,
          flutter::TextureRegistrar* textures)
-      : textures_(textures), held_(std::move(video)) {
+      : textures_(textures), held_(std::move(video)), turns_(turns) {
     texture_ = std::make_unique<flutter::TextureVariant>(
         flutter::PixelBufferTexture([this](size_t, size_t) {
           return CopyPixels();
@@ -322,9 +328,7 @@ class Player {
       if (error_.empty()) error_ = "cannot play it";
       return;
     }
-    ComPtr<IMFByteStream> for_turns;
-    const Turns turns =
-        held.NewStream(&for_turns) ? TurnsOf(for_turns.Get()) : Turns();
+    const Turns turns = turns_;
     ComPtr<IWICBitmap> bitmap;
     while (!stop_) {
       std::deque<std::function<void(IMFMediaEngine*)>> commands;
@@ -430,6 +434,7 @@ class Player {
 
   flutter::TextureRegistrar* textures_;
   const std::unique_ptr<HeldVideo> held_;
+  const Turns turns_;
   std::unique_ptr<flutter::TextureVariant> texture_;
   int64_t id_ = 0;
   std::thread worker_;
@@ -495,14 +500,14 @@ void FogataVideoPlugin::AnswerProbe(int job) {
     if (waiting != probes_->waiting.end() && opened != probes_->opened.end()) {
       // An opening: the player is made here, on the platform thread, or there is none.
       result = std::move(waiting->second);
-      auto [video, output] = std::move(opened->second);
+      auto [video, output, turns] = std::move(opened->second);
       probes_->waiting.erase(waiting);
       probes_->opened.erase(opened);
       if (video == nullptr) {
         result->Success(flutter::EncodableValue());
         return;
       }
-      auto* player = new Player(std::move(video), std::move(output), textures_);
+      auto* player = new Player(std::move(video), std::move(output), turns, textures_);
       players_[player->id()] = player;
       result->Success(flutter::EncodableValue(player->id()));
       return;
@@ -572,11 +577,30 @@ void FogataVideoPlugin::HandleMethodCall(
         // Not the kind of video its name says, or a codec the chat does not offer: no
         // player.
         if (!video->Hold(wide, heads) || !CodecsAllowed(*video)) video.reset();
+        // Read here too, not by the player, whose end the window waits for (audit 21-Dec,
+        // NA211).
+        Turns turns;
+        if (video) {
+          MediaThread media;
+          ComPtr<IMFByteStream> stream;
+          if (video->NewStream(&stream)) turns = TurnsOf(stream.Get());
+        }
         {
           std::lock_guard<std::mutex> lock(probes->mutex);
           probes->opening--;
           if (probes->waiting.count(job) == 0) return;
-          probes->opened[job] = {std::move(video), sound};
+          probes->opened[job] = {std::move(video), sound, turns};
+        }
+        PostMessage(window, kProbeDone, static_cast<WPARAM>(job), 0);
+      }).detach();
+      // A file whose reading never ends is answered as none once past its time; the
+      // reading, should it end, then finds nobody waiting (audit 21-Dec, NA211).
+      std::thread([probes = probes_, job, window]() {
+        std::this_thread::sleep_for(kProbeTime);
+        {
+          std::lock_guard<std::mutex> lock(probes->mutex);
+          if (probes->waiting.count(job) == 0 || probes->opened.count(job) != 0) return;
+          probes->opened[job] = {};
         }
         PostMessage(window, kProbeDone, static_cast<WPARAM>(job), 0);
       }).detach();
