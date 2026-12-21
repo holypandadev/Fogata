@@ -878,14 +878,9 @@ class Call extends ChangeNotifier {
     localScreen.addListener(_rescale);
     localScreen.onFrameTooLarge = localScreenTooLarge;
     localCamera.addListener(_stepCamera);
-    final UiMediaBridge bridge;
-    try {
-      bridge = await api.mediaBridge();
-    } catch (e) {
-      _trace('media bridge: $e');
-      _report(l10n.callSetupFailed);
-      return;
-    }
+    // No media bridge is a call that could not start, as any other failure here: [start]
+    // tells the person, lets go of it and says so (audit 21-Dec, BA104).
+    final bridge = await api.mediaBridge();
     if (_closed) return;
     _bridge = bridge;
     // WebRTC's voice engine starts with the first connection, picking the system's default
