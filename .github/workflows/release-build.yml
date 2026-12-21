@@ -124,6 +124,9 @@ jobs:
           # The Ubuntu of ci.yml's linux job, which built and tested this commit
           # (tools/test_repo_checks.py keeps them the same; audit 21-Dec, RT104).
           CI_APT_SNAPSHOT: 20261201T124517Z
+          # Never today's Ubuntu instead: a release that cannot have it is not built (audit
+          # 21-Dec, RT201).
+          CI_APT_PINNED: 1
         run: |
           # Fetched with a time of its own, from another mirror when one stalls (see the script).
           tools/ci-apt.sh \

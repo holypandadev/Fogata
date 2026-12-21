@@ -35,6 +35,10 @@
 # address (apt's own APT::Snapshot leaves a list of mirrors as it is); without such a list,
 # APT::Snapshot asks it of whatever the sources name.
 #
+# CI_APT_PINNED=1, with CI_APT_SNAPSHOT, asks for that moment and nothing else: with
+# snapshot.ubuntu.com not answering, the run fails after its tries instead of going on with
+# today's Ubuntu. A release is built so: what it is made with is what was tested.
+#
 # CI_APT_LISTS=<folder>, with CI_APT_SNAPSHOT, is where the lists an update fetched are kept,
 # with the moment they are of in <folder>/snapshot: a workflow keeps it between runs beside
 # CI_APT_ARCHIVES. Ubuntu's archive at a moment never changes, so lists kept for the moment
@@ -93,6 +97,9 @@ check_archives() {
 }
 
 snapshot=${CI_APT_SNAPSHOT:-}
+pinned=${CI_APT_PINNED:-}
+[[ -z $pinned || -n $snapshot ]] ||
+  { echo "::error::CI_APT_PINNED without a CI_APT_SNAPSHOT to keep to"; exit 2; }
 lists=${CI_APT_LISTS:-}
 [[ -n $snapshot ]] || lists=
 if [[ -n $snapshot ]]; then
@@ -179,7 +186,7 @@ lists_back && kept_lists=1
 for try in 0 1 2 3 4; do
   if (( try > 0 )); then
     mirror=${others[try - 1]}
-    if [[ -n $snapshot ]] && (( try >= 3 )); then
+    if [[ -n $snapshot && -z $pinned ]] && (( try >= 3 )); then
       [[ -n $live ]] || go_live
       mirror=$( ((try == 3)) && echo http://azure.archive.ubuntu.com/ubuntu/ || echo http://archive.ubuntu.com/ubuntu/)
     fi
@@ -200,5 +207,5 @@ for try in 0 1 2 3 4; do
     break
   fi
 done
-[[ -n $fetched ]] || { echo "::error::no mirror of Ubuntu gave the packages"; exit 1; }
+[[ -n $fetched ]] || { echo "::error::no mirror of Ubuntu gave the packages${pinned:+ of $snapshot, and no others may be used here}"; exit 1; }
 sudo "${apt[@]}" install -y --no-install-recommends "$@"

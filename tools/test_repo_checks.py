@@ -770,6 +770,28 @@ class Workflows(unittest.TestCase):
         self.assertEqual(len(tested), 1, tested)
         self.assertEqual(snapshot.findall(job("linux", release)), list(tested))
 
+    def test_a_release_takes_no_other_ubuntu_than_the_one_tested(self):
+        # With snapshot.ubuntu.com not answering, a run goes on with today's Ubuntu; a
+        # release's never does (audit 21-Dec, RT201).
+        release = (TOOLS.parent / ".github/workflows/release-build.yml").read_text()
+        self.assertEqual(release.count("CI_APT_PINNED: 1"), release.count("CI_APT_SNAPSHOT: "))
+        with tempfile.TemporaryDirectory() as folder:
+            asked = Path(folder) / "asked"
+            for name, does in (("sudo", 'exec "$@"'), ("timeout", 'shift; exec "$@"'),
+                               ("tee", "cat > /dev/null"),
+                               ("apt-get", f'echo "$*" >> "{asked}"; exit 1')):
+                tool = Path(folder) / name
+                tool.write_text(f"#!/bin/sh\n{does}\n")
+                tool.chmod(0o755)
+            env = {"PATH": f"{folder}:/usr/bin:/bin", "CI_APT_SNAPSHOT": "20261201T124517Z"}
+            for pinned in ({}, {"CI_APT_PINNED": "1"}):
+                with self.subTest(pinned=pinned):
+                    asked.write_text("")
+                    done = subprocess.run(["bash", str(TOOLS / "ci-apt.sh"), "zip"],
+                                          env=env | pinned, capture_output=True, text=True)
+                    self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+                    self.assertEqual("today's Ubuntu" in done.stdout, not pinned)
+
     def test_the_lab_checks_are_ci_linux_checks_and_never_ci_yml(self):
         # lab.yml runs ci.yml's linux-checks on every push to a lab/ branch: the same job and
         # the same settings, word for word, or a lab/ branch would be checked otherwise than
