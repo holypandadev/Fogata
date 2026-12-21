@@ -360,6 +360,30 @@ def ci_passed(commit, records, gh=ask_github):
 
 
 PREVIOUS_JOB = "previous-release"
+# The step of PREVIOUS_JOB that runs the test, named with the tag it ran against.
+PREVIOUS_STEP = "This commit against {tag}"
+
+
+def local_tags(repo=REPO):
+    """The release tags of this checkout, newest version first (a beta before its release)."""
+    result = subprocess.run(["git", "-C", str(repo), "-c", "versionsort.suffix=-", "tag",
+                             "--list", "v*", "--sort=-v:refname"],
+                            capture_output=True, text=True)
+    return result.stdout.split() if result.returncode == 0 else []
+
+
+def last_release(gh=ask_github, tags=None):
+    """The tag of the last release published: GitHub's newest release that is not a draft,
+    or, when GitHub cannot be asked, the newest release tag here. None when neither says."""
+    releases = gh("release", "list", "--repo", GITHUB_REPO, "--limit", "30", "--json",
+                  "tagName,isDraft,publishedAt")
+    if isinstance(releases, list):
+        out = [r for r in releases if isinstance(r, dict) and not r.get("isDraft")
+               and r.get("tagName") and r.get("publishedAt")]
+        if out:
+            return max(out, key=lambda r: r["publishedAt"])["tagName"]
+    found = (tags or local_tags)()
+    return found[0] if found else None
 
 
 def previous_record(records, commit):
@@ -367,10 +391,17 @@ def previous_record(records, commit):
     return records / f"{commit}.previous-release"
 
 
-def previous_release_passed(commit, records, gh=ask_github):
+def previous_release_passed(commit, records, gh=ask_github, tags=None):
     """(True, how) when the test against the last release (job previous-release of the
     weekly workflow, or tools/previous-release.sh here) passed for the commit, else (False,
-    why)."""
+    why). Only a test against the last release published counts: a run against an older
+    tag (asked for by hand, or the nearest tag of a commit off the release line) does not
+    (audit 21-Dec, RT101)."""
+    tag = last_release(gh, tags)
+    if tag is None:
+        return False, ("the last release cannot be told (GitHub cannot be asked and no "
+                       "release tag is here): fetch the tags, or let gh in")
+    step = PREVIOUS_STEP.format(tag=tag)
     runs = runs_of("weekly.yml", commit, gh) or []
     for run in runs:
         if run.get("status") != "completed":
@@ -380,15 +411,30 @@ def previous_release_passed(commit, records, gh=ask_github):
                   "--json", "jobs")
         jobs = view.get("jobs", []) if isinstance(view, dict) else []
         if any(isinstance(job, dict) and job.get("name") == PREVIOUS_JOB
-               and job.get("conclusion") == "success" for job in jobs):
-            return True, (f"the weekly workflow's {PREVIOUS_JOB} passed for {commit} (run "
-                          f"{run.get('databaseId')})")
+               and job.get("conclusion") == "success"
+               and any(isinstance(s, dict) and s.get("name") == step
+                       and s.get("conclusion") == "success" for s in job.get("steps") or [])
+               for job in jobs):
+            return True, (f"the weekly workflow's {PREVIOUS_JOB} passed for {commit} against "
+                          f"{tag} (run {run.get('databaseId')})")
     record = previous_record(records, commit)
-    if record_passes(record, commit):
-        return True, f"tools/previous-release.sh's record {record} says pass"
-    return False, (f"no record that the test against the last release passed for {commit}: "
-                   "run tools/previous-release.sh here, or the weekly workflow on GitHub at "
-                   "this commit (docs/releasing-beta.md, step 1)")
+    if record_passes(record, commit) and record_tag(record) == tag:
+        return True, f"tools/previous-release.sh's record {record} says pass against {tag}"
+    return False, (f"no record that the test against the last release, {tag}, passed for "
+                   f"{commit}: run tools/previous-release.sh here, or the weekly workflow on "
+                   "GitHub at this commit (docs/releasing-beta.md, step 1)")
+
+
+def record_tag(path):
+    """The tag a record of tools/previous-release.sh names (its line `tag: <tag> (<commit>)`)."""
+    try:
+        lines = path.read_text().splitlines()
+    except OSError:
+        return None
+    for line in lines:
+        if line.startswith("tag: "):
+            return line[len("tag: "):].split(" ", 1)[0]
+    return None
 
 
 def check_commit_tested(commit, ci_check, previous_check, records, gh=ask_github):

@@ -939,9 +939,24 @@ class Tested(unittest.TestCase):
         self.runs = {"ci.yml": [], "weekly.yml": []}
         self.jobs = {}
         self.calls = []
+        # The releases GitHub lists, and the release tags of this checkout.
+        self.releases = [
+            {"tagName": "v0.1.0-beta.8", "isDraft": False, "publishedAt": "2026-12-07T10:00:00Z"},
+            {"tagName": "v0.1.0-beta.7", "isDraft": False, "publishedAt": "2026-12-01T10:00:00Z"},
+            {"tagName": "v0.1.0-beta.9", "isDraft": True, "publishedAt": None},
+        ]
+        self.saved_tags = release.local_tags
+        release.local_tags = lambda repo=None: ["v0.1.0-beta.8", "v0.1.0-beta.7"]
 
     def tearDown(self):
         shutil.rmtree(self.records)
+        release.local_tags = self.saved_tags
+
+    def passed_against(self, tag="v0.1.0-beta.8", conclusion="success"):
+        """The previous-release job of a weekly run, its test step run against `tag`."""
+        return {"name": "previous-release", "conclusion": conclusion,
+                "steps": [{"name": "Find the previous release", "conclusion": "success"},
+                          {"name": f"This commit against {tag}", "conclusion": conclusion}]}
 
     def gh(self, *args):
         self.calls.append(args)
@@ -956,6 +971,9 @@ class Tested(unittest.TestCase):
         if args[:2] == ("run", "view"):
             self.assertEqual(args[args.index("--json") + 1], "jobs")
             return {"jobs": self.jobs.get(args[2], [])}
+        if args[:2] == ("release", "list"):
+            self.assertEqual(args[args.index("--json") + 1], "tagName,isDraft,publishedAt")
+            return self.releases
         raise AssertionError(f"unexpected gh {args}")
 
     def run_of(self, number, status="completed", conclusion="success", commit=None):
@@ -978,13 +996,30 @@ class Tested(unittest.TestCase):
                                self.run_of(7)]
         # The weekly run as a whole failed (a fuzz finding); its previous-release job passed.
         self.runs["weekly.yml"] = [self.run_of(5, conclusion="failure")]
-        self.jobs["5"] = [{"name": "fuzz", "conclusion": "failure"},
-                          {"name": "previous-release", "conclusion": "success"}]
+        self.jobs["5"] = [{"name": "fuzz", "conclusion": "failure"}, self.passed_against()]
+        self.check()
+
+    def test_only_a_test_against_the_last_release_counts(self):
+        self.runs["ci.yml"] = [self.run_of(7)]
+        self.runs["weekly.yml"] = [self.run_of(5)]
+        # Run by hand against an older tag: it passed, and is not the test the gate asks.
+        self.jobs["5"] = [self.passed_against("v0.1.0-beta.7")]
+        self.refused("v0.1.0-beta.8")
+        # A job with no step that names the tag (an older workflow) does not count either.
+        self.jobs["5"] = [{"name": "previous-release", "conclusion": "success"}]
+        self.refused("v0.1.0-beta.8")
+        # Nor a record of this computer against another tag, or that names none.
+        for tag in ("tag: v0.1.0-beta.7 (x)", "date: now"):
+            self.record(f"{self.COMMIT}.previous-release", f"commit: {self.COMMIT}", tag,
+                        "result: pass")
+            self.refused("v0.1.0-beta.8")
+        self.jobs["5"] = [self.passed_against()]
         self.check()
 
     def test_a_ci_run_that_failed_or_runs_still_is_refused_whatever_the_record_says(self):
         self.record(self.COMMIT, f"commit: {self.COMMIT}", "result: pass")
-        self.record(f"{self.COMMIT}.previous-release", f"commit: {self.COMMIT}", "result: pass")
+        self.record(f"{self.COMMIT}.previous-release", f"commit: {self.COMMIT}",
+                    "tag: v0.1.0-beta.8 (x)", "result: pass")
         for state in [("completed", "failure"), ("in_progress", ""), ("completed", "cancelled")]:
             with self.subTest(state=state):
                 self.runs["ci.yml"] = [self.run_of(7, *state)]
@@ -1016,8 +1051,8 @@ class Tested(unittest.TestCase):
     def test_a_weekly_run_whose_previous_release_job_failed_does_not_count(self):
         self.runs["ci.yml"] = [self.run_of(7)]
         self.runs["weekly.yml"] = [self.run_of(5), self.run_of(4, "in_progress", "")]
-        self.jobs["5"] = [{"name": "previous-release", "conclusion": "failure"}]
-        self.jobs["4"] = [{"name": "previous-release", "conclusion": "success"}]
+        self.jobs["5"] = [self.passed_against(conclusion="failure")]
+        self.jobs["4"] = [self.passed_against()]
         self.refused("--no-previous-check")
         # A run still going is not asked for its jobs.
         self.assertNotIn(("run", "view", "4"), [call[:3] for call in self.calls])

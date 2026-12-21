@@ -240,8 +240,17 @@ jobs:
           rustup show active-toolchain || rustup toolchain install
           CARGO_TARGET_DIR=$RUNNER_TEMP/old-target cargo build --release --locked -p fogata
           echo "FOGATA_OLD_CLI=$RUNNER_TEMP/old-target/release/fogata" >> "$GITHUB_ENV"
+      # Named with the tag: release.py counts only a run against the last release. Some test
+      # must have run: a test renamed, or no longer ignored, would pass with none.
       - name: This commit against ${{ steps.tag.outputs.tag }}
-        run: cargo test --locked -p fogata-core --test previous_release -- --ignored
+        run: |
+          set -o pipefail
+          cargo test --locked -p fogata-core --test previous_release -- --ignored 2>&1 |
+              tee "$RUNNER_TEMP/previous.log"
+          if ! grep -Eq '^test result: ok\. [1-9][0-9]* passed' "$RUNNER_TEMP/previous.log"; then
+              echo "::error::no test ran against the previous release"
+              exit 1
+          fi
 
   vendor:
     runs-on: ubuntu-24.04
