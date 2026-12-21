@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -181,6 +182,8 @@ void main() {
 
   test('a second copy knows whether the running one answered', () async {
     await sayAnswers(folder);
+    // The running copy is another process, holding the file: here, said so.
+    Future<bool> held(Directory _) async => true;
     File('${folder.path}/show').writeAsStringSync('42');
     // Not answered: said after the wait.
     expect(
@@ -188,6 +191,7 @@ void main() {
         root.path,
         asked: '42',
         within: const Duration(milliseconds: 300),
+        answersHeld: held,
       ),
       isFalse,
     );
@@ -198,6 +202,7 @@ void main() {
         root.path,
         asked: '42',
         within: const Duration(milliseconds: 300),
+        answersHeld: held,
       ),
       isTrue,
     );
@@ -207,6 +212,7 @@ void main() {
         root.path,
         asked: '43',
         within: const Duration(milliseconds: 300),
+        answersHeld: held,
       ),
       isFalse,
     );
@@ -233,5 +239,68 @@ void main() {
         lessThan(const Duration(seconds: 1)),
       );
     },
+  );
+
+  test('a copy from before, run after a newer one, is not said to be stuck '
+      '(audit 21-Dec BA105)', () async {
+    // The newer copy said it answers, and is gone; the older one runs and says nothing.
+    File('${folder.path}/answers').writeAsStringSync('shown');
+    File('${folder.path}/show').writeAsStringSync('42');
+    final asked = DateTime.now();
+    expect(
+      await otherCopyAnswered(
+        root.path,
+        asked: '42',
+        within: const Duration(seconds: 2),
+      ),
+      isTrue,
+    );
+    expect(
+      DateTime.now().difference(asked),
+      lessThan(const Duration(seconds: 1)),
+    );
+  });
+
+  test(
+    'the answers file a running copy holds is told from one nobody holds',
+    () async {
+      // Another process holds the file, as a running copy does.
+      final answers = File('${folder.path}/answers')
+        ..writeAsStringSync('shown');
+      final holder = await Process.start('python3', [
+        '-I',
+        '-c',
+        'import fcntl, sys, time\n'
+            'f = open(sys.argv[1], "a")\n'
+            'fcntl.lockf(f, fcntl.LOCK_EX)\n'
+            'print("held", flush=True)\n'
+            'time.sleep(60)\n',
+        answers.path,
+      ]);
+      addTearDown(holder.kill);
+      await holder.stdout
+          .transform(utf8.decoder)
+          .firstWhere((line) => line.contains('held'));
+      File('${folder.path}/show').writeAsStringSync('42');
+      expect(
+        await otherCopyAnswered(
+          root.path,
+          asked: '42',
+          within: const Duration(milliseconds: 300),
+        ),
+        isFalse,
+      );
+      holder.kill();
+      await holder.exitCode;
+      expect(
+        await otherCopyAnswered(
+          root.path,
+          asked: '42',
+          within: const Duration(milliseconds: 300),
+        ),
+        isTrue,
+      );
+    },
+    skip: Platform.isWindows ? 'the holder takes a POSIX lock' : null,
   );
 }

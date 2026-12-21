@@ -873,13 +873,44 @@ Future<bool> onlyCopy(String dataDir, {Duration wait = Duration.zero}) async {
 /// Says, in [folder], that the copy running there answers when asked to show its window
 /// ([answerShow]): copies from before that never do, and one started after them must not
 /// take their silence for being stuck. Written by every copy that runs, before it watches.
+/// The file stays locked while this copy runs: a copy from before, run on the folder later
+/// (an older version installed again, or one an update undid), leaves the file a newer copy
+/// wrote, and the lock tells that no copy that answers runs now (audit 21-Dec, BA105).
 @visibleForTesting
-Future<void> sayAnswers(Directory folder) async {
+Future<RandomAccessFile?> sayAnswers(Directory folder) async {
+  RandomAccessFile? file;
   try {
-    await File('${folder.path}/answers').writeAsString('shown');
+    file = await File('${folder.path}/answers').open(mode: FileMode.write);
+    await file.writeString('shown');
+    await file.flush();
+    await file.lock(FileLock.exclusive);
+    _answering = file;
+    return file;
   } on Exception {
     // A copy that cannot say so is taken for one from before: the other quits quietly,
     // as all did then.
+    await file?.close().catchError((Object _) => file!);
+    return null;
+  }
+}
+
+/// The locked `answers` file of [sayAnswers], kept open while this copy runs.
+@pragma('vm:entry-point')
+// ignore: unused_element
+RandomAccessFile? _answering;
+
+/// Whether a copy that answers holds the `answers` file in [folder] ([sayAnswers]).
+Future<bool> _answersHeld(Directory folder) async {
+  RandomAccessFile? file;
+  try {
+    file = await File('${folder.path}/answers').open(mode: FileMode.append);
+    await file.lock(FileLock.exclusive);
+    await file.unlock();
+    return false;
+  } on FileSystemException {
+    return true;
+  } finally {
+    await file?.close().catchError((Object _) => file!);
   }
 }
 
@@ -904,13 +935,17 @@ Future<bool> otherCopyAnswered(
   String dataDir, {
   Duration within = const Duration(seconds: 5),
   @visibleForTesting String? asked,
+  @visibleForTesting Future<bool> Function(Directory folder)? answersHeld,
 }) async {
   final token = asked ?? _showAsked;
   if (token == null) return true;
   // A copy from before answers were asked for ([sayAnswers]) shows its window and says
-  // nothing: it answered all it could (an update installed under a copy that runs).
+  // nothing: it answered all it could (an update installed under a copy that runs). So
+  // does one from before run after a newer one, which left its file: nobody holds it.
+  final folder = Directory('$dataDir/window');
   try {
-    if (!await File('$dataDir/window/answers').exists()) return true;
+    if (!await File('${folder.path}/answers').exists()) return true;
+    if (!await (answersHeld ?? _answersHeld)(folder)) return true;
   } on Exception {
     return true;
   }
