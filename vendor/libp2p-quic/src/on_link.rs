@@ -198,6 +198,13 @@ impl Vouches {
             .get(key)
             .is_some_and(|at| now.saturating_duration_since(*at) < VOUCHED_FOR)
     }
+
+    /// Whether any peer at `ip` is vouched for.
+    fn holds_any(&self, ip: &IpAddr, now: Instant) -> bool {
+        self.at
+            .iter()
+            .any(|((at_ip, _), at)| at_ip == ip && now.saturating_duration_since(*at) < VOUCHED_FOR)
+    }
 }
 
 /// Which part of the room a dial takes its turn in.
@@ -362,9 +369,14 @@ impl DialRoom {
 
     /// Whether `ip` has a connection open, or answered within [`KNOWN_FOR`]: a host was
     /// there lately. Among the [`MAX_ANSWERED`] addresses that answered last, or among
-    /// those of proven peers ([`set_proven`]).
+    /// those of proven peers ([`set_proven`]), or one the node vouches for now ([`vouch`]:
+    /// a peer mDNS found there, being dialled, or an address the person gave): a new member
+    /// on the same network, never connected yet, is answered too while a host of the network
+    /// forges first packets where the neighbours cannot be read (Android; audit 21-Dec,
+    /// NW105).
     pub(crate) fn knew(&self, ip: &IpAddr) -> bool {
-        self.lock().knew(ip) || is_proven(ip)
+        let lately = self.lock().knew(ip);
+        lately || is_proven(ip) || vouches().holds_any(ip, Instant::now())
     }
 
     /// Notes that `ip` set up a connection, until the returned guard is dropped with it.
@@ -1022,6 +1034,18 @@ mod tests {
         assert!(!room.knew(&other));
         set_proven([]);
         assert!(!room.knew(&peer));
+    }
+
+    /// An address the node vouches for (a peer mDNS found there, being dialled) counts as
+    /// one a host was at lately before it ever connected (audit 21-Dec, NW105).
+    #[test]
+    fn an_address_vouched_for_is_known_before_it_connects() {
+        let room = DialRoom::default();
+        let found = IpAddr::from([10, 9, 8, 1]);
+        assert!(!room.knew(&found));
+        vouch(found, Some(PeerId::random()));
+        assert!(room.knew(&found));
+        assert!(!room.knew(&IpAddr::from([10, 9, 8, 2])));
     }
 
     #[test]

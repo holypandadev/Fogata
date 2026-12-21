@@ -370,7 +370,8 @@ fn link_turn(
 }
 
 /// Fogata: of [`LINK_RETRIES`], the places kept for addresses that had a connection, or
-/// replied to a dial, within [`on_link::KNOWN_FOR`]. Where the kernel's table of neighbours
+/// replied to a dial, within [`on_link::KNOWN_FOR`], those of proven peers, and those the
+/// node vouches for (see `DialRoom::knew`). Where the kernel's table of neighbours
 /// cannot be read (Android; see `neighbours`), a host of the network that forges first
 /// packets from many addresses takes every other place, but takes these only by forging the
 /// addresses of the device's own peers, and a few of each at most: a peer of the network that
