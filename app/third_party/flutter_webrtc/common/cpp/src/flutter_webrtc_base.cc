@@ -620,8 +620,8 @@ scoped_refptr<RTCMediaConstraints> FlutterWebRTCBase::ParseMediaConstraints(
 
 bool FlutterWebRTCBase::CreateIceServers(const EncodableList& iceServersArray,
                                          IceServer* ice_servers) {
-  // Fogata: as many as the library's array holds.
-  size_t size = std::min(iceServersArray.size(), size_t(kMaxIceServerSize));
+  // Fogata: as many as the library's array holds (in brackets: Windows has a macro min).
+  size_t size = (std::min)(iceServersArray.size(), size_t(kMaxIceServerSize));
   for (size_t i = 0; i < size; i++) {
     IceServer& ice_server = ice_servers[i];
     EncodableMap iceServerMap = GetValue<EncodableMap>(iceServersArray[i]);
