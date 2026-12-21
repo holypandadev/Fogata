@@ -668,12 +668,14 @@ impl Core {
     ) -> Result<Vec<u8>> {
         let entry = self.room_file(group, file).await?;
         anyhow::ensure!(entry.info.size <= max_bytes, "too big for a preview");
-        let _turn = self.preview_turn(&entry.shared_by, entry.info.size).await?;
         let mut last = anyhow::anyhow!("nobody connected has it");
-        for holder in &entry.holders {
-            let Ok(Some(peer)) = self.inner.node.member_peer(*holder).await else {
+        for holder in preview_order(&entry) {
+            let Ok(Some(peer)) = self.inner.node.member_peer(holder).await else {
                 continue;
             };
+            // The part held is the holder's being read from: the one that sets the pace,
+            // whoever shared the file (audit 21-Dec, NW104).
+            let _turn = self.preview_turn(&holder, entry.info.size).await?;
             match files::fetch_to_memory(&self.inner.node, group, peer, file, entry.info.size).await
             {
                 Ok(bytes) => return Ok(bytes),
@@ -687,8 +689,8 @@ impl Core {
     /// ([`PREVIEWS_KIB`]), waiting for it if need be; one bigger than all of it holds all.
     /// The size its sharer gives is what it takes: `files::fetch_to_memory` refuses a holder
     /// that says another and reads no byte past it.
-    /// Its sharer's part of it ([`PREVIEW_SHARE_KIB`]) is held first: a preview that waits
-    /// for that part holds none of the others'.
+    /// The part of it of the holder it is read from ([`PREVIEW_SHARE_KIB`]) is held first:
+    /// a preview that waits for that part holds none of the others'.
     async fn preview_turn(
         &self,
         sharer: &DevicePublicKey,
@@ -725,6 +727,26 @@ impl Core {
     }
 }
 
+/// The holders of `entry` a preview asks, in turn: the device that shared it first, then
+/// the others. Any participant may say it has a file, so one that says so of every file
+/// would otherwise be asked first for each, by the order of its key (audit 21-Dec, NW104).
+fn preview_order(entry: &fogata_net::RoomFile) -> Vec<DevicePublicKey> {
+    let sharer = entry
+        .holders
+        .contains(&entry.shared_by)
+        .then_some(entry.shared_by);
+    sharer
+        .into_iter()
+        .chain(
+            entry
+                .holders
+                .iter()
+                .copied()
+                .filter(|h| *h != entry.shared_by),
+        )
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
@@ -732,6 +754,35 @@ mod tests {
     use fogata_crypto::DeviceIdentity;
 
     use super::*;
+
+    /// A preview asks the device that shared the file first, whatever the others' keys,
+    /// then the others; one the sharer no longer holds is asked of the others alone (audit
+    /// 21-Dec, NW104).
+    #[test]
+    fn a_preview_asks_its_sharer_first() {
+        let keys: Vec<DevicePublicKey> = (0..3)
+            .map(|_| DeviceIdentity::generate().unwrap().public_key())
+            .collect();
+        let mut sorted = keys.clone();
+        sorted.sort();
+        // The sharer is the last by key: a participant with a lower key says it has it too.
+        let entry = |holders: &[DevicePublicKey]| fogata_net::RoomFile {
+            info: fogata_net::FileInfo {
+                id: [1; 32],
+                name: "a.png".into(),
+                size: 10,
+                video: None,
+            },
+            shared_by: sorted[2],
+            shared_ms: 0,
+            holders: holders.iter().copied().collect(),
+        };
+        assert_eq!(
+            preview_order(&entry(&sorted)),
+            [sorted[2], sorted[0], sorted[1]]
+        );
+        assert_eq!(preview_order(&entry(&sorted[..2])), [sorted[0], sorted[1]]);
+    }
 
     /// Previews being fetched hold their memory together: past what they may take, the
     /// next waits for one to end; one bigger than all of it still goes, alone. One member's
