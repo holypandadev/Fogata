@@ -380,7 +380,7 @@ index eb31265..48078cb 100644
  #include <memory>
  #include <numbers>
  #include <optional>
-@@ -867,6 +868,305 @@ TEST_P(AudioStateTest, StreamEndWithNoRecordingKeepsTheNextStartAFirstOne) {
+@@ -867,6 +868,316 @@ TEST_P(AudioStateTest, StreamEndWithNoRecordingKeepsTheNextStartAFirstOne) {
    audio_state->RemoveReceivingStream(&heard);
  }
  
@@ -653,8 +653,9 @@ index eb31265..48078cb 100644
 +// Fogata, patch 0035: a start its module runs and tells at once, but on its own
 +// thread before StartRecordingThen came back, is taken on the audio state's
 +// thread, as one told later is, never on the module's (audit 21-Dec, MC102).
++// The audio state runs on a task queue here, as in a call: the outcome is handed
++// to it.
 +TEST_P(AudioStateTest, AStartToldAtOnceElsewhereIsTakenOnItsThread) {
-+  AutoThread here;
 +  ConfigHelper helper(GetParam());
 +  auto adm = make_ref_counted<NiceMock<StartedLater>>();
 +  adm->tell_elsewhere = true;
@@ -666,21 +667,31 @@ index eb31265..48078cb 100644
 +    GTEST_SKIP() << "no audio processing";
 +  }
 +
++  TaskQueueForTest queue("audio state");
 +  MockAudioReceiveStream heard;
-+  audio_state->AddReceivingStream(&heard);
 +  MockAudioSendStream sent;
 +  std::thread::id restarted_on;
++  std::thread::id audio_state_thread;
 +  EXPECT_CALL(*ap, RestartEchoController()).WillOnce([&restarted_on] {
 +    restarted_on = std::this_thread::get_id();
 +  });
-+  audio_state->AddSendingStream(&sent, kSampleRate, kNumberOfChannels);
-+  EXPECT_TRUE(adm->RecordingRuns());
-+  here.ProcessMessages(0);
++  queue.SendTask([&] {
++    audio_state_thread = std::this_thread::get_id();
++    audio_state->AddReceivingStream(&heard);
++    audio_state->AddSendingStream(&sent, kSampleRate, kNumberOfChannels);
++  });
++  // What the outcome posted runs on the queue before this.
++  queue.SendTask([] {});
 +  testing::Mock::VerifyAndClearExpectations(ap);
-+  EXPECT_EQ(restarted_on, std::this_thread::get_id());
++  EXPECT_EQ(restarted_on, audio_state_thread);
++  EXPECT_NE(restarted_on, std::thread::id());
++  EXPECT_TRUE(adm->RecordingRuns());
 +
-+  audio_state->RemoveSendingStream(&sent);
-+  audio_state->RemoveReceivingStream(&heard);
++  queue.SendTask([&] {
++    audio_state->RemoveSendingStream(&sent);
++    audio_state->RemoveReceivingStream(&heard);
++    audio_state = nullptr;
++  });
 +}
 +
  TEST_P(AudioStateTest, CallStopPlayoutIfPlayoutIsInitialized) {
