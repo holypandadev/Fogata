@@ -18,6 +18,7 @@ import json
 import pathlib
 import re
 import shutil
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -776,11 +777,11 @@ class Workflows(unittest.TestCase):
         release = (TOOLS.parent / ".github/workflows/release-build.yml").read_text()
         self.assertEqual(release.count("CI_APT_PINNED: 1"), release.count("CI_APT_SNAPSHOT: "))
         with tempfile.TemporaryDirectory() as folder:
-            asked = Path(folder) / "asked"
+            asked = pathlib.Path(folder) / "asked"
             for name, does in (("sudo", 'exec "$@"'), ("timeout", 'shift; exec "$@"'),
                                ("tee", "cat > /dev/null"),
                                ("apt-get", f'echo "$*" >> "{asked}"; exit 1')):
-                tool = Path(folder) / name
+                tool = pathlib.Path(folder) / name
                 tool.write_text(f"#!/bin/sh\n{does}\n")
                 tool.chmod(0o755)
             env = {"PATH": f"{folder}:/usr/bin:/bin", "CI_APT_SNAPSHOT": "20261201T124517Z"}

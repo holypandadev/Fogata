@@ -1088,13 +1088,22 @@ static void FlutterWebRTCApplyFieldTrials(void) {
     NSDictionary* argsMap = call.arguments;
     NSString* peerConnectionId = argsMap[@"peerConnectionId"];
     NSDictionary* candMap = argsMap[@"candidate"];
-    NSString* sdp = candMap[@"candidate"];
+    // Fogata: these come from another participant; a null reaches here as NSNull, which is
+    // no string, and RTCIceCandidate would raise on it. No candidate is the end of them, as
+    // the C++ plugin takes it.
+    id sdpValue = candMap[@"candidate"];
+    if (![sdpValue isKindOfClass:[NSString class]] || [sdpValue length] == 0) {
+      result(nil);
+      return;
+    }
+    NSString* sdp = sdpValue;
     id sdpMLineIndexValue = candMap[@"sdpMLineIndex"];
     int sdpMLineIndex = 0;
-    if (![sdpMLineIndexValue isKindOfClass:[NSNull class]]) {
-      sdpMLineIndex = ((NSNumber*)candMap[@"sdpMLineIndex"]).intValue;
+    if ([sdpMLineIndexValue isKindOfClass:[NSNumber class]]) {
+      sdpMLineIndex = ((NSNumber*)sdpMLineIndexValue).intValue;
     }
-    NSString* sdpMid = candMap[@"sdpMid"];
+    id sdpMidValue = candMap[@"sdpMid"];
+    NSString* sdpMid = [sdpMidValue isKindOfClass:[NSString class]] ? sdpMidValue : @"";
 
     RTCIceCandidate* candidate = [[RTCIceCandidate alloc] initWithSdp:sdp
                                                         sdpMLineIndex:sdpMLineIndex
