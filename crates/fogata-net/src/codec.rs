@@ -19,7 +19,11 @@
 //! that are neither members nor friends here ([`Known`]) are read from a smaller budget of
 //! their own, [`MAX_STRANGER_BYTES`], and one connection of theirs holds at most
 //! [`MAX_STRANGER_LINK_BYTES`]: strangers that stall many streams keep other strangers out
-//! for a while, never the requests of members and friends.
+//! for a while, never the requests of members and friends. Answers from such peers are read
+//! the same way, from a budget of their own: this device asks whoever connects from the
+//! local network to prove it is a member, and a stranger there that answered each such
+//! question with most of a message and stalled kept every answer out, members' logs
+//! included (audit 21-Dec, NW101).
 
 use std::{
     collections::HashSet,
@@ -141,8 +145,10 @@ impl Reading {
 static REQUESTS: Reading = Reading::new(MAX_READING_BYTES);
 /// The bytes of requests being read, from strangers.
 static STRANGERS: Reading = Reading::new(MAX_STRANGER_BYTES);
-/// The bytes of answers being read, to requests this device sent.
+/// The bytes of answers being read, to requests this device sent, from members and friends.
 static ANSWERS: Reading = Reading::new(MAX_READING_BYTES);
+/// The bytes of answers being read, to requests this device sent, from strangers.
+static STRANGER_ANSWERS: Reading = Reading::new(MAX_STRANGER_BYTES);
 
 /// What one message being read holds of a [`Reading`]: given back when dropped, once the
 /// message is decoded or refused.
@@ -276,7 +282,11 @@ where
     where
         T: AsyncRead + Unpin + Send,
     {
-        let (mut checked, _held) = read_checked(io, self.max_bytes, &ANSWERS, None).await?;
+        let (reading, link) = match &self.link {
+            Some((peer, link)) if !self.known.has(peer) => (&STRANGER_ANSWERS, Some(link.clone())),
+            _ => (&ANSWERS, None),
+        };
+        let (mut checked, _held) = read_checked(io, self.max_bytes, reading, link).await?;
         self.inner.read_response(protocol, &mut checked).await
     }
 
@@ -572,6 +582,58 @@ mod tests {
         drop(read);
         drop(stalled);
         assert_eq!(STRANGERS.held(), 0);
+    }
+
+    /// A stranger's stalled answers hold a part of the strangers' budget, never what the
+    /// answers of members and friends are read from (audit 21-Dec, NW101).
+    #[test]
+    fn a_strangers_stalled_answers_leave_members_room() {
+        use futures::FutureExt as _;
+        use request_response::Codec as _;
+        let waker = futures::task::noop_waker();
+        let mut cx = std::task::Context::from_waker(&waker);
+        let known = Known::default();
+        let codec = Guarded::<fogata_proto::MemberRequest, fogata_proto::MemberResponse>::new(
+            4 << 20,
+            known.clone(),
+        );
+        let protocol = StreamProtocol::new("/fogata/member/1");
+        let (stranger, member) = (PeerId::random(), PeerId::random());
+        known.add(member);
+        let theirs = codec.for_connection(&stranger);
+        let mut streams: Vec<_> = (0..2)
+            .map(|_| Stalls {
+                left: MAX_STRANGER_LINK_BYTES / 4,
+            })
+            .collect();
+        let mut codecs: Vec<_> = (0..2).map(|_| theirs.clone()).collect();
+        let mut stalled = Vec::new();
+        for (io, codec) in streams.iter_mut().zip(&mut codecs) {
+            let mut read = request_response::Codec::read_response(codec, &protocol, io).boxed();
+            assert!(read.poll_unpin(&mut cx).is_pending());
+            stalled.push(read);
+        }
+        assert_eq!(STRANGER_ANSWERS.held(), MAX_STRANGER_LINK_BYTES);
+        let mut more = Stalls { left: 10 };
+        let mut another = theirs.clone();
+        let refused = request_response::Codec::read_response(&mut another, &protocol, &mut more)
+            .boxed()
+            .poll_unpin(&mut cx);
+        assert!(matches!(
+            refused,
+            std::task::Poll::Ready(Err(ref e)) if e.kind() == io::ErrorKind::OutOfMemory
+        ));
+        let mut ours = codec.for_connection(&member);
+        let mut io = Stalls { left: 10 };
+        let before = ANSWERS.held();
+        let mut read =
+            request_response::Codec::read_response(&mut ours, &protocol, &mut io).boxed();
+        assert!(read.poll_unpin(&mut cx).is_pending());
+        assert!(ANSWERS.held() > before);
+        assert_eq!(STRANGER_ANSWERS.held(), MAX_STRANGER_LINK_BYTES);
+        drop(read);
+        drop(stalled);
+        assert_eq!(STRANGER_ANSWERS.held(), 0);
     }
 
     #[test]
