@@ -315,8 +315,10 @@ impl Store {
             self.merge_history(lost, &new.group_id())?;
         }
         self.write_groups(&held, &list)?;
+        self.note_gave_way(new.group_id(), false);
         if let Some(lost) = &lost {
-            let _ = fs::remove_file(self.log_path(lost));
+            self.note_gave_way(*lost, true);
+            self.remove_group_files(lost);
         }
         Ok((name, lost))
     }
@@ -797,16 +799,20 @@ impl Store {
             .ok()
             .and_then(|b| GroupId::from_bytes(&b).ok())
         {
-            let _ = fs::remove_file(self.log_path(&group_id));
-            let _ = fs::remove_file(self.judged_path(&group_id));
-            let _ = fs::remove_file(self.rules_path(&group_id));
-            let _ = fs::remove_file(self.banner_path(&group_id));
-            let _ = fs::remove_file(self.picture_path(&group_id));
+            self.remove_group_files(&group_id);
         }
         let leave = leave
             .zip(admission)
             .map(|(leave, admission)| DeclineLeave { leave, admission });
         Ok((leave, members))
+    }
+
+    /// Removes every file kept of a group that is no more here.
+    fn remove_group_files(&self, id: &GroupId) {
+        for path in [self.log_path(id), self.judged_path(id), self.rules_path(id)] {
+            let _ = fs::remove_file(path);
+        }
+        self.forget_group_pictures(id);
     }
 
     /// Marks a group as a pending invitation from `invited_by`, or as accepted (`None`).
@@ -846,6 +852,11 @@ impl Store {
         if let Some(known) = list.groups.iter().find(|g| g.group_id == id) {
             self.write_log(log)?;
             return Ok(known.name.clone());
+        }
+        // A save asked for before the move gave way: listed again, it would be a group no
+        // one follows (audit 21-Dec, CO208).
+        if self.gave_way(&log.group_id()) {
+            return Ok(name.to_string());
         }
         let name = if any_free_name {
             free_name(&list.groups, name)
@@ -1058,18 +1069,20 @@ mod tests {
         assert_eq!(read.len(), log.len(), "what reads is kept");
         assert!(!aside.exists());
         read.append(&me, Body::SetIcon { icon: 5 }, 3).unwrap();
-        assert!(store.save_log("Home", &read).is_err());
+        faults::fail_after(Some(0));
+        let refused = store.save_log("Home", &read);
+        faults::fail_after(None);
+        assert!(refused.is_err());
         assert_eq!(
             fs::read(&path).unwrap(),
             damaged,
             "written whole with no copy"
         );
 
-        // Read again once the copy can be made: it is, and the log is written again.
-        let mut read = store.load_log_of(&log.group_id()).unwrap();
-        assert_eq!(fs::read(&aside).unwrap(), damaged);
-        read.append(&me, Body::SetIcon { icon: 5 }, 3).unwrap();
+        // Once the copy can be made it is, at the next write, and the log is written again
+        // (audit 21-Dec, CO207).
         store.save_log("Home", &read).unwrap();
+        assert_eq!(fs::read(&aside).unwrap(), damaged);
         assert_eq!(
             store.load_log_of(&log.group_id()).unwrap().len(),
             read.len()
@@ -1189,7 +1202,15 @@ mod tests {
         let groups = store.groups().unwrap();
         let id = |log: &GroupLog| hex::encode(log.group_id().as_bytes());
         assert!(groups.iter().all(|g| g.group_id != id(&ours)));
-        assert!(!store.log_path(&ours.group_id()).exists());
+        // Nothing of it is left, and a save of it asked for before brings nothing back.
+        store.save_group_log(&ours, "Our fire").unwrap();
+        let named = hex::encode(ours.group_id().as_bytes());
+        let left: Vec<_> = (fs::read_dir(dir.join("logs")).unwrap())
+            .map(|f| f.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|f| f.starts_with(&named))
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
+        assert_eq!(store.groups().unwrap().len(), 2);
         let new = groups.iter().find(|g| g.group_id == id(&theirs)).unwrap();
         assert_eq!(new.name, "Our fire");
         assert_eq!(new.moved_from, Some(id(&old)));

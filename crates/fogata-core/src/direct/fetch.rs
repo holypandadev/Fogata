@@ -406,7 +406,7 @@ fn ask_again(
             waiting.as_mut().enable();
         }
         if let Err(e) = fetch(&inner, friend, file, true).await {
-            tracing::debug!("an attachment asked for as it came did not come: {e}");
+            tracing::info!("an attachment asked for as it came did not come: {e}");
         }
     })
 }

@@ -96,6 +96,9 @@ pub(super) struct Kept {
     uncopied: HashSet<GroupId>,
     /// Logs whose old copies were looked for in this run.
     swept: HashSet<GroupId>,
+    /// New logs of moves that gave way to another in this run: a save of one asked for
+    /// before is not one of a group new here.
+    gave_way: HashSet<GroupId>,
 }
 
 /// The entries of a log file, read from its start.
@@ -195,13 +198,41 @@ impl Store {
         }
     }
 
+    /// Notes whether group `id` is the new log of a move that gave way to another.
+    pub(super) fn note_gave_way(&self, id: GroupId, gave_way: bool) {
+        let mut kept = self.kept();
+        if gave_way {
+            kept.gave_way.insert(id);
+        } else {
+            kept.gave_way.remove(&id);
+        }
+    }
+
+    pub(super) fn gave_way(&self, id: &GroupId) -> bool {
+        self.kept().gave_way.contains(id)
+    }
+
+    /// Puts aside the copy of group `id`'s damaged log at `path` that could not be made when
+    /// it was read, once it can be; returns whether nothing is lost by writing to it now.
+    fn copied_since(&self, id: GroupId, path: &Path) -> bool {
+        let copied = std::fs::read(path).and_then(|bytes| super::put_aside_once(path, &bytes));
+        if copied.is_ok() {
+            tracing::info!("the copy of {} could be put aside now", path.display());
+            self.note_copied(id, true);
+        }
+        copied.is_ok()
+    }
+
     /// Stores `log` in its file: the entries it does not hold yet added at its end when it
     /// may be (see the module), else written whole. Not a log found damaged whose copy could
     /// not be put aside.
     pub(super) fn store_log(&self, log: &GroupLog) -> Result<()> {
         let id = log.group_id();
         let path = self.log_path(&id);
-        if self.kept().uncopied.contains(&id) {
+        // Tried again at each write: the disk that was full may have room now (audit
+        // 21-Dec, CO207).
+        let uncopied = self.kept().uncopied.contains(&id);
+        if uncopied && !self.copied_since(id, &path) {
             bail!(
                 "{} is damaged and no copy of it could be put aside; nothing is written to it",
                 path.display()

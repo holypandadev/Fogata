@@ -988,6 +988,15 @@ impl DirectStore {
         }
         let written = self.write_whole(friend, chat, ended_ms);
         self.measure(friend);
+        if written.is_err() {
+            // The files may lack some of what the chat holds (what came while it could not be
+            // read, say, which is kept nowhere else): the next write is a whole one again
+            // (audit 21-Dec, CO206).
+            self.records
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(*friend, LAGGING);
+        }
         written
     }
 
