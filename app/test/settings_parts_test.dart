@@ -424,6 +424,23 @@ void main() {
     state.warnAtStart();
     expect(state.notices.list.single.atMs, first);
     expect(state.notices.unseen, 0);
+    // The next start: the same warning, with the same time, still not news (audit 21-Dec
+    // UI103).
+    // What app.json keeps (written by the core, which these tests do not have).
+    File('${dir.path}/app.json').writeAsStringSync(
+      jsonEncode({'noticesSeen': first, 'recoveryUpgrade': first}),
+    );
+    final next = AppState(dir.path);
+    await next.prefs.load();
+    expect(next.prefs.recoveryUpgradeMs, first);
+    next.noteRecovery(true, classicOnly: true);
+    expect(next.notices.list.single.atMs, first);
+    expect(next.notices.unseen, 0);
+    // Once the key was typed the warning goes, and a key set before hybrid copies again
+    // later is news again.
+    next.noteRecovery(true);
+    expect(next.notices.list, isEmpty);
+    expect(next.prefs.recoveryUpgradeMs, 0);
   });
 
   test('what Fogata says when it cannot start is in the person\'s language '

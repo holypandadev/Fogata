@@ -2459,19 +2459,26 @@ class AppState extends ChangeNotifier {
   /// Says in the bell, while [recoveryClassicOnly], that typing the recovery key once
   /// protects the copies against future quantum computers; nothing once it was typed.
   void _warnRecoveryUpgrade() {
-    // Said again (in the language in use) with the time it was first said: news once.
-    final said = notices.warnings
-        .where((w) => w.key == 'recoveryUpgrade')
-        .firstOrNull
-        ?.atMs;
+    // Said again (in the language in use) with the time it was first said, in this run or
+    // an earlier one: news once (audit 21-Dec, UI103).
     notices.warnings.removeWhere((w) => w.key == 'recoveryUpgrade');
-    if (!recoveryClassicOnly) return;
+    if (!recoveryClassicOnly) {
+      if (prefs.recoveryUpgradeMs != 0) {
+        prefs.recoveryUpgradeMs = 0;
+        prefs.save();
+      }
+      return;
+    }
+    if (prefs.recoveryUpgradeMs <= 0) {
+      prefs.recoveryUpgradeMs = DateTime.now().millisecondsSinceEpoch;
+      prefs.save();
+    }
     notices.warnings.add(
       Warning(
         'recoveryUpgrade',
         l10n.recoveryUpgrade,
         l10n.recoveryUpgradeNote,
-        said ?? DateTime.now().millisecondsSinceEpoch,
+        prefs.recoveryUpgradeMs,
       ),
     );
   }

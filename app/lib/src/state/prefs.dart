@@ -123,6 +123,10 @@ class Prefs extends Piece {
   int recoveryInviteMs = 0;
   bool recoveryInviteDismissed = false;
 
+  /// When the bell first said that the recovery key was set before hybrid copies (0: not
+  /// said, or no longer): the same warning at the next start is not news again.
+  int recoveryUpgradeMs = 0;
+
   /// The person was told, at their first group, that its members see this device's
   /// address: said once.
   bool addressTold = false;
@@ -344,6 +348,11 @@ class Prefs extends Piece {
         recoveryInviteMs = at;
       }
     });
+    field('recoveryUpgrade', () {
+      if (typed<int>(prefs['recoveryUpgrade']) case final at?) {
+        recoveryUpgradeMs = at;
+      }
+    });
     field('recoveryInviteDismissed', () {
       if (typed<bool>(prefs['recoveryInviteDismissed']) case final dismissed?) {
         recoveryInviteDismissed = dismissed;
@@ -414,6 +423,7 @@ class Prefs extends Piece {
         'noticesSeen': noticesSeenMs,
         'recoveryInvite': recoveryInviteMs,
         'recoveryInviteDismissed': recoveryInviteDismissed,
+        'recoveryUpgrade': recoveryUpgradeMs,
         'addressTold': addressTold,
         'emoji': recentEmoji,
         'emojiTone': emojiTone,
