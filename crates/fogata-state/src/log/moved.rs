@@ -87,6 +87,9 @@ impl LogFill {
 pub struct ApartFromMove {
     pub removed: Vec<DevicePublicKey>,
     pub added: Vec<AddedApart>,
+    /// Who took each of `removed` out: the author of its `Remove`, or the member itself for
+    /// a leave.
+    pub removed_by: BTreeMap<DevicePublicKey, DevicePublicKey>,
 }
 
 /// A device that entries written apart from a move bring in.
@@ -390,6 +393,7 @@ impl GroupLog {
         let before = self.ancestors(&hash);
         let full = self.full();
         let mut removed = BTreeSet::new();
+        let mut removed_by = BTreeMap::new();
         let mut added: BTreeMap<DevicePublicKey, (String, DevicePublicKey)> = BTreeMap::new();
         for h in &full.order.hashes {
             if *h == hash || before.contains(h) || full.budget.over.contains(h) {
@@ -399,9 +403,11 @@ impl GroupLog {
             match &entry.body {
                 Body::Remove { member, .. } if saw.is_member(member) => {
                     removed.insert(*member);
+                    removed_by.entry(*member).or_insert(entry.author);
                 }
                 Body::Leave if saw.is_member(&entry.author) => {
                     removed.insert(entry.author);
+                    removed_by.insert(entry.author, entry.author);
                 }
                 Body::Add { member, name, .. } if !saw.is_member(member) => {
                     added
@@ -430,6 +436,7 @@ impl GroupLog {
         }
         added.retain(|m, _| !removed.contains(m));
         apart.removed = removed.into_iter().collect();
+        apart.removed_by = removed_by;
         apart.added = (added.into_iter())
             .map(|(member, (name, by))| AddedApart { member, name, by })
             .collect();
@@ -444,9 +451,12 @@ impl GroupLog {
     /// from this log is not removed again, nor one added, removed or gone here added again,
     /// so what members decide here later stands. A removal of a member the author is not
     /// above (a manager that moved it, with a member above it taken out or gone) is written
-    /// by the first member of this log, above every other: nobody else would, and the member
-    /// would stay in and get its keys. The first member's own leave is the one that nobody
-    /// can write again. Returns the entries written; none where this device is neither, or
+    /// by the first member of this log, above every other, and by the member that wrote the
+    /// removal, above it too, when it is a member here: else, with the first member away, the
+    /// member would stay in and get its keys (audit 21-Dec, CS102). The leave of a member
+    /// above the author is written by the first member, and by the second when the first is
+    /// the one that left. A duplicate, when both write before they meet, is refused as any
+    /// removal of a member already out. Returns the entries written; none where this device is neither, or
     /// the group did not move to this log.
     pub fn again_after_move(
         &mut self,
@@ -477,10 +487,16 @@ impl GroupLog {
         };
         let moved_by_me = mover == me;
         let first_here = !moved_by_me && self.state().first() == Some(me);
-        if !moved_by_me && !first_here {
+        let apart = old.apart_from_move();
+        let second_here = !moved_by_me && self.state().ladder.get(1) == Some(&me);
+        let remover_here = !moved_by_me
+            && apart
+                .removed_by
+                .iter()
+                .any(|(member, by)| *by == me && member != by);
+        if !moved_by_me && !first_here && !second_here && !remover_here {
             return Ok(());
         }
-        let apart = old.apart_from_move();
         // Who this log already took out, let go or let in, by any entry it keeps.
         let (mut out, mut came) = (BTreeSet::new(), BTreeSet::new());
         for entry in self.entries.values() {
@@ -503,11 +519,16 @@ impl GroupLog {
         for member in apart.removed.iter().copied() {
             let state = self.state();
             let above = |who: &DevicePublicKey| state.rank(who) < state.rank(&member);
-            // The first member writes only what the author cannot.
+            // The first member, and the remover, write only what the author cannot.
+            let by = apart.removed_by.get(&member);
+            let left = by == Some(&member);
+            let writer = first_here
+                || by == Some(&me)
+                || (left && second_here && state.first() == Some(member));
             let mine = if moved_by_me {
                 above(&me)
             } else {
-                above(&me) && !above(&mover)
+                writer && above(&me) && !above(&mover)
             };
             if member != me && !out.contains(&member) && state.is_member(&member) && mine {
                 written.push(self.remove(identity, member, now_ms)?);

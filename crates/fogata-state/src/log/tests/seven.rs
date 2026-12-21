@@ -452,6 +452,56 @@ fn the_first_member_writes_again_a_removal_the_manager_that_moved_cannot() {
 /// has: at seven, boxes not signed on their rotation count for nothing, and members that
 /// sync later could not read the epoch. Here 200 changes side by side leave more heads than
 /// an entry names.
+/// A removal written apart from a manager's move, of a member above that manager, is
+/// written again in the new log by the member that wrote it, when the first member is away:
+/// here Yan, second, takes Xav out while Bea, fourth, moves the full log. Before, only Ana,
+/// first, would have written it, and with Ana away Xav stayed in the new log and got its keys
+/// (audit 21-Dec, CS102).
+#[test]
+fn the_remover_writes_again_a_removal_the_manager_that_moved_cannot() {
+    let (ana, yan, xav, bea) = (Device::new(), Device::new(), Device::new(), Device::new());
+    let mut log = GroupLog::create(&ana.id, "g", 1).unwrap();
+    log.add(&ana.id, yan.key(), "yan", 2).unwrap();
+    log.add(&ana.id, xav.key(), "xav", 3).unwrap();
+    log.add(&ana.id, bea.key(), "bea", 4).unwrap();
+    log.append(&ana.id, Body::SetManagers { first: Some(4) }, 5)
+        .unwrap();
+    for (level, t) in [(Level::Five, 6), (Level::Six, 7), (Level::Seven, 8)] {
+        log.raise_level(&ana.id, level, t).unwrap();
+    }
+    for (d, t) in [(&ana, 10), (&yan, 11), (&xav, 12), (&bea, 13)] {
+        log.publish_pq_key(&d.id, t).unwrap().unwrap();
+    }
+    let fill = log.fill().entries;
+    log.set_ceiling(fill + 10, CEILING.bytes);
+    assert!(log.may_move(&bea.key()));
+    let (mut yans, mut beas) = (log.clone(), log.clone());
+    let mut new = beas.new_log_for_move(&bea.id, 60).unwrap();
+    let moved = beas.move_to(&bea.id, &new, 61).unwrap();
+    yans.remove(&yan.id, xav.key(), 60).unwrap();
+    beas.insert_all(yans.entries_in_order().into_iter().cloned());
+    assert_eq!(beas.moved().map(|(h, _)| h), Some(moved.hash()));
+    assert!(beas.apart_from_move().removed.contains(&xav.key()));
+    // Bea, who moved it, is below Xav; Xav, removed, writes nothing either.
+    for who in [&bea, &xav] {
+        assert!(
+            new.clone()
+                .again_after_move(&who.id, &beas, 62)
+                .unwrap()
+                .is_empty()
+        );
+    }
+    assert!(new.state().is_member(&xav.key()));
+    // Yan, who took Xav out, does; once.
+    let written = new.again_after_move(&yan.id, &beas, 62).unwrap();
+    assert_eq!(written.len(), 1);
+    assert_eq!(written[0].author, yan.key());
+    assert!(!new.state().is_member(&xav.key()));
+    assert!(new.again_after_move(&yan.id, &beas, 63).unwrap().is_empty());
+    // Ana, back, finds it written: nothing more.
+    assert!(new.again_after_move(&ana.id, &beas, 64).unwrap().is_empty());
+}
+
 #[test]
 fn the_boxes_of_a_rotation_name_it_among_many_heads() {
     let (mut log, ana, bea, carlos) = with_keys(Level::Seven);
