@@ -181,7 +181,9 @@ void main() {
   });
 
   test('a second copy knows whether the running one answered', () async {
-    await sayAnswers(folder);
+    final answering = await sayAnswers(folder);
+    // Let go before the folder is deleted: Windows deletes no file still open.
+    addTearDown(() async => answering?.close());
     // The running copy is another process, holding the file: here, said so.
     Future<bool> held(Directory _) async => true;
     File('${folder.path}/show').writeAsStringSync('42');
