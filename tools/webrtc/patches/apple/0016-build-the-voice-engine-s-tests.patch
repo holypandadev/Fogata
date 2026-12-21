@@ -1,0 +1,113 @@
+Build the voice engine's tests, and expect the question they left out
+
+The voice engine takes one argument more since webrtc-sdk's audio transport factory, which
+its tests did not give; and the module that couples echo and noise is asked whether it has
+its platform path, which seven tests refused as a call they did not expect. What they check
+is as it was. No build made them (audit 21-Dec, WP203), which build-macos.sh does now.
+
+diff --git a/media/engine/webrtc_voice_engine_unittest.cc b/media/engine/webrtc_voice_engine_unittest.cc
+index 59162d6ec6..ad87630fc9 100644
+--- a/media/engine/webrtc_voice_engine_unittest.cc
++++ b/media/engine/webrtc_voice_engine_unittest.cc
+@@ -105,6 +105,11 @@ constexpr uint32_t kMaxUnsignaledRecvStreams = 4;
+ 
+ class CoupledAudioProcessingMockAudioDeviceModule : public webrtc::test::MockAudioDeviceModule {
+  public:
++  // Fogata: what is in use is asked of the module too, which changes nothing in it.
++  CoupledAudioProcessingMockAudioDeviceModule() {
++    EXPECT_CALL(*this, PlatformVoiceProcessingPathIsAvailable()).WillRepeatedly(Return(true));
++  }
++
+   AudioDeviceModule::PlatformAudioProcessingTopology GetPlatformAudioProcessingTopology() const override {
+     return AudioDeviceModule::PlatformAudioProcessingTopology::kEchoCancellationAndNoiseSuppressionCoupled;
+   }
+@@ -277,7 +282,7 @@ TEST(WebRtcVoiceEngineTestStubLibrary, StartupShutdown) {
+       WebRtcVoiceEngine engine(env, adm,
+                                MockAudioEncoderFactory::CreateUnusedFactory(),
+                                MockAudioDecoderFactory::CreateUnusedFactory(),
+-                               nullptr, apm, nullptr);
++                               nullptr, apm, nullptr, nullptr);
+       AutoInitTerminate init_term(engine);
+     }
+   }
+@@ -1008,7 +1013,7 @@ class WebRtcVoiceEngineTestFake : public ::testing::TestWithParam<bool> {
+     auto encoder_factory = CreateBuiltinAudioEncoderFactory();
+     auto decoder_factory = CreateBuiltinAudioDecoderFactory();
+     engine_ = std::make_unique<WebRtcVoiceEngine>(
+-        env_, adm_, encoder_factory, decoder_factory, nullptr, apm_, nullptr);
++        env_, adm_, encoder_factory, decoder_factory, nullptr, apm_, nullptr, nullptr);
+     engine_->Init();
+     send_parameters_.codecs.push_back(kPcmuCodec);
+     recv_parameters_.codecs.push_back(kPcmuCodec);
+@@ -4682,7 +4687,7 @@ TEST(WebRtcVoiceEngineTest, StartupShutdown) {
+         use_null_apm ? nullptr : BuiltinAudioProcessingBuilder().Build(env);
+     WebRtcVoiceEngine engine(
+         env, adm, MockAudioEncoderFactory::CreateUnusedFactory(),
+-        MockAudioDecoderFactory::CreateUnusedFactory(), nullptr, apm, nullptr);
++        MockAudioDecoderFactory::CreateUnusedFactory(), nullptr, apm, nullptr, nullptr);
+     AutoInitTerminate init_term(engine);
+     std::unique_ptr<Call> call =
+         Call::Create(CallConfig::CreateSingleThreaded(env));
+@@ -4711,7 +4716,7 @@ TEST(WebRtcVoiceEngineTest, StartupShutdownWithExternalADM) {
+       WebRtcVoiceEngine engine(env, adm,
+                                MockAudioEncoderFactory::CreateUnusedFactory(),
+                                MockAudioDecoderFactory::CreateUnusedFactory(),
+-                               nullptr, apm, nullptr);
++                               nullptr, apm, nullptr, nullptr);
+       AutoInitTerminate init_term(engine);
+       std::unique_ptr<Call> call =
+           Call::Create(CallConfig::CreateSingleThreaded(env));
+@@ -4742,7 +4747,7 @@ TEST(WebRtcVoiceEngineTest, HasCorrectPayloadTypeMapping) {
+         use_null_apm ? nullptr : BuiltinAudioProcessingBuilder().Build(env);
+     WebRtcVoiceEngine engine(
+         env, adm, MockAudioEncoderFactory::CreateUnusedFactory(),
+-        MockAudioDecoderFactory::CreateUnusedFactory(), nullptr, apm, nullptr);
++        MockAudioDecoderFactory::CreateUnusedFactory(), nullptr, apm, nullptr, nullptr);
+     AutoInitTerminate init_term(engine);
+     for (const Codec& codec : engine.LegacySendCodecs()) {
+       auto is_codec = [&codec](const char* name, int clockrate = 0) {
+@@ -4788,7 +4793,7 @@ TEST(WebRtcVoiceEngineTest, Has32Channels) {
+         use_null_apm ? nullptr : BuiltinAudioProcessingBuilder().Build(env);
+     WebRtcVoiceEngine engine(
+         env, adm, MockAudioEncoderFactory::CreateUnusedFactory(),
+-        MockAudioDecoderFactory::CreateUnusedFactory(), nullptr, apm, nullptr);
++        MockAudioDecoderFactory::CreateUnusedFactory(), nullptr, apm, nullptr, nullptr);
+     AutoInitTerminate init_term(engine);
+     std::unique_ptr<Call> call =
+         Call::Create(CallConfig::CreateSingleThreaded(env));
+@@ -4825,7 +4830,7 @@ TEST(WebRtcVoiceEngineTest, SetRecvCodecs) {
+         use_null_apm ? nullptr : BuiltinAudioProcessingBuilder().Build(env);
+     WebRtcVoiceEngine engine(
+         env, adm, MockAudioEncoderFactory::CreateUnusedFactory(),
+-        CreateBuiltinAudioDecoderFactory(), nullptr, apm, nullptr);
++        CreateBuiltinAudioDecoderFactory(), nullptr, apm, nullptr, nullptr);
+     AutoInitTerminate init_term(engine);
+     std::unique_ptr<Call> call =
+         Call::Create(CallConfig::CreateSingleThreaded(env));
+@@ -4846,7 +4851,7 @@ TEST(WebRtcVoiceEngineTest, SetRtpSendParametersMaxBitrate) {
+   FakeAudioSource source;
+   WebRtcVoiceEngine engine(env, adm, CreateBuiltinAudioEncoderFactory(),
+                            CreateBuiltinAudioDecoderFactory(), nullptr, nullptr,
+-                           nullptr);
++                           nullptr, nullptr);
+   AutoInitTerminate init_term(engine);
+   CallConfig call_config = CallConfig::CreateSingleThreaded(env);
+   {
+@@ -4913,7 +4918,7 @@ TEST(WebRtcVoiceEngineTest, CollectRecvCodecs) {
+     scoped_refptr<AudioProcessing> apm =
+         use_null_apm ? nullptr : BuiltinAudioProcessingBuilder().Build(env);
+     WebRtcVoiceEngine engine(env, adm, unused_encoder_factory,
+-                             mock_decoder_factory, nullptr, apm, nullptr);
++                             mock_decoder_factory, nullptr, apm, nullptr, nullptr);
+     AutoInitTerminate init_term(engine);
+     auto codecs = engine.LegacyRecvCodecs();
+     EXPECT_EQ(7u, codecs.size());
+@@ -4998,7 +5003,7 @@ TEST(WebRtcVoiceEngineTest, CollectRecvCodecsWithLatePtAssignment) {
+     scoped_refptr<AudioProcessing> apm =
+         use_null_apm ? nullptr : BuiltinAudioProcessingBuilder().Build(env);
+     WebRtcVoiceEngine engine(env, adm, unused_encoder_factory,
+-                             mock_decoder_factory, nullptr, apm, nullptr);
++                             mock_decoder_factory, nullptr, apm, nullptr, nullptr);
+     AutoInitTerminate init_term(engine);
+     auto codecs = engine.LegacyRecvCodecs();
+     EXPECT_EQ(7u, codecs.size());

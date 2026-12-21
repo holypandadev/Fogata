@@ -1,0 +1,34 @@
+Build the echo canceller's tests with M160's log sink
+
+M160 gives a log sink a LogLineRef. Two sinks of the tests patches 0026 and 0027 add still
+took the string M159 gave them, so that neither test built; no build made them (audit
+21-Dec, WP203), which build-linux.sh does now.
+
+diff --git a/modules/audio_processing/aec3/echo_canceller3_unittest.cc b/modules/audio_processing/aec3/echo_canceller3_unittest.cc
+index 77835d0c07..39447123f0 100644
+--- a/modules/audio_processing/aec3/echo_canceller3_unittest.cc
++++ b/modules/audio_processing/aec3/echo_canceller3_unittest.cc
+@@ -1640,7 +1640,8 @@ class HeadphonesLog : public LogSink {
+  public:
+   HeadphonesLog() { LogMessage::AddLogToStream(this, LS_INFO); }
+   ~HeadphonesLog() override { LogMessage::RemoveLogToStream(this); }
+-  void OnLogMessage(const std::string& message) override {
++  void OnLogMessage(const LogLineRef& line) override {
++    const std::string& message = line.DefaultLogLine();
+     if (message.find("AEC3: output reported as headphones") !=
+         std::string::npos) {
+       lines_.push_back(message);
+diff --git a/modules/audio_processing/aec3/echo_remover_unittest.cc b/modules/audio_processing/aec3/echo_remover_unittest.cc
+index 049be6b200..ffe9678c74 100644
+--- a/modules/audio_processing/aec3/echo_remover_unittest.cc
++++ b/modules/audio_processing/aec3/echo_remover_unittest.cc
+@@ -332,7 +332,8 @@ class KeptFiltersLines : public LogSink {
+  public:
+   KeptFiltersLines() { LogMessage::AddLogToStream(this, LS_INFO); }
+   ~KeptFiltersLines() override { LogMessage::RemoveLogToStream(this); }
+-  void OnLogMessage(const std::string& message) override {
++  void OnLogMessage(const LogLineRef& line) override {
++    const std::string& message = line.DefaultLogLine();
+     if (message.find("AEC3: filters kept through the restart") !=
+         std::string::npos) {
+       lines.push_back(message);

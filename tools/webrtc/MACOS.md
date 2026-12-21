@@ -107,6 +107,8 @@ device module, desktop capture, audio processing...), not the C++ wrapper.
    a module that ended, `Terminate` stops the engine whatever fails before, and the
    microphone's block never writes past its buffer; and a device's name that was cut
    within a character no longer ends the application.
+16. `0016-build-the-voice-engine-s-tests`: the voice engine's tests build with M160 as
+   patched here, and pass. `build-macos.sh` builds and runs them now.
 
 The macOS framework is all these patches are for: the iOS framework and WebRTC's own
 Objective-C tests, which still name the VideoToolbox codecs, are not built from them.

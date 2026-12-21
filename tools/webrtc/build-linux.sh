@@ -53,6 +53,8 @@ run_test() {
     echo "== $name"
     "$found" --gtest_brief=1
 }
+# They look for their recordings (which gclient fetched) two folders above their own.
+ln -sfn "$src/resources" "$work/resources"
 for test in "${webrtc_tests[@]}"; do run_test "$out" "$test"; done
 run_test "$apm_out" modules/audio_processing:audio_processing_impl_unittest
 python3 -I "$here/package.py" --os linux --arch x64 --src "$src" --out "$out" \

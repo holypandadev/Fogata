@@ -491,6 +491,8 @@ On a Mac, with the Objective-C SDK of webrtc-sdk moved to M160 (`patches/apple`)
    one asked for a moment later (0012); a device the server does not name in time is the
    default one, not whatever the name's buffer held; and Windows' device listener calls
    its observer under the lock it is taken away with.
+37. `0037-build-the-echo-canceller-s-tests-with-m160-s-log-sink`: the tests of 0026 and
+   0027 take the log lines M160 gives. `build-linux.sh` builds and runs them now.
 
 `patches/apple` (macOS only, after `patches/webrtc`): see `MACOS.md`.
 
