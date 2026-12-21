@@ -1626,7 +1626,9 @@ enum Rung {
 /// left it stay members, and [`MAX_IN_CALL`] counts only those in it now, see
 /// `add_blocked`); a call this device was never in, only when the one inviting is the one
 /// who put this device in its group, and with no more members than a call takes (as
-/// `ring_into` adds no one past them). Anything else would put this device, with its name
+/// `ring_into` adds no one past them), or when this device made the call and put the one
+/// inviting in it (it lost its record of the call, stopped meanwhile: its own signature on the
+/// group says it chose these people; audit 21-Dec, CO204). Anything else would put this device, with its name
 /// and picture, in a room with people it never chose to call, or that a friend took from
 /// someone else's call.
 fn ring_fits(log: &GroupLog, from: DevicePublicKey, me: DevicePublicKey, rung: Rung) -> bool {
@@ -1638,7 +1640,8 @@ fn ring_fits(log: &GroupLog, from: DevicePublicKey, me: DevicePublicKey, rung: R
         Rung::New => fits && state.members.len() == 2 && state.creator == Some(from),
         Rung::Known => fits && state.members.len() <= usize::from(fogata_state::MAX_MEMBERS),
         Rung::Invited => {
-            fits && state.members.len() <= MAX_IN_CALL && added_by(log, &me) == Some(from)
+            let mine = state.creator == Some(me) && added_by(log, &from) == Some(me);
+            fits && state.members.len() <= MAX_IN_CALL && (mine || added_by(log, &me) == Some(from))
         }
     }
 }
@@ -2582,6 +2585,14 @@ mod tests {
         assert!(!ring_fits(&theirs, from, me, Rung::Invited));
         assert!(ring_fits(&theirs, carla.public_key(), me, Rung::Invited));
         assert!(ring_fits(&theirs, from, me, Rung::Known));
+        // This device's own call, its record lost: Ana, whom it put there, rings it back; not
+        // Carla, whom Ana put there.
+        let mut mine = GroupLog::create(&bea, "Call", 1).unwrap();
+        mine.add(&bea, from, "Ana", 1).unwrap();
+        mine.add(&ana, carla.public_key(), "Carla", 1).unwrap();
+        assert!(ring_fits(&mine, from, me, Rung::Invited));
+        assert!(!ring_fits(&mine, carla.public_key(), me, Rung::Invited));
+        assert!(!ring_fits(&mine, from, me, Rung::New));
         assert_eq!(added_by(&theirs, &me), Some(carla.public_key()));
         assert_eq!(added_by(&theirs, &carla.public_key()), None);
         // Ana's name there is Carla's word for her; Carla's, her own; this device's, its own.
