@@ -3,12 +3,6 @@ import AppKit
 import CoreAudio
 import FlutterMacOS
 
-/// The largest picture played: 8K (7680 by 4320 pixels), no side longer than 8192. A video
-/// can claim far more (and a size that is not a number is refused too).
-func pictureSizeAllowed(width: Double, height: Double) -> Bool {
-  width > 0 && height > 0 && width <= 8192 && height <= 8192 && width * height <= 7680 * 4320
-}
-
 /// Videos on macOS with AVFoundation: a video's first picture and length, and players that
 /// draw into Flutter textures.
 public class FogataVideoPlugin: NSObject, FlutterPlugin {
@@ -83,7 +77,7 @@ public class FogataVideoPlugin: NSObject, FlutterPlugin {
       // its name says, or not there: no player.
       DispatchQueue.global(qos: .userInitiated).async {
         var opened = OpenedVideo(path: path, heads: heads)
-        // A codec the chat does not offer: no player. Its tracks are read here, away from
+        // A codec the chat does not offer, or pictures too large: no player. Its tracks are read here, away from
         // the main thread, within the time a reading gets.
         if let video = opened {
           let asset = video.asset()

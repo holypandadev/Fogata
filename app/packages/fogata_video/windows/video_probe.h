@@ -85,7 +85,8 @@ bool ProbeHeld(const HeldVideo& video, int max_width, Probe* out,
 // received file reaches. Other kinds of stream are not decoded at all.
 bool CodecAllowed(const GUID& major, const GUID& subtype);
 
-// Whether every stream `reader` lists may be decoded, and it lists one at least.
+// Whether every stream `reader` lists may be decoded, in its codec and, where the file says
+// it, the size of its pictures; and it lists one at least, and no more than 64.
 bool CodecsAllowed(IMFSourceReader* reader);
 
 // The same, of the video held; it reads the file's index to know.

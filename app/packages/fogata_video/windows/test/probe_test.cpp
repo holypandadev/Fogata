@@ -425,6 +425,20 @@ int main(int argc, char** argv) {
     WriteAll(checked, body.data(), body.size());
     Check(clip_held.Hold(Wide(checked), any_mp4) && fogata_video::CodecsAllowed(clip_held),
           "the clip's codecs are");
+    // Pictures larger than may be shown are refused by what the file says, before any
+    // decoder: the clip with the size its H.264 track is described with made too large.
+    std::string large(reinterpret_cast<const char*>(body.data()), body.size());
+    const size_t entry = large.find("avc1", large.find("stsd"));
+    Check(entry != std::string::npos, "the clip has an H.264 track");
+    if (entry != std::string::npos) {
+      large.replace(entry + 4 + 24, 4, "\x3F\xFF\x3F\xFF");
+      const std::string too_large = scratch + "\\large.mp4";
+      WriteAll(too_large, large.data(), large.size());
+      fogata_video::HeldVideo large_held;
+      Check(large_held.Hold(Wide(too_large), any_mp4) &&
+                !fogata_video::CodecsAllowed(large_held),
+            "a picture of 16383 by 16383 is not read");
+    }
   }
 
   // A held video is read from the file as it was checked, through byte streams over the

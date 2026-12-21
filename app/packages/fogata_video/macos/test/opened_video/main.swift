@@ -183,6 +183,25 @@ if let video = OpenedVideo(path: clip, heads: mp4) {
   check(codecsAllowed(asset), "the clip's H.264 is read")
   withExtendedLifetime(asset) {}
 }
+// Pictures larger than may be shown are refused by what the file says, before any decoder: the
+// clip with the size its H.264 track is described with made too large.
+if var bytes = FileManager.default.contents(atPath: clip),
+  let entry = bytes.range(of: Data("avc1".utf8), in: (bytes.range(of: Data("stsd".utf8))?.upperBound ?? 0)..<bytes.count)
+{
+  let width = entry.upperBound + 24
+  bytes.replaceSubrange(width..<width + 4, with: [0x3F, 0xFF, 0x3F, 0xFF])
+  let large = scratch.appendingPathComponent("large.mp4")
+  try! bytes.write(to: large)
+  if let video = OpenedVideo(path: large.path, heads: mp4) {
+    let asset = loadedAsset(video)
+    check(!asset.tracks.isEmpty && !codecsAllowed(asset), "a picture of 16383 by 16383 is not read")
+    withExtendedLifetime(asset) {}
+  } else {
+    check(false, "the clip made large is opened")
+  }
+} else {
+  check(false, "the clip has an H.264 track")
+}
 let prores = scratch.appendingPathComponent("prores.mov")
 if let writer = try? AVAssetWriter(outputURL: prores, fileType: .mov) {
   let input = AVAssetWriterInput(

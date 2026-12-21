@@ -138,17 +138,29 @@ bool CodecAllowed(const GUID& major, const GUID& subtype) {
 }
 
 bool CodecsAllowed(IMFSourceReader* reader) {
+  // Every stream is looked at: a file of more than this many is not read at all, or one
+  // past them would be decoded unchecked (audit 21-Dec, NA212).
+  constexpr DWORD kMostStreams = 64;
   bool any = false;
-  for (DWORD stream = 0; stream < 64; stream++) {
+  for (DWORD stream = 0;; stream++) {
     ComPtr<IMFMediaType> type;
     const HRESULT hr = reader->GetNativeMediaType(stream, 0, &type);
     if (hr == MF_E_INVALIDSTREAMNUMBER) break;
-    if (FAILED(hr)) return false;
+    if (FAILED(hr) || stream >= kMostStreams) return false;
     GUID major = GUID_NULL;
     GUID subtype = GUID_NULL;
     if (FAILED(type->GetGUID(MF_MT_MAJOR_TYPE, &major)) ||
         FAILED(type->GetGUID(MF_MT_SUBTYPE, &subtype)) ||
         !CodecAllowed(major, subtype)) {
+      return false;
+    }
+    // Pictures the file says are larger than may be shown: refused before a decoder makes
+    // room for one (audit 21-Dec, NA205).
+    UINT32 width = 0;
+    UINT32 height = 0;
+    if (major == MFMediaType_Video &&
+        SUCCEEDED(MFGetAttributeSize(type.Get(), MF_MT_FRAME_SIZE, &width, &height)) &&
+        width > 0 && height > 0 && !SizeAllowed(width, height)) {
       return false;
     }
     any = true;

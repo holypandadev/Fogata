@@ -24,10 +24,18 @@ struct VideoHead {
   }
 }
 
+/// The largest picture played: 8K (7680 by 4320 pixels), no side longer than 8192. A video
+/// can claim far more (and a size that is not a number is refused too).
+func pictureSizeAllowed(width: Double, height: Double) -> Bool {
+  width > 0 && height > 0 && width <= 8192 && height <= 8192 && width * height <= 7680 * 4320
+}
+
 /// Whether every track of `asset` (its tracks loaded) is in a codec the chat offers: VP8,
 /// VP9, AV1, H.264, H.265, MPEG-4 Part 2 or Motion JPEG pictures; AAC, MP3, Opus or PCM
 /// sound. As on Linux and Windows, no other decoder of the system reads a received file:
 /// decoders are the most error-prone code it reaches. Other kinds of track are not decoded.
+/// Pictures the file says are larger than may be shown are not either: refused before any
+/// decoder makes room for one (audit 21-Dec, NA205).
 func codecsAllowed(_ asset: AVAsset) -> Bool {
   let video: Set<FourCharCode> = [
     kCMVideoCodecType_VP9, fourcc("vp08"), fourcc("av01"), kCMVideoCodecType_H264,
@@ -50,6 +58,12 @@ func codecsAllowed(_ asset: AVAsset) -> Bool {
     for description in track.formatDescriptions {
       let subtype = CMFormatDescriptionGetMediaSubType(description as! CMFormatDescription)
       if !allowed.contains(subtype) { return false }
+      if track.mediaType == .video {
+        let size = CMVideoFormatDescriptionGetDimensions(description as! CMFormatDescription)
+        if !pictureSizeAllowed(width: Double(size.width), height: Double(size.height)) {
+          return false
+        }
+      }
     }
   }
   return true
