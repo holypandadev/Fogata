@@ -242,6 +242,13 @@ impl Node {
                 .collect();
             let count = parts.len() as u32;
             for peer in peers {
+                // One long log at a time: a friend holds the parts of one offer of this
+                // device's, and those of another would take their place, each undoing the
+                // other. The next goes at a heartbeat once this one is over (audit 21-Dec,
+                // NW203).
+                if count > 1 && f.offering.keys().any(|(p, _)| *p == peer) {
+                    continue;
+                }
                 f.group_shared.insert((peer, *group));
                 if count <= 1 {
                     due.push((peer, *group, parts.front().cloned().unwrap_or_default()));
@@ -609,6 +616,71 @@ mod offer_tests {
             }
         }
         assert_eq!(told, 1);
+    }
+
+    /// Two groups with long logs go to a friend one after the other: it keeps the parts of one
+    /// offer of a device, and those of two sent at once would undo each other (audit 21-Dec,
+    /// NW203).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn long_logs_go_to_a_friend_one_at_a_time() {
+        use std::sync::Arc;
+
+        use fogata_state::GroupLog;
+        use libp2p::PeerId;
+
+        use crate::{
+            NodeConfig,
+            group::GroupSetup,
+            node::{start, tests::inspect},
+        };
+        let ana = Arc::new(DeviceIdentity::generate().unwrap());
+        let bea = friend();
+        let long = |t: u64| {
+            let mut log = GroupLog::create(&ana, "g", t).unwrap();
+            log.add(&ana, bea, "Bea", t + 1).unwrap();
+            for k in 0..40 {
+                let picture = Some(vec![k as u8; fogata_state::MAX_PICTURE_BYTES]);
+                log.append(&ana, fogata_state::Body::SetPicture { picture }, t + 2 + k)
+                    .unwrap();
+            }
+            log
+        };
+        let logs = [long(1), long(1_000)];
+        let book = FriendBook::new(&ana, "Ana", 1).unwrap();
+        let (node, _events) = start(NodeConfig {
+            identity: ana.clone(),
+            groups: logs.into_iter().map(GroupSetup::Member).collect(),
+            friends: Some(book),
+            listen_port: 0,
+            bootstrap: Vec::new(),
+            use_dht: false,
+            use_mdns: false,
+            bridge: false,
+            peers: Vec::new(),
+            remembered: Vec::new(),
+            hidden: false,
+            spill_dir: None,
+        })
+        .unwrap();
+        inspect(&node, move |n| {
+            assert!(n.groups.values().all(|s| s.ctx.encoded_parts().len() > 1));
+            let peer = PeerId::random();
+            n.friends.as_mut().unwrap().online.insert(peer, bea);
+            let mut sent = Vec::new();
+            for _ in 0..2 {
+                n.share_group();
+                n.share_group();
+                let f = n.friends.as_mut().unwrap();
+                let going: Vec<_> = f.offering.keys().copied().collect();
+                assert_eq!(going.len(), 1, "one at a time");
+                sent.push(going[0].1);
+                // Over: the next heartbeat sends the other.
+                f.offering.clear();
+            }
+            assert_ne!(sent[0], sent[1]);
+        })
+        .await;
+        node.shutdown().await.unwrap();
     }
 
     /// A group offered to a friend that refused it (it did not know this device as online

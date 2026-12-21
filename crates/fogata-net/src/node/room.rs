@@ -437,7 +437,7 @@ impl Node {
             all = false;
         }
         for wire in part {
-            self.receive(peer, wire, super::spread::Forward::No);
+            self.receive(peer, wire, super::spread::Forward::No { whole: !asked });
         }
         all
     }
@@ -653,12 +653,13 @@ impl Node {
         if let GroupPayload::RoomChat { voice, .. } = payload {
             self.keep_line(group, voice, sealed.header.message_id, &wire);
         }
-        self.apply_room(group, &sealed, payload, wire.clone(), None);
+        self.apply_room(group, &sealed, payload, wire.clone(), None, false);
         self.deliver(group, wire, kept);
         Ok(())
     }
 
-    /// Applies an opened group message from `from` (or from here) to `group`'s room.
+    /// Applies an opened group message from `from` (or from here) to `group`'s room; `whole`
+    /// when it came as part of the whole room, asked for.
     pub(super) fn apply_room(
         &mut self,
         group: GroupId,
@@ -666,6 +667,7 @@ impl Node {
         payload: GroupPayload,
         wire: WireMessage,
         from: Option<PeerId>,
+        whole: bool,
     ) {
         if let GroupPayload::RoomRemove {
             voice,
@@ -718,7 +720,11 @@ impl Node {
         // Something this device cannot place: a room it does not know, or chat or a file from
         // someone it does not know to be in the room. The room's events will tell.
         let unknown = (tracker.is_unknown(&room) && !matches!(input, RoomInput::Join { .. }))
-            || (matches!(input, RoomInput::Chat { .. } | RoomInput::Share(_))
+            // The whole room says who is in it: a line there of someone who is not is from one
+            // who left, and asking for the room again would bring it again, at every
+            // heartbeat (audit 21-Dec, NW202).
+            || (!whole
+                && matches!(input, RoomInput::Chat { .. } | RoomInput::Share(_))
                 && !tracker.is_participant(&sealed.header.sender));
         let event = RoomEvent {
             room,
@@ -1822,6 +1828,68 @@ mod tests {
         node.shutdown().await.unwrap();
     }
 
+    /// A line in a room's whole answer of someone who is not in the room (it left) does not
+    /// have the room asked for again: it would come with it each time, at every heartbeat. One
+    /// that came by itself does (audit 21-Dec, NW202).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_line_of_one_who_left_does_not_have_the_room_asked_for_without_end() {
+        let (ana, bea) = (
+            Arc::new(DeviceIdentity::generate().unwrap()),
+            DeviceIdentity::generate().unwrap(),
+        );
+        let mut log = GroupLog::create(&ana, "g", 1).unwrap();
+        log.add(&ana, bea.public_key(), "Bea", 2).unwrap();
+        let group = log.group_id();
+        let (node, _events) = start(NodeConfig {
+            identity: ana,
+            groups: vec![GroupSetup::Member(log)],
+            friends: None,
+            listen_port: 0,
+            bootstrap: Vec::new(),
+            use_dht: false,
+            use_mdns: false,
+            bridge: false,
+            peers: Vec::new(),
+            remembered: Vec::new(),
+            hidden: false,
+            spill_dir: None,
+        })
+        .unwrap();
+        inspect(&node, move |n| {
+            let peer = PeerId::random();
+            add_member(n, group, peer);
+            let voice = fogata_state::FIRST_ROOM;
+            n.on_room_command(Command::JoinRoom {
+                group,
+                voice,
+                nick: "Ana".into(),
+            });
+            let (voice, room) = n.joined_room(&group).unwrap();
+            let keys = n.groups[&group].ctx.current().cloned().unwrap();
+            let line = |text: &str| {
+                let chat = GroupPayload::RoomChat {
+                    voice,
+                    room,
+                    nick: "Bea".into(),
+                    text: text.into(),
+                };
+                let sealed = SealedMessage::seal(&keys, &bea, now_ms(), &chat.encode()).unwrap();
+                WireMessage::from(&sealed)
+            };
+            // Asked a moment ago: asking again waits for the next heartbeat.
+            let slot = n.groups.get_mut(&group).unwrap();
+            slot.room_asked.insert(peer, Instant::now());
+            slot.room_again = None;
+            n.open_room_log(peer, group, vec![line("one")], false);
+            assert!(n.groups[&group].room_again.is_none());
+            assert_eq!(n.groups[&group].rooms[&voice].room().unwrap().chat.len(), 1);
+            n.open_room_log(peer, group, vec![line("two")], true);
+            assert!(n.groups[&group].room_again.is_some());
+        })
+        .await;
+        node.shutdown().await.unwrap();
+    }
+
     /// Out of a stall (the application far behind), the room of each group something was
     /// refused in is asked for again of one member, a few groups a heartbeat, never of every
     /// member of every group at once; another member of a group only when the one asked did
@@ -2296,7 +2364,11 @@ mod tests {
             }
             let give = |n: &mut Node, messages: &[WireMessage]| {
                 for wire in messages {
-                    n.receive(peer, wire.clone(), super::super::spread::Forward::No);
+                    n.receive(
+                        peer,
+                        wire.clone(),
+                        super::super::spread::Forward::No { whole: true },
+                    );
                 }
             };
             give(n, &sent);

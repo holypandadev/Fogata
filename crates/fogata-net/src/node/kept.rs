@@ -1412,7 +1412,11 @@ mod tests {
             let now = now_ms();
             let say = |n: &mut Node, who: &DeviceIdentity, payload: GroupPayload, at: u64| {
                 let sealed = SealedMessage::seal(&keys, who, at, &payload.encode()).unwrap();
-                n.receive(PeerId::random(), WireMessage::from(&sealed), Forward::No);
+                n.receive(
+                    PeerId::random(),
+                    WireMessage::from(&sealed),
+                    Forward::No { whole: true },
+                );
             };
             let join = |nick: &str| GroupPayload::RoomJoin {
                 voice: FIRST_ROOM,

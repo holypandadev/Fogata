@@ -72,8 +72,9 @@ fn wire_hash(wire: &WireMessage) -> [u8; 32] {
 
 /// How a group message that arrived goes on.
 pub(super) enum Forward {
-    /// Not at all: it came among a room's events, asked for.
-    No,
+    /// Not at all: it came among a room's events, asked for (`whole`: the room's all, not
+    /// a few by id).
+    No { whole: bool },
     /// From an older device, which floods it to all the members it is connected to.
     Flooded,
     /// Spread, having reached these devices already (short ids, see [`short_id`]).
@@ -157,7 +158,7 @@ impl Node {
             return;
         };
         let id = sealed.header.message_id;
-        if !matches!(forward, Forward::No) && self.seen.contains(&id) {
+        if !matches!(forward, Forward::No { .. }) && self.seen.contains(&id) {
             if let Forward::Spread(reached) = &forward {
                 self.spread_again(from, id, &wire, reached);
             }
@@ -185,7 +186,7 @@ impl Node {
         // Each member writes only so much, wherever it comes from: past that its messages are
         // neither shown nor passed on, so one member cannot have the others carry a flood.
         // Events asked for again (a room's past) are not counted.
-        if !matches!(forward, Forward::No)
+        if !matches!(forward, Forward::No { .. })
             && !self.limits.take_author_message(
                 sealed.header.sender,
                 wire.ciphertext.len(),
@@ -201,7 +202,7 @@ impl Node {
         // been known to be in the room yet.
         let fresh = self.remember(id);
         let onward = match (&forward, fresh) {
-            (Forward::No, _) | (_, false) => None,
+            (Forward::No { .. }, _) | (_, false) => None,
             (Forward::Flooded, true) => Some(self.after_flood(group, from)),
             (Forward::Spread(reached), true) => Some(self.pass_on(group, from, &id, reached)),
         };
@@ -211,7 +212,8 @@ impl Node {
             GroupPayload::RoomHere { recent, .. } if onward.is_some() => recent.clone(),
             _ => Vec::new(),
         };
-        self.apply_room(group, &sealed, payload, wire.clone(), Some(from));
+        let whole = matches!(forward, Forward::No { whole: true });
+        self.apply_room(group, &sealed, payload, wire.clone(), Some(from), whole);
         if !recent.is_empty() {
             self.ask_missing(group, sealed.header.sender, from, &recent);
         }
