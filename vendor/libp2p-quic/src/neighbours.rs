@@ -20,7 +20,47 @@
 // The reading and its checks are used on Linux and Android, and by the tests everywhere.
 #![cfg_attr(not(any(target_os = "linux", target_os = "android")), allow(dead_code))]
 
-use std::net::IpAddr;
+use std::{
+    collections::HashSet,
+    net::IpAddr,
+    sync::Mutex,
+    time::{Duration, Instant},
+};
+
+/// How long a reading of the table stands: a host of the network that forges first packets
+/// from many addresses would otherwise have the whole table read for each, on the task that
+/// runs the connections (audit 21-Dec, NW103). A real peer asked for this device's address
+/// before its first packet, so its entry is older than that packet by a round trip; one
+/// read within the last moment before the entry came takes a retry place, as before.
+const READ_FOR: Duration = Duration::from_millis(100);
+
+/// The neighbours that packets leave to at once, as last read, IPv4's and IPv6's.
+type Reading = [Option<(Instant, HashSet<IpAddr>)>; 2];
+
+/// Whether `ip` is among the neighbours `reading` holds of its family, read again by `read`
+/// when that reading is older than [`READ_FOR`] at `now`; `None` when `read` is refused.
+fn cached(
+    reading: &Mutex<Reading>,
+    ip: IpAddr,
+    now: Instant,
+    read: impl FnOnce() -> Option<Vec<(IpAddr, u16)>>,
+) -> Option<bool> {
+    let mut reading = reading.lock().unwrap_or_else(|e| e.into_inner());
+    let slot = &mut reading[usize::from(ip.is_ipv6())];
+    if let Some((at, known)) = slot
+        && now.saturating_duration_since(*at) < READ_FOR
+    {
+        return Some(known.contains(&ip));
+    }
+    let known: HashSet<IpAddr> = read()?
+        .into_iter()
+        .filter(|(_, state)| sends_at_once(*state))
+        .map(|(at, _)| at)
+        .collect();
+    let found = known.contains(&ip);
+    *slot = Some((now, known));
+    Some(found)
+}
 
 /// Whether the kernel holds a link-layer address for `ip` that a packet leaves with at once:
 /// reachable, stale, waiting to be checked or being checked, set by hand, or needing none.
@@ -34,10 +74,9 @@ pub(crate) fn known(ip: IpAddr) -> bool {
     if REFUSED.load(Ordering::Relaxed) {
         return false;
     }
-    match table(ip) {
-        Some(entries) => entries
-            .iter()
-            .any(|(at, state)| *at == ip && sends_at_once(*state)),
+    static READING: Mutex<Reading> = Mutex::new([None, None]);
+    match cached(&READING, ip, Instant::now(), || table(ip)) {
+        Some(found) => found,
         None => {
             if !REFUSED.swap(true, Ordering::Relaxed) {
                 tracing::info!(
@@ -316,6 +355,54 @@ mod tests {
         for state in [0x00, 0x01, 0x20] {
             assert!(!sends_at_once(state), "{state:#x}");
         }
+    }
+
+    /// Within a moment the table is read once for each family, however many ask (audit
+    /// 21-Dec, NW103).
+    #[test]
+    fn the_table_is_read_once_a_moment() {
+        let reading = Mutex::new([None, None]);
+        let (a, b): (IpAddr, IpAddr) = (
+            "192.168.1.7".parse().unwrap(),
+            "192.168.1.8".parse().unwrap(),
+        );
+        let six: IpAddr = "fe80::7".parse().unwrap();
+        let now = Instant::now();
+        let mut reads = 0;
+        let mut read = |entries: Vec<(IpAddr, u16)>| {
+            reads += 1;
+            Some(entries)
+        };
+        assert_eq!(
+            cached(&reading, a, now, || read(vec![
+                (a, NUD_REACHABLE),
+                (b, 0x01)
+            ])),
+            Some(true)
+        );
+        // Within the moment, the same reading answers, for every address of the family.
+        for (ip, known) in [(a, true), (b, false)] {
+            assert_eq!(
+                cached(&reading, ip, now + READ_FOR / 2, || panic!("read again")),
+                Some(known)
+            );
+        }
+        // The other family is read on its own.
+        assert_eq!(
+            cached(&reading, six, now, || read(vec![(six, NUD_STALE)])),
+            Some(true)
+        );
+        // Past the moment, read again.
+        assert_eq!(
+            cached(&reading, b, now + READ_FOR, || read(vec![(
+                b,
+                NUD_REACHABLE
+            )])),
+            Some(true)
+        );
+        assert_eq!(reads, 3);
+        // A refusal is told, and leaves the reading as it was.
+        assert_eq!(cached(&reading, a, now + READ_FOR * 3, || None), None);
     }
 
     /// The table can be read where the tests run on Linux, for both families, and a made-up
