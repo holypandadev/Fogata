@@ -775,3 +775,79 @@ fn a_manager_writing_alone_fills_its_share_and_moves_the_log() {
         }
     }
 }
+
+/// At seven, a member that never signs on the raise still stops at its share: Bea writes,
+/// after Ana raised the group to seven, a chain of her own on what she saw before the raise,
+/// naming neither it nor anything signed on it. Each entry is kept, judged on what its
+/// author saw, and the order puts the whole chain before the raise (Bea came in after Ana,
+/// and the raise is ready no sooner than the first of the chain). The raise is signed on
+/// none of them, so they were written apart from it and count in her share: those past it
+/// apply to nothing, the log is not full, and Ana still writes in what is left. A raise to
+/// seven Bea writes herself on top of her chain takes nothing out of her share: Ana's is
+/// signed on none of the chain still. Every copy counts the same, given the entries in any
+/// order.
+#[test]
+fn entries_signed_off_the_raise_to_seven_count_in_their_authors_share() {
+    for own_raise in [false, true] {
+        let (mut log, ana, bea, _) = with_keys(Level::Six);
+        let stale = log.heads();
+        let raise = log.raise_level(&ana.id, Level::Seven, 40).unwrap();
+        assert_eq!(log.level(), Level::Seven);
+        let ceiling = log.fill().entries + 100;
+        log.set_ceiling(ceiling, CEILING.bytes);
+        let group = log.group_id();
+        let mut parents = stale;
+        let mut chain = Vec::new();
+        for k in 0..100 {
+            let body = Body::Rename {
+                name: format!("apart {k}"),
+            };
+            let entry = Entry::sign(&bea.id, group, parents, 1_000 + k, body);
+            parents = vec![entry.hash()];
+            chain.push(entry.hash());
+            log.insert(entry).unwrap();
+        }
+        if own_raise {
+            let body = Body::Level {
+                level: Level::Seven.number(),
+            };
+            log.insert(Entry::sign(&bea.id, group, parents, 2_000, body))
+                .unwrap();
+        }
+        let place = &log.full().order.place;
+        assert!(chain.iter().all(|h| place[h] < place[&raise.hash()]));
+        let share = usize::try_from(ceiling / 4 * 3).unwrap();
+        let budget = &log.full().budget;
+        let live = chain.iter().filter(|h| budget.live.contains(*h)).count();
+        assert_eq!(live, share, "her chain stops at her share ({own_raise})");
+        assert!(chain[..share].iter().all(|h| budget.live.contains(h)));
+        // The first past it is past her share; each after it, signed on one past the
+        // ceiling, is past the ceiling too.
+        assert_eq!(budget.why_over(&chain[share]), PAST_SHARE);
+        assert!(chain[share..].iter().all(|h| budget.over.contains(h)));
+        // Her own raise, which the order puts first, is the first raise to seven: it goes
+        // into the reserve and brings what it is signed on into the slack, as any first
+        // raise does, which under a ceiling this low is all that is left.
+        if !own_raise {
+            assert!(!log.fill().full(), "{:?}", log.fill());
+            let ana_wrote = rename_by(&mut log, &ana, 5_000).unwrap();
+            assert!(log.state().applied.contains(&ana_wrote.hash()));
+        }
+        // Every copy, whatever came first: by hash, the newest first where it can, and
+        // Ana's raise last.
+        let mut by_hash: Vec<Entry> = log.entries().cloned().collect();
+        by_hash.sort_by_key(Entry::hash);
+        let in_order: Vec<Entry> = log.entries_in_order().into_iter().cloned().collect();
+        let newest_first: Vec<Entry> = in_order.iter().rev().cloned().collect();
+        let (mut raise_last, ana_raise): (Vec<Entry>, Vec<Entry>) =
+            in_order.into_iter().partition(|e| e.hash() != raise.hash());
+        raise_last.extend(ana_raise);
+        for all in [by_hash, newest_first, raise_last] {
+            let mut fresh = GroupLog::empty(group);
+            fresh.set_ceiling(ceiling, CEILING.bytes);
+            fresh.insert_all(all);
+            assert_eq!(fresh.fill(), log.fill(), "{own_raise}");
+            assert_eq!(fresh.state().applied, log.state().applied, "{own_raise}");
+        }
+    }
+}

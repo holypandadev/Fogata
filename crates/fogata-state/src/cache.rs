@@ -191,6 +191,17 @@ impl Graph {
     }
 }
 
+/// Whether `entry` changes how the whole log is ordered, in a log ordered at `at`: a
+/// `Level` entry naming a level above it, or, at seven, one naming seven or more, which
+/// changes what every raise to seven is signed on (see [`crate::budget`]).
+fn orders_again(entry: &crate::entry::Entry, at: Level) -> bool {
+    let Body::Level { level } = entry.body else {
+        return false;
+    };
+    let named = Level::numbered(level);
+    named > Some(at) || (at >= Level::Seven && named >= Some(Level::Seven))
+}
+
 impl GroupLog {
     pub(crate) fn full(&self) -> &Full {
         self.cache.full.get_or_init(|| {
@@ -316,12 +327,11 @@ impl GroupLog {
     }
 
     /// Whether `entry`, judged now, is a `Level` entry naming a level above the one the log
-    /// worked out so far is ordered at: then the whole log is ordered again at it.
+    /// worked out so far is ordered at: then the whole log is ordered again at it. So too
+    /// for one naming seven or more in a log ordered at seven, which changes what every
+    /// raise to seven is signed on (see [`crate::budget`]).
     pub(crate) fn orders_higher(&self, entry: &crate::entry::Entry) -> bool {
-        let Body::Level { level } = entry.body else {
-            return false;
-        };
-        (self.cache.full.get()).is_some_and(|f| Level::numbered(level) > Some(f.budget.level()))
+        (self.cache.full.get()).is_some_and(|f| orders_again(entry, f.budget.level()))
     }
 
     /// Forgets everything worked out: the entries changed in a way not carried forward.
@@ -357,8 +367,8 @@ impl GroupLog {
         let entry = &self.entries[&hash];
         // A `Level` entry naming a level above the one the log is ordered at changes how the
         // whole log is ordered (from five, under a ceiling).
-        if matches!(entry.body, Body::Level { level } if Level::numbered(level) > Some(full.budget.level()))
-        {
+        // So does one naming seven or more in a log ordered at seven (see `orders_again`).
+        if orders_again(entry, full.budget.level()) {
             *self.cache = self.cache.kept();
             return;
         }
@@ -738,6 +748,11 @@ impl GroupLog {
             }
         }
         let mut budget = Budget::new(self.run_room, self.ceiling, level);
+        if level >= Level::Seven
+            && let Some(before) = self.before_seven(before.iter().chain(&rest))
+        {
+            budget.set_before_seven(before);
+        }
         let mut ready: BTreeSet<(Reverse<u64>, EntryHash)> = BTreeSet::new();
         let key = |hash: &EntryHash, budget: &Budget| match level {
             Level::Two | Level::Three | Level::Four | Level::Five | Level::Six | Level::Seven => {
@@ -765,6 +780,32 @@ impl GroupLog {
             }
         }
         (order, budget)
+    }
+
+    /// The entries every raise to seven among `hashes` is signed on, directly or through
+    /// others (see [`crate::budget`]): of the `Level` entries naming seven or more that this
+    /// copy judged and that have every entry before them here. `None` if there is none.
+    /// Raises to seven are judged on a group below seven, so none is signed on another:
+    /// what one is signed on and another not was written apart from that other. A raise
+    /// written later on entries from before only takes entries out of these, never in.
+    fn before_seven<'a>(&self, hashes: impl Iterator<Item = &'a EntryHash>) -> Option<Entries> {
+        let mut common: Option<BTreeSet<EntryHash>> = None;
+        for hash in hashes {
+            let raises = matches!(self.entries[hash].body, Body::Level { level }
+                if Level::numbered(level) >= Some(Level::Seven));
+            if !raises || self.unjudged.contains(hash) {
+                continue;
+            }
+            let seen = self.ancestors(hash);
+            if !seen.iter().all(|h| self.entries.contains_key(h)) {
+                continue;
+            }
+            common = Some(match common {
+                None => seen,
+                Some(common) => common.intersection(&seen).copied().collect(),
+            });
+        }
+        common.map(|common| common.into_iter().collect())
     }
 
     /// The levels the common order of `before` and `rest` may be worked out at, highest

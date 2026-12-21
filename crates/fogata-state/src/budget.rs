@@ -72,11 +72,18 @@
 //! written before counts as it did at six, so the raise changes nothing of what applied.
 //!
 //! From level seven too, one device alone no longer fills a log: of the entries it wrote
-//! where it saw the raise to seven, those that count make the log hold at most
-//! [`SHARE_QUARTERS`] quarters of its ceiling, entries and bytes, with what they bring in
-//! (removals, leaves, the boxes of a rotation, a raise and a move aside: they go past the
-//! ceiling, and so past a share). An entry that would pass its author's share is past the
-//! ceiling, as one that would pass the ceiling is. What is left is for the other members;
+//! where it saw the raise to seven, or apart from it, those that count make the log hold
+//! at most [`SHARE_QUARTERS`] quarters of its ceiling, entries and bytes, with what they
+//! bring in (removals, leaves, the boxes of a rotation, a raise and a move aside: they go
+//! past the ceiling, and so past a share). An entry that would pass its author's share is
+//! past the ceiling, as one that would pass the ceiling is. Only the entries every raise to
+//! seven is signed on, directly or through others, count as at six: those were written
+//! before the raise, whatever its author did after. An entry signed on what came before
+//! the raise but not before it, which the order may put ahead of the raise (its author
+//! came in later), was written apart from it, and counts in the share all the same: a
+//! device that never signs on the raise does not write past its share by that. Which
+//! entries every raise is signed on is fixed by the raises' hashes, so every copy with the
+//! same entries counts the same. What is left is for the other members;
 //! the first member, offered to move once a log holds three quarters of its ceiling, moves
 //! it then, and so may any manager once the log holds a share ([`nearly_full_for_move`]):
 //! a manager that writes alone, with the first member away, fills its share and moves the
@@ -333,6 +340,11 @@ pub(crate) struct Budget {
     shares: HashMap<DevicePublicKey, RunRoom>,
     /// Entries past their author's share (see the module), among those past the ceiling.
     past_share: Entries,
+    /// From level seven, the entries every raise to seven of the log is signed on, directly
+    /// or through others: written before the raise, they count in no share (see
+    /// [`Self::in_share`]). `None` while the log holds no such raise with every entry before
+    /// it.
+    before_seven: Option<Entries>,
 }
 
 impl std::fmt::Debug for Budget {
@@ -353,6 +365,12 @@ impl Budget {
             ceiling,
             ..Self::default()
         }
+    }
+
+    /// Notes `before`, the entries every raise to seven of the log is signed on (see
+    /// [`Self::before_seven`]), before any entry is placed.
+    pub(crate) fn set_before_seven(&mut self, before: Entries) {
+        self.before_seven = Some(before);
     }
 
     /// The level the order is worked out at.
@@ -543,13 +561,21 @@ impl Budget {
     }
 
     /// Whether `entry`, of `kind`, counts in its author's share (see the module): from level
-    /// seven, one written where its author saw the raise to seven, that counts, but for what
-    /// goes past the ceiling (a removal or leave, the first raise to a level, the move that
-    /// takes the reserve, the boxes of a rotation).
-    fn in_share(&self, log: &GroupLog, entry: &Entry, kind: Kind) -> bool {
+    /// seven, one written where its author saw the raise to seven or apart from it, that
+    /// counts, but for what goes past the ceiling (a removal or leave, the first raise to a
+    /// level, the move that takes the reserve, the boxes of a rotation). `placed` is its
+    /// hash when it is an entry of the log being placed; an entry about to be written or
+    /// kept is one no raise of the log is signed on.
+    fn in_share(
+        &self,
+        log: &GroupLog,
+        entry: &Entry,
+        kind: Kind,
+        placed: Option<&EntryHash>,
+    ) -> bool {
         self.level >= Level::Seven
             && kind == Kind::Counted
-            && self.signed_on_seven(entry)
+            && self.past_seven(entry, placed)
             && !self.gets_out(entry, kind)
             && !self.takes_reserve(log, entry)
             && !(PqBoxes::of(&entry.body).is_some() && self.boxes_of_a_rotation(log, entry))
@@ -565,6 +591,18 @@ impl Budget {
     /// or more that is part of a run (see [`Self::after_seven`]).
     fn signed_on_seven(&self, entry: &Entry) -> bool {
         entry.parents.iter().any(|p| self.after_seven.contains(p))
+    }
+
+    /// Whether `entry` (`placed`, see [`Self::in_share`]) was written where its author saw
+    /// the raise to seven, or apart from it: signed on the raise, or not among the entries
+    /// every raise to seven is signed on ([`Self::before_seven`]), wherever the order puts
+    /// it.
+    fn past_seven(&self, entry: &Entry, placed: Option<&EntryHash>) -> bool {
+        self.signed_on_seven(entry)
+            || self
+                .before_seven
+                .as_ref()
+                .is_some_and(|before| placed.is_none_or(|hash| !before.contains(hash)))
     }
 
     /// Whether `entry`, a [`PqBoxes`], is the boxes of a rotation that counts, from level
@@ -623,11 +661,13 @@ impl Budget {
     }
     /// What `entry`, `bytes` long, placed next, adds to the run it counts in, and the
     /// entries part of no run it brings in (see the module); why not if that is past the
-    /// run, or past the log's ceiling. `log` holds its parents.
+    /// run, or past the log's ceiling. `log` holds its parents; `placed` is its hash when it
+    /// is an entry of the log being placed (see [`Self::in_share`]).
     fn charge(
         &self,
         log: &GroupLog,
         entry: &Entry,
+        placed: Option<&EntryHash>,
         bytes: usize,
     ) -> Result<(RunRoom, Vec<EntryHash>), &'static str> {
         let kind = self.kind(log, entry);
@@ -685,7 +725,7 @@ impl Budget {
                 return Err(PAST_CEILING);
             }
         }
-        if self.in_share(log, entry, kind) {
+        if self.in_share(log, entry, kind, placed) {
             let had = self.shares.get(&entry.author).copied().unwrap_or(NOTHING);
             let share = self.share();
             if had.entries.saturating_add(cost.entries) > share.entries
@@ -749,14 +789,15 @@ impl Budget {
     /// Whether `entry` may be written next, on top of the entries this was worked out from:
     /// not past its author's run.
     pub(crate) fn allows(&self, log: &GroupLog, entry: &Entry) -> Result<(), &'static str> {
-        self.charge(log, entry, entry.encode().len()).map(drop)
+        self.charge(log, entry, None, entry.encode().len())
+            .map(drop)
     }
 
     /// Notes entry `hash` of `log`, placed next in the order.
     pub(crate) fn place(&mut self, log: &GroupLog, hash: &EntryHash) {
         let entry = &log.entries[hash];
         let bytes = log.encoded_len(hash);
-        let (cost, brings) = match self.charge(log, entry, bytes) {
+        let (cost, brings) = match self.charge(log, entry, Some(hash), bytes) {
             Ok(charged) => charged,
             Err(why) => {
                 self.over.insert(*hash);
@@ -770,7 +811,7 @@ impl Budget {
             }
         };
         let kind = self.kind(log, entry);
-        if self.in_share(log, entry, kind) {
+        if self.in_share(log, entry, kind, Some(hash)) {
             let had = self.shares.entry(entry.author).or_insert(NOTHING);
             had.entries = had.entries.saturating_add(cost.entries);
             had.bytes = had.bytes.saturating_add(cost.bytes);
