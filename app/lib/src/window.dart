@@ -467,12 +467,6 @@ class _CloseWatcher with WindowListener {
   void onWindowClose() => close();
 }
 
-/// Whether news that comes now counts as unseen ([newWhileHidden]): while the window is
-/// hidden or minimized ([windowShown]); and where nothing tells the application its window
-/// was minimized ([minimizeUntold]), while the window is without the focus and no tray icon
-/// is there to mark. [followAway] keeps it up to date.
-final windowAway = ValueNotifier<bool>(false);
-
 /// Whether a minimized window goes untold here: Linux on Wayland, whose xdg-shell has no
 /// minimized state, so neither GTK nor window_manager ever says the window was minimized.
 /// Tests set it.
@@ -485,8 +479,11 @@ bool minimizeUntold = () {
       (backend.isEmpty || backend.startsWith('wayland'));
 }();
 
+/// Where a minimized window goes untold, a window without the focus counts as away,
+/// tray icon or not: minimized, it would otherwise count as seen, and what came would be
+/// marked read with no sound and no mark on the icon (audit 21-Dec, UI101).
 void _away() => windowAway.value =
-    !windowShown.value || (minimizeUntold && !_inTray && !windowFocused.value);
+    !windowShown.value || (minimizeUntold && !windowFocused.value);
 
 var _followingAway = false;
 

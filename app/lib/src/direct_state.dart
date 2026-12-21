@@ -71,6 +71,7 @@ const maxPins = 50;
 class DirectChats extends Piece {
   DirectChats(this.app) {
     windowShown.addListener(shown);
+    windowAway.addListener(shown);
   }
 
   final AppState app;
@@ -179,7 +180,8 @@ class DirectChats extends Piece {
       open == friend &&
       app.nav.page == Screen.direct &&
       !app.nav.settingsOpen &&
-      windowShown.value;
+      windowShown.value &&
+      !windowAway.value;
 
   /// Runs `work` soon, once, however many times it is asked for meanwhile.
   void _later(String key, Future<void> Function() work) {
@@ -677,6 +679,7 @@ class DirectChats extends Piece {
   @override
   void dispose() {
     windowShown.removeListener(shown);
+    windowAway.removeListener(shown);
     voice.dispose();
     for (final t in _soon.values) {
       t.cancel();

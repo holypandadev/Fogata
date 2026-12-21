@@ -104,6 +104,33 @@ void main() {
     },
   );
 
+  test('on Wayland, the chat shown in a window without the focus is not read, '
+      'tray icon or not (audit 21-Dec UI101)', () {
+    final state = AppState('/nonexistent/fogata-hidden-reading-test');
+    followAway();
+    minimizeUntold = true;
+    addTearDown(() {
+      minimizeUntold = false;
+      windowFocused.value = true;
+      windowShown.value = true;
+      state.nav.page = Screen.home;
+    });
+    state.direct.open = 'marta';
+    state.nav.page = Screen.direct;
+    windowFocused.value = true;
+    expect(state.direct.reading('marta'), isTrue);
+    // Minimized: Wayland says only that the focus went.
+    windowFocused.value = false;
+    expect(windowAway.value, isTrue);
+    expect(state.direct.reading('marta'), isFalse);
+    windowFocused.value = true;
+    expect(state.direct.reading('marta'), isTrue);
+    // Elsewhere, where minimizing is told, a window without the focus is still read.
+    minimizeUntold = false;
+    windowFocused.value = false;
+    expect(state.direct.reading('marta'), isTrue);
+  });
+
   test('only the news that came after a moment counts', () {
     final state = AppState('/nonexistent/fogata-hidden-test')
       ..contacts.friends = [
