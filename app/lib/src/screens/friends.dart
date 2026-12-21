@@ -775,6 +775,8 @@ class _AddFriendState extends State<_AddFriend> {
   }
 
   Future<void> _send() async {
+    // Enter again while the first is sent (audit 21-Dec, UI204).
+    if (_sending || _input.text.trim().isEmpty) return;
     final state = AppScope.read(context);
     setState(() => _sending = true);
     final ok = await state.useInvitation(_input.text);

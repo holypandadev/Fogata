@@ -2498,6 +2498,7 @@ class AppState extends ChangeNotifier {
   void noteRecovery(bool on, {bool classicOnly = false}) {
     notices.recoveryOn = on;
     recoveryClassicOnly = on && classicOnly;
+    _recoveryNoted = true;
     _noteRecoveryInvite();
     _warnRecoveryUpgrade();
     notices.changed();
@@ -2509,12 +2510,18 @@ class AppState extends ChangeNotifier {
   @visibleForTesting
   bool recoveryClassicOnly = false;
 
+  /// Whether [noteRecovery] said how the copies are, in this run.
+  bool _recoveryNoted = false;
+
   /// Says in the bell, while [recoveryClassicOnly], that typing the recovery key once
   /// protects the copies against future quantum computers; nothing once it was typed.
   void _warnRecoveryUpgrade() {
     // Said again (in the language in use) with the time it was first said, in this run or
     // an earlier one: news once (audit 21-Dec, UI103).
     notices.warnings.removeWhere((w) => w.key == 'recoveryUpgrade');
+    // Not known yet, as while the application starts: what an earlier run noted stays
+    // (audit 21-Dec, UI201).
+    if (!_recoveryNoted) return;
     if (!recoveryClassicOnly) {
       if (prefs.recoveryUpgradeMs != 0) {
         prefs.recoveryUpgradeMs = 0;

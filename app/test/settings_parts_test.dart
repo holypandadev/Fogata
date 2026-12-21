@@ -433,6 +433,9 @@ void main() {
     final next = AppState(dir.path);
     await next.prefs.load();
     expect(next.prefs.recoveryUpgradeMs, first);
+    // As a real start: the bell is filled before the copies are read (audit 21-Dec UI201).
+    next.warnAtStart();
+    expect(next.prefs.recoveryUpgradeMs, first);
     next.noteRecovery(true, classicOnly: true);
     expect(next.notices.list.single.atMs, first);
     expect(next.notices.unseen, 0);

@@ -676,8 +676,12 @@ class _NewKeyDialogState extends State<NewKeyDialog> {
   }
 
   @override
-  Widget build(BuildContext context) =>
-      _checking ? _check(context) : _show(context);
+  Widget build(BuildContext context) => PopScope(
+    // While copies are turned on the dialog stays, for what comes of it to be said and
+    // the key not forgotten under it (audit 21-Dec, UI203).
+    canPop: !_busy,
+    child: _checking ? _check(context) : _show(context),
+  );
 
   Widget _show(BuildContext context) {
     final c = context.fg;

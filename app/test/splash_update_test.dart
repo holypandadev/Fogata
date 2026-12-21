@@ -108,10 +108,15 @@ void main() {
         (2500, UiUpdateState.downloading),
         (3500, UiUpdateState.ready),
       ]);
+      final wait = Updates.quitWait;
+      Updates.quitWait = const Duration(seconds: 2);
+      addTearDown(() => Updates.quitWait = wait);
       expect(await splash(), isFalse);
       expect(core.installs, 1);
       await Future<void>.delayed(const Duration(milliseconds: 700));
       expect(quits, 1);
+      // A quit that never comes frees the install for the window (audit 21-Dec, BA203).
+      await Future<void>.delayed(Updates.quitWait);
     }),
   );
 

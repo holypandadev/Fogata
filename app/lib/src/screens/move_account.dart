@@ -1705,6 +1705,8 @@ class _MovedScreenState extends State<MovedScreen> {
   }
 
   Future<void> _finish() async {
+    // Enter again before the button shows it is under way (audit 21-Dec, UI202).
+    if (_move case final move? when move.step != MoveStep.failed) return;
     final problem = codeProblemWords(api.moveCodeProblem(code: _code.text));
     if (problem != null) {
       setState(() => _problem = problem);

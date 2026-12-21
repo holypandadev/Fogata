@@ -114,7 +114,7 @@ class Updates extends Piece {
       changed();
       return explain(e);
     }
-    if (!quit) return null;
+    // With either caller: a quit the splash asks for can be stopped too (audit 21-Dec, BA203).
     _quitting?.cancel();
     _quitting = Timer(quitWait, () {
       installing = false;
@@ -123,7 +123,7 @@ class Updates extends Piece {
       // as it was would keep the pill busy (audit 21-Dec, UI102).
       unawaited(refresh());
     });
-    unawaited(quitApplication());
+    if (quit) unawaited(quitApplication());
     return null;
   }
 }
