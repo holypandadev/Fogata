@@ -1254,6 +1254,57 @@ async fn voice_messages_come_by_themselves_and_stay_played() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// A file asked for while it comes by itself comes all the same: here a voice message that is
+/// not one, which that download throws away when files do not come by themselves. It was
+/// asked for again once that download ended, where the ask used to be taken for the download
+/// still going and do nothing (item 60: the next test timed out so on Windows).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_asked_for_while_it_comes_by_itself_comes() {
+    let _one = ONE_AT_A_TIME.lock().await;
+    let base =
+        std::env::temp_dir().join(format!("fogata-direct-askedwhile-{}", std::process::id()));
+    let (dir_a, dir_b) = friends(&base);
+    let (options_a, options_b) = dialling();
+    let (ana, mut events_a) = Core::start(dir_a, options_a).unwrap();
+    let (bea, mut events_b) = Core::start(dir_b, options_b).unwrap();
+    let online = |e: &CoreEvent| matches!(e, CoreEvent::FriendOnline { .. });
+    wait_for(&mut events_a, "Bea online", online).await;
+    wait_for(&mut events_b, "Ana online", online).await;
+    ana.send_direct_voice(
+        bea.me(),
+        VoiceNote {
+            file: vec![7; 3 << 20],
+            duration_ms: 5_000,
+            bars: vec![9; 40],
+        },
+    )
+    .await
+    .unwrap();
+    // Asked for once, as it comes by itself.
+    let mut file = None;
+    wait_for(&mut events_b, "it coming by itself", |e| match e {
+        CoreEvent::DirectDownload { file: f, .. } => {
+            file = Some(*f);
+            true
+        }
+        _ => false,
+    })
+    .await;
+    let file = file.unwrap();
+    bea.fetch_direct_file(ana.me(), file).await.unwrap();
+    let chat = chat_until(&bea, ana.me(), "it kept as a file", |c| {
+        c.items
+            .iter()
+            .flat_map(|i| &i.files)
+            .any(|f| f.file.id == file && f.file.voice.is_none() && f.file.local == Local::Here)
+    })
+    .await;
+    assert!(!chat.items.is_empty());
+    stop(bea).await;
+    stop(ana).await;
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// What comes for a voice message and is not one shows as a file: thrown away when files do
 /// not come by themselves (it comes when asked for), kept when they do.
 #[tokio::test(flavor = "multi_thread")]

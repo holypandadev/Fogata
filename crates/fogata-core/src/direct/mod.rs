@@ -513,6 +513,11 @@ struct ChatsState {
     connected: HashSet<DevicePublicKey>,
     /// Attachments being fetched, with the bytes so far.
     downloads: HashMap<(DevicePublicKey, FileId), u64>,
+    /// Attachments the person asked for while they came by themselves: asked for again
+    /// once that download ends, so what it did not keep comes all the same (see `fetch`).
+    asked_meanwhile: HashSet<(DevicePublicKey, FileId)>,
+    /// Told each time a download ends.
+    download_ended: Arc<tokio::sync::Notify>,
     /// When each message was last sent, while it waits for its receipt.
     sent: HashMap<ItemId, Instant>,
     /// Friends whose device, connected now, sent a pin or confirmed one: it takes them,
@@ -560,9 +565,14 @@ impl ChatsState {
     /// (`None`): the messages with it show it changed.
     fn set_download(&mut self, friend: DevicePublicKey, file: FileId, got: Option<u64>) {
         match got {
-            Some(got) => self.downloads.insert((friend, file), got),
-            None => self.downloads.remove(&(friend, file)),
-        };
+            Some(got) => {
+                self.downloads.insert((friend, file), got);
+            }
+            None => {
+                self.downloads.remove(&(friend, file));
+                self.download_ended.notify_waiters();
+            }
+        }
         let Some(entry) = self.chats.get_mut(&friend) else {
             return;
         };

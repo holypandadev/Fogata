@@ -91,7 +91,18 @@ pub(super) async fn fetch(
             .cloned()
             .context("that file is not in the chat")?;
         // Kept here since it was looked at a moment ago: nothing to fetch.
-        if copies().any(|f| f.local == Local::Here) || busy {
+        let here = copies().any(|f| f.local == Local::Here);
+        if here || busy {
+            // Asked for while it comes by itself: that download may still not keep it (a
+            // voice message or a picture that is not one, thrown away when files do not
+            // come by themselves, or no room left in its own chat), so it is asked for
+            // again once that one ends, and then comes unless it is kept by then.
+            if busy && !here && asked && chats.asked_meanwhile.insert((friend, file)) {
+                let mut waiting = Box::pin(chats.download_ended.clone().notified_owned());
+                // Told of an end from now on, the lock still held: none is missed.
+                waiting.as_mut().enable();
+                tokio::spawn(ask_again(inner.clone(), friend, file, waiting));
+            }
             return Ok(());
         }
         let group = entry.group_id().context("the chat is not connected")?;
@@ -372,6 +383,32 @@ pub(super) async fn fetch(
         inner.emit(CoreEvent::DirectChanged { friend });
     });
     Ok(())
+}
+
+/// Asks for `file` once its download that came by itself ends (`waiting` is told of each
+/// end), the person having asked for it meanwhile (see [`fetch`]). Apart from it, so that
+/// what it runs is known to be sent between threads.
+fn ask_again(
+    inner: Arc<Inner>,
+    friend: DevicePublicKey,
+    file: FileId,
+    mut waiting: std::pin::Pin<Box<tokio::sync::futures::OwnedNotified>>,
+) -> futures::future::BoxFuture<'static, ()> {
+    Box::pin(async move {
+        loop {
+            waiting.as_mut().await;
+            let mut chats = inner.direct.lock();
+            if !chats.downloads.contains_key(&(friend, file)) {
+                chats.asked_meanwhile.remove(&(friend, file));
+                break;
+            }
+            waiting = Box::pin(chats.download_ended.clone().notified_owned());
+            waiting.as_mut().enable();
+        }
+        if let Err(e) = fetch(&inner, friend, file, true).await {
+            tracing::debug!("an attachment asked for as it came did not come: {e}");
+        }
+    })
 }
 
 /// Most attachments of one friend's that are fetched by themselves at once, and of every
