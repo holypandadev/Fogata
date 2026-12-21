@@ -88,9 +88,12 @@ pub(super) struct Following {
     /// The new log waits for the person here (an invitation, see [`crate::WaitsForYes`]):
     /// not asked for again in this run, and followed only once it is run another way.
     waits: bool,
-    /// The new log this device moved the group to itself ([`Node::move_group`]). From
-    /// level seven another manager may move it at the same time, and the common order
-    /// applies one move only: if that is the other, this one gives way ([`Node::give_way`]).
+    /// The new log this device runs for the move: the one it moved the group to itself
+    /// ([`Node::move_group`]), or the one it followed ([`Node::start_judged`]). From level
+    /// seven another manager may move it at the same time, and the common order applies one
+    /// move only: if that is the other, this one gives way ([`Node::give_way`]), whether
+    /// this device made the move that lost or followed it first (it came first here, or was
+    /// run here at a start). Audit 21-Dec, CS101.
     ours: Option<GroupId>,
 }
 
@@ -284,7 +287,9 @@ impl Node {
     /// move that applies is followed as any member follows one. Core is told of that one
     /// ([`NodeEvent::GroupMoved`]) once followed, and gives up its record of `ours` then.
     fn give_way(&mut self, group: GroupId, ours: GroupId) {
-        tracing::info!("the move of {group:?} made here lost to another: that one is followed");
+        tracing::info!(
+            "the move of {group:?} made or followed here lost to another: that one is followed"
+        );
         if let Some(slot) = self.groups.get_mut(&group) {
             slot.following = Following::default();
         }
@@ -547,6 +552,7 @@ impl Node {
                 }
                 slot.following.rounds = 0;
                 slot.following.followed = true;
+                slot.following.ours = Some(to);
                 // Run already, another way: that is the new log core is told of.
                 if let Some(running) = self.groups.get(&to) {
                     let log = running.ctx.log().clone();
@@ -853,6 +859,70 @@ mod tests {
         assert!(pending);
         assert_eq!(kept, None);
         ana_node.shutdown().await.unwrap();
+    }
+
+    /// A member that followed a move which then lost to another made at the same time (the
+    /// first one came first here) stops running its new log and asks for the one that
+    /// applies, as the device that made the losing move does (audit 21-Dec, CS101).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_move_followed_here_that_lost_gives_way_to_the_one_that_applies() {
+        let (ana, bea, log) = group();
+        let x = log.group_id();
+        let (ana_node, _) = node(&ana, &log);
+        let (bea_node, _) = node(&bea, &log);
+        let (ana_peer, bea_peer) = (PeerId::random(), PeerId::random());
+        let bea_key = bea.public_key();
+        let (followed, moved, answer) = inspect(&ana_node, move |n| {
+            member(n, x, bea_peer, bea_key);
+            let to = n.move_group(x, keep()).unwrap();
+            let answer = n.on_request(
+                bea_peer,
+                MemberRequest::MovedLog {
+                    group_id: x.as_bytes().to_vec(),
+                    from: 0,
+                },
+            );
+            (to, n.groups[&x].ctx.log().clone(), answer)
+        })
+        .await;
+        bea_gets_the_move(&bea_node, x, ana_peer, ana.public_key(), moved).await;
+        bea_takes(&bea_node, x, ana_peer, answer).await;
+        assert!(
+            runs(&bea_node, x, followed).await,
+            "the first move is followed"
+        );
+        let mut won = None;
+        for t in 0..1024 {
+            let mut copy = log.clone();
+            let new = copy.new_log_for_move(&ana, 2000 + t).unwrap();
+            copy.move_to(&ana, &new, 2001 + t).unwrap();
+            let to = new.group_id();
+            let seen = inspect(&bea_node, move |n| {
+                n.add_group(GroupSetup::Member(copy));
+                let following = &n.groups[&x].following;
+                let asked = following.asking.as_ref().map(|a| (a.peer, a.to));
+                (
+                    n.groups[&x].ctx.moved().map(|(_, m)| m.to),
+                    n.groups.contains_key(&followed),
+                    asked,
+                )
+            })
+            .await;
+            if seen.0 == Some(to) {
+                won = Some((to, seen));
+                break;
+            }
+            assert!(seen.1);
+        }
+        let (to, (_, runs_followed, asked)) = won.expect("no other move came first in 1024");
+        assert!(!runs_followed, "the new log nobody follows stops");
+        assert_eq!(
+            asked,
+            Some((ana_peer, to)),
+            "the move that applies is asked for"
+        );
+        ana_node.shutdown().await.unwrap();
+        bea_node.shutdown().await.unwrap();
     }
 
     /// A start that lacks the entry the move names is the sender's fault: the member that
