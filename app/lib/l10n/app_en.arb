@@ -597,15 +597,15 @@
   "@findingSummaryPublic": {
     "description": "A finding of the network check in Settings › Network. Technical terms (UDP, TCP, NAT, IPv4, IPv6, peer, router) may stay as they are usually written in the language."
   },
-  "findingSummaryEasyNat": "In short: direct connections should work with most of your friends, opening both routers at once; with a friend behind a hard NAT, a group member in between is needed.",
+  "findingSummaryEasyNat": "In short: direct connections should work with your friends, opening both routers at once; with a friend behind a hard NAT it may take a little longer.",
   "@findingSummaryEasyNat": {
     "description": "A finding of the network check in Settings › Network. Technical terms (UDP, TCP, NAT, IPv4, IPv6, peer, router) may stay as they are usually written in the language."
   },
-  "findingSummaryHardNatWithIpv6": "In short: friends with IPv6 or a public address connect directly; with the others, a group member in between is needed.",
+  "findingSummaryHardNatWithIpv6": "In short: direct connections should work with most of your friends, though some may take a little longer; with a friend whose router is like this one and who has no IPv6, a group member in between is needed.",
   "@findingSummaryHardNatWithIpv6": {
     "description": "A finding of the network check in Settings › Network. Technical terms (UDP, TCP, NAT, IPv4, IPv6, peer, router) may stay as they are usually written in the language."
   },
-  "findingSummaryHardNat": "In short: only friends with a public address connect directly; with the others, a group member in between is needed.",
+  "findingSummaryHardNat": "In short: direct connections should work with most of your friends, though some may take a little longer; with a friend whose router is like this one, a group member in between is needed.",
   "@findingSummaryHardNat": {
     "description": "A finding of the network check in Settings › Network. Technical terms (UDP, TCP, NAT, IPv4, IPv6, peer, router) may stay as they are usually written in the language."
   },
@@ -9157,6 +9157,57 @@
   "groupSettingsMoveConfirm": "Move it",
   "@groupSettingsMoveConfirm": {
     "description": "The confirming button of the confirmation asked after groupSettingsMoveGroup."
+  },
+  "groupSettingsContinue": "Continue without someone",
+  "@groupSettingsContinue": {
+    "description": "Group settings › Members: button for a member who is not first in the group; opens groupSettingsContinueTitle. Short."
+  },
+  "groupSettingsContinueNote": "If the person who manages this group lost their device, you can go on in a new group with everyone else.",
+  "@groupSettingsContinueNote": {
+    "description": "Group settings › Members: when the button groupSettingsContinue under it is of use."
+  },
+  "groupSettingsContinueTitle": "Continue this group without someone",
+  "@groupSettingsContinueTitle": {
+    "description": "Title of the window that makes a new group with the people of this one but some."
+  },
+  "groupSettingsContinueText": "It makes a new group with the same rooms and people, except those you mark here. You will be first in it. The others are asked whether to join as they connect, and this group stays as it is for whoever does not leave it.",
+  "@groupSettingsContinueText": {
+    "description": "Text of the window opened by groupSettingsContinue: what it does."
+  },
+  "groupSettingsContinueWho": "Who is not coming",
+  "@groupSettingsContinueWho": {
+    "description": "Above the list of members to leave out of the new group."
+  },
+  "groupSettingsContinueName": "{name} (new)",
+  "@groupSettingsContinueName": {
+    "description": "The name proposed for the new group, from the old one's; the person can change it. As short as possible.",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "groupSettingsContinueMake": "Make the new group",
+  "@groupSettingsContinueMake": {
+    "description": "The button that makes the new group."
+  },
+  "groupSettingsContinueMade": "“{name}” is ready. The others are asked as they connect.",
+  "@groupSettingsContinueMade": {
+    "description": "Shown for a moment once the new group is made.",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "homeInviteContinues": "To go on from “{name}” without someone",
+  "@homeInviteContinues": {
+    "description": "Home page, a group invitation card: the group was made to go on from another one here, without some member.",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
   },
   "updateRequiredComingTip": "This version no longer works with your friends’ newer one. Fogata is getting it now.",
   "@updateRequiredComingTip": {

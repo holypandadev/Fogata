@@ -768,19 +768,19 @@ abstract class L10n {
   /// A finding of the network check in Settings › Network. Technical terms (UDP, TCP, NAT, IPv4, IPv6, peer, router) may stay as they are usually written in the language.
   ///
   /// In en, this message translates to:
-  /// **'In short: direct connections should work with most of your friends, opening both routers at once; with a friend behind a hard NAT, a group member in between is needed.'**
+  /// **'In short: direct connections should work with your friends, opening both routers at once; with a friend behind a hard NAT it may take a little longer.'**
   String get findingSummaryEasyNat;
 
   /// A finding of the network check in Settings › Network. Technical terms (UDP, TCP, NAT, IPv4, IPv6, peer, router) may stay as they are usually written in the language.
   ///
   /// In en, this message translates to:
-  /// **'In short: friends with IPv6 or a public address connect directly; with the others, a group member in between is needed.'**
+  /// **'In short: direct connections should work with most of your friends, though some may take a little longer; with a friend whose router is like this one and who has no IPv6, a group member in between is needed.'**
   String get findingSummaryHardNatWithIpv6;
 
   /// A finding of the network check in Settings › Network. Technical terms (UDP, TCP, NAT, IPv4, IPv6, peer, router) may stay as they are usually written in the language.
   ///
   /// In en, this message translates to:
-  /// **'In short: only friends with a public address connect directly; with the others, a group member in between is needed.'**
+  /// **'In short: direct connections should work with most of your friends, though some may take a little longer; with a friend whose router is like this one, a group member in between is needed.'**
   String get findingSummaryHardNat;
 
   /// A finding of the network check in Settings › Network. Technical terms (UDP, TCP, NAT, IPv4, IPv6, peer, router) may stay as they are usually written in the language.
@@ -9474,6 +9474,60 @@ abstract class L10n {
   /// In en, this message translates to:
   /// **'Move it'**
   String get groupSettingsMoveConfirm;
+
+  /// Group settings › Members: button for a member who is not first in the group; opens groupSettingsContinueTitle. Short.
+  ///
+  /// In en, this message translates to:
+  /// **'Continue without someone'**
+  String get groupSettingsContinue;
+
+  /// Group settings › Members: when the button groupSettingsContinue under it is of use.
+  ///
+  /// In en, this message translates to:
+  /// **'If the person who manages this group lost their device, you can go on in a new group with everyone else.'**
+  String get groupSettingsContinueNote;
+
+  /// Title of the window that makes a new group with the people of this one but some.
+  ///
+  /// In en, this message translates to:
+  /// **'Continue this group without someone'**
+  String get groupSettingsContinueTitle;
+
+  /// Text of the window opened by groupSettingsContinue: what it does.
+  ///
+  /// In en, this message translates to:
+  /// **'It makes a new group with the same rooms and people, except those you mark here. You will be first in it. The others are asked whether to join as they connect, and this group stays as it is for whoever does not leave it.'**
+  String get groupSettingsContinueText;
+
+  /// Above the list of members to leave out of the new group.
+  ///
+  /// In en, this message translates to:
+  /// **'Who is not coming'**
+  String get groupSettingsContinueWho;
+
+  /// The name proposed for the new group, from the old one's; the person can change it. As short as possible.
+  ///
+  /// In en, this message translates to:
+  /// **'{name} (new)'**
+  String groupSettingsContinueName(String name);
+
+  /// The button that makes the new group.
+  ///
+  /// In en, this message translates to:
+  /// **'Make the new group'**
+  String get groupSettingsContinueMake;
+
+  /// Shown for a moment once the new group is made.
+  ///
+  /// In en, this message translates to:
+  /// **'“{name}” is ready. The others are asked as they connect.'**
+  String groupSettingsContinueMade(String name);
+
+  /// Home page, a group invitation card: the group was made to go on from another one here, without some member.
+  ///
+  /// In en, this message translates to:
+  /// **'To go on from “{name}” without someone'**
+  String homeInviteContinues(String name);
 
   /// Tooltip of the amber update pill in the title bar while the newer version this one must update to is still being downloaded (no Restart button yet).
   ///

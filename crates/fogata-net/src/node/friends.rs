@@ -46,7 +46,7 @@ use libp2p::{
 };
 
 use super::friend_contact::Contact;
-use super::friend_offers::{OfferIn, OfferPart, Offering};
+use super::friend_offers::{OfferPart, Offering, OffersIn};
 use super::friend_profile::MutualReply;
 use super::{
     Node, is_loopback,
@@ -244,7 +244,7 @@ pub(super) struct FriendContext {
     pub(super) offering: HashMap<(PeerId, GroupId), Offering>,
     /// Parts of a long log a friend is sending, one log per friend device at a time,
     /// whichever of its sessions sends them.
-    pub(super) offers_in: HashMap<DevicePublicKey, OfferIn>,
+    pub(super) offers_in: OffersIn,
     /// When each friend session came online.
     pub(super) online_since: HashMap<PeerId, Instant>,
     /// DHT keys of the last friend lookup: what a peer found under each is, and, for a key of
@@ -310,7 +310,7 @@ impl FriendContext {
             request_peers: HashMap::new(),
             group_shared: HashSet::new(),
             offering: HashMap::new(),
-            offers_in: HashMap::new(),
+            offers_in: OffersIn::default(),
             online_since: HashMap::new(),
             keys: HashMap::new(),
             last_lookup: None,
@@ -1581,7 +1581,7 @@ impl Node {
         }
         let entries: Vec<Vec<u8>> = entries.into_iter().map(|e| e.into_vec()).collect();
         let Some((index, count)) = part else {
-            return self.on_group_offer(peer, by, entries, declined);
+            return self.on_group_offer(peer, by, entries, declined, None);
         };
         // A long log, in parts: kept until they are all here, up to the bounds of
         // one offer.
@@ -1595,7 +1595,7 @@ impl Node {
         match f.take_offered_part(by, group, index, count, entries, Instant::now()) {
             OfferPart::Kept => FriendResponse::Ack,
             OfferPart::Refused => FriendResponse::Refused,
-            OfferPart::Whole(entries) => self.on_group_offer(peer, by, entries, declined),
+            OfferPart::Whole(entries) => self.on_group_offer(peer, by, entries, declined, None),
         }
     }
 

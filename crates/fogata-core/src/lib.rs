@@ -445,6 +445,9 @@ pub struct InvitationView {
     pub name: String,
     pub by: Person,
     pub members: usize,
+    /// The name of the group here it goes on from without someone, when `by` made it for
+    /// that ([`Core::continue_group`]).
+    pub continues: Option<String>,
 }
 
 /// A friend invite to show: a link or a code, and when it stops working.
@@ -1197,6 +1200,16 @@ impl Core {
             spill_dir: Some(store.dir().join(rooms::SPILL_DIR)),
         })?;
         node.remember_levels(store.levels());
+        // Members of a group continued without someone that were away get it still.
+        let continued = store.continued().unwrap_or_default();
+        if !continued.is_empty() {
+            let node = node.clone();
+            tokio::spawn(async move {
+                for (from, to) in continued {
+                    let _ = node.continues(from, to).await;
+                }
+            });
+        }
         // Only in a sealed folder: a folder without a key keeps none, as before, and one
         // whose key cannot be had removes what an earlier run kept, which nothing would
         // send or let expire.

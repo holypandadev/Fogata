@@ -133,8 +133,8 @@ old one and lists the protocol is tried too: refusing it would gain nothing (a s
 as well announce itself under the rendezvous point, for the nameplate) and would lose a move
 where only the new computer found the other. One of the code's proofs is spent only on a
 computer that takes the protocol and runs the exchange: one that does not refuses the stream
-before anything is said. Two NATs that cannot be punched (one that
-picks a new port per destination) do not meet: after three minutes the old computer says the
+before anything is said. Two NATs that both pick a
+new port per destination do not meet (one that does meets one that does not, 3.4): after three minutes the old computer says the
 two could not reach each other, and the screens suggest the same network. A member of the
 person's groups does not carry a move: it would have to let a device that is no member through
 its relay (later).

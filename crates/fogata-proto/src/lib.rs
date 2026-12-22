@@ -269,7 +269,28 @@ pub enum MemberRequest {
         #[serde(default, skip_serializing_if = "is_zero")]
         from: u32,
     },
+    /// A new group that a member made to go on from this one without someone (its only
+    /// manager lost their device, say), whole or in parts: the receiver is in it, and its
+    /// person says whether to join, as with a group a friend offers
+    /// ([`FriendRequest::Group`], whose fields these are). Only for devices that advertise
+    /// [`CONTINUE_MARKER`]; older ones cannot read it, which only fails this request.
+    Continued {
+        /// The group the sender and the receiver are both in (not the new one).
+        #[serde(with = "serde_bytes")]
+        group_id: Vec<u8>,
+        entries: Vec<serde_bytes::ByteBuf>,
+        /// The invitation `entries`, one `Leave`, declines: its hash.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        declined: Option<serde_bytes::ByteBuf>,
+        /// The number of this part and how many there are; left out for a log in one part.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        part: Option<(u32, u32)>,
+    },
 }
+
+/// Protocol a device advertises (identify) when it takes [`MemberRequest::Continued`].
+/// Nothing is ever sent over it.
+pub const CONTINUE_MARKER: &str = "/fogata/continue/1";
 
 /// Protocol a device advertises (identify) when it takes [`MemberRequest::FriendAsk`].
 /// Nothing is ever sent over it.

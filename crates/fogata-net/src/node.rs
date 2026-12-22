@@ -8,6 +8,7 @@
 mod call_sessions;
 mod candidates;
 mod commands;
+mod continued;
 mod dht;
 mod dial;
 mod direct;
@@ -321,6 +322,21 @@ pub(crate) fn start_with(
             .is_some()
         {}
     });
+    // Said in identify, so members know this device takes a group that goes on from one they
+    // share; nothing is sent over it either.
+    let mut marker = swarm
+        .behaviour()
+        .stream
+        .new_control()
+        .accept(continued::CONTINUE_PROTOCOL)
+        .map_err(|e| setup(&e))?;
+    let stop = stopped.clone();
+    tasks.spawn(async move {
+        while crate::next_until_stopped(&stop, &mut marker)
+            .await
+            .is_some()
+        {}
+    });
     // This device's capability level, listed to every peer it connects to. Nothing is
     // sent over it: a stream someone opens is closed at once.
     let mut caps_streams = swarm
@@ -464,6 +480,7 @@ pub(crate) fn start_with(
         limits: Default::default(),
         room_removes: Default::default(),
         judging: Default::default(),
+        continued: Default::default(),
         events: events_tx,
         serving: None,
         serving_answer: None,
@@ -614,6 +631,10 @@ enum Pending {
     FriendAsk(DevicePublicKey, bool),
     /// The start of the log a group moved to, from the entry given (see moves.rs).
     MovedLog(GroupId, u32),
+    /// The new group that goes on from another, or a part of its log (see continued.rs).
+    Continued(GroupId),
+    /// A `Leave` that declines one, which is sent again when the group is next offered.
+    Declined,
 }
 
 /// Member requests to one peer: how many are on their way, and those waiting their turn.
@@ -1427,6 +1448,8 @@ struct Node {
     room_removes: room::Removes,
     /// Logs taken whole, judged away from this loop (see judging.rs).
     judging: judging::Judging,
+    /// Groups here that go on from others without someone (see continued.rs).
+    continued: continued::Continued,
     events: crate::events::EventSender,
     /// The peer whose request or answer is being handled: a panic then is its doing.
     serving: Option<PeerId>,

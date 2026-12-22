@@ -354,15 +354,15 @@ pub fn diagnose(report: &NetworkReport) -> Vec<Finding> {
         ),
         Router::Easy => (
             Verdict::EasyNat,
-            "Summary: direct connections should work with most friends, through both routers at once; with a friend behind a hard NAT, a group member in between is needed.",
+            "Summary: direct connections should work with your friends, opening both routers at once; with a friend behind a hard NAT it may take a little longer.",
         ),
         Router::Hard if v6_seen => (
             Verdict::HardNatWithIpv6,
-            "Summary: friends with IPv6 or a public address connect directly; with the others, a group member in between is needed.",
+            "Summary: direct connections should work with most of your friends, though some may take a little longer; with a friend whose router is like this one and who has no IPv6, a group member in between is needed.",
         ),
         Router::Hard => (
             Verdict::HardNat,
-            "Summary: only friends with a public address connect directly; with the others, a group member in between is needed.",
+            "Summary: direct connections should work with most of your friends, though some may take a little longer; with a friend whose router is like this one, a group member in between is needed.",
         ),
         Router::Unknown => (
             Verdict::Unknown,

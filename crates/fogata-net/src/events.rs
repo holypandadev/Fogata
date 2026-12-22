@@ -722,6 +722,7 @@ mod tests {
             sender.send(NodeEvent::GroupOffered {
                 log: log.clone(),
                 by: ana.public_key(),
+                continues: None,
             });
         }
         sender.send(NodeEvent::FriendRequest {

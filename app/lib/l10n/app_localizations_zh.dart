@@ -423,15 +423,15 @@ class L10nZh extends L10n {
 
   @override
   String get findingSummaryEasyNat =>
-      '总结：与大多数好友的直接连接应该可行，双方路由器会同时打通；如果好友位于严格型NAT之后，需要一位群组成员在中间转发。';
+      '总结：同时打开两端的路由器，应该可以与好友直接连接；与处于严格NAT之后的好友连接可能需要稍长时间。';
 
   @override
   String get findingSummaryHardNatWithIpv6 =>
-      '总结：有IPv6或公网地址的好友可以直接连接；与其他好友则需要一位群组成员在中间转发。';
+      '总结：应该可以与大多数好友直接连接，不过有些可能需要稍长时间；如果好友的路由器与此类似且没有IPv6，则需要一位群组成员在中间转发。';
 
   @override
   String get findingSummaryHardNat =>
-      '总结：只有拥有公网地址的好友可以直接连接；与其他好友则需要一位群组成员在中间转发。';
+      '总结：应该可以与大多数好友直接连接，不过有些可能需要稍长时间；如果好友的路由器与此类似，则需要一位群组成员在中间转发。';
 
   @override
   String get findingSummaryUnknown => '总结：信息不足，请过一分钟再检查。';
@@ -6311,6 +6311,40 @@ class L10nZh extends L10n {
 
   @override
   String get groupSettingsMoveConfirm => '移动';
+
+  @override
+  String get groupSettingsContinue => '在缺少某人的情况下继续';
+
+  @override
+  String get groupSettingsContinueNote => '如果管理此群组的人丢失了设备，你可以和其他所有人在新群组中继续。';
+
+  @override
+  String get groupSettingsContinueTitle => '在缺少某人的情况下继续此群组';
+
+  @override
+  String get groupSettingsContinueText =>
+      '将创建一个新群组，房间和成员与现在相同，但不包括你在这里勾选的人。你将排在首位。其他人连接时会被询问是否加入；对于没有退出的人，此群组保持不变。';
+
+  @override
+  String get groupSettingsContinueWho => '谁不参加';
+
+  @override
+  String groupSettingsContinueName(String name) {
+    return '$name（新）';
+  }
+
+  @override
+  String get groupSettingsContinueMake => '创建新群组';
+
+  @override
+  String groupSettingsContinueMade(String name) {
+    return '“$name”已准备好。其他人连接时会收到询问。';
+  }
+
+  @override
+  String homeInviteContinues(String name) {
+    return '用于在缺少某人的情况下继续“$name”';
+  }
 
   @override
   String get updateRequiredComingTip => '此版本已无法与好友的新版本通信。Fogata 正在下载新版本。';

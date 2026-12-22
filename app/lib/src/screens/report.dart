@@ -800,7 +800,7 @@ Set<String> reportNames(AppState state) {
     for (final members in contacts.members.values)
       for (final m in members) m.person.name,
     for (final a in contacts.joinAsks) ...[a.name, a.groupName],
-    for (final i in contacts.invitations) ...[i.name, i.by.name],
+    for (final i in contacts.invitations) ...[i.name, i.by.name, ?i.continues],
     for (final r in contacts.requests.incoming) r.person.name,
     for (final r in contacts.requests.outgoing) r.person.name,
   });

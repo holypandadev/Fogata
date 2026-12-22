@@ -100,6 +100,7 @@ fn adds_events(request: &MemberRequest) -> bool {
         | MemberRequest::RoomEvents { .. }
         | MemberRequest::KeyProblem { .. }
         | MemberRequest::FriendAsk { .. }
+        | MemberRequest::Continued { .. }
         | MemberRequest::MovedLog { .. } => false,
     }
 }
@@ -266,6 +267,7 @@ impl Node {
                 | MemberRequest::RoomEvents { .. }
                 | MemberRequest::KeyProblem { .. }
                 | MemberRequest::FriendAsk { .. }
+                | MemberRequest::Continued { .. }
                 | MemberRequest::MovedLog { .. } => MemberResponse::Refused,
             };
         }
@@ -336,6 +338,12 @@ impl Node {
             }
             MemberRequest::OtherSession => self.on_other_session(peer),
             MemberRequest::FriendAsk { sealed } => self.on_member_friend_ask(peer, &sealed),
+            MemberRequest::Continued {
+                group_id,
+                entries,
+                declined,
+                part,
+            } => self.on_continued_request(peer, group_id, entries, declined, part),
             MemberRequest::MovedLog { group_id, from } => {
                 self.on_moved_log_request(peer, group_id, from)
             }
@@ -1238,6 +1246,10 @@ impl Node {
             (Pending::Picture(group, digest), response) => {
                 self.on_picture_answer(peer, group, digest, response)
             }
+            (Pending::Continued(group), response) => {
+                let taken = matches!(response, MemberResponse::Ack);
+                self.continued_answered(peer, group, Some(taken))
+            }
             (Pending::MovedLog(group, from), response) => {
                 self.on_moved_log_answer(peer, group, from, response)
             }
@@ -1266,6 +1278,7 @@ impl Node {
                 | Pending::Addresses
                 | Pending::Direct
                 | Pending::KeyProblem
+                | Pending::Declined
                 | Pending::Roster(_)
                 | Pending::Sync(_)
                 | Pending::Join(_)
@@ -1538,6 +1551,7 @@ mod tests {
             MemberRequest::KeyProblem { .. } => "KeyProblem",
             MemberRequest::FriendAsk { .. } => "FriendAsk",
             MemberRequest::MovedLog { .. } => "MovedLog",
+            MemberRequest::Continued { .. } => "Continued",
         }
     }
 
@@ -1661,6 +1675,12 @@ mod tests {
                 group_id: group_id(),
                 from: 0,
             },
+            MemberRequest::Continued {
+                group_id: group_id(),
+                entries: Vec::new(),
+                declined: None,
+                part: None,
+            },
         ]
     }
 
@@ -1723,6 +1743,8 @@ mod tests {
             ("FriendAsk", refused),
             // The group did not move.
             ("MovedLog", refused),
+            // It holds no group.
+            ("Continued", refused),
         ];
         assert_eq!(found, expected);
         node.shutdown().await.unwrap();

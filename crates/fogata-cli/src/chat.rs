@@ -4,7 +4,7 @@
 
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use fogata_core::{Core, CoreEvent, NetOptions, Store};
 use fogata_crypto::{DeviceIdentity, DevicePublicKey, GroupId};
 use fogata_friends::FriendBook;
@@ -200,7 +200,7 @@ impl Session {
             "" => {}
             "/quit" => return Ok(false),
             "/help" => say!(
-                "· /room  /join  /leave  /share <file>  /files  /get <n>  /stop <n>  /members  /invite  /friends  /accept <who>  /decline <who>  /move  /quit"
+                "· /room  /join  /leave  /share <file>  /files  /get <n>  /stop <n>  /members  /invite  /friends  /accept <who>  /decline <who>  /move  /continue-without <who>  /quit"
             ),
             "/room" => match core.room(group, fogata_core::FIRST_ROOM).await? {
                 None => say!("· no room is open; /join starts one"),
@@ -311,6 +311,29 @@ impl Session {
                         say!("· done");
                     }
                     Err(e) => say!("· {e}"),
+                }
+            }
+            _ if line.starts_with("/continue-without ") => {
+                let who = line.split_once(' ').unwrap_or_default().1;
+                let members = core.members(group).await?;
+                let candidates = (members.iter().filter(|m| !m.me))
+                    .map(|m| (m.person.device, m.person.name.as_str()));
+                let gone = match friends::find(candidates, who) {
+                    Ok(device) => device,
+                    Err(e) => {
+                        say!("· {e}");
+                        return Ok(true);
+                    }
+                };
+                let name = self.name().await?;
+                match core.continue_group(group, &name, &[gone]).await {
+                    Ok(to) => {
+                        say!(
+                            "· made a new group without them; the others are asked to join as they connect"
+                        );
+                        self.follow(to).await?;
+                    }
+                    Err(e) => say!("· {e:#}"),
                 }
             }
             "/move" => match core.move_group(group).await {
@@ -511,7 +534,7 @@ impl Session {
             }
             CoreEvent::Address(address) => say!("· other peers see this device at {address}"),
             CoreEvent::HardNat => say!(
-                "· this network changes the public port for each destination; direct connections may need a member in between"
+                "· this network changes the public port for each destination; direct connections may take longer, and need a member in between with a friend behind another like it"
             ),
             CoreEvent::Info(text) => say!("· {text}"),
             CoreEvent::Notice(text) => say!("! {text}"),
@@ -539,6 +562,13 @@ impl Session {
         }
         self.group = to;
         Ok(())
+    }
+
+    /// The name of the group this chat is in.
+    async fn name(&self) -> Result<String> {
+        let groups = self.core.groups().await?;
+        let group = groups.into_iter().find(|g| g.id == self.group);
+        Ok(group.context("this device does not run that group")?.name)
     }
 
     async fn friend_name(&self, device: &DevicePublicKey) -> String {

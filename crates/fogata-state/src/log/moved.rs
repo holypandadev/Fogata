@@ -291,9 +291,73 @@ impl GroupLog {
         if !first && !self.may_move(&me) && !self.may_move_over(&me) {
             return Err(StateError::NotAllowed(crate::state::MOVED_NOT_FIRST));
         }
-        let mut log = GroupLog::create(identity, &was.name, now_ms)?;
-        log.raise_level(identity, was.log_level, now_ms)?;
+        let everyone = BTreeSet::new();
+        let mut log = self.like(&was, identity, &was.name, &everyone, now_ms)?;
+        if !first {
+            let rank = was.rank(&me).expect("a manager is a member");
+            let below = was.ladder[rank - 1];
+            log.append(identity, StepDown { below }.body(), now_ms)?;
+        }
+        same_group(&was, &log.state(), now_ms, &me)
+            .map_err(|_| StateError::NotAllowed(NOT_THE_SAME_GROUP))?;
+        Ok(log)
+    }
+
+    /// A new group with the people of this one but those in `without`, made by any member
+    /// (`identity`), called `name`: for a group nobody manages any more, as when its only
+    /// manager lost their device, or whose full log nobody may move. Unlike a move
+    /// ([`Self::new_log_for_move`]) it takes nothing from this group, writes nothing in it
+    /// and binds nobody: it is an invitation each member takes or not, and this group goes
+    /// on for who stays. Its author is first in it, the others follow in ladder order, and
+    /// as many of those that managed here and go on manage there. The rooms, who may enter
+    /// each, the time outs in force, the icon, picture and limits are as here. Nobody left
+    /// out gets its key.
+    pub fn new_log_to_continue(
+        &self,
+        identity: &DeviceIdentity,
+        name: &str,
+        without: &BTreeSet<DevicePublicKey>,
+        now_ms: u64,
+    ) -> Result<GroupLog, StateError> {
+        let was = self.state();
+        let me = identity.public_key();
+        if !was.is_member(&me) || without.contains(&me) {
+            return Err(StateError::NotAllowed("only a member continues a group"));
+        }
+        if !without.iter().any(|d| was.is_member(d)) {
+            return Err(StateError::NotAllowed(
+                "a group is continued without someone in it",
+            ));
+        }
+        if was.moved.is_some() {
+            return Err(StateError::NotAllowed(crate::state::MOVED_AWAY));
+        }
+        self.like(&was, identity, name, without, now_ms)
+    }
+
+    /// A new log by `identity` alone that starts as the group `was`, called `name`, without
+    /// the members in `without`: its author first on the ladder, then the others in order.
+    fn like(
+        &self,
+        was: &GroupState,
+        identity: &DeviceIdentity,
+        name: &str,
+        without: &BTreeSet<DevicePublicKey>,
+        now_ms: u64,
+    ) -> Result<GroupLog, StateError> {
+        let me = identity.public_key();
+        let mut log = GroupLog::create(identity, name, now_ms)?;
+        if was.log_level > log.level() {
+            log.raise_level(identity, was.log_level, now_ms)?;
+        }
         if let Some(first) = was.managers.first() {
+            // As many as go on: with nobody left out, the same number.
+            let gone = (was.ladder.iter().take(usize::from(first)))
+                .filter(|d| without.contains(*d))
+                .count();
+            let comes_up = !was.is_manager(&me);
+            let first = (usize::from(first) - gone.min(usize::from(first)) + usize::from(comes_up))
+                .clamp(1, usize::from(u8::MAX)) as u8;
             log.append(identity, Body::SetManagers { first: Some(first) }, now_ms)?;
         }
         if was.icon != log.state().icon {
@@ -314,7 +378,7 @@ impl GroupLog {
                 log.append(identity, body, now_ms)?;
             }
         }
-        for device in was.ladder.iter().filter(|d| **d != me) {
+        for device in (was.ladder.iter()).filter(|d| **d != me && !without.contains(*d)) {
             log.add(identity, *device, &was.members[device].name, now_ms)?;
         }
         if (was.max_members, was.max_in_room) != (log.state().max_members, log.state().max_in_room)
@@ -330,21 +394,18 @@ impl GroupLog {
         for (room, only) in &was.rules.only {
             let mut members = only.clone();
             members.extend(was.rules.always_in.get(room).into_iter().flatten().copied());
-            members.remove(&me);
+            members.retain(|d| *d != me && !without.contains(d));
             log.set_room_access(identity, *room, Some(members.into_iter().collect()), now_ms)?;
         }
         for ((room, member), out) in &was.rules.kept_out {
-            if out.until_ms.is_none_or(|until| now_ms < until) && was.is_member(member) {
+            if out.until_ms.is_none_or(|until| now_ms < until)
+                && was.is_member(member)
+                && !without.contains(member)
+                && (without.is_empty() || *member != me)
+            {
                 log.keep_out(identity, *room, *member, out.until_ms, now_ms)?;
             }
         }
-        if !first {
-            let rank = was.rank(&me).expect("a manager is a member");
-            let below = was.ladder[rank - 1];
-            log.append(identity, StepDown { below }.body(), now_ms)?;
-        }
-        same_group(&was, &log.state(), now_ms, &me)
-            .map_err(|_| StateError::NotAllowed(NOT_THE_SAME_GROUP))?;
         Ok(log)
     }
 

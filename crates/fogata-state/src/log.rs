@@ -2931,6 +2931,7 @@ pub use verdicts::Verdicts;
 
 #[cfg(test)]
 mod tests {
+    mod carry_on;
     mod ceiling;
     mod hostile;
     mod level;

@@ -145,6 +145,7 @@ fn member_request(request: &MemberRequest) {
             let _ = sealed.len();
         }
         MemberRequest::Addresses { addresses } => addresses_of(addresses),
+        MemberRequest::Continued { entries, .. } => entries_of(entries),
         MemberRequest::JoinDeclined { revoke, .. } => {
             if let Some(revoke) = revoke {
                 entries_of(std::slice::from_ref(revoke));
@@ -1231,6 +1232,12 @@ pub fn member_wire_seeds() -> Vec<Vec<u8>> {
         MemberRequest::MovedLog {
             group_id: vec![1; 16],
             from: 3,
+        },
+        MemberRequest::Continued {
+            group_id: vec![1; 16],
+            entries: vec![ByteBuf::from(vec![2; 40])],
+            declined: None,
+            part: Some((0, 2)),
         },
     ];
     let proof = fogata_crypto::MembershipProof::create(

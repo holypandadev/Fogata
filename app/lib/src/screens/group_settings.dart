@@ -13,6 +13,7 @@ import '../rust/api/types.dart';
 import '../theme.dart';
 import '../update.dart' show GroupUpdateNote;
 import '../widgets.dart';
+import 'continue_group.dart';
 import 'activity.dart';
 import 'group_banner.dart';
 import 'identity_preview.dart';
@@ -1087,6 +1088,23 @@ class _Members extends StatelessWidget {
         if (group.manager) ...[
           const SizedBox(height: 22),
           _Managers(group: group),
+        ],
+        // Nobody takes out who is above them: when whoever manages lost their device, a
+        // member goes on in a new group without them.
+        if (group.rank > 0 && members.length > 1) ...[
+          const SizedBox(height: 22),
+          _Note(l10n.groupSettingsContinueNote),
+          const SizedBox(height: 8),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: FgButton(
+              key: const ValueKey('continue-group'),
+              text: l10n.groupSettingsContinue,
+              height: 32,
+              fontSize: 13,
+              onTap: () => showContinueGroup(context, group),
+            ),
+          ),
         ],
       ],
     );

@@ -62,6 +62,7 @@ pub(super) fn is_quick(request: &MemberRequest) -> bool {
         | MemberRequest::Admitted { .. }
         | MemberRequest::RoomEvents { .. }
         | MemberRequest::FriendAsk { .. }
+        | MemberRequest::Continued { .. }
         | MemberRequest::MovedLog { .. } => false,
     };
     small_answer && request_bytes(request) <= QUICK_BYTES
@@ -93,6 +94,7 @@ pub(super) fn request_bytes(request: &MemberRequest) -> usize {
         MemberRequest::GroupPicture { picture, .. } => picture.len(),
         MemberRequest::RoomEvents { ids, .. } => ids.len(),
         MemberRequest::FriendAsk { sealed } => sealed.len(),
+        MemberRequest::Continued { entries, .. } => list(entries),
         MemberRequest::Roster { .. }
         | MemberRequest::RoomSync { .. }
         | MemberRequest::Presence { .. }
@@ -216,6 +218,7 @@ impl Node {
             Pending::Own(_, id, _) => self.own_answered(id),
             // Another member is asked at the next heartbeat.
             Pending::MovedLog(group, _) => self.moved_log_lost(group, peer, false),
+            Pending::Continued(group) => self.continued_answered(peer, group, None),
             _ => {}
         }
     }

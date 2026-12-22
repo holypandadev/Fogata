@@ -327,6 +327,9 @@ pub enum NodeEvent {
     GroupOffered {
         log: GroupLog,
         by: DevicePublicKey,
+        /// The group here it goes on from without someone, when `by` sent it as a member
+        /// of that one ([`NodeHandle::continues`]).
+        continues: Option<GroupId>,
     },
     /// `device` declined an invitation to `group` that this device made: it was added here,
     /// or let in with an invite this device wrote, and handed back the `Leave` it signed
@@ -721,6 +724,10 @@ enum Command {
         keep: KeepNewLog,
         reply: tokio::sync::oneshot::Sender<Result<GroupId, String>>,
     },
+    Continues {
+        from: GroupId,
+        to: GroupId,
+    },
     GiveEntries {
         to: Vec<DevicePublicKey>,
         entries: Vec<Vec<u8>>,
@@ -952,6 +959,7 @@ impl fmt::Debug for Command {
             Command::DropCall(_) => "DropCall",
             Command::HoldMove { .. } => "HoldMove",
             Command::MoveGroup { .. } => "MoveGroup",
+            Command::Continues { .. } => "Continues",
             Command::GiveEntries { .. } => "GiveEntries",
             Command::Typing { .. } => "Typing",
             Command::SendCall { .. } => "SendCall",
@@ -1222,6 +1230,14 @@ impl NodeHandle {
         self.ask(|reply| Command::MoveGroup { group, keep, reply })
             .await?
             .map_err(NetError::Refused)
+    }
+
+    /// Says that group `to`, run here, goes on from group `from`
+    /// ([`GroupLog::new_log_to_continue`]): the members of both that are met in `from` and
+    /// not yet in `to` are sent it, friends or not, and their persons say whether to join
+    /// ([`NodeEvent::GroupOffered`]). Said again at each start.
+    pub async fn continues(&self, from: GroupId, to: GroupId) -> Result<(), NetError> {
+        self.tell(Command::Continues { from, to }).await
     }
 
     /// Stops running the new log `to` that group `from` moved to, followed before core

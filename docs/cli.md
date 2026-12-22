@@ -38,6 +38,10 @@ takes up to a minute.
 group judges at level five; the others follow it as they connect. A chat open on a group
 that moved goes on in the new log, and in its room if you were in the old one's.
 
+`/continue-without <who>` makes a new group with everyone but one member, for a group whose
+only manager lost their device: the chat goes on in it, and the others are asked to join it
+as they connect.
+
 Files: `/share <path>` offers a file to the room while you are in it, `/files` lists what is
 shared, `/get <n>` downloads one (into `--downloads <dir>`, the current folder by default)
 and checks it; after that you share it too. A file stays available while someone in the

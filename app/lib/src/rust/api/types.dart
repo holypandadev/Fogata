@@ -987,16 +987,25 @@ class UiGroupInvite {
   final UiPerson by;
   final int members;
 
+  /// The name of the group here it goes on from without someone
+  /// ([`super::app::continue_group`]).
+  final String? continues;
+
   const UiGroupInvite({
     required this.id,
     required this.name,
     required this.by,
     required this.members,
+    this.continues,
   });
 
   @override
   int get hashCode =>
-      id.hashCode ^ name.hashCode ^ by.hashCode ^ members.hashCode;
+      id.hashCode ^
+      name.hashCode ^
+      by.hashCode ^
+      members.hashCode ^
+      continues.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1006,7 +1015,8 @@ class UiGroupInvite {
           id == other.id &&
           name == other.name &&
           by == other.by &&
-          members == other.members;
+          members == other.members &&
+          continues == other.continues;
 }
 
 class UiInvitation {

@@ -492,15 +492,15 @@ class L10nEn extends L10n {
 
   @override
   String get findingSummaryEasyNat =>
-      'In short: direct connections should work with most of your friends, opening both routers at once; with a friend behind a hard NAT, a group member in between is needed.';
+      'In short: direct connections should work with your friends, opening both routers at once; with a friend behind a hard NAT it may take a little longer.';
 
   @override
   String get findingSummaryHardNatWithIpv6 =>
-      'In short: friends with IPv6 or a public address connect directly; with the others, a group member in between is needed.';
+      'In short: direct connections should work with most of your friends, though some may take a little longer; with a friend whose router is like this one and who has no IPv6, a group member in between is needed.';
 
   @override
   String get findingSummaryHardNat =>
-      'In short: only friends with a public address connect directly; with the others, a group member in between is needed.';
+      'In short: direct connections should work with most of your friends, though some may take a little longer; with a friend whose router is like this one, a group member in between is needed.';
 
   @override
   String get findingSummaryUnknown =>
@@ -6654,6 +6654,42 @@ class L10nEn extends L10n {
 
   @override
   String get groupSettingsMoveConfirm => 'Move it';
+
+  @override
+  String get groupSettingsContinue => 'Continue without someone';
+
+  @override
+  String get groupSettingsContinueNote =>
+      'If the person who manages this group lost their device, you can go on in a new group with everyone else.';
+
+  @override
+  String get groupSettingsContinueTitle =>
+      'Continue this group without someone';
+
+  @override
+  String get groupSettingsContinueText =>
+      'It makes a new group with the same rooms and people, except those you mark here. You will be first in it. The others are asked whether to join as they connect, and this group stays as it is for whoever does not leave it.';
+
+  @override
+  String get groupSettingsContinueWho => 'Who is not coming';
+
+  @override
+  String groupSettingsContinueName(String name) {
+    return '$name (new)';
+  }
+
+  @override
+  String get groupSettingsContinueMake => 'Make the new group';
+
+  @override
+  String groupSettingsContinueMade(String name) {
+    return '“$name” is ready. The others are asked as they connect.';
+  }
+
+  @override
+  String homeInviteContinues(String name) {
+    return 'To go on from “$name” without someone';
+  }
 
   @override
   String get updateRequiredComingTip =>

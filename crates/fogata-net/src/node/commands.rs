@@ -304,6 +304,7 @@ impl Node {
                 });
                 let _ = reply.send(result);
             }
+            Command::Continues { from, to } => self.continues(from, to),
             Command::GiveEntries {
                 to,
                 entries,

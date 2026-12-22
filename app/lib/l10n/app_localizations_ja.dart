@@ -441,15 +441,15 @@ class L10nJa extends L10n {
 
   @override
   String get findingSummaryEasyNat =>
-      'まとめ：ほとんどのフレンドとは、両方のルーターを同時に開いて直接接続できるはずです。ハードNATの内側にいるフレンドとは、間にグループのメンバーが必要です。';
+      'まとめ：両方のルーターを同時に開くことで、フレンドと直接接続できるはずです。厳しいNATの内側にいるフレンドとは、少し時間がかかることがあります。';
 
   @override
   String get findingSummaryHardNatWithIpv6 =>
-      'まとめ：IPv6かグローバルアドレスを持つフレンドとは直接接続できます。それ以外のフレンドとは、間にグループのメンバーが必要です。';
+      'まとめ：ほとんどのフレンドと直接接続できるはずですが、少し時間がかかることもあります。これと同じようなルーターを使い、IPv6のないフレンドとは、間にグループのメンバーが必要です。';
 
   @override
   String get findingSummaryHardNat =>
-      'まとめ：直接接続できるのは、グローバルアドレスを持つフレンドだけです。それ以外のフレンドとは、間にグループのメンバーが必要です。';
+      'まとめ：ほとんどのフレンドと直接接続できるはずですが、少し時間がかかることもあります。これと同じようなルーターを使うフレンドとは、間にグループのメンバーが必要です。';
 
   @override
   String get findingSummaryUnknown => 'まとめ：情報が足りません。1分後にもう一度確認してください。';
@@ -6409,6 +6409,41 @@ class L10nJa extends L10n {
 
   @override
   String get groupSettingsMoveConfirm => '移す';
+
+  @override
+  String get groupSettingsContinue => '一部のメンバーを除いて続ける';
+
+  @override
+  String get groupSettingsContinueNote =>
+      'このグループを管理している人が端末をなくした場合、ほかの全員と新しいグループで続けられます。';
+
+  @override
+  String get groupSettingsContinueTitle => '一部のメンバーを除いてこのグループを続ける';
+
+  @override
+  String get groupSettingsContinueText =>
+      'ここで選んだ人を除き、同じルームと同じメンバーで新しいグループを作ります。あなたが先頭のメンバーになります。ほかの人には、接続したときに参加するかどうかを確認します。このグループは、退出しない人にとってはそのまま残ります。';
+
+  @override
+  String get groupSettingsContinueWho => '参加しない人';
+
+  @override
+  String groupSettingsContinueName(String name) {
+    return '$name（新）';
+  }
+
+  @override
+  String get groupSettingsContinueMake => '新しいグループを作る';
+
+  @override
+  String groupSettingsContinueMade(String name) {
+    return '「$name」の準備ができました。ほかの人には接続したときに確認します。';
+  }
+
+  @override
+  String homeInviteContinues(String name) {
+    return '「$name」を一部のメンバーを除いて続けるためのグループ';
+  }
 
   @override
   String get updateRequiredComingTip =>

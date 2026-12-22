@@ -187,7 +187,7 @@ async fn a_friend_gets_the_group_invitation_right_away() {
     let group = log.group_id();
     node_a.add_group(GroupSetup::Member(log)).await.unwrap();
     wait_for(&mut events_b, PROMPT, "the invitation", |e| {
-        matches!(e, NodeEvent::GroupOffered { log, by } if log.group_id() == group && *by == ana.public_key())
+        matches!(e, NodeEvent::GroupOffered { log, by, .. } if log.group_id() == group && *by == ana.public_key())
     })
     .await;
 
@@ -235,7 +235,7 @@ async fn a_long_group_reaches_a_friend_in_parts() {
         Duration::from_secs(30),
         "the whole invitation",
         |e| {
-            matches!(e, NodeEvent::GroupOffered { log, by } if log.group_id() == group
+            matches!(e, NodeEvent::GroupOffered { log, by, .. } if log.group_id() == group
             && log.len() == entries && *by == ana.public_key())
         },
     )
@@ -332,7 +332,7 @@ async fn a_group_costly_to_judge_reaches_a_friend_that_goes_on_answering() {
         Duration::from_secs(60) + 20 * judging,
         "the whole invitation",
         |e| {
-            matches!(e, NodeEvent::GroupOffered { log, by } if log.group_id() == group
+            matches!(e, NodeEvent::GroupOffered { log, by, .. } if log.group_id() == group
             && log.len() == entries.len() && *by == ana.public_key())
         },
     )

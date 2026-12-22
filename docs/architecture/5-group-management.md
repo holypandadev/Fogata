@@ -1021,8 +1021,9 @@ so nobody can act on someone who can act on it: two members never remove each ot
   and letting people in with them, keys given with `Welcome`) is for the managers: everyone
   (from the start, and for groups made before the ladder), or the first n, which a manager
   sets (`SetManagers`) but never so that it or anyone above it is left out. With the first n,
-  if they all lose their devices nobody manages the group any more; with everyone, losing any
-  device leaves the group as governable as before.
+  if they all lose their devices nobody manages the group any more, and a member goes on
+  without them in a new one (below); with everyone, losing any device leaves the group as
+  governable as before.
 - Anyone leaves at any time, the first too. A leave that reaches nobody (the device was wiped
   first) leaves that member in everyone else's list for good, above those it was above, but
   blocks nothing: the next one does what it did on those below. Nobody can take out the one
@@ -1068,6 +1069,25 @@ picture are records of which only the newest is kept, so their changes come from
 device saw arrive: each new record is noted in `logs/<group>.history` (who, when by the
 author's clock, chosen or taken away; the last 200, always keeping the newest of each),
 shown among the rest by time and marked "seen on this device".
+
+**Going on without someone.** Nobody can take a group from those above them, so when the
+only manager's device is lost, nobody lets anyone in, takes the lost device out or moves a
+full log (5.1). Giving someone their place would take a rule for telling a lost device from
+one switched off, which no log can hold. Instead any member makes a new group with the
+others (`GroupLog::new_log_to_continue`): the same rooms, room rules, icon, picture, limits
+and level, new keys, no history, its author first and the others after it in ladder order,
+without those it leaves out, who get no key. It is an ordinary group, and nothing is written
+in the old one, which goes on for who stays: so a member that does this against a manager
+who is only away takes nothing from anyone.
+
+Each other member is asked whether to join, as with a group a friend offers (5b), friend or
+not: every device that is in both groups sends the new one, in parts, to the members of both
+it meets in the old one (`Continued`, in `fogata-net`'s `node/continued.rs`, only to devices
+that advertise `/fogata/continue/1`; older ones get it only from friends). It is judged away
+from the loop and kept as an invitation, under the bounds of a friend's offers, and shown
+with the name of the group it goes on from; the `Leave` that declines it goes back the same
+way. The groups that go on from others are noted in `groups.json` (`continues`), so a
+member that was away is offered it later too, by whoever has joined it.
 
 ### 5.3 Invites
 

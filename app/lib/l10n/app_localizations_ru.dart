@@ -518,15 +518,15 @@ class L10nRu extends L10n {
 
   @override
   String get findingSummaryEasyNat =>
-      'Итог: с большинством друзей прямые соединения должны работать — оба роутера открываются одновременно; с другом за жёстким NAT нужен участник группы в качестве посредника.';
+      'Итог: прямые подключения к друзьям должны работать, если открыть оба роутера одновременно; с другом за строгим NAT это может занять чуть больше времени.';
 
   @override
   String get findingSummaryHardNatWithIpv6 =>
-      'Итог: друзья с IPv6 или публичным адресом подключаются напрямую; с остальными нужен участник группы в качестве посредника.';
+      'Итог: прямые подключения должны работать с большинством друзей, хотя иногда это занимает чуть больше времени; с другом, у которого такой же роутер и нет IPv6, нужен участник группы в качестве посредника.';
 
   @override
   String get findingSummaryHardNat =>
-      'Итог: напрямую подключаются только друзья с публичным адресом; с остальными нужен участник группы в качестве посредника.';
+      'Итог: прямые подключения должны работать с большинством друзей, хотя иногда это занимает чуть больше времени; с другом, у которого такой же роутер, нужен участник группы в качестве посредника.';
 
   @override
   String get findingSummaryUnknown =>
@@ -6954,6 +6954,41 @@ class L10nRu extends L10n {
 
   @override
   String get groupSettingsMoveConfirm => 'Перевести';
+
+  @override
+  String get groupSettingsContinue => 'Продолжить без кого-то';
+
+  @override
+  String get groupSettingsContinueNote =>
+      'Если тот, кто управляет этой группой, потерял своё устройство, вы можете продолжить в новой группе со всеми остальными.';
+
+  @override
+  String get groupSettingsContinueTitle => 'Продолжить эту группу без кого-то';
+
+  @override
+  String get groupSettingsContinueText =>
+      'Будет создана новая группа с теми же комнатами и участниками, кроме отмеченных здесь. Вы будете в ней первым участником. Остальных спросят, хотят ли они вступить, когда они подключатся, а эта группа останется прежней для тех, кто из неё не выйдет.';
+
+  @override
+  String get groupSettingsContinueWho => 'Кто не переходит';
+
+  @override
+  String groupSettingsContinueName(String name) {
+    return '$name (новая)';
+  }
+
+  @override
+  String get groupSettingsContinueMake => 'Создать новую группу';
+
+  @override
+  String groupSettingsContinueMade(String name) {
+    return 'Группа «$name» готова. Остальных спросят, когда они подключатся.';
+  }
+
+  @override
+  String homeInviteContinues(String name) {
+    return 'Чтобы продолжить «$name» без кого-то';
+  }
 
   @override
   String get updateRequiredComingTip =>

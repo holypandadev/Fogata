@@ -159,6 +159,7 @@ impl Node {
             }
         }
         self.follow_moves();
+        self.offer_continued();
     }
 
     /// Whether a member connected now in `group` manages it and is above this device: the

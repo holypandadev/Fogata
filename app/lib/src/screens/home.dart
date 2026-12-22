@@ -230,6 +230,13 @@ class _InviteCard extends StatelessWidget {
                   overflow: TextOverflow.ellipsis,
                   style: tx(c.fg2, size: 13),
                 ),
+                if (invite.continues case final from?)
+                  Text(
+                    l10n.homeInviteContinues(from),
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: tx(c.fg2, size: 13),
+                  ),
                 Text(l10n.homeInviteNote, style: tx(c.fg2, size: 13)),
               ],
             ),

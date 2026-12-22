@@ -1233,6 +1233,20 @@ class AppState extends ChangeNotifier {
     return true;
   }
 
+  /// Makes a new group called [name] that goes on from [group] without the devices in
+  /// [without]; the others are asked whether to join as they connect.
+  Future<bool> continueGroup(
+    String group,
+    String name,
+    List<String> without,
+  ) async {
+    final made = await attempt(
+      () => api.continueGroup(groupId: group, name: name, without: without),
+    );
+    await refreshGroups();
+    return made != null;
+  }
+
   /// After leaving a group or being removed from it: what the window held of it goes,
   /// and a page that showed it gives way to home.
   void forgetGroup(String group) {

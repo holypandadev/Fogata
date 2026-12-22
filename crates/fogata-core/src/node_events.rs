@@ -510,7 +510,9 @@ async fn handle(inner: &Arc<Inner>, event: NodeEvent) {
         NodeEvent::InvitationDeclined { group, device } => {
             handle_invitation_declined(inner, group, device).await
         }
-        NodeEvent::GroupOffered { log, by } => handle_group_offered(inner, now, log, by).await,
+        NodeEvent::GroupOffered { log, by, continues } => {
+            handle_group_offered(inner, now, log, by, continues).await
+        }
     }
 }
 
@@ -1006,6 +1008,7 @@ async fn handle_group_offered(
     now: u64,
     log: fogata_state::GroupLog,
     by: DevicePublicKey,
+    continues: Option<GroupId>,
 ) {
     let group = log.group_id();
     let name = log.state().name;
@@ -1020,7 +1023,15 @@ async fn handle_group_offered(
         tracing::info!("a friend offered a group this device follows a move into; ignored");
         return;
     }
-    match inner.store.save_offered_group(&log, &by) {
+    let offered = inner.store.save_offered_group(&log, &by);
+    // Kept with the invitation: what it goes on from is shown, and once taken, this device
+    // offers it on to the other members of that group.
+    if let (Ok(Offered::Pending(_)), Some(from)) = (&offered, continues)
+        && let Err(e) = inner.store.note_continues(&group, &from)
+    {
+        tracing::warn!("cannot note what group {group:?} goes on from: {e:#}");
+    }
+    match offered {
         // Listed with the others either way; announced once a minute at most.
         Ok(Offered::Pending(_)) if inner.offer_noticed(by, now) => {
             inner.emit(CoreEvent::GroupInvited { group, name, by })
@@ -1567,6 +1578,7 @@ mod tests {
             NodeEvent::GroupOffered {
                 log,
                 by: ana.public_key(),
+                continues: None,
             },
         )
         .await;
@@ -1613,6 +1625,68 @@ mod tests {
         }
         assert!(!runs);
         assert!(!inner.store.lists_group(&to));
+        core.shutdown().await.unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Ana, who alone managed the group, lost her device: Bea goes on in a new one without
+    /// her, listed here beside the old one, and noted as going on from it for the next
+    /// start. One that Carlos made is an invitation that names him and the old group, and
+    /// taken, it is noted the same.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_group_goes_on_without_its_only_manager() {
+        use fogata_state::{Body, GroupLog};
+        let dir = std::env::temp_dir().join(format!("fogata-go-on-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        Core::create_profile(&dir, "Bea", None).unwrap();
+        let store = crate::Store::open(dir.clone()).unwrap();
+        let (me, _) = store.identity().unwrap();
+        let ana = fogata_crypto::DeviceIdentity::generate().unwrap();
+        let carlos = fogata_crypto::DeviceIdentity::generate().unwrap();
+        let mut old = GroupLog::create(&ana, "Campfire", 1).unwrap();
+        old.add(&ana, me.public_key(), "Bea", 2).unwrap();
+        old.add(&ana, carlos.public_key(), "Carlos", 3).unwrap();
+        (old.append(&ana, Body::SetManagers { first: Some(1) }, 4)).unwrap();
+        store.save_group_log(&old, "Campfire").unwrap();
+        drop(store);
+        let from = old.group_id();
+        let (core, _events) = Core::start(dir.clone(), quiet()).unwrap();
+        let inner = core.inner.clone();
+
+        assert!(core.continue_group(from, "Mine", &[]).await.is_err());
+        let mine = (core.continue_group(from, "Mine", &[ana.public_key()]).await).unwrap();
+        let mut names: Vec<_> = (core.groups().await.unwrap().into_iter())
+            .map(|g| (g.name, g.members, g.rank))
+            .collect();
+        names.sort();
+        assert_eq!(
+            names,
+            [("Campfire".into(), 3, 1), ("Mine".to_string(), 2, 0)]
+        );
+        assert_eq!(inner.store.continued().unwrap(), [(from, mine)]);
+
+        let without = [ana.public_key()].into();
+        let log = (old.new_log_to_continue(&carlos, "His", &without, 10)).unwrap();
+        let his = log.group_id();
+        let offer = NodeEvent::GroupOffered {
+            log,
+            by: carlos.public_key(),
+            continues: Some(from),
+        };
+        handle(&inner, offer).await;
+        let invited = core.group_invitations().await.unwrap();
+        let [invited] = &invited[..] else {
+            panic!("{} invitations", invited.len());
+        };
+        assert_eq!((invited.id, invited.by.name.as_str()), (his, "Carlos"));
+        assert_eq!(invited.continues.as_deref(), Some("Campfire"));
+        // Not one to offer on until it is taken.
+        assert_eq!(inner.store.continued().unwrap(), [(from, mine)]);
+        core.accept_group_invitation(his).await.unwrap();
+        assert_eq!(
+            inner.store.continued().unwrap(),
+            [(from, mine), (from, his)]
+        );
         core.shutdown().await.unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }

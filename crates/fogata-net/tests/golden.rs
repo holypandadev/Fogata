@@ -138,6 +138,7 @@ fn member_request_kind(request: &MemberRequest) -> &'static str {
         MemberRequest::KeyProblem { .. } => "member-request-key-problem",
         MemberRequest::FriendAsk { .. } => "member-request-friend-ask",
         MemberRequest::MovedLog { .. } => "member-request-moved-log",
+        MemberRequest::Continued { .. } => "member-request-continued",
     }
 }
 
@@ -350,6 +351,33 @@ fn member_requests() -> Vec<(String, MemberRequest)> {
             MemberRequest::MovedLog {
                 group_id: group_id(),
                 from: 9,
+            },
+        ),
+        (
+            "",
+            MemberRequest::Continued {
+                group_id: group_id(),
+                entries: vec![buf(31, 40), buf(32, 41)],
+                declined: None,
+                part: None,
+            },
+        ),
+        (
+            "-part",
+            MemberRequest::Continued {
+                group_id: group_id(),
+                entries: vec![buf(33, 40)],
+                declined: None,
+                part: Some((1, 3)),
+            },
+        ),
+        (
+            "-declined",
+            MemberRequest::Continued {
+                group_id: group_id(),
+                entries: vec![buf(34, 40)],
+                declined: Some(buf(35, 32)),
+                part: None,
             },
         ),
     ]

@@ -1024,6 +1024,24 @@ pub async fn move_group(group_id: String) -> Result<String> {
         .map(|moved| hex::encode(moved.as_bytes()))
 }
 
+/// Makes a new group, called `name`, with the people of a group but the devices in
+/// `without`, for one whose only manager lost their device: this device is first in it, and
+/// the others are asked whether to join as they connect. The old group goes on. Returns the
+/// new group's id.
+pub async fn continue_group(
+    group_id: String,
+    name: String,
+    without: Vec<String>,
+) -> Result<String> {
+    let id = self::group_id(&group_id)?;
+    let without = (without.iter())
+        .map(|d| device(d))
+        .collect::<Result<Vec<_>>>()?;
+    run(|core| async move { core.continue_group(id, &name, &without).await })
+        .await
+        .map(|new| hex::encode(new.as_bytes()))
+}
+
 /// The group that shows here in place of `group_id` once it moved and this device followed
 /// (the end of a line of moves), or None.
 pub async fn group_moved_to(group_id: String) -> Result<Option<String>> {

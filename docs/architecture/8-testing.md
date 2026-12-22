@@ -24,10 +24,11 @@ Part of [Fogata architecture](../architecture.md).
   friend; a file shared in a room between two hard NATs through a member; direct messages
   written while one friend's computer sleeps and the other's crashes, each arriving once and
   in order; the network check; and moving an account (5e) on one local network over mDNS
-  (`transfer-lan`), between two cone NATs over the DHT and a punch (`transfer-cone-cone`), each
-  followed by the moved account talking in its group, and between a cone and a symmetric NAT,
+  (`transfer-lan`), between two cone NATs over the DHT and a punch (`transfer-cone-cone`) and
+  between a cone and a symmetric NAT (`transfer-cone-symmetric`), each
+  followed by the moved account talking in its group, and between two symmetric NATs,
   which must say the two could not reach each other and change nothing
-  (`transfer-cone-symmetric`); a release that spreads from the publisher to a friend and on
+  (`transfer-symmetric-symmetric`); a release that spreads from the publisher to a friend and on
   to that friend's friend on another platform, while a stranger gets nothing
   (`update-chain`), and a modified copy whose unknown key, broken signature, older build,
   oversized package and damaged chunks are refused (`update-refusals`).

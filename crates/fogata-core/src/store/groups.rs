@@ -45,6 +45,10 @@ pub struct StoredGroup {
     /// The group this one is the new log of (id in hex), whose past it shows too.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub moved_from: Option<String>,
+    /// The group (id in hex) this one goes on from without someone, which goes on by itself
+    /// too (see [`GroupLog::new_log_to_continue`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continues: Option<String>,
 }
 
 /// Where and when a group moved.
@@ -303,6 +307,7 @@ impl Store {
                     invited_by: None,
                     moved: None,
                     moved_from: Some(old_id),
+                    continues: None,
                 });
                 name
             }
@@ -356,6 +361,30 @@ impl Store {
             ms: now_ms,
         });
         self.write_groups(&held, &list)
+    }
+
+    /// Notes that group `id`, listed here, goes on from group `from`: once, whoever says so
+    /// after.
+    pub fn note_continues(&self, id: &GroupId, from: &GroupId) -> Result<()> {
+        let held = self.lock();
+        let mut list = self.read_groups(&held)?;
+        let id = hex::encode(id.as_bytes());
+        let Some(group) = (list.groups.iter_mut()).find(|g| g.group_id == id) else {
+            bail!("no such group");
+        };
+        if group.continues.is_some() {
+            return Ok(());
+        }
+        group.continues = Some(hex::encode(from.as_bytes()));
+        self.write_groups(&held, &list)
+    }
+
+    /// The groups taken here that go on from others: for each, that other and itself.
+    pub fn continued(&self) -> Result<Vec<(GroupId, GroupId)>> {
+        let id = |text: &str| GroupId::from_bytes(&hex::decode(text).ok()?).ok();
+        Ok((self.groups()?.iter().filter(|g| !g.pending))
+            .filter_map(|g| Some((id(g.continues.as_deref()?)?, id(&g.group_id)?)))
+            .collect())
     }
 
     /// Whether group `id` is listed here and taken: not an invitation waiting for the person.
@@ -487,6 +516,7 @@ impl Store {
                 invited_by,
                 moved: None,
                 moved_from: None,
+                continues: None,
             });
         }
         if let Err(e) = self.write_groups(held, &list) {
@@ -737,6 +767,7 @@ impl Store {
             invited_by: Some(hex::encode(by.as_bytes())),
             moved: None,
             moved_from: None,
+            continues: None,
         });
         self.write_groups(&held, &list)?;
         Ok(Offered::Pending(name))
@@ -875,6 +906,7 @@ impl Store {
             invited_by: None,
             moved: None,
             moved_from: None,
+            continues: None,
         });
         self.write_groups(held, &list)?;
         Ok(name)

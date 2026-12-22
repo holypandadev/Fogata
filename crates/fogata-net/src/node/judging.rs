@@ -52,6 +52,7 @@ pub(super) enum Job {
         by: DevicePublicKey,
         entries: Vec<Vec<u8>>,
         declined: Option<EntryHash>,
+        continues: Option<GroupId>,
     },
     /// A direct chat's group a friend offered that does not run here.
     Direct {
@@ -102,12 +103,14 @@ impl Job {
                 by,
                 entries,
                 declined,
+                continues,
             } => {
                 let log = whole(group, &entries);
                 Verdict::Group {
                     by,
                     entries,
                     declined,
+                    continues,
                     log,
                 }
             }
@@ -142,6 +145,7 @@ pub(super) enum Verdict {
         by: DevicePublicKey,
         entries: Vec<Vec<u8>>,
         declined: Option<EntryHash>,
+        continues: Option<GroupId>,
         log: GroupLog,
     },
     Direct {
@@ -293,8 +297,9 @@ impl Node {
                 by,
                 entries,
                 declined,
+                continues,
                 log,
-            } => self.group_offer_judged(peer, by, entries, declined, log),
+            } => self.group_offer_judged(peer, by, entries, declined, continues, log),
             Verdict::Direct { by, entries, log } => {
                 self.direct_offer_judged(peer, by, entries, log)
             }

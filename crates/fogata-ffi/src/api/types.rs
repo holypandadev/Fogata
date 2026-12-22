@@ -519,6 +519,9 @@ pub struct UiGroupInvite {
     pub name: String,
     pub by: UiPerson,
     pub members: u32,
+    /// The name of the group here it goes on from without someone
+    /// ([`super::app::continue_group`]).
+    pub continues: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1116,6 +1119,7 @@ pub(crate) fn group_invite(i: InvitationView) -> UiGroupInvite {
         name: i.name,
         by: person(&i.by),
         members: i.members as u32,
+        continues: i.continues,
     }
 }
 

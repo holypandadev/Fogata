@@ -356,6 +356,20 @@ Future<void> raiseGroupLevelAnyway({
 Future<String> moveGroup({required String groupId}) =>
     RustLib.instance.api.crateApiAppMoveGroup(groupId: groupId);
 
+/// Makes a new group, called `name`, with the people of a group but the devices in
+/// `without`, for one whose only manager lost their device: this device is first in it, and
+/// the others are asked whether to join as they connect. The old group goes on. Returns the
+/// new group's id.
+Future<String> continueGroup({
+  required String groupId,
+  required String name,
+  required List<String> without,
+}) => RustLib.instance.api.crateApiAppContinueGroup(
+  groupId: groupId,
+  name: name,
+  without: without,
+);
+
 /// The group that shows here in place of `group_id` once it moved and this device followed
 /// (the end of a line of moves), or None.
 Future<String?> groupMovedTo({required String groupId}) =>

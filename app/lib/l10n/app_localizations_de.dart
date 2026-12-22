@@ -499,15 +499,15 @@ class L10nDe extends L10n {
 
   @override
   String get findingSummaryEasyNat =>
-      'Kurz gesagt: Direkte Verbindungen sollten mit den meisten deiner Freunde klappen, indem beide Router gleichzeitig geöffnet werden; bei einem Freund hinter einem strikten NAT braucht es ein Gruppenmitglied dazwischen.';
+      'Kurz gesagt: Direkte Verbindungen sollten mit deinen Freunden klappen, indem beide Router gleichzeitig geöffnet werden; bei Freunden hinter einem strengen NAT kann es etwas länger dauern.';
 
   @override
   String get findingSummaryHardNatWithIpv6 =>
-      'Kurz gesagt: Freunde mit IPv6 oder einer öffentlichen Adresse verbinden sich direkt; bei den anderen braucht es ein Gruppenmitglied dazwischen.';
+      'Kurz gesagt: Direkte Verbindungen sollten mit den meisten deiner Freunde klappen, auch wenn manche etwas länger dauern; bei Freunden mit einem Router wie diesem und ohne IPv6 braucht es ein Gruppenmitglied dazwischen.';
 
   @override
   String get findingSummaryHardNat =>
-      'Kurz gesagt: Nur Freunde mit einer öffentlichen Adresse verbinden sich direkt; bei den anderen braucht es ein Gruppenmitglied dazwischen.';
+      'Kurz gesagt: Direkte Verbindungen sollten mit den meisten deiner Freunde klappen, auch wenn manche etwas länger dauern; bei Freunden mit einem Router wie diesem braucht es ein Gruppenmitglied dazwischen.';
 
   @override
   String get findingSummaryUnknown =>
@@ -6790,6 +6790,42 @@ class L10nDe extends L10n {
 
   @override
   String get groupSettingsMoveConfirm => 'Umziehen';
+
+  @override
+  String get groupSettingsContinue => 'Ohne jemanden weitermachen';
+
+  @override
+  String get groupSettingsContinueNote =>
+      'Wenn die Person, die diese Gruppe verwaltet, ihr Gerät verloren hat, kannst du mit allen anderen in einer neuen Gruppe weitermachen.';
+
+  @override
+  String get groupSettingsContinueTitle =>
+      'Diese Gruppe ohne jemanden weiterführen';
+
+  @override
+  String get groupSettingsContinueText =>
+      'Es entsteht eine neue Gruppe mit denselben Räumen und Personen, außer denen, die du hier markierst. Du stehst darin an erster Stelle. Die anderen werden gefragt, ob sie beitreten möchten, sobald sie sich verbinden, und diese Gruppe bleibt für alle, die sie nicht verlassen, wie sie ist.';
+
+  @override
+  String get groupSettingsContinueWho => 'Wer nicht mitkommt';
+
+  @override
+  String groupSettingsContinueName(String name) {
+    return '$name (neu)';
+  }
+
+  @override
+  String get groupSettingsContinueMake => 'Neue Gruppe erstellen';
+
+  @override
+  String groupSettingsContinueMade(String name) {
+    return '„$name“ ist bereit. Die anderen werden gefragt, sobald sie sich verbinden.';
+  }
+
+  @override
+  String homeInviteContinues(String name) {
+    return 'Um „$name“ ohne jemanden weiterzuführen';
+  }
 
   @override
   String get updateRequiredComingTip =>

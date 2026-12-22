@@ -492,15 +492,15 @@ class L10nIt extends L10n {
 
   @override
   String get findingSummaryEasyNat =>
-      'In breve: le connessioni dirette dovrebbero funzionare con la maggior parte dei tuoi amici, aprendo entrambi i router contemporaneamente; con un amico dietro un NAT difficile serve un membro del gruppo nel mezzo.';
+      'In breve: le connessioni dirette dovrebbero funzionare con i tuoi amici, aprendo entrambi i router insieme; con un amico dietro un NAT rigido possono richiedere un po’ più di tempo.';
 
   @override
   String get findingSummaryHardNatWithIpv6 =>
-      'In breve: gli amici con IPv6 o con un indirizzo pubblico si connettono direttamente; con gli altri serve un membro del gruppo nel mezzo.';
+      'In breve: le connessioni dirette dovrebbero funzionare con la maggior parte dei tuoi amici, anche se alcune richiedono un po’ più di tempo; con un amico che ha un router come questo e non ha IPv6 serve un membro del gruppo nel mezzo.';
 
   @override
   String get findingSummaryHardNat =>
-      'In breve: solo gli amici con un indirizzo pubblico si connettono direttamente; con gli altri serve un membro del gruppo nel mezzo.';
+      'In breve: le connessioni dirette dovrebbero funzionare con la maggior parte dei tuoi amici, anche se alcune richiedono un po’ più di tempo; con un amico che ha un router come questo serve un membro del gruppo nel mezzo.';
 
   @override
   String get findingSummaryUnknown =>
@@ -6781,6 +6781,42 @@ class L10nIt extends L10n {
 
   @override
   String get groupSettingsMoveConfirm => 'Spostalo';
+
+  @override
+  String get groupSettingsContinue => 'Continua senza qualcuno';
+
+  @override
+  String get groupSettingsContinueNote =>
+      'Se chi gestisce questo gruppo ha perso il suo dispositivo, puoi andare avanti in un nuovo gruppo con tutti gli altri.';
+
+  @override
+  String get groupSettingsContinueTitle =>
+      'Continua questo gruppo senza qualcuno';
+
+  @override
+  String get groupSettingsContinueText =>
+      'Viene creato un nuovo gruppo con le stesse stanze e persone, tranne quelle che segni qui. Tu sarai al primo posto. Agli altri viene chiesto se vogliono unirsi quando si connettono, e questo gruppo resta com’è per chi non ne esce.';
+
+  @override
+  String get groupSettingsContinueWho => 'Chi non viene';
+
+  @override
+  String groupSettingsContinueName(String name) {
+    return '$name (nuovo)';
+  }
+
+  @override
+  String get groupSettingsContinueMake => 'Crea il nuovo gruppo';
+
+  @override
+  String groupSettingsContinueMade(String name) {
+    return '“$name” è pronto. Agli altri viene chiesto quando si connettono.';
+  }
+
+  @override
+  String homeInviteContinues(String name) {
+    return 'Per continuare “$name” senza qualcuno';
+  }
 
   @override
   String get updateRequiredComingTip =>

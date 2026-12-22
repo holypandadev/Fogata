@@ -6,9 +6,11 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:fogata/src/app_state.dart';
 import 'package:fogata/src/format.dart';
 import 'package:fogata/src/rust/api/types.dart';
+import 'package:fogata/src/screens/continue_group.dart';
 import 'package:fogata/src/screens/group_settings.dart';
 import 'package:fogata/src/screens/members.dart';
 import 'package:fogata/src/theme.dart';
+import 'package:fogata/src/widgets.dart';
 
 const people = [
   UiPerson(
@@ -317,5 +319,39 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(Slider), findsNothing);
     expect(alone.contacts.groups.first.managers, isNull);
+  });
+
+  testWidgets('a member goes on without whoever manages, never the first', (
+    tester,
+  ) async {
+    AppState settings(int mine) => ladder(mine, managers: 1)
+      ..nav.groupSettings = 'g'
+      ..nav.groupSettingsTab = 2;
+    const layer = Stack(children: [GroupSettingsLayer()]);
+    await show(tester, settings(0), layer);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('continue-group')), findsNothing);
+
+    await tester.pumpWidget(const SizedBox());
+    await show(tester, settings(1), layer);
+    await tester.pumpAndSettle();
+    final open = find.byKey(const ValueKey('continue-group'));
+    await tester.ensureVisible(open);
+    await tester.tap(open);
+    await tester.pumpAndSettle();
+    expect(find.text('Sundays (new)'), findsOneWidget);
+    // Not oneself, and nothing is made until someone is left out.
+    expect(find.byKey(const ValueKey('without-bea')), findsNothing);
+    FgButton make() =>
+        tester.widget(find.byKey(const ValueKey('continue-make')));
+    expect(make().onTap, isNull);
+    await tester.tap(find.byKey(const ValueKey('without-ana')));
+    await tester.pumpAndSettle();
+    expect(make().onTap, isNotNull);
+  });
+
+  test('the name proposed is never longer than a name may be', () {
+    expect(continuedName('Sundays'), 'Sundays (new)');
+    expect(continuedName('x' * 60).length, 60);
   });
 }

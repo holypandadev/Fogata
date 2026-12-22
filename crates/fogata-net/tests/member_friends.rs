@@ -250,3 +250,73 @@ fn trace() {
             .try_init();
     }
 }
+
+/// Ana, the only manager, lost her device. Bea, no friend of Carlos, continues the group
+/// without her: Carlos, met in the old group, is offered the new one, told what it goes on
+/// from. He declines, and his `Leave` reaches Bea the same way; Dora, offered it too, runs
+/// it and is in it.
+#[tokio::test(flavor = "multi_thread")]
+async fn members_who_are_not_friends_are_offered_the_group_one_of_them_continues() {
+    trace();
+    let _one = ONE_AT_A_TIME.lock().await;
+    let ids: Vec<Arc<DeviceIdentity>> = (0..4)
+        .map(|_| Arc::new(DeviceIdentity::generate().unwrap()))
+        .collect();
+    let [ana, bea, carlos, dora] = &ids[..] else {
+        unreachable!()
+    };
+    let mut log = GroupLog::create(ana, "g", 1).unwrap();
+    for (device, name) in [(bea, "bea"), (carlos, "carlos"), (dora, "dora")] {
+        log.add(ana, device.public_key(), name, 2).unwrap();
+    }
+    let port = free_port();
+    let groups = |log: &GroupLog| vec![GroupSetup::Member(log.clone())];
+    let (node_b, mut events_b) = node(bea.clone(), "Bea", groups(&log), port, Vec::new());
+    let to_b = vec![loopback(port)];
+    let (node_c, mut events_c) = node(carlos.clone(), "Carlos", groups(&log), 0, to_b.clone());
+    let (node_d, mut events_d) = node(dora.clone(), "Dora", groups(&log), 0, to_b);
+
+    let without = [ana.public_key()].into();
+    let new = (log.new_log_to_continue(bea, "g again", &without, 10)).unwrap();
+    let (from, to) = (log.group_id(), new.group_id());
+    node_b.add_group(GroupSetup::Member(new)).await.unwrap();
+    node_b.continues(from, to).await.unwrap();
+
+    let offered = |e: &NodeEvent| {
+        matches!(e, NodeEvent::GroupOffered { log, by, continues }
+            if log.group_id() == to && *by == bea.public_key() && *continues == Some(from))
+    };
+    let limit = Duration::from_secs(60);
+    let to_carlos = wait_for(&mut events_c, limit, "Carlos's offer", offered).await;
+    let to_dora = wait_for(&mut events_d, limit, "Dora's offer", offered).await;
+
+    let NodeEvent::GroupOffered { mut log, .. } = to_carlos else {
+        unreachable!()
+    };
+    let admission = (log.entries())
+        .find(|e| matches!(&e.body, fogata_state::Body::Add { member, .. } if *member == carlos.public_key()))
+        .unwrap()
+        .hash();
+    let leave = log.append(carlos, fogata_state::Body::Leave, 20).unwrap();
+    (node_c.give_entries(vec![bea.public_key()], vec![leave], Some(admission)))
+        .await
+        .unwrap();
+    wait_for(&mut events_b, limit, "the decline", |e| {
+        matches!(e, NodeEvent::InvitationDeclined { group, device }
+            if *group == to && *device == carlos.public_key())
+    })
+    .await;
+
+    let NodeEvent::GroupOffered { log, .. } = to_dora else {
+        unreachable!()
+    };
+    node_d.add_group(GroupSetup::Member(log)).await.unwrap();
+    wait_for(&mut events_b, limit, "Dora in the new group", |e| {
+        matches!(e, NodeEvent::MemberConnected { group, device, .. }
+            if *group == to && *device == dora.public_key())
+    })
+    .await;
+    for node in [node_b, node_c, node_d] {
+        node.shutdown().await.unwrap();
+    }
+}

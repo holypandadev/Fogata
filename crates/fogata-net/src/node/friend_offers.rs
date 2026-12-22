@@ -4,7 +4,7 @@
 //! application once.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
     time::{Duration, Instant},
 };
 
@@ -48,6 +48,45 @@ pub(super) struct Offering {
     tries: u8,
 }
 
+impl Offering {
+    /// A log in `parts`, none sent yet.
+    pub(super) fn new(parts: Vec<Vec<Vec<u8>>>) -> Self {
+        let parts: std::collections::VecDeque<Vec<serde_bytes::ByteBuf>> = (parts.into_iter())
+            .map(|p| p.into_iter().map(serde_bytes::ByteBuf::from).collect())
+            .collect();
+        Self {
+            next: 0,
+            count: parts.len() as u32,
+            tries: 0,
+            parts,
+        }
+    }
+
+    /// The part to send now, with its number and how many there are when there are more
+    /// than one; none once all were taken.
+    pub(super) fn part(&self) -> Option<(Vec<serde_bytes::ByteBuf>, Option<(u32, u32)>)> {
+        let entries = self.parts.front().cloned()?;
+        Some((entries, (self.count > 1).then_some((self.next, self.count))))
+    }
+
+    /// The part sent was taken, refused, or never answered (`None`): whether to go on.
+    pub(super) fn answered(&mut self, taken: Option<bool>) -> bool {
+        match taken {
+            Some(true) => {
+                self.parts.pop_front();
+                self.next += 1;
+                self.tries = 0;
+                true
+            }
+            None if self.tries < PART_TRIES => {
+                self.tries += 1;
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
 /// Parts of a long log a friend offers, until they are all here, with when the first came
 /// and when the last new one did.
 pub(super) struct OfferIn {
@@ -68,13 +107,22 @@ pub(super) enum OfferPart {
     Whole(Vec<Vec<u8>>),
 }
 
-impl FriendContext {
+/// Logs coming in parts, one per device at a time.
+#[derive(Default)]
+pub(super) struct OffersIn(HashMap<DevicePublicKey, OfferIn>);
+
+impl OffersIn {
+    /// Drops what `by` was sending.
+    pub(super) fn remove(&mut self, by: &DevicePublicKey) {
+        self.0.remove(by);
+    }
+
     /// A part of a long log the friend `by` offers. A part sent again (its answer was lost)
     /// takes the place of the one kept, and counts once. What one friend's offer holds is
     /// bounded, and so is what all of them hold: offers that stopped coming go first, then
     /// those holding more than this one would, the most first; when that is not enough the
     /// part is refused.
-    pub(super) fn take_offered_part(
+    pub(super) fn take_part(
         &mut self,
         by: DevicePublicKey,
         group: GroupId,
@@ -83,13 +131,13 @@ impl FriendContext {
         entries: Vec<Vec<u8>>,
         now: Instant,
     ) -> OfferPart {
-        self.forget_stale_offers(now);
+        self.forget_stale(now);
         if count > MAX_OFFERED_PARTS || index >= count {
-            self.offers_in.remove(&by);
+            self.0.remove(&by);
             return OfferPart::Refused;
         }
         let size: usize = entries.iter().map(Vec::len).sum();
-        let offer = self.offers_in.entry(by).or_insert_with(|| OfferIn {
+        let offer = self.0.entry(by).or_insert_with(|| OfferIn {
             group,
             count,
             bytes: 0,
@@ -113,10 +161,10 @@ impl FriendContext {
             .map_or(0, |p| p.iter().map(Vec::len).sum());
         let held = offer.bytes - replaced + size;
         if held > MAX_OFFERED_BYTES || !self.room_for_offer(by, held) {
-            self.offers_in.remove(&by);
+            self.0.remove(&by);
             return OfferPart::Refused;
         }
-        let offer = self.offers_in.get_mut(&by).expect("kept above");
+        let offer = self.0.get_mut(&by).expect("kept above");
         if offer.parts.insert(index, entries).is_none() {
             offer.last = now;
         }
@@ -124,15 +172,15 @@ impl FriendContext {
         if offer.parts.len() as u32 != count {
             return OfferPart::Kept;
         }
-        match self.offers_in.remove(&by) {
+        match self.0.remove(&by) {
             Some(offer) => OfferPart::Whole(offer.parts.into_values().flatten().collect()),
             None => OfferPart::Refused,
         }
     }
 
     /// Drops offers whose next part has not come in time, or that took too long in all.
-    pub(super) fn forget_stale_offers(&mut self, now: Instant) {
-        self.offers_in.retain(|_, o| {
+    pub(super) fn forget_stale(&mut self, now: Instant) {
+        self.0.retain(|_, o| {
             now.saturating_duration_since(o.last) < OFFER_PART_WITHIN
                 && now.saturating_duration_since(o.since) < OFFER_WITHIN
         });
@@ -142,7 +190,7 @@ impl FriendContext {
     /// hold together, once those holding more than it would have made way, the most first.
     fn room_for_offer(&mut self, by: DevicePublicKey, held: usize) -> bool {
         let mut others: Vec<(usize, DevicePublicKey)> = self
-            .offers_in
+            .0
             .iter()
             .filter(|(d, _)| **d != by)
             .map(|(d, o)| (o.bytes, *d))
@@ -153,7 +201,7 @@ impl FriendContext {
             if total <= MAX_OFFERED_WAITING || bytes <= held {
                 break;
             }
-            self.offers_in.remove(&device);
+            self.0.remove(&device);
             total -= bytes;
         }
         total <= MAX_OFFERED_WAITING
@@ -161,13 +209,39 @@ impl FriendContext {
 
     /// What offers in parts hold, for tests and fuzzing.
     #[cfg(any(test, feature = "fuzzing"))]
-    pub(super) fn offered_bytes(&self) -> usize {
-        self.offers_in
+    pub(super) fn bytes(&self) -> usize {
+        self.0
             .values()
             .flat_map(|o| o.parts.values())
             .flatten()
             .map(Vec::len)
             .sum()
+    }
+}
+
+impl FriendContext {
+    /// See [`OffersIn::take_part`].
+    pub(super) fn take_offered_part(
+        &mut self,
+        by: DevicePublicKey,
+        group: GroupId,
+        index: u32,
+        count: u32,
+        entries: Vec<Vec<u8>>,
+        now: Instant,
+    ) -> OfferPart {
+        (self.offers_in).take_part(by, group, index, count, entries, now)
+    }
+
+    /// See [`OffersIn::forget_stale`].
+    pub(super) fn forget_stale_offers(&mut self, now: Instant) {
+        self.offers_in.forget_stale(now);
+    }
+
+    /// What offers in parts hold, for tests and fuzzing.
+    #[cfg(any(test, feature = "fuzzing"))]
+    pub(super) fn offered_bytes(&self) -> usize {
+        self.offers_in.bytes()
     }
 }
 
@@ -179,6 +253,8 @@ impl Node {
             f.group_shared.retain(|(_, g)| *g != group);
         }
         self.share_group();
+        self.continued.changed(group);
+        self.offer_continued();
     }
 
     /// Sends a group's log to online friends who are members of the group but are not
@@ -325,18 +401,10 @@ impl Node {
         let Some(offering) = f.offering.get_mut(&(peer, group)) else {
             return;
         };
-        match answer {
-            Some(true) => {
-                offering.parts.pop_front();
-                offering.next += 1;
-                offering.tries = 0;
-            }
-            None if offering.tries < PART_TRIES => offering.tries += 1,
-            _ => {
-                f.offering.remove(&(peer, group));
-                f.group_shared.remove(&(peer, group));
-                return;
-            }
+        if !offering.answered(answer) {
+            f.offering.remove(&(peer, group));
+            f.group_shared.remove(&(peer, group));
+            return;
         }
         self.send_offered_part(peer, group);
     }
@@ -368,6 +436,7 @@ impl Node {
             .map(serde_bytes::ByteBuf::from)
             .collect();
         let declined = declined.map(|hash| serde_bytes::ByteBuf::from(hash.to_vec()));
+        self.give_to_members(to, &entries, declined.as_ref());
         for peer in self.friend_peers(to) {
             self.friend_request(
                 peer,
@@ -419,13 +488,15 @@ impl Node {
     /// runs here, from one of its members, or a group to show the person, read whole or not
     /// at all (it is offered again later). `declined` names the invitation `entries` hand
     /// back the `Leave` of. A group to show is judged away from the loop (see judging.rs),
-    /// and shown once it is ([`Self::group_offer_judged`]).
+    /// and shown once it is ([`Self::group_offer_judged`]). `continues` is the group here
+    /// that a member (friend or not) says it goes on from.
     pub(super) fn on_group_offer(
         &mut self,
         peer: PeerId,
         by: DevicePublicKey,
         entries: Vec<Vec<u8>>,
         declined: Option<serde_bytes::ByteBuf>,
+        continues: Option<GroupId>,
     ) -> FriendResponse {
         let Some(group_id) = entries
             .first()
@@ -460,6 +531,7 @@ impl Node {
             by,
             entries,
             declined,
+            continues,
         };
         if self.judging.add(peer, group_id, job) {
             FriendResponse::Ack
@@ -498,7 +570,8 @@ impl Node {
     }
 
     /// A group offered by the friend `by` on `peer`, judged: shown to the person if it has
-    /// both of them as members and `by` is still a friend. A group that runs here by now
+    /// both of them as members and `by` is still a friend, or still in the group with this
+    /// device that it `continues`. A group that runs here by now
     /// takes the entries as if the offer came now; they were paid for when it came.
     pub(super) fn group_offer_judged(
         &mut self,
@@ -506,6 +579,7 @@ impl Node {
         by: DevicePublicKey,
         entries: Vec<Vec<u8>>,
         declined: Option<EntryHash>,
+        continues: Option<GroupId>,
         log: GroupLog,
     ) {
         let group_id = log.group_id();
@@ -514,12 +588,13 @@ impl Node {
             self.offer_to_running(peer, by, group_id, &entries, taken, declined);
             return;
         }
-        let friend = self
-            .friends
-            .as_ref()
-            .is_some_and(|f| f.book.friends.contains_key(&by));
+        let known = match continues {
+            Some(from) => (self.groups.get(&from))
+                .is_some_and(|s| s.ctx.i_am_member() && s.ctx.is_member_device(&by)),
+            None => (self.friends.as_ref()).is_some_and(|f| f.book.friends.contains_key(&by)),
+        };
         let state = log.state();
-        if !friend || !state.is_member(&self.identity.public_key()) || !state.is_member(&by) {
+        if !known || !state.is_member(&self.identity.public_key()) || !state.is_member(&by) {
             return;
         }
         // Offered to the person; the application runs it once they accept. Told even when
@@ -527,7 +602,7 @@ impl Node {
         // offers it again only at its next connection. The offers judged are few, and none
         // is taken while the application is far behind (see `on_friend_request`); one of
         // the same group waiting gives way (see events.rs).
-        self.emit(NodeEvent::GroupOffered { log, by });
+        self.emit(NodeEvent::GroupOffered { log, by, continues });
     }
 }
 

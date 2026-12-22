@@ -228,14 +228,23 @@ impl Core {
                 .and_then(|h| hex::decode(h).ok())
                 .and_then(|b| DevicePublicKey::from_bytes(&b).ok());
             let state = log.state();
+            // The one that made it is named in the group it goes on from; a new log names
+            // everyone but its author.
+            let from = (stored.continues.as_deref())
+                .and_then(|h| hex::decode(h).ok())
+                .and_then(|b| GroupId::from_bytes(&b).ok())
+                .and_then(|from| self.inner.store.load_log_of(&from).ok())
+                .map(|log| log.state());
+            let names = from.as_ref().unwrap_or(&state);
             out.push(InvitationView {
                 id: log.group_id(),
                 name: state.name.clone(),
                 by: match by {
-                    Some(device) => self.person_with(device, None, book.as_ref(), &state),
+                    Some(device) => self.person_with(device, None, book.as_ref(), names),
                     None => person(self.me(), "?"),
                 },
                 members: state.members.len(),
+                continues: from.as_ref().map(|s| s.name.clone()),
             });
         }
         Ok(out)
@@ -254,6 +263,11 @@ impl Core {
         let log = self.inner.store.load_log(&stored)?;
         self.inner.store.set_pending(&id, None)?;
         self.inner.node.add_group(GroupSetup::Member(log)).await?;
+        for (from, to) in self.inner.store.continued()? {
+            if to == group {
+                self.inner.node.continues(from, to).await?;
+            }
+        }
         self.run_held_moves(group).await;
         let _ = self.inner.events.send(CoreEvent::GroupsChanged);
         Ok(())
@@ -364,6 +378,29 @@ impl Core {
         let keep: fogata_net::KeepNewLog =
             Box::new(move |log| store.keep_new_log(log).map_err(|e| format!("{e:#}")));
         Ok(self.inner.node.move_group(group, keep).await?)
+    }
+
+    /// Makes a new group with the people of `group` but those in `without`, called `name`:
+    /// for a group whose only manager lost their device, or whose full log nobody left may
+    /// move. This device is first in it. Each other member is offered it as it is met, a
+    /// friend or not, and says whether to join; `group` goes on as it was for who stays.
+    /// Returns the new group's id.
+    pub async fn continue_group(
+        &self,
+        group: GroupId,
+        name: &str,
+        without: &[DevicePublicKey],
+    ) -> Result<GroupId> {
+        let without = without.iter().copied().collect();
+        let log = self.log(group).await?;
+        let new = log.new_log_to_continue(&self.inner.identity, name, &without, now_ms())?;
+        let to = new.group_id();
+        self.inner.store.save_group_log(&new, &new.state().name)?;
+        self.inner.store.note_continues(&to, &group)?;
+        self.inner.node.add_group(GroupSetup::Member(new)).await?;
+        self.inner.node.continues(group, to).await?;
+        let _ = self.inner.events.send(CoreEvent::GroupsChanged);
+        Ok(to)
     }
 
     /// The log `group` (whose log is `log`) is the new log of, when it is one, and the

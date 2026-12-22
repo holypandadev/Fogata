@@ -678,9 +678,21 @@ Known limits:
   call check there the link's maker was behind a NAT that changes the port per destination,
   the other end had a confirmed address, and the link ran out) still let in only what comes
   from where the device itself sent. Between such a device and one behind a NAT that
-  changes the port per destination, two strangers with a link or code have no member to go
-  through and no way to each other: the link or code runs out and both say so
-  (`friends-link-symmetric-cone` in the lab).
+  changes the port per destination, the punch that takes many ports does it (below); two
+  devices that are both behind NATs that change the port need a member connected to both.
+
+**One NAT that changes the port, against one that keeps it** (`node/wide.rs`). Neither can
+aim at the other: nobody knows the port the first ("hard") NAT will give. So the hard side
+sends small packets from 256 sockets to the other's one public port, which opens 256 ports
+of its NAT to that address, and the other side sends one small packet, from the socket it
+listens on, to 512 ports of the hard NAT in each 10-second slot, none twice. One that meets
+an open port gets through, and the hard side dials from the socket it came to: an ordinary
+QUIC connection, whose handshake proves who answers. A slot misses in 13 % of cases, two in
+1.7 %, three in 0.2 %. The hard side puts its public IPv4 address in the names it seals for
+its friends, members, links and codes (3.3), which DHT nodes cannot read and older versions
+pass over; that address, of a kind those names never held, is what says the NAT is hard. It
+is done with at most four peers at once, for the first two minutes after one is found and
+then one minute in ten (always while a link, a code or a move waits).
 
 ### 3.5 Results in the network lab
 
@@ -701,7 +713,8 @@ default program does not know any of them).
 |----------|--------|
 | cone + cone | Connected by the scheduled punch, no member involved. |
 | cone + cone + public member | All connected directly or punched. |
-| cone + symmetric | No contact (known limit). |
+| cone + symmetric (`cone-symmetric`) | Connected directly by the punch that takes many ports. |
+| symmetric + symmetric, no member (`symmetric-symmetric`) | No contact (known limit). |
 | cone + symmetric + public member | Both reach the member; they talk through it. |
 | symmetric + symmetric + public member | Both reach the member; DCUtR through it fails as expected; the member bridges. |
 | cone + cone + public member, then nothing passes between the two cone devices for 90 s | Both talk through the member 8 to 10 s after the cut, without showing the other as gone; back to a punched connection within a minute of the way opening again. |
@@ -714,15 +727,14 @@ default program does not know any of them).
 | a public device sent silent TCP connections from 8 addresses, and a device behind a router sent them from one local address, each as fast as they close, each device limited to 2048 open files (`silent-flood`) | Each holds at most a few dozen sockets more than usual (the local one used up all 2048, and could no longer write its files, when the local network had no limit), and its member's message arrives. |
 | two members on one local network, mDNS only, and a neighbour answering every query with made-up peers and sending unasked answers (`mdns-flood`) | They find each other and talk; a bounded number of the made-up peers is taken, and few are dialled. |
 | a friend link with no member to go through: the device that shows it behind a NAT that changes the port per destination, the one that uses it public (`friends-link-symmetric`), and the other way round (`friends-link-symmetric-back`) | To be measured. Expected: the request arrives and both are friends, the maker dialling the device it finds announced under the link (or, `-back`, the address in the link). |
-| the same, the device that uses the link behind a cone NAT (`friends-link-symmetric-cone`, not run by default) | To be measured. Expected: no contact (known limit); neither takes the other for a friend. |
+| the same, the device that uses the link behind a cone NAT (`friends-link-symmetric-cone`), and the other way round (`-back`) | The request arrives and both are friends, connected by the punch that takes many ports. |
 | two devices with local addresses, friends and members of a group (`lan-sealed`) | Their announcements on the lab DHT hold no local address in clear, only sealed names; the other device opens them with the friend secret and with the group's, a stranger with secrets of its own opens none. |
 
 The lab routers drop unsolicited packets addressed to themselves, as home routers do. If a
 Linux router accepts them instead, the connection-tracking entry left by an early packet from
 the other side makes it pick a different public port for the device, and the punch fails.
 
-Later improvements, to be decided with measurements: port mapping (UPnP, NAT-PMP, PCP),
-port-guessing for one hard NAT against an easy one, routes through several members
+Later improvements, to be decided with measurements: port mapping (UPnP, NAT-PMP, PCP), routes through several members
 (A → C → D → B), and mutual friends (not only shared group members) as coordinators.
 
 ### 3.6 Membership proof

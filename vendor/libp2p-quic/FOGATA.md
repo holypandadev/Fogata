@@ -167,5 +167,13 @@ QUIC in 4.2 and the bounds of incoming connections in 3.2, says why):
    cannot be read (a system policy that refuses `SIOCOUTQ` on UDP sockets) counts as
    crowded, and is said once in the log.
 
+9. `src/sockets.rs`, new: `Sockets`, a handle the application keeps (`Config::sockets`). It
+   gives the IPv4 sockets the transport listens on, to send small packets from the port
+   peers see, and takes sockets of the application's own: a dial with a new port to an
+   address a socket was given for goes out from that socket. Fogata's punch against a NAT
+   that changes the port per destination (`fogata-net`, `node/wide.rs`) finds the way in on
+   one of many sockets, and only that one can be dialled from. In `src/transport.rs` a
+   listener keeps its socket shared for this, and `bound_socket` takes the one given.
+
 To move to a new upstream version: download it, apply these changes again, keep this list
 true, and run `tools/vendor_diff.py libp2p-quic` to see that nothing else differs.

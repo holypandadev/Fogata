@@ -206,7 +206,13 @@ AppState _home() {
     ..roomState.roomGroup = null
     ..nav.selectedGroup = null;
   state.contacts.invitations = const [
-    UiGroupInvite(id: 'h', name: 'The usual crew', by: _sofia, members: 6),
+    UiGroupInvite(
+      id: 'h',
+      name: 'The usual crew',
+      by: _sofia,
+      members: 6,
+      continues: 'Friday night crew',
+    ),
   ];
   state.direct.take([
     UiDirectChat(

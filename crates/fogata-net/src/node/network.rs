@@ -427,8 +427,8 @@ impl Node {
         self.confirm_if_agreed(&observed);
 
         // Same public IP seen with different ports, each from at least two addresses: this
-        // NAT picks a new port per destination, which only a member in between can work
-        // around. A single report, or several from one machine, is not enough.
+        // NAT picks a new port per destination, which the punch that takes many ports gets
+        // past (wide.rs), or a member in between where both do. A single report, or several from one machine, is not enough.
         if !self.port_change_reported || self.confirmed.is_empty() {
             let ip = addr::ip(&observed);
             let same_ip: Vec<&HashMap<PeerId, Report>> = self
