@@ -90,7 +90,7 @@ public class FogataVideoPlugin: NSObject, FlutterPlugin {
         // the main thread, within the time a reading gets.
         var item: AVPlayerItem?
         if let video = opened {
-          item = FogataVideoPlugin.playable(video.asset(), by: deadline)
+          item = FogataVideoPlugin.playable(video, by: deadline)
           if item == nil { opened = nil }
         }
         DispatchQueue.main.async { [self] in
@@ -204,13 +204,14 @@ public class FogataVideoPlugin: NSObject, FlutterPlugin {
     return keys.allSatisfy { value.statusOfValue(forKey: $0, error: nil) == .loaded }
   }
 
-  /// What a player plays of `asset`, all it needs of the file read by `deadline`; nil when
+  /// What a player plays of `video`, all it needs of the file read by `deadline`; nil when
   /// it is not, or holds a codec the chat does not offer or pictures too large. Away from
   /// the main thread: the player read the file again there, and a slow one held the window
   /// up (audit 21-Dec, NA211).
-  static func playable(_ asset: AVURLAsset, by deadline: DispatchTime) -> AVPlayerItem? {
+  static func playable(_ video: OpenedVideo, by deadline: DispatchTime) -> AVPlayerItem? {
+    let asset = video.asset()
     guard loaded(asset, keys: ["tracks", "duration"], by: deadline, cancel: asset.cancelLoading),
-      codecsAllowed(asset)
+      codecsAllowed(asset, of: video)
     else { return nil }
     let item = AVPlayerItem(asset: asset)
     // The output hands over pictures as they are stored; phones store upright videos as
@@ -248,7 +249,7 @@ public class FogataVideoPlugin: NSObject, FlutterPlugin {
     // Read apart under the same deadline, so that what follows never waits on the file.
     guard
       loaded(asset, keys: ["tracks", "duration"], by: deadline, cancel: asset.cancelLoading),
-      codecsAllowed(asset)
+      codecsAllowed(asset, of: opened)
     else { return nil }
     guard let track = asset.tracks(withMediaType: .video).first,
       loaded(

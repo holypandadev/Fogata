@@ -96,12 +96,6 @@ bool EncodeJpeg(const std::vector<uint8_t>& bgrx, UINT width, UINT height,
 
 }  // namespace
 
-// The largest picture read from a video: 8K (7680 by 4320 pixels), no side longer than
-// 8192. Each picture is copied as width * height * 4 bytes, and a file can claim far
-// more; it is not shown then.
-constexpr UINT32 kMaxSide = 8192;
-constexpr uint64_t kMaxPixels = uint64_t{7680} * 4320;
-
 // Codecs of newer SDKs, by the FOURCC their subtype is made from (mfapi.h's rule).
 static GUID FourccSubtype(DWORD fourcc) {
   GUID guid = MFVideoFormat_Base;
@@ -137,6 +131,56 @@ bool CodecAllowed(const GUID& major, const GUID& subtype) {
   return true;
 }
 
+// Which of the codecs of CodecAllowed a video stream's subtype is.
+static StreamCodec CodecOf(const GUID& subtype) {
+  if (subtype == MFVideoFormat_H264 || subtype == MFVideoFormat_H264_ES) {
+    return StreamCodec::kH264;
+  }
+  if (subtype == MFVideoFormat_HEVC || subtype == MFVideoFormat_HEVC_ES) {
+    return StreamCodec::kH265;
+  }
+  if (subtype == MFVideoFormat_VP80) return StreamCodec::kVp8;
+  if (subtype == MFVideoFormat_VP90) return StreamCodec::kVp9;
+  if (subtype == FourccSubtype(MAKEFOURCC('A', 'V', '0', '1'))) return StreamCodec::kAv1;
+  if (subtype == MFVideoFormat_MJPG) return StreamCodec::kJpeg;
+  return StreamCodec::kMpeg4;
+}
+
+// Whether the headers a video stream's type carries for its decoder say no size too large:
+// the file's index can say another than its stream does (audit 22-Dec).
+static bool HeadersAllowed(IMFMediaType* type, const GUID& subtype) {
+  for (const GUID& key : {MF_MT_MPEG_SEQUENCE_HEADER, MF_MT_USER_DATA}) {
+    UINT8* blob = nullptr;
+    UINT32 size = 0;
+    if (FAILED(type->GetAllocatedBlob(key, &blob, &size))) continue;
+    const bool allowed = ConfigSize(CodecOf(subtype), blob, size) != SizeSaid::kTooLarge;
+    CoTaskMemFree(blob);
+    if (!allowed) return false;
+  }
+  return true;
+}
+
+// Whether a compressed sample of a stream of `type` says no size too large itself: a decoder
+// takes the headers among the pictures over those of the index.
+static bool SampleAllowed(IMFMediaType* type, IMFSample* sample) {
+  GUID subtype = GUID_NULL;
+  ComPtr<IMFMediaBuffer> buffer;
+  BYTE* data = nullptr;
+  DWORD length = 0;
+  if (FAILED(type->GetGUID(MF_MT_SUBTYPE, &subtype)) ||
+      FAILED(sample->ConvertToContiguousBuffer(&buffer)) ||
+      FAILED(buffer->Lock(&data, nullptr, &length))) {
+    return false;
+  }
+  // Media Foundation gives H.264 and H.265 with start codes (mfapi.h's subtypes).
+  const bool allowed = SampleSize(CodecOf(subtype), 0, data, length) != SizeSaid::kTooLarge;
+  buffer->Unlock();
+  return allowed;
+}
+
+// How many answers with no sample (a gap in the stream, say) are taken before one.
+constexpr int kMostReads = 200;
+
 bool CodecsAllowed(IMFSourceReader* reader) {
   // Every stream is looked at: a file of more than this many is not read at all, or one
   // past them would be decoded unchecked (audit 21-Dec, NA212).
@@ -163,6 +207,7 @@ bool CodecsAllowed(IMFSourceReader* reader) {
         width > 0 && height > 0 && !SizeAllowed(width, height)) {
       return false;
     }
+    if (major == MFMediaType_Video && !HeadersAllowed(type.Get(), subtype)) return false;
     any = true;
   }
   return any;
@@ -172,14 +217,40 @@ bool CodecsAllowed(const HeldVideo& video) {
   MediaThread media;
   ComPtr<IMFByteStream> stream;
   ComPtr<IMFSourceReader> reader;
-  return video.NewStream(&stream) &&
-         SUCCEEDED(MFCreateSourceReaderFromByteStream(stream.Get(), nullptr, &reader)) &&
-         CodecsAllowed(reader.Get());
+  if (!video.NewStream(&stream) ||
+      FAILED(MFCreateSourceReaderFromByteStream(stream.Get(), nullptr, &reader)) ||
+      !CodecsAllowed(reader.Get())) {
+    return false;
+  }
+  // No output type is asked for, so the reader gives each sample as the file holds it and
+  // makes no decoder.
+  for (DWORD i = 0;; i++) {
+    ComPtr<IMFMediaType> type;
+    GUID major = GUID_NULL;
+    if (reader->GetNativeMediaType(i, 0, &type) == MF_E_INVALIDSTREAMNUMBER) return true;
+    if (!type || FAILED(type->GetGUID(MF_MT_MAJOR_TYPE, &major))) return false;
+    if (major != MFMediaType_Video) continue;
+    if (FAILED(reader->SetStreamSelection(
+            static_cast<DWORD>(MF_SOURCE_READER_ALL_STREAMS), FALSE)) ||
+        FAILED(reader->SetStreamSelection(i, TRUE))) {
+      return false;
+    }
+    ComPtr<IMFSample> sample;
+    for (int read = 0; read < kMostReads && !sample; read++) {
+      DWORD flags = 0;
+      if (FAILED(reader->ReadSample(i, 0, nullptr, &flags, nullptr, &sample)) ||
+          (flags & MF_SOURCE_READERF_ERROR)) {
+        return false;
+      }
+      // A stream with no picture: nothing of it is decoded.
+      if (flags & MF_SOURCE_READERF_ENDOFSTREAM) break;
+    }
+    if (sample && !SampleAllowed(type.Get(), sample.Get())) return false;
+  }
 }
 
 bool SizeAllowed(UINT32 width, UINT32 height) {
-  return width > 0 && height > 0 && width <= kMaxSide && height <= kMaxSide &&
-         uint64_t{width} * height <= kMaxPixels;
+  return PictureAllowed(width, height);
 }
 
 static Turns TurnsOf(IMFSourceReader* reader) {
@@ -428,6 +499,28 @@ struct ReaderOwner {
   }
 };
 
+// Reads the next sample of the stream `video`, waiting for it until `until`: false when none
+// comes by then, the stream ends or it fails.
+bool NextSample(ReaderOwner* owner, DWORD video, Answers::Clock::time_point until,
+                ComPtr<IMFSample>* sample) {
+  sample->Reset();
+  for (int i = 0; i < kMostReads && !*sample; i++) {
+    if (FAILED(owner->reader->ReadSample(video, 0, nullptr, nullptr, nullptr, nullptr))) {
+      return false;
+    }
+    owner->pending = true;
+    HRESULT status = S_OK;
+    DWORD flags = 0;
+    if (!owner->answers->Read(until, &status, &flags, sample)) return false;
+    owner->pending = false;
+    if (FAILED(status) || (flags & MF_SOURCE_READERF_ENDOFSTREAM) ||
+        (flags & MF_SOURCE_READERF_ERROR)) {
+      return false;
+    }
+  }
+  return *sample != nullptr;
+}
+
 bool ProbeAny(const std::wstring& path, IMFByteStream* stream, int max_width,
               Probe* out, std::chrono::milliseconds time) {
   const auto until = Answers::Clock::now() + time;
@@ -462,6 +555,20 @@ bool ProbeAny(const std::wstring& path, IMFByteStream* stream, int max_width,
   reader->SetStreamSelection(
       static_cast<DWORD>(MF_SOURCE_READER_ALL_STREAMS), FALSE);
   reader->SetStreamSelection(video, TRUE);
+  // The first picture still compressed, as the reader gives it before an output type is asked
+  // for: it can say a larger size than the file's index does (audit 22-Dec). Then from the
+  // start again, to decode it.
+  ComPtr<IMFMediaType> native;
+  ComPtr<IMFSample> sample;
+  PROPVARIANT start;
+  PropVariantInit(&start);
+  start.vt = VT_I8;
+  if (FAILED(reader->GetNativeMediaType(video, 0, &native)) ||
+      !NextSample(&owner, video, until, &sample) ||
+      !SampleAllowed(native.Get(), sample.Get()) ||
+      FAILED(reader->SetCurrentPosition(GUID_NULL, start))) {
+    return false;
+  }
   ComPtr<IMFMediaType> wanted;
   if (FAILED(MFCreateMediaType(&wanted)) ||
       FAILED(wanted->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video)) ||
@@ -481,23 +588,9 @@ bool ProbeAny(const std::wstring& path, IMFByteStream* stream, int max_width,
   // Rows go from the top when the stride is positive, from the bottom otherwise.
   const LONG stride = static_cast<LONG>(
       MFGetAttributeUINT32(current.Get(), MF_MT_DEFAULT_STRIDE, width * 4));
-  ComPtr<IMFSample> sample;
-  for (int i = 0; i < 200 && !sample; i++) {
-    if (FAILED(reader->ReadSample(video, 0, nullptr, nullptr, nullptr, nullptr))) {
-      return false;
-    }
-    owner.pending = true;
-    HRESULT status = S_OK;
-    DWORD flags = 0;
-    if (!answers->Read(until, &status, &flags, &sample)) return false;
-    owner.pending = false;
-    if (FAILED(status) || (flags & MF_SOURCE_READERF_ENDOFSTREAM) ||
-        (flags & MF_SOURCE_READERF_ERROR)) {
-      return false;
-    }
-  }
+  if (!NextSample(&owner, video, until, &sample)) return false;
   ComPtr<IMFMediaBuffer> buffer;
-  if (!sample || FAILED(sample->ConvertToContiguousBuffer(&buffer))) {
+  if (FAILED(sample->ConvertToContiguousBuffer(&buffer))) {
     return false;
   }
   BYTE* data = nullptr;

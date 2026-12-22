@@ -22,11 +22,12 @@
 # through only when FOGATA_CI_ALLOW_SKIPPED names `pairs`), never as passed. With --full, also
 # the smoke test (tools/smoke-linux.sh: two copies through the main things a person does, the
 # screen shared with the room's button, on a KDE Wayland session of its own with the desktop
-# portal, on X11 through its Xwayland, on the same session started bare, and on Xvfb):
+# portal, on X11 through its Xwayland, on the same session started bare, and on Xvfb; and one
+# copy's quit alone on Wayland with software EGL):
 # optional, in that a desktop this computer cannot build (no GPU render node, no unprivileged
 # namespaces, a program missing) is skipped with the reason in the record and the log, and
 # when none can be built the smoke test is recorded as skipped without making the result
-# incomplete; a desktop that fails, or a copy that crashes, fails the run. Then the legs of
+# incomplete; a desktop that fails, or a copy that crashes or hangs as it quits, fails the run. Then the legs of
 # the other systems: FOGATA_CI_MAC and FOGATA_CI_WINDOWS, when set, are commands run with
 # FOGATA_CI_SHA (the full commit) in their environment, which build and test that commit on those systems however this computer
 # reaches them (tools/ci-leg.sh and tools/ci-leg.ps1 are what runs there). A leg passes only
@@ -250,7 +251,7 @@ pair_tests() {
 }
 # The smoke test on the Linux desktops this computer can build: only with --full.
 smoke_tests() {
-    say "ci: smoke test (wayland, xwayland, bare, x11)"
+    say "ci: smoke test (wayland, xwayland, bare, x11, quit)"
     local status=0 summary
     (cd "$tree" && ${slot[@]+"${slot[@]}"} nice -n 10 \
         tools/smoke-linux.sh) >> "$log" 2>&1 || status=$?

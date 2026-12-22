@@ -3,7 +3,8 @@
 #   linux         tools/ci.sh --full --split app: the release build, the native tests, the
 #                 localizations, flutter analyze and test, the integration and pair tests on
 #                 Xvfb with a PipeWire sound server of the job's own, and the smoke test on
-#                 the desktops this computer can build: x11 (Xvfb) must run and pass; the KDE
+#                 the desktops this computer can build: x11 (Xvfb) and quit (one copy's quit
+#                 on a headless Weston, through software EGL) must run and pass; the KDE
 #                 ones (wayland, xwayland, bare) need a GPU render node GitHub's computers
 #                 lack and are skipped, as on any other computer without one.
 #   linux-checks  tools/ci.sh --full --split checks: tools/check.sh strict (formatting,
@@ -128,11 +129,12 @@ jobs:
             libasound2-dev libpulse-dev libpipewire-0.3-dev xvfb dbus-x11 pipewire pipewire-pulse \
             wireplumber pulseaudio-utils pipewire-alsa libasound2-plugins \
             gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
-            gstreamer1.0-plugins-bad gstreamer1.0-libav tcpdump
+            gstreamer1.0-plugins-bad gstreamer1.0-libav tcpdump weston libegl-mesa0 libgl1-mesa-dri
           # GStreamer is what the Linux video player opens at run time (video_test); the ALSA
           # plugins lead a voice message's recording to the sound server (voice_test);
           # tcpdump captures the loopback during the call tests, for the DTLS key exchange
-          # (tools/integration-pairs.sh).
+          # (tools/integration-pairs.sh); Weston and Mesa's software EGL are for the smoke
+          # test's quit on Wayland (tools/smoke-linux.sh, quit).
           # The sound sessions of tools/call-lab/session.sh are unprivileged user namespaces,
           # which Ubuntu's AppArmor refuses by default.
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
@@ -246,6 +248,10 @@ jobs:
           # may be skipped. `pass` means some desktop passed and none failed.
           grep -Eq '^smoke: pass \((wayland|xwayland|bare|x11)[ ;]' "$record" ||
             { echo "::error::no smoke desktop ran and passed"; ok=0; }
+          # And the quit where the application draws through EGL, which x11 does not try: a
+          # crash there went unseen while only the KDE desktops had it (item 64).
+          grep -Eq '^smoke: pass \(([^;]* )?quit;' "$record" ||
+            { echo "::error::the quit on Wayland with EGL did not run and pass (see the log's 'smoke session' lines)"; ok=0; }
           grep -qx 'result: fail' "$record" && { echo "::error::ci.sh says fail"; ok=0; }
           [[ $ok == 1 ]]
 

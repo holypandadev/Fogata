@@ -24,6 +24,7 @@
 #include <mutex>
 #include <vector>
 
+#include "pipewire_lost.h"
 #include "portal_i420.h"
 #endif
 
@@ -555,9 +556,10 @@ void OnStateChanged(void* data, pw_stream_state old, pw_stream_state state,
              gone ? "no longer connected" : error);
 }
 
-// An error of the connection itself (id PW_ID_CORE), such as EPIPE as the server goes away.
-void OnCoreError(void* data, uint32_t id, int, int, const char* message) {
-  if (id != PW_ID_CORE) return;
+// An error of the connection itself, such as EPIPE as the server goes away; not one it
+// goes on after.
+void OnCoreError(void* data, uint32_t id, int, int res, const char* message) {
+  if (!ConnectionLost(id, res)) return;
   StreamLost(static_cast<PortalScreenCapturer::State*>(data), message);
 }
 

@@ -15,6 +15,8 @@
 #include <mutex>
 #include <thread>
 
+#include <unistd.h>
+
 using Clock = std::chrono::steady_clock;
 
 // The objects libpipewire keeps opaque, as the test's. Each one the plugin calls methods
@@ -52,6 +54,7 @@ struct pw_core {
   std::multimap<uint32_t, pw_proxy*> bound;
   int links_made = 0;
   uint32_t stream_node = SPA_ID_INVALID;
+  pw_stream* stream = nullptr;
 };
 
 struct pw_proxy {
@@ -396,6 +399,13 @@ pw_core* pw_context_connect(pw_context* context, pw_properties* props, size_t) {
   return core;
 }
 
+pw_core* pw_context_connect_fd(pw_context* context, int fd, pw_properties* props,
+                               size_t size) {
+  // The connection's own from here on, as in PipeWire.
+  close(fd);
+  return pw_context_connect(context, props, size);
+}
+
 int pw_core_disconnect(pw_core* core) {
   core->disconnected = true;
   Clean(&core->listeners);
@@ -471,6 +481,7 @@ pw_stream* pw_stream_new(pw_core* core, const char*, pw_properties* props) {
   if (props != nullptr) pw_properties_free(props);
   auto stream = new pw_stream();
   stream->core = core;
+  core->stream = stream;
   spa_hook_list_init(&stream->listeners);
   return stream;
 }
@@ -504,6 +515,10 @@ int pw_stream_connect(pw_stream* stream, enum pw_direction, uint32_t,
 
 uint32_t pw_stream_get_node_id(pw_stream* stream) {
   return stream->node;
+}
+
+int pw_stream_update_params(pw_stream*, const spa_pod**, uint32_t) {
+  return 0;
 }
 
 int pw_stream_disconnect(pw_stream*) {
@@ -592,9 +607,24 @@ void LoseConnection(pw_core* core) {
   if (core->lost || core->disconnected) return;
   for (pw_proxy* proxy : core->proxies) AdapterGone(proxy);
   core->lost = true;
-  Emit<pw_core_events>(&core->listeners, [](const pw_core_events* events, void* data) {
-    if (events->error) events->error(data, PW_ID_CORE, 0, -EPIPE, "connection lost");
-  });
+  CoreError(core, -EPIPE, "connection lost");
+}
+
+void CoreError(pw_core* core, int res, const char* message) {
+  Emit<pw_core_events>(&core->listeners,
+                       [res, message](const pw_core_events* events, void* data) {
+                         if (events->error) events->error(data, PW_ID_CORE, 0, res, message);
+                       });
+}
+
+void StreamState(pw_core* core, pw_stream_state old, pw_stream_state state) {
+  if (core->stream == nullptr || core->stream->destroyed) return;
+  Emit<pw_stream_events>(&core->stream->listeners,
+                         [old, state](const pw_stream_events* events, void* data) {
+                           if (events->state_changed) {
+                             events->state_changed(data, old, state, nullptr);
+                           }
+                         });
 }
 
 std::set<std::pair<uint32_t, uint32_t>> Links(pw_core* core) {

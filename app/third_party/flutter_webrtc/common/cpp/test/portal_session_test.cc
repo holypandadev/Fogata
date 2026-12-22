@@ -4,14 +4,22 @@
 // when the portal closes the session before the share began or never answers a request
 // (audit 21-Dec, NA206), and what a slow portal offers is asked for again (NA219). A call the
 // portal is slow to reply to is waited for as long as the plugin says, not D-Bus's own time
-// (item 54).
+// (item 54). A share whose PipeWire goes away ends, once (NA215), and one whose server says an
+// error the connection goes on after does not (audit 22-Dec): that PipeWire is the test's
+// (pipewire_fake.h).
 
+#include <fcntl.h>
 #include <gio/gio.h>
+#include <gio/gunixfdlist.h>
+#include <unistd.h>
 
+#include <cerrno>
 #include <cstdio>
+#include <functional>
 #include <string>
 #include <vector>
 
+#include "pipewire_fake.h"
 #include "portal_screen_capturer.h"
 
 using flutter_webrtc_plugin::PortalScreenCapturer;
@@ -52,6 +60,8 @@ struct Portal {
   bool shares = false;
   // OpenPipeWireRemote is replied to, with an error, this long after it is asked.
   guint remote_after_ms = 0;
+  // It is replied to with a connection instead, at once.
+  bool gives_remote = false;
   // How many property reads fail before they are told.
   int untold = 0;
   std::vector<std::string> asked;
@@ -88,6 +98,17 @@ void OnCall(GDBusConnection* bus, const gchar* sender, const gchar*, const gchar
       g_variant_get_child_value(parameters, g_variant_n_children(parameters) - 1);
   if (name == "OpenPipeWireRemote") {
     g_variant_unref(options);
+    if (portal.gives_remote) {
+      GUnixFDList* fds = g_unix_fd_list_new();
+      const int fd = open("/dev/null", O_RDWR | O_CLOEXEC);
+      // The list holds a copy of its own.
+      const int index = g_unix_fd_list_append(fds, fd, nullptr);
+      close(fd);
+      g_dbus_method_invocation_return_value_with_unix_fd_list(
+          call, g_variant_new("(h)", index), fds);
+      g_object_unref(fds);
+      return;
+    }
     g_timeout_add(
         portal.remote_after_ms,
         [](gpointer data) -> gboolean {
@@ -148,6 +169,47 @@ struct Told {
   std::string error;
 };
 
+// Runs the main loop until `done`, [most_ms] at most.
+void RunUntil(int most_ms, const std::function<bool()>& done) {
+  const gint64 until = g_get_monotonic_time() + gint64(most_ms) * 1000;
+  while (!done() && g_get_monotonic_time() < until) {
+    g_main_context_iteration(nullptr, FALSE);
+    g_usleep(500);
+  }
+}
+
+// A share that began, then what `happens` to its PipeWire connection (on that connection's
+// thread): whether it ended, and only once.
+void Began(const std::string& what, const std::function<void(pw_core*)>& happens, bool ends) {
+  portal = Portal();
+  portal.shares = true;
+  portal.gives_remote = true;
+  Told told;
+  PortalScreenCapturer capturer;
+  capturer.Start(
+      true, 30, [](int, int, const uint8_t*, int, const uint8_t*, int, const uint8_t*, int) {},
+      [&told](bool started, const std::string& error) {
+        told.answers++;
+        told.started = started;
+        told.error = error;
+      },
+      [&told] { told.ended++; });
+  RunUntil(5000, [&told] { return told.answers > 0; });
+  Check(told.answers == 1 && told.started, what + ": the share begins (" + told.error + ")");
+  if (!told.started) return;
+  pw_core* core = pwfake::NewestCore();
+  pwfake::Post(core, [core, happens] { happens(core); });
+  RunUntil(ends ? 2000 : 300, [&told] { return told.ended > 0; });
+  RunUntil(200, [] { return false; });
+  Check(told.ended == (ends ? 1 : 0),
+        what + ": ended " + std::to_string(told.ended) + " times");
+  Check(told.answers == 1, what + ": answered " + std::to_string(told.answers) + " times");
+  Check(pwfake::Disconnected(core) == ends, what + ": its connection let go of, or not");
+  capturer.Stop();
+  RunUntil(200, [] { return false; });
+  Check(told.ended == (ends ? 1 : 0), what + ": ended again as it was stopped");
+}
+
 // Starts a share and runs the main loop until it is answered, [most_ms] at most, and a
 // moment more for an answer given twice.
 Told Share(int most_ms) {
@@ -161,16 +223,8 @@ Told Share(int most_ms) {
         told.error = error;
       },
       [&told] { told.ended++; });
-  const gint64 until = g_get_monotonic_time() + gint64(most_ms) * 1000;
-  while (told.answers == 0 && g_get_monotonic_time() < until) {
-    g_main_context_iteration(nullptr, FALSE);
-    g_usleep(500);
-  }
-  const gint64 more = g_get_monotonic_time() + 200 * 1000;
-  while (g_get_monotonic_time() < more) {
-    g_main_context_iteration(nullptr, FALSE);
-    g_usleep(500);
-  }
+  RunUntil(most_ms, [&told] { return told.answers > 0; });
+  RunUntil(200, [] { return false; });
   return told;
 }
 
@@ -238,6 +292,14 @@ int main() {
   const gint64 asked = g_get_monotonic_time();
   Answered(Share(5000), "PipeWire's connection never given", "OpenPipeWireRemote: ");
   Check(g_get_monotonic_time() - asked < 2800 * 1000, "the time given to a reply is the plugin's");
+
+  Began("PipeWire's connection lost", pwfake::LoseConnection, true);
+  Began("the stream no longer connected", [](pw_core* core) {
+    pwfake::StreamState(core, PW_STREAM_STATE_STREAMING, PW_STREAM_STATE_UNCONNECTED);
+  }, true);
+  Began("an error the connection goes on after", [](pw_core* core) {
+    pwfake::CoreError(core, -ENOENT, "unknown resource 7 op:1");
+  }, false);
 
   if (failures == 0) std::printf("portal_session_test: ok\n");
   // The bus goes with the process: GTestDBus waits for the connection the plugin keeps.

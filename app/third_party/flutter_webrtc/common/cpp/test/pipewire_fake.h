@@ -1,5 +1,6 @@
 // A PipeWire server played by the test itself, for the plugin's PipeWire code
-// (linux/pipewire_apps_capturer.cc, linux/silent_input.cc) built against libpipewire's own
+// (linux/pipewire_apps_capturer.cc, linux/silent_input.cc, linux/portal_screen_capturer.cc)
+// built against libpipewire's own
 // headers and linked with pipewire_fake.cc in place of libpipewire. No daemon is reached.
 //
 // What the plugin counts on is kept: a thread loop is a thread with a lock, held while the
@@ -26,7 +27,7 @@ namespace pwfake {
 
 using Props = std::vector<std::pair<std::string, std::string>>;
 
-// The newest connection made (pw_context_connect), or null.
+// The newest connection made (pw_context_connect, pw_context_connect_fd), or null.
 pw_core* NewestCore();
 
 // Runs `event` on `core`'s loop thread with the loop's lock held, `delay_ms` from now, after
@@ -43,6 +44,10 @@ void GlobalRemove(pw_core* core, uint32_t id);
 void NodeInfo(pw_core* core, uint32_t id, const Props& props);
 // The connection's own error, as when the server goes away; the nodes made on it go.
 void LoseConnection(pw_core* core);
+// An error told with the core's own id, the connection left as it is.
+void CoreError(pw_core* core, int res, const char* message);
+// The newest stream on `core` going from one state to another.
+void StreamState(pw_core* core, pw_stream_state old, pw_stream_state state);
 
 // What the plugin did on `core`, read from any thread.
 // The links not destroyed: (output port, input port).

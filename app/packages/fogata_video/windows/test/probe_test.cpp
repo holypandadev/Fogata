@@ -27,6 +27,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "../video_probe.h"
@@ -159,6 +160,11 @@ class SilentServer {
 uint32_t Be32(const char* at) {
   const auto* b = reinterpret_cast<const unsigned char*>(at);
   return (uint32_t{b[0]} << 24) | (uint32_t{b[1]} << 16) | (uint32_t{b[2]} << 8) | b[3];
+}
+
+uint32_t Be16(const char* at) {
+  const auto* b = reinterpret_cast<const unsigned char*>(at);
+  return (uint32_t{b[0]} << 8) | b[1];
 }
 
 void PutBe32(char* at, uint32_t v) {
@@ -438,6 +444,37 @@ int main(int argc, char** argv) {
       Check(large_held.Hold(Wide(too_large), any_mp4) &&
                 !fogata_video::CodecsAllowed(large_held),
             "a picture of 16383 by 16383 is not read");
+    }
+    // The file's index as it was, and the stream itself saying more: in the headers the index
+    // keeps (the clip's SPS made one of 16368 by 16368, zeros after it as it is shorter), and
+    // in the first picture (its first unit, an encoder's notes, made that SPS) (audit 22-Dec).
+    const std::string sps("\x67\x42\x00\x33\xda\x00\x3f\xf0\x07\xff\x90", 11);
+    const std::string clip(reinterpret_cast<const char*>(body.data()), body.size());
+    const size_t record = clip.find("avcC", entry);
+    const size_t chunks = clip.find("stco", record);
+    Check(chunks != std::string::npos && clip.compare(record + 12, 1, "\x67") == 0 &&
+              Be16(clip.data() + record + 10) >= sps.size(),
+          "the clip keeps an SPS in its index");
+    // Where the first picture's first unit is, after its length.
+    const size_t unit = Be32(clip.data() + chunks + 12) + 4;
+    const size_t unit_size = Be32(clip.data() + unit - 4);
+    Check(unit + unit_size < clip.size() && unit_size >= sps.size() &&
+              (clip[unit] & 0x1F) == 6,
+          "and its first picture begins with a unit of notes an SPS fits in");
+    std::string in_index = clip;
+    in_index.replace(record + 12, Be16(clip.data() + record + 10),
+                     sps + std::string(Be16(clip.data() + record + 10) - sps.size(), '\0'));
+    std::string in_picture = clip;
+    in_picture.replace(unit, unit_size, sps + std::string(unit_size - sps.size(), '\0'));
+    for (const auto& [name, data] : {std::make_pair("index", in_index),
+                                     std::make_pair("picture", in_picture)}) {
+      const std::string lies = scratch + "\\" + name + ".mp4";
+      WriteAll(lies, data.data(), data.size());
+      fogata_video::HeldVideo held;
+      Check(held.Hold(Wide(lies), any_mp4) && !fogata_video::CodecsAllowed(held),
+            (std::string("a stream that says 16368 by 16368 in its ") + name + " is not read")
+                .c_str());
+      Check(!Run(Wide(lies), std::chrono::milliseconds(10000)).ok, "nor is its first picture");
     }
   }
 

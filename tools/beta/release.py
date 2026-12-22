@@ -45,7 +45,8 @@ The commit must have passed CI: GitHub's `CI` workflow (asked with gh), or, when
 cannot be asked or has no run of it, tools/ci.sh's record here saying `result: pass`; and the
 test against the last release: the job previous-release of a run of the weekly workflow at
 this commit, or tools/previous-release.sh's record here. And the WebRTC pins must be within
-the time stated after Chrome's Stable channel (tools/webrtc/check_stable.py, asked online).
+the time stated after Chrome's Stable channel (tools/webrtc/check_stable.py, asked online), and
+a run of the libwebrtc workflow must have built the same archives again.
 --no-ci-check, --no-previous-check and --no-webrtc-check leave each out, said loudly.
 Every build must be a release build (not debug or profile) made from the commit checked out
 here with no changes, holding that build and trusting exactly the keys RELEASE_KEYS names
@@ -1290,7 +1291,7 @@ def main():
     parser.add_argument("--no-webrtc-check", action="store_true",
                         help="make the release although the WebRTC pins could not be checked "
                              "against Chrome's Stable channel, or are behind it past the time "
-                             "stated (said loudly)")
+                             "stated, or no run built libwebrtc again the same (said loudly)")
     parser.add_argument("--ci-builds", type=pathlib.Path,
                         help="the folder tools/beta/ci_builds.py fetch made: every build given "
                              "must be the one GitHub built and attested there")

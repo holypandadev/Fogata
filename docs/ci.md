@@ -29,9 +29,10 @@ What GitHub's computers cover, and what they do not:
   `linux` runs every other step. Each job's own record must show every step of its half run
   and passed (the record of a half says `split: app` or `split: checks`, the other half's
   parts `elsewhere`, and never `result: pass`, so the pre-push hook refuses it). Of the
-  smoke test's desktops only `x11` (Xvfb) runs there; the KDE ones (`wayland`, `xwayland`,
+  smoke test's desktops only `x11` (Xvfb) and `quit` (one copy's quit on Wayland, through
+  software EGL, on a headless Weston) run there; the KDE ones (`wayland`, `xwayland`,
   `bare`: the desktop portal's screen sharing) need a GPU render node and are skipped. The
-  job fails unless at least one desktop ran the smoke test and passed. The KDE desktops run
+  job fails unless a desktop ran the smoke test and passed, and `quit` too. The KDE desktops run
   only on the computers of the people who push, through the pre-push hook.
 - macOS: `tools/check.sh --no-advisories --no-codegen`, `dart format`, `flutter analyze` and
   `flutter test`;
@@ -441,7 +442,10 @@ then she presses it again and shares (where the list is already open when the se
 comes, that press closes it, as a double click does; with one screen and no window there is
 no list and the button shares at once); Bea watches the screen and frames must keep coming. Ana
 sends Bea a file, Bea downloads it, and both leave. A copy that ends by itself is named as a
-crash, with its signal or exception code.
+crash, with its signal or exception code. On Linux each copy is then asked to quit (SIGTERM,
+which quits as the tray's Quit does) and must end by itself with status 0: a crash as it
+quits fails, and so does a hang, whether its own limit of 10 s ends it or it still runs after
+30 s (`tools/test_smoke_linux.py` checks this judging with stand-ins of the application).
 
 The screen goes through each system's own path: the app's list of screens and windows (filled
 by libwebrtc's desktop media list) on X11, Windows and macOS, and under Wayland the desktop
@@ -449,7 +453,7 @@ portal's dialog (xdg-desktop-portal, PipeWire).
 
 | System | Script | Desktop | Unattended |
 | --- | --- | --- | --- |
-| Linux | `tools/smoke-linux.sh [wayland] [xwayland] [bare] [x11]` | see below | yes, in `tools/ci.sh --full` |
+| Linux | `tools/smoke-linux.sh [wayland] [xwayland] [bare] [x11] [quit]` | see below | yes, in `tools/ci.sh --full` |
 | Windows | `tools/smoke-windows.ps1 [-NoBuild] [-Out <folder>]` | the computer's own | on a test machine with virtual sound devices only, in its CI leg |
 | macOS | `tools/smoke-macos.sh build`, then `run` | the computer's own | no: see below |
 
@@ -482,10 +486,16 @@ camera, session bus or portal:
 - `x11`: Xvfb inside `tools/call-lab/session.sh`, no session bus, as the other integration
   tests. With no window manager the system lists only the screen, which the button shares at
   once: there is no list to cancel there.
+- `quit`: only the quit, for computers with no GPU: one copy on Wayland, on a headless Weston
+  inside `tools/call-lab/session.sh`, drawing through Mesa's software EGL. It makes its
+  profile, draws its home page and is asked to quit. Quitting where the application draws
+  through EGL once ended in a crash every time, and `x11` does not draw through it. KWin needs
+  its GPU only to share a screen, which this does not do. Where Mesa gives the window no
+  OpenGL it is skipped, saying so.
 
 It needs `unshare` with unprivileged user namespaces, `kwin_wayland`, `Xwayland`,
 `dbus-daemon`, PipeWire, WirePlumber, `xdg-desktop-portal` and `xdg-desktop-portal-kde`,
-`kbuildsycoca6`, `python3` with `dbus` and `gi` (Atspi), a GPU render node, and `Xvfb`; a
+`kbuildsycoca6`, `python3` with `dbus` and `gi` (Atspi), a GPU render node, `Xvfb` and `weston`; a
 desktop missing one of them is skipped, naming it.
 
 On macOS the copies are an application of their own, `Fogata Smoke.app`

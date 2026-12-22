@@ -180,7 +180,7 @@ func loadedAsset(_ video: OpenedVideo) -> AVURLAsset {
 check(fourcc("av01") == 0x6176_3031, "a four-character code is read as the system's")
 if let video = OpenedVideo(path: clip, heads: mp4) {
   let asset = loadedAsset(video)
-  check(codecsAllowed(asset), "the clip's H.264 is read")
+  check(codecsAllowed(asset, of: video), "the clip's H.264 is read")
   withExtendedLifetime(asset) {}
 }
 // Pictures larger than may be shown are refused by what the file says, before any decoder: the
@@ -194,7 +194,7 @@ if var bytes = FileManager.default.contents(atPath: clip),
   try! bytes.write(to: large)
   if let video = OpenedVideo(path: large.path, heads: mp4) {
     let asset = loadedAsset(video)
-    check(!asset.tracks.isEmpty && !codecsAllowed(asset), "a picture of 16383 by 16383 is not read")
+    check(!asset.tracks.isEmpty && !codecsAllowed(asset, of: video), "a picture of 16383 by 16383 is not read")
     withExtendedLifetime(asset) {}
   } else {
     check(false, "the clip made large is opened")
@@ -202,33 +202,111 @@ if var bytes = FileManager.default.contents(atPath: clip),
 } else {
   check(false, "the clip has an H.264 track")
 }
-let prores = scratch.appendingPathComponent("prores.mov")
-if let writer = try? AVAssetWriter(outputURL: prores, fileType: .mov) {
-  let input = AVAssetWriterInput(
-    mediaType: .video,
-    outputSettings: [
-      AVVideoCodecKey: AVVideoCodecType.proRes422, AVVideoWidthKey: 64, AVVideoHeightKey: 64,
-    ])
+// The file's index left as it was, and the stream itself saying more (audit 22-Dec): in the
+// headers the index keeps, the clip's SPS made one of 16368 by 16368 (zeros after it, as it is
+// shorter), and in the first picture, whose first unit, an encoder's notes, is made that SPS.
+let largeSps: [UInt8] = [0x67, 0x42, 0x00, 0x33, 0xDA, 0x00, 0x3F, 0xF0, 0x07, 0xFF, 0x90]
+func number(_ data: Data, _ at: Int, _ bytes: Int) -> Int {
+  data[at..<at + bytes].reduce(0) { $0 << 8 | Int($1) }
+}
+if let whole = FileManager.default.contents(atPath: clip),
+  let record = whole.range(of: Data("avcC".utf8)),
+  let chunks = whole.range(of: Data("stco".utf8), in: record.upperBound..<whole.count)
+{
+  let sps = record.upperBound + 8
+  let unit = number(whole, chunks.upperBound + 8, 4) + 4
+  let places = [
+    ("headers", sps, number(whole, sps - 2, 2), UInt8(7)),
+    ("first picture", unit, number(whole, unit - 4, 4), UInt8(6)),
+  ]
+  for (name, at, size, kind) in places {
+    check(whole[at] & 0x1F == kind && size >= largeSps.count, "the clip has a unit to change in its \(name)")
+    var lies = whole
+    lies.replaceSubrange(
+      at..<at + size, with: largeSps + [UInt8](repeating: 0, count: size - largeSps.count))
+    let path = scratch.appendingPathComponent("lies in \(name).mp4").path
+    try! lies.write(to: URL(fileURLWithPath: path))
+    if let video = OpenedVideo(path: path, heads: mp4) {
+      let asset = loadedAsset(video)
+      let told = asset.tracks(withMediaType: .video).first?.naturalSize
+      check(told == CGSize(width: 480, height: 270), "a file that says 480 by 270 still says so")
+      check(
+        !codecsAllowed(asset, of: video), "but is not read with 16368 by 16368 in its \(name)")
+      withExtendedLifetime(asset) {}
+    } else {
+      check(false, "the clip with another size in its \(name) is opened")
+    }
+  }
+} else {
+  check(false, "the clip has an avcC box")
+}
+
+/// A movie of two 64 by 64 pictures in `codec`; nil when this Mac has no encoder of it.
+func movie(_ codec: AVVideoCodecType, _ name: String) -> URL? {
+  let url = scratch.appendingPathComponent(name)
+  guard let writer = try? AVAssetWriter(outputURL: url, fileType: .mov) else { return nil }
+  let settings: [String: Any] = [
+    AVVideoCodecKey: codec, AVVideoWidthKey: 64, AVVideoHeightKey: 64,
+  ]
+  guard writer.canApply(outputSettings: settings, forMediaType: .video) else { return nil }
+  let input = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
   let frames = AVAssetWriterInputPixelBufferAdaptor(
     assetWriterInput: input, sourcePixelBufferAttributes: nil)
   writer.add(input)
-  writer.startWriting()
+  guard writer.startWriting() else { return nil }
   writer.startSession(atSourceTime: .zero)
   for i in 0..<2 {
     var buffer: CVPixelBuffer?
     CVPixelBufferCreate(nil, 64, 64, kCVPixelFormatType_32BGRA, nil, &buffer)
-    while !input.isReadyForMoreMediaData { usleep(1000) }
-    frames.append(buffer!, withPresentationTime: CMTime(value: CMTimeValue(i), timescale: 10))
+    while !input.isReadyForMoreMediaData && writer.status == .writing { usleep(1000) }
+    guard frames.append(buffer!, withPresentationTime: CMTime(value: CMTimeValue(i), timescale: 10))
+    else { return nil }
   }
   input.markAsFinished()
   let done = DispatchSemaphore(value: 0)
   writer.finishWriting { done.signal() }
   _ = done.wait(timeout: .now() + 10)
-  let quicktime = [VideoHead(bytes: [0, 0, 0, 0] + Array("ftyp".utf8), mask: [0, 0, 0, 0, 255, 255, 255, 255]),
-                   VideoHead(bytes: [0, 0, 0, 0] + Array("wide".utf8), mask: [0, 0, 0, 0, 255, 255, 255, 255])]
+  return writer.status == .completed ? url : nil
+}
+let quicktime = ["ftyp", "wide"].map {
+  VideoHead(bytes: [0, 0, 0, 0] + Array($0.utf8), mask: [0, 0, 0, 0, 255, 255, 255, 255])
+}
+// What this Mac's own encoders write is read: their headers are as the parser takes them.
+for (codec, name) in [(AVVideoCodecType.h264, "h264"), (.hevc, "hevc"), (.jpeg, "jpeg")] {
+  guard let url = movie(codec, "\(name).mov"), let video = OpenedVideo(path: url.path, heads: quicktime)
+  else {
+    print("      no \(name) encoder here: not tried")
+    continue
+  }
+  let asset = loadedAsset(video)
+  check(!asset.tracks.isEmpty && codecsAllowed(asset, of: video), "a movie in \(name) is read")
+  withExtendedLifetime(asset) {}
+  // The pictures' own size made 16383 wide in a JPEG's frame header.
+  if name == "jpeg", var bytes = FileManager.default.contents(atPath: url.path) {
+    var changed = 0
+    var from = 0
+    while let frame = bytes.range(of: Data([0xFF, 0xC0, 0x00, 0x11, 0x08]), in: from..<bytes.count) {
+      bytes.replaceSubrange(frame.upperBound + 2..<frame.upperBound + 4, with: [0x3F, 0xFF])
+      changed += 1
+      from = frame.upperBound
+    }
+    let wide = scratch.appendingPathComponent("wide.mov")
+    try! bytes.write(to: wide)
+    if let video = OpenedVideo(path: wide.path, heads: quicktime) {
+      let asset = loadedAsset(video)
+      check(
+        changed > 0 && !asset.tracks.isEmpty && !codecsAllowed(asset, of: video),
+        "nor one whose first JPEG says it is 16383 wide")
+      withExtendedLifetime(asset) {}
+    }
+  }
+}
+if let prores = movie(.proRes422, "prores.mov") {
   if let video = OpenedVideo(path: prores.path, heads: quicktime) {
     let asset = loadedAsset(video)
-    check(!asset.tracks.isEmpty && !codecsAllowed(asset), "ProRes, which the chat does not offer, is not")
+    check(
+      !asset.tracks.isEmpty && !codecsAllowed(asset, of: video),
+      "ProRes, which the chat does not offer, is not")
     withExtendedLifetime(asset) {}
   } else {
     check(false, "the ProRes movie is opened")

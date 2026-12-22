@@ -380,17 +380,23 @@ for ever: the portal closing the session before the share ran, or never answerin
 - A session closed while the start is pending answers it as failed ("the system closed the
   session"). `CreateSession` and `SelectSources` are given 30 s to be answered; `Start`,
   which waits for the person in the system's dialog, has no limit.
-- The portal's replies are waited for 60 s, not D-Bus's own 25: as it opens the connection
+- The portal's replies to `Start` and `OpenPipeWireRemote` are waited for 60 s, not D-Bus's
+  own 25 (`CreateSession` and `SelectSources` end at their 30 s above): as it opens the connection
   to PipeWire (`OpenPipeWireRemote`), a portal without its "Disable loading module-rt"
   (June 2026) may wait 25 s for itself, and then answers; the share the person had chosen
   failed a moment before (item 54). It now begins then.
 - PipeWire going away while the screen is captured (its connection's error, or the stream
-  unconnected after it ran) ends the share, told as any capture that ends by itself.
+  unconnected after it ran) ends the share, told as any capture that ends by itself. The
+  core also tells errors of a connection that goes on: "unknown resource", for something
+  gone as it was asked for. Those end nothing, here, in the sound of a shared screen or in the
+  silent input (`ConnectionLost` in `linux/pipewire_lost.h`: any core error on the core
+  itself but ENOENT, as PipeWire tells a lost connection with whatever error ended it).
 - What the portal offers (its kinds of source, its cursor modes) is asked for again once it
   has answered a request, if it could not be read at first: a portal still starting gave
   none, and windows or the pointer were left out of the share.
 - `common/cpp/test/portal_session_test.cc` (new, in `run_tests.sh`): the plugin's own code
-  against a portal the test plays on a bus of its own.
+  against a portal the test plays on a bus of its own, and a PipeWire it plays too
+  (`pipewire_fake.{h,cc}`): the connection lost, the stream unconnected and a harmless error.
 
 ## Sound of a shared screen (Linux)
 
@@ -1258,7 +1264,8 @@ The picker's list kept a picture of every window open, for as long as the applic
 - The method `fogataForgetSources` (`desktopCapturer.forgetSources()`) lets go of the lists
   and their pictures. The application calls it when the picker closes with nothing chosen
   and when a share ends. The lists end on the capture worker (Linux and Windows) or the queue
-  that stops captures (macOS), as each waits for a thread of its own.
+  that stops captures (macOS), as each waits for a thread of its own
+  (`common/cpp/test/screen_capture_end_test.cc` checks it for Linux and Windows).
 
 ## Small answers and limits (all platforms)
 

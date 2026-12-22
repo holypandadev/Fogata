@@ -174,6 +174,22 @@ void Restarted() {
   Check(requests.Wait(3) && pwfake::NodesAlive() == 0, "removed");
 }
 
+// An error the connection goes on after leaves the node there, and it is not made again
+// (audit 22-Dec).
+void Harmless() {
+  Requests requests;
+  requests.Ask(true);
+  Check(requests.Wait(1) && pwfake::NodesAlive() == 1, "made before a harmless error");
+  pw_core* core = pwfake::NewestCore();
+  pwfake::Post(core, [core] { pwfake::CoreError(core, -ENOENT, "unknown resource 7 op:1"); });
+  pwfake::Drain(core);
+  requests.Ask(true);
+  Check(requests.Wait(2) && requests.Answer(1) == 1, "still there after a harmless error");
+  Check(pwfake::NewestCore() == core, "on the same connection");
+  requests.Ask(false);
+  Check(requests.Wait(3) && pwfake::NodesAlive() == 0, "removed after a harmless error");
+}
+
 // The plugin goes while requests are still being carried out: none answers after.
 void PluginGone() {
   pwfake::SetAnswer(pwfake::Answer::kBound, 20);
@@ -198,6 +214,7 @@ int main() {
   SlowServer();
   Refused();
   Restarted();
+  Harmless();
   PluginGone();
   if (failures == 0) std::printf("silent_input_test: ok\n");
   return failures == 0 ? 0 : 1;

@@ -9,6 +9,7 @@
 // reduced to what the screen capture uses.
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdio>
 #include <deque>
@@ -109,8 +110,28 @@ class Source : public MediaSource {
   bool UpdateThumbnail() override { return true; }
 };
 
+// The lists made and gone, and the thread the last one ended on.
+std::mutex lists_lock;
+std::condition_variable list_gone;
+int lists_made = 0;
+int lists_gone = 0;
+std::thread::id list_ended_on;
+// While set, a list's end waits: libwebrtc's waits for the list's own thread.
+bool hold_lists = false;
+
 class MediaList : public RTCDesktopMediaList {
  public:
+  MediaList() {
+    std::lock_guard<std::mutex> guard(lists_lock);
+    lists_made++;
+  }
+  ~MediaList() override {
+    std::unique_lock<std::mutex> guard(lists_lock);
+    list_gone.wait_for(guard, std::chrono::seconds(10), [] { return !hold_lists; });
+    list_ended_on = std::this_thread::get_id();
+    lists_gone++;
+    list_gone.notify_all();
+  }
   void RegisterMediaListObserver(MediaListObserver*) override {}
   void DeRegisterMediaListObserver() override {}
   DesktopType type() const override { return kScreen; }
@@ -377,6 +398,43 @@ void Recapture() {
   Check(Ended().size() == 1, "told once");
 }
 
+// The lists of screens and windows let go of when the picker closes (fogataForgetSources):
+// at once for the platform thread, which never waits for a list's end; the next picker
+// lists again (audit 22-Dec).
+void Forget() {
+  Runner runner;
+  TestBase base(&runner);
+  FlutterScreenCapture capture(&base);
+  const int gone = lists_gone;
+  Check(!Share(capture, 30).empty(), "a screen listed and shared");
+  const int made = lists_made;
+  {
+    std::lock_guard<std::mutex> guard(lists_lock);
+    hold_lists = true;
+  }
+  const auto start = std::chrono::steady_clock::now();
+  capture.ForgetDesktopSources();
+  capture.ForgetDesktopSources();
+  Check(std::chrono::steady_clock::now() - start < std::chrono::seconds(5),
+        "forgetting the lists waits for none of them");
+  {
+    std::unique_lock<std::mutex> guard(lists_lock);
+    Check(lists_gone == gone, "a list that waits is not gone yet");
+    hold_lists = false;
+    list_gone.notify_all();
+    Check(list_gone.wait_for(guard, std::chrono::seconds(10),
+                             [gone] { return lists_gone > gone; }),
+          "then the list goes");
+    Check(list_ended_on != std::this_thread::get_id(), "on another thread");
+  }
+  Check(!Share(capture, 30).empty(), "listed and shared again");
+  Check(lists_made > made, "from a new list");
+  for (size_t i = capturers.size() - 2; i < capturers.size(); i++) {
+    Observer(capturers[i])->OnStop(capturers[i]);
+  }
+  runner.RunAll();
+}
+
 // Captures started one after another on the platform thread while libwebrtc's signalling
 // thread ends earlier ones, stopped or failed, as they come.
 void Races() {
@@ -481,6 +539,7 @@ std::unique_ptr<LoopbackCapturer> CreateLoopbackCapturer(const std::string&, boo
 
 int main() {
   Recapture();
+  Forget();
   Races();
   if (failures == 0) std::printf("screen_capture_end_test: ok\n");
   return failures == 0 ? 0 : 1;

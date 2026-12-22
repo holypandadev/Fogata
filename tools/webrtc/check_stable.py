@@ -28,6 +28,9 @@ oldest release read that it counts, wherever it is: a respin of the older milest
 first release of the new one (Stable going back and forth between them), or a release without
 a WebRTC commit, neither stops nor restarts a clock.
 
+What cannot be told (no release names its WebRTC commit, or chromiumdash does not say when
+one that counts came out) is a warning here, and release.py makes no release on it.
+
 A failure is exit status 1. The weekly workflow runs it, and so does tools/beta/release.py
 before it makes a release (docs/releasing-beta.md, "Checks before a release"). Prints
 GitHub's ::warning:: and ::error:: lines, which the workflow shows.
@@ -72,10 +75,12 @@ def pinned(text):
 
 def since(releases, newer):
     """When the oldest of `releases` for which `newer` holds came out, in ms, among all of
-    them (one for which it does not hold between them changes nothing); None when
-    chromiumdash gives no time. Past the releases read, it is at least that old."""
-    times = [r["time"] for r in releases if newer(r) and r.get("time") is not None]
-    return min(times) if times else None
+    them (one for which it does not hold between them changes nothing), and whether
+    chromiumdash gave the time of every one: (None, False) when it gave none. Past the
+    releases read, it is at least that old."""
+    counted = [r.get("time") for r in releases if newer(r)]
+    times = [t for t in counted if t is not None]
+    return (min(times) if times else None), len(times) == len(counted)
 
 
 def version_key(release):
@@ -89,7 +94,8 @@ def verdict(pins, releases, branches, now_ms, branch_log=None):
     `branches`, {milestone: WebRTC branch}, at `now_ms`. `branch_log()` gives the commits of
     pins.sh's branch-head, newest first, or None when they cannot be read; asked only when
     no release ships pins.sh's commit. Level is "ok", "warning", "unknown" (nothing could be
-    compared: a warning here, but a release is not made on it) or "error"."""
+    compared, or not since when pins.sh is behind: a warning here, but a release is not made
+    on it) or "error"."""
     milestone, branch, commit = pins
     # The newest milestone read, and its newest release: Stable can go back to the older
     # milestone for a while after the new one first shipped.
@@ -101,12 +107,17 @@ def verdict(pins, releases, branches, now_ms, branch_log=None):
                          f"says {branches[milestone]}")
 
     def late(newer, days, text):
-        first = since(releases, newer)
+        first, all_dated = since(releases, newer)
+        # The time already past may be over the limit: not known to be within it, so no
+        # release is made on it (audit 22-Dec, RT203).
+        undated = f"{text} (since when, chromiumdash does not say)"
         if first is None:
-            return "warning", f"{text} (since when, chromiumdash does not say)"
+            return "unknown", undated
         age = (now_ms - first) // DAY_MS
         if age > days:
             return "error", f"{text}, for {age} days: past the {days} days to take it"
+        if not all_dated:
+            return "unknown", undated
         return "warning", f"{text}, for {age} days: to take within {days} days of Chrome"
 
     def webrtc(release):

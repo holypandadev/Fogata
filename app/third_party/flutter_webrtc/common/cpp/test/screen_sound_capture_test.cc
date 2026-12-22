@@ -11,6 +11,7 @@
 #include <unistd.h>
 
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <climits>
 #include <cstdio>
@@ -275,6 +276,32 @@ void Restarted() {
   pwfake::SetReachable(true);
 }
 
+// An error the connection goes on after (another application's stream gone while the capture
+// was binding it) is not a lost one: nothing is torn down (audit 22-Dec). One that ends it
+// need not be EPIPE.
+void Harmless() {
+  PipeWireAppsCapturer capture;
+  Check(capture.Start(nullptr), "the capture starts before a harmless error");
+  pw_core* core = pwfake::NewestCore();
+  const uint32_t in = Inputs(core);
+  pwfake::Post(core, [core] {
+    Stereo(core, 40, 30);
+    pwfake::NodeInfo(core, 40,
+                     {{PW_KEY_APP_PROCESS_ID, "5151"}, {PW_KEY_APP_PROCESS_BINARY, "player"}});
+    pwfake::CoreError(core, -ENOENT, "unknown resource 7 op:1");
+  });
+  std::this_thread::sleep_for(std::chrono::milliseconds(300));
+  Check(pwfake::NewestCore() == core && !pwfake::Disconnected(core),
+        "the same connection after a harmless error");
+  Expect(core, {{41, in + 1}, {42, in + 2}}, "a player after a harmless error");
+  if (pwfake::NewestCore() != core) return;
+  pwfake::Post(core, [core] { pwfake::CoreError(core, -EPROTO, "connection error"); });
+  for (int i = 0; i < 300 && pwfake::NewestCore() == core; i++) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  Check(pwfake::NewestCore() != core, "connected again after an error that is not EPIPE");
+}
+
 // The server's events keep coming on PipeWire's thread (outputs, their properties and
 // ports, outputs going) while the platform thread stops the capture at any moment of
 // them, as a share that ends while applications come and go.
@@ -321,6 +348,7 @@ int main() {
   OneProgram();
   NoServer();
   Restarted();
+  Harmless();
   Races();
   if (failures == 0) std::printf("screen_sound_capture_test: ok\n");
   return failures == 0 ? 0 : 1;

@@ -220,6 +220,7 @@ fi
 python3 -I -B tools/beta/test_release.py
 python3 -I -B tools/beta/test_ci_builds.py
 python3 -I -B tools/test_ci.py
+python3 -I -B tools/test_smoke_linux.py
 python3 -I -B tools/test_native_build.py
 python3 -I -B tools/test_third_party_notices.py
 python3 -I -B tools/test_desktop_entry.py
@@ -237,6 +238,13 @@ c++ -std=c++17 -Wall -Wextra -Werror app/packages/fogata_video/common/test/video
     -o "$head_test"
 "$head_test" > /dev/null
 rm -f "${head_test:?}"
+# The size a video's own stream says, which the macOS and Windows players check before any
+# decoder runs.
+size_test=$(mktemp)
+c++ -std=c++17 -Wall -Wextra -Werror app/packages/fogata_video/common/test/stream_size_test.cpp \
+    -o "$size_test"
+"$size_test" app/integration_test/clip.mp4 > /dev/null
+rm -f "${size_test:?}"
 if [[ $(uname) == Linux ]]; then
     # The Linux player's opening of a file: once, a plain file only, nothing left open.
     open_test=$(mktemp)
@@ -253,9 +261,12 @@ if [[ $(uname) == Linux ]]; then
         app/packages/fogata_video/common/test/video_head_test.cpp -o "$head_test"
     "$head_test" > /dev/null
     c++ -std=c++17 -Wall -Wextra -Werror "${sanitize[@]}" \
+        app/packages/fogata_video/common/test/stream_size_test.cpp -o "$size_test"
+    "$size_test" app/integration_test/clip.mp4 > /dev/null
+    c++ -std=c++17 -Wall -Wextra -Werror "${sanitize[@]}" \
         app/packages/fogata_video/linux/test/open_video_test.cc -o "$open_test"
     "$open_test" app/integration_test/clip.mp4 > /dev/null
-    rm -f "${head_test:?}" "${open_test:?}"
+    rm -f "${head_test:?}" "${size_test:?}" "${open_test:?}"
 fi
 if [[ $(uname) == Darwin ]]; then
     tools/beta/test-macos-updater.sh

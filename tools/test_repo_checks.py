@@ -401,10 +401,33 @@ class WebrtcStable(unittest.TestCase):
                                    self.stable(157, days_ago=days + 1),
                                    self.stable(156, days_ago=40))
         self.assertEqual(level, "error", text)
-        # Without dates, a warning as before.
-        undated = self.stable(157)
-        del undated["time"]
-        self.assertEqual(self.verdict(pins, undated)[0], "warning")
+
+    def test_not_known_since_when_is_not_within_the_time(self):
+        # Audit 22-Dec, RT203: a warning let a release through.
+        pins = (156, "8078", self.COMMIT)
+        new = "2" * 40
+
+        def undated(*args, **kwargs):
+            release = self.stable(*args, **kwargs)
+            del release["time"]
+            return release
+
+        # A milestone behind, and newer merges to take, with no date at all.
+        level, text = self.verdict(pins, undated(157))
+        self.assertEqual(level, "unknown", text)
+        self.assertIn("chromiumdash does not say", text)
+        level, text = self.verdict(pins, undated(156, new, 1), self.stable(156, None, 30))
+        self.assertEqual(level, "unknown", text)
+        # Of two that count, the older has none: the newer's says too little...
+        level, text = self.verdict(pins, self.stable(157, days_ago=1), undated(157, days_ago=9))
+        self.assertEqual(level, "unknown", text)
+        # ...unless it is past the time already.
+        level, text = self.verdict(
+            pins, self.stable(157, days_ago=check_stable.MOVE_MILESTONE_DAYS + 1),
+            undated(157, days_ago=60))
+        self.assertEqual(level, "error", text)
+        # One that does not count needs none.
+        self.assertEqual(self.verdict(pins, self.stable(157), undated(156))[0], "warning")
 
     def test_stable_going_back_and_forth_does_not_restart_a_clock(self):
         pins = (156, "8078", self.COMMIT)

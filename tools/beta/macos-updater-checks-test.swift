@@ -37,6 +37,14 @@ if Checks.installedBuild(folder.appendingPathComponent("installed.app")) != inst
   print("FAIL: the installed bundle's build is not read as \(installed)")
   failed += 1
 }
+// One macOS cannot open at all is down at once, not once its time to show up is over.
+if Watch.newVersion(
+  mark: { false }, running: { false }, launch: { .failed }, most: 0.5, appear: 60, pause: 0.01)
+  != .down
+{
+  print("FAIL: a new version that cannot be opened is waited for")
+  failed += 1
+}
 for (text, build) in [("7", UInt64(7)), ("0012", 12), ("", nil), ("1.2", nil), ("-3", nil),
   ("٣", nil), ("99999999999999999999", nil)] as [(String, UInt64?)]
 {
@@ -50,15 +58,24 @@ if Checks.build(7) != nil {
   failed += 1
 }
 // A new version that says it is up, one that ends before that, one that starts itself again,
-// and one that runs on without a word.
-typealias Case = (name: String, up: Int?, runs: (Int) -> Bool, is: Watch.Outcome)
+// and one that runs on without a word; and one macOS takes long to open, which is not one that
+// ended (audit 22-Dec). `opened` is the look at which macOS says it opened it (nil, never).
+typealias Case = (
+  name: String, up: Int?, opened: Int?, runs: (Int) -> Bool, appear: TimeInterval,
+  is: Watch.Outcome
+)
 let watched: [Case] = [
-  ("comes up", 3, { _ in true }, .up),
-  ("came up and was quit", 2, { $0 < 2 }, .up),
-  ("ends before it is up", nil, { $0 < 3 }, .down),
-  ("never started", nil, { _ in false }, .down),
-  ("starts itself again", 6, { $0 != 2 }, .up),
-  ("runs on without a word", nil, { _ in true }, .unknown),
+  ("comes up", 3, 0, { _ in true }, 60, .up),
+  ("came up and was quit", 2, 0, { $0 < 2 }, 60, .up),
+  ("ends before it is up", nil, 0, { $0 < 3 }, 60, .down),
+  ("was opened and never ran", nil, 0, { _ in false }, 60, .down),
+  ("starts itself again", 6, 0, { $0 != 2 }, 60, .up),
+  ("runs on without a word", nil, 0, { _ in true }, 60, .unknown),
+  ("is slow to open", 12, 8, { $0 >= 8 }, 60, .up),
+  ("is slow to open and runs before macOS says so", 12, nil, { $0 >= 8 }, 60, .up),
+  ("is slow to open and ends before it is up", nil, nil, { (8..<11).contains($0) }, 60, .down),
+  ("is slow to open and ends unseen", nil, 8, { _ in false }, 60, .down),
+  ("never opens", nil, nil, { _ in false }, 0.1, .down),
 ]
 for one in watched {
   var looks = 0
@@ -67,7 +84,8 @@ for one in watched {
     running: {
       looks += 1
       return one.runs(looks)
-    }, most: 0.5, pause: 0.01)
+    }, launch: { one.opened.map { looks >= $0 } ?? false ? .opened : .asked },
+    most: 0.5, appear: one.appear, pause: 0.01)
   if outcome != one.is {
     print("FAIL: a new version that \(one.name): \(outcome)")
     failed += 1

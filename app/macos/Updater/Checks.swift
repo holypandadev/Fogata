@@ -92,6 +92,27 @@ enum Checks {
   }
 }
 
+/// What macOS answered to opening an application, told on a thread of its own, maybe long
+/// after `open` (main.swift) stopped waiting for it.
+final class Launch: @unchecked Sendable {
+  enum State { case asked, opened, failed }
+
+  private let lock = NSLock()
+  private var told = State.asked
+
+  var state: State {
+    lock.lock()
+    defer { lock.unlock() }
+    return told
+  }
+
+  func answer(_ state: State) {
+    lock.lock()
+    defer { lock.unlock() }
+    told = state
+  }
+}
+
 /// Whether a new version just put in place and opened came up.
 enum Watch {
   enum Outcome { case up, down, unknown }
@@ -99,14 +120,22 @@ enum Watch {
   /// Looks every `pause` seconds, for `most` seconds at most: up once `mark` says so (the
   /// mark it leaves as its core starts), down when no copy runs any more without it
   /// (`running` asked twice, for one that starts itself again), unknown for one that still
-  /// runs then, which is left running.
+  /// runs then, which is left running. One not seen to run yet, whose `launch` macOS has not
+  /// answered, is still being opened (a first launch can take macOS longer than `open` waits,
+  /// as it checks the whole bundle), not one that ended: it has `appear` seconds to show up
+  /// (audit 22-Dec).
   static func newVersion(
-    mark: () -> Bool, running: () -> Bool, most: TimeInterval, pause: TimeInterval = 1
+    mark: () -> Bool, running: () -> Bool, launch: () -> Launch.State, most: TimeInterval,
+    appear: TimeInterval = 300, pause: TimeInterval = 1
   ) -> Outcome {
-    let end = Date().addingTimeInterval(most)
+    let start = Date()
+    let end = start.addingTimeInterval(most)
+    var seen = false
     while Date() < end {
       if mark() { return .up }
-      if !running() {
+      if running() {
+        seen = true
+      } else if seen || launch() != .asked || Date().timeIntervalSince(start) >= appear {
         Thread.sleep(forTimeInterval: pause)
         if mark() { return .up }
         if !running() { return .down }

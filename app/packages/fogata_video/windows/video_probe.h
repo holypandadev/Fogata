@@ -15,6 +15,7 @@
 #include <string>
 #include <vector>
 
+#include "../common/stream_size.h"
 #include "../common/video_head.h"
 
 namespace fogata_video {
@@ -85,11 +86,13 @@ bool ProbeHeld(const HeldVideo& video, int max_width, Probe* out,
 // received file reaches. Other kinds of stream are not decoded at all.
 bool CodecAllowed(const GUID& major, const GUID& subtype);
 
-// Whether every stream `reader` lists may be decoded, in its codec and, where the file says
-// it, the size of its pictures; and it lists one at least, and no more than 64.
+// Whether every stream `reader` lists may be decoded, in its codec and, where the file or the
+// headers it keeps apart from the pictures say it, the size of its pictures; and it lists one
+// at least, and no more than 64.
 bool CodecsAllowed(IMFSourceReader* reader);
 
-// The same, of the video held; it reads the file's index to know.
+// The same, of the video held, and of the size the first picture of each of its video streams
+// says itself; it reads the file's index and those pictures, still compressed, to know.
 bool CodecsAllowed(const HeldVideo& video);
 
 // Whether a picture of this size is read at all.

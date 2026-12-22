@@ -4,7 +4,7 @@
 # its voice room, the camera, the screen shared with the room's button and watched, a file,
 # leaving), in the kinds of desktop people run it in:
 #
-#     tools/smoke-linux.sh [<desktop>...]   (by default all of them: wayland xwayland bare x11)
+#     tools/smoke-linux.sh [<desktop>...]   (by default all: wayland xwayland bare x11 quit)
 #
 #   wayland  a KDE Plasma Wayland session of its own (tools/smoke-wayland/session.sh: KWin
 #            on a virtual output, Xwayland, its own session bus, PipeWire and desktop
@@ -21,6 +21,14 @@
 #            (tools/call-lab/session.sh), with no session bus, as the other integration
 #            tests run; with no window manager the system lists only the screen, which the
 #            button shares at once, with no list
+#   quit     only the quit, on Wayland where no GPU is needed: one copy, in a sound session as
+#            x11's, on a Weston with no output, drawing through Mesa's software EGL. It makes
+#            its profile and is asked to quit: the crash of item 64 happened only where the
+#            application draws through EGL, which on X11 it does not. No screen is shared: that
+#            is what KWin needs a GPU for (audit 22-Dec)
+#
+# In every desktop, a copy that is done is asked to quit (SIGTERM, which it takes as the
+# tray's Quit) and must end by itself, in order and in time.
 #
 # Nothing reaches the computer's own screen, sound, camera or desktop session: see the two
 # session scripts. The copies get a made-up camera (FOGATA_TEST_CAMERA=1) and no microphone.
@@ -28,7 +36,7 @@
 # unless FOGATA_SMOKE_BUNDLE names one already built.
 #
 # Exits 0 when every desktop passed, 1 when one failed (a copy that died is named with its
-# signal: a crash), and 3 when none could run here (each skipped one is named with why).
+# signal: a crash; one that hangs as it quits fails too), and 3 when none could run here (each skipped one is named with why).
 # A desktop that cannot be built here (no GPU render node for KWin's screen sharing, no
 # unprivileged namespaces, a program missing) is skipped, not failed. FOGATA_SMOKE_OUT keeps
 # each run's logs and folders there; without it they go in a folder of their own under
@@ -47,6 +55,64 @@ if [ "${SMOKE_INSIDE:-}" = 1 ]; then
   pactl load-module module-null-sink sink_name=smoke_out \
     sink_properties=device.description=FogataSmokeOut > /dev/null || exit 1
   pactl set-default-sink smoke_out
+  # How long a copy asked to quit may take, in seconds: past 10 it ends itself with SIGKILL
+  # (LastResort in app/lib/src/window.dart), unless its event loop hangs too.
+  quit_limit=${FOGATA_SMOKE_QUIT_TIMEOUT:-30}
+  # Whether a copy asked to quit ended in order, by its status (empty: it runs still).
+  judge_quit() { # role status
+    case $2 in
+      0) return 0 ;;
+      '') echo "  copy $1 HUNG as it quit: still running $quit_limit s after it was asked" ;;
+      137) echo "  copy $1 HUNG as it quit: ended by its own limit (SIGKILL)" ;;
+      143) echo "  copy $1 did not quit in order: SIGTERM ended it at once" ;;
+      *)
+        if [ "$2" -gt 128 ]; then
+          echo "  copy $1 CRASHED as it quit: signal $(($2 - 128)) ($(kill -l $(($2 - 128)) 2> /dev/null))"
+        else
+          echo "  copy $1 quit with status $2"
+        fi
+        ;;
+    esac
+    return 1
+  }
+
+  if [ "${SMOKE_QUIT_ONLY:-}" = 1 ]; then
+    env FOGATA_ROLE=a FOGATA_SMOKE="$out/meet" FOGATA_DATA_DIR="$out/a" \
+      FOGATA_DOWNLOADS="$out/dl-a" FOGATA_TEST_CAMERA=1 LP_NUM_THREADS=2 RUST_LOG=warn \
+      "$@" timeout "$limit" "$SMOKE_BUNDLE" > "$out/a.out" 2>&1 &
+    copy=$!
+    end=$((SECONDS + limit))
+    until grep -qs ' home$' "$out/meet/a.log"; do
+      if [ -e "$out/meet/a-result.txt" ] || ! kill -0 "$copy" 2> /dev/null || [ $SECONDS -ge $end ]; then
+        echo "  the copy never got to its home page: $(tail -n 1 "$out/meet/a.log" 2> /dev/null)"
+        kill -KILL $(pgrep -P "$copy") "$copy" 2> /dev/null
+        exit 1
+      fi
+      sleep 0.5
+    done
+    # Some frames of its home page drawn.
+    sleep "${FOGATA_SMOKE_SETTLE:-5}"
+    kill -TERM "$copy" 2> /dev/null
+    end=$((SECONDS + quit_limit))
+    while kill -0 "$copy" 2> /dev/null && [ $SECONDS -lt $end ]; do sleep 0.2; done
+    status=
+    if ! kill -0 "$copy" 2> /dev/null; then
+      wait "$copy"
+      status=$?
+    fi
+    kill -KILL $(pgrep -P "$copy") "$copy" 2> /dev/null
+    judge_quit a "$status" || exit 1
+    # Without OpenGL the application starts again with Flutter's software renderer
+    # (app/linux/runner/my_application.cc), and its quit says nothing of EGL's.
+    if grep -q "OpenGL cannot draw the window" "$out/a.out"; then
+      echo "smoke session: Mesa gave the window no OpenGL here, so its quit was not tried" >&2
+      grep -m 1 "OpenGL cannot draw the window" "$out/a.out" >&2
+      exit 3
+    fi
+    echo "  the copy quit"
+    exit 0
+  fi
+
   declare -A pid
   for role in a b; do
     env FOGATA_ROLE=$role FOGATA_SMOKE="$out/meet" FOGATA_DATA_DIR="$out/$role" \
@@ -79,9 +145,14 @@ if [ "${SMOKE_INSIDE:-}" = 1 ]; then
     [ -n "${gone_at:-}" ] && [ $((SECONDS - gone_at)) -gt 60 ] && break
     sleep 1
   done
-  # A copy that wrote its result still has to quit, and a crash as it does counts (item 64:
-  # every quit where Flutter drew through EGL ended in one, after the result).
-  end=$((SECONDS + 30))
+  # A copy that wrote its result still has to quit, and a crash or a hang as it does counts
+  # (item 64: every quit where Flutter drew through EGL ended in a crash, after the result). An
+  # integration test's window stays open when its test ends, so it is asked to: before, the
+  # copies were only waited for, then killed, and no quit was ever tried (audit 22-Dec).
+  for role in a b; do
+    [ -e "$out/meet/$role-result.txt" ] && kill -TERM "${pid[$role]}" 2> /dev/null
+  done
+  end=$((SECONDS + quit_limit))
   for role in a b; do
     [ -e "$out/meet/$role-result.txt" ] || continue
     while kill -0 "${pid[$role]}" 2> /dev/null && [ $SECONDS -lt $end ]; do sleep 0.2; done
@@ -94,7 +165,9 @@ if [ "${SMOKE_INSIDE:-}" = 1 ]; then
       wait "${pid[$role]}"
       s=$?
     fi
-    if [ -n "$s" ] && [ "$s" -gt 128 ] && [ "$s" != 143 ]; then
+    if [ "$what" = passed ] && ! judge_quit "$role" "$s"; then
+      ok=1
+    elif [ -n "$s" ] && [ "$s" -gt 128 ] && [ "$s" != 143 ]; then
       echo "  copy $role CRASHED: signal $((s - 128)) ($(kill -l $((s - 128)) 2> /dev/null))" \
         "after: $(tail -n 1 "$out/meet/$role.log" 2> /dev/null)"
       ok=1
@@ -105,17 +178,17 @@ if [ "${SMOKE_INSIDE:-}" = 1 ]; then
       echo "  copy $role: ${what:-no result} (exit ${s:-running})"
       ok=1
     else
-      echo "  copy $role passed"
+      echo "  copy $role passed, and quit"
     fi
   done
   for role in a b; do
-    kill "${pid[$role]}" 2> /dev/null
+    kill -KILL $(pgrep -P "${pid[$role]}") "${pid[$role]}" 2> /dev/null
   done
   wait 2> /dev/null
   exit $ok
 fi
 
-all=(wayland xwayland bare x11)
+all=(wayland xwayland bare x11 quit)
 desktops=("$@")
 [ ${#desktops[@]} -gt 0 ] || desktops=("${all[@]}")
 limit=${FOGATA_SMOKE_TIMEOUT:-900}
@@ -183,6 +256,27 @@ for desktop in "${desktops[@]}"; do
           shift 2
           "$@"' _ "$out/session" "$n" "${common[@]}" "$0" env DISPLAY=":$n" \
           XDG_SESSION_TYPE=x11 GDK_BACKEND=x11 DBUS_SESSION_BUS_ADDRESS=disabled:
+      fi
+      ;;
+    quit)
+      if ! command -v weston > /dev/null; then
+        echo "smoke session: missing weston" >&2
+        (exit 3)
+      else
+        # shellcheck disable=SC2016 # expanded by the inner shell
+        tools/call-lab/session.sh "$out/session" bash -c '
+          out=$1
+          shift
+          weston --backend=headless --renderer=pixman --shell=kiosk --socket=wayland-smoke \
+            --width=1600 --height=900 --idle-time=0 --no-config > "$out/weston.log" 2>&1 &
+          for _ in $(seq 100); do [ -S "$XDG_RUNTIME_DIR/wayland-smoke" ] && break; sleep 0.1; done
+          if ! [ -S "$XDG_RUNTIME_DIR/wayland-smoke" ]; then
+            echo "smoke session: Weston did not start (see $out/weston.log)" >&2
+            exit 1
+          fi
+          "$@"' _ "$out/session" env -u FOGATA_SMOKE_SHARE SMOKE_INSIDE=1 SMOKE_QUIT_ONLY=1 \
+          SMOKE_OUT="$out" SMOKE_LIMIT="$limit" SMOKE_BUNDLE="$bundle" "$0" \
+          env WAYLAND_DISPLAY=wayland-smoke XDG_SESSION_TYPE=wayland GDK_BACKEND=wayland
       fi
       ;;
     *)

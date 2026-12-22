@@ -190,7 +190,17 @@ name, in the release's notes for the maintainers, never passed over in silence.
    milestone within 21 days of its first Stable release; two milestones behind never
    passes. `release.py` asks it itself (online, chromiumdash) and refuses the release
    otherwise; the weekly workflow runs it too, a warning while the time runs and a failure
-   once it has run out. Moving is `docs/native-components.md`'s libwebrtc row.
+   once it has run out. Where it cannot be told since when a merge or a milestone is late (no
+   dates to be had), the release is refused too. Moving is `docs/native-components.md`'s
+   libwebrtc row.
+9. **The libwebrtc archives built again the same.** `release.py` refuses the release unless a
+   run of the `libwebrtc` workflow passed, building the archives again byte for byte, at a
+   commit with this one's sources, scripts and hashes of them (`tools/webrtc`,
+   `libwebrtc.yml`, `libwebrtc_version.ini`, `app/macos/WebRTC-SDK.podspec`). It need not be
+   this commit: while none of those change, the run made when they last did serves. Without
+   one: `gh workflow run libwebrtc.yml --repo holypandadev/Fogata --ref <branch>`, hours
+   before the release, and `git fetch` that branch, so that `release.py` can compare its
+   commit with this one. `--no-webrtc-check` leaves out this and the check of 8.
 
 A call between two real networks cannot be made from one local network: the network lab
 and the public-address check of 3 stand in for it, and the notes of the release say that

@@ -15,6 +15,8 @@
 #include <mutex>
 #include <string>
 
+#include "pipewire_lost.h"
+
 namespace flutter_webrtc_plugin {
 
 namespace {
@@ -67,10 +69,10 @@ void OnDone(void* data, int seq) {
   pw_thread_loop_signal(s->loop, false);
 }
 
-// An error of the connection itself (id PW_ID_CORE), such as EPIPE when the server
-// goes away: the input is gone, and the next Start makes it again.
+// An error of the connection itself, such as EPIPE when the server goes away: the input is
+// gone, and the next Start makes it again. Not one the connection goes on after.
 void OnCoreError(void* data, uint32_t id, int, int res, const char* message) {
-  if (id != PW_ID_CORE) return;
+  if (!ConnectionLost(id, res)) return;
   auto s = static_cast<Silence*>(data);
   std::cerr << "[SilentInput] connection lost: " << (message ? message : "")
             << " (" << res << ")\n";

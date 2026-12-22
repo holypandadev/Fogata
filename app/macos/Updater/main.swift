@@ -136,8 +136,11 @@ if arguments.count == 3 {
     .processIdentifier
 }
 
-/// Opens `app` as a new instance, with this helper's FOGATA_* settings (a test copy's).
-func open(_ app: URL) {
+/// Opens `app` as a new instance, with this helper's FOGATA_* settings (a test copy's), and
+/// waits 30 seconds at most for macOS to say it did: what is returned is told later still.
+@discardableResult
+func open(_ app: URL) -> Launch {
+  let launch = Launch()
   let configuration = NSWorkspace.OpenConfiguration()
   configuration.createsNewApplicationInstance = true
   configuration.environment = ProcessInfo.processInfo.environment.filter {
@@ -146,9 +149,11 @@ func open(_ app: URL) {
   let done = DispatchSemaphore(value: 0)
   NSWorkspace.shared.openApplication(at: app, configuration: configuration) { _, error in
     if let error = error { say("cannot open \(app.path): \(error.localizedDescription)") }
+    launch.answer(error == nil ? .opened : .failed)
     done.signal()
   }
   _ = done.wait(timeout: .now() + 30)
+  return launch
 }
 
 /// A folder of the helper's own on the installed bundle's volume, which nobody else can
@@ -284,7 +289,7 @@ do {
 let updates = staged.deletingLastPathComponent()
 let watching = files.fileExists(atPath: updates.appendingPathComponent("Fogata.update.lock").path)
 let mark = updates.appendingPathComponent("Fogata.started").path
-open(target)
+let launch = open(target)
 if watching {
   let outcome = Watch.newVersion(
     mark: { files.fileExists(atPath: mark) },
@@ -294,7 +299,7 @@ if watching {
       return NSRunningApplication.runningApplications(
         withBundleIdentifier: "dev.holypanda.fogata"
       ).contains { app in !app.isTerminated && app.bundleURL.flatMap { real($0.path) } == targetReal }
-    }, most: 600)
+    }, launch: { launch.state }, most: 600)
   if outcome == .down {
     say("the new version ended before it was up; the one before is put back")
     let failed = folder.appendingPathComponent("Fogata.failed.app")

@@ -4,6 +4,8 @@
 
 #ifdef HAVE_PIPEWIRE
 
+#include "pipewire_lost.h"
+
 #include <pipewire/pipewire.h>
 #include <spa/param/audio/format-utils.h>
 #include <unistd.h>
@@ -438,9 +440,10 @@ void OnProcess(void* data) {
   pw_stream_queue_buffer(s->stream, buffer);
 }
 
-// An error of the connection itself (id PW_ID_CORE), such as EPIPE as the server goes away.
-void OnCoreError(void* data, uint32_t id, int, int, const char* message) {
-  if (id != PW_ID_CORE) return;
+// An error of the connection itself, such as EPIPE as the server goes away; not one it
+// goes on after.
+void OnCoreError(void* data, uint32_t id, int, int res, const char* message) {
+  if (!ConnectionLost(id, res)) return;
   auto s = static_cast<State*>(data);
   std::cerr << "[ScreenSound] connection lost: " << (message ? message : "") << "\n";
   {
