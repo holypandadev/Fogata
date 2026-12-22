@@ -79,6 +79,13 @@ if [ "${SMOKE_INSIDE:-}" = 1 ]; then
     [ -n "${gone_at:-}" ] && [ $((SECONDS - gone_at)) -gt 60 ] && break
     sleep 1
   done
+  # A copy that wrote its result still has to quit, and a crash as it does counts (item 60:
+  # every quit where Flutter drew through EGL ended in one, after the result).
+  end=$((SECONDS + 30))
+  for role in a b; do
+    [ -e "$out/meet/$role-result.txt" ] || continue
+    while kill -0 "${pid[$role]}" 2> /dev/null && [ $SECONDS -lt $end ]; do sleep 0.2; done
+  done
   ok=0
   for role in a b; do
     what=$(head -n 1 "$out/meet/$role-result.txt" 2> /dev/null)

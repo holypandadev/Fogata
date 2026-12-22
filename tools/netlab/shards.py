@@ -36,6 +36,7 @@ MINUTES = {
     "cone-symmetric": 1.6, "cone-symmetric-member": 1.6, "home-two-routers": 1.6,
     "home-two-routers-closed": 1.6, "home-two-routers-firewall": 1.6,
     "symmetric-symmetric-member": 1.6, "tcp-slow": 1.6, "transfer-cone-symmetric": 1.6,
+    "friends-link-symmetric-cone": 2.0, "friends-link-symmetric-cone-back": 2.0,
     "transfer-two-routers-back": 1.6, "fake-observed": 1.5, "transfer-lan": 1.4,
     "inbound-flood": 1.2, "mdns-stale": 1.1, "media-silent": 1.1, "update-refusals": 0.8,
     "network-check": 0.7, "network-check-negative": 0.7, "selftest": 0.1,

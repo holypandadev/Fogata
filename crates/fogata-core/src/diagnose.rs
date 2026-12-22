@@ -427,7 +427,7 @@ mod tests {
         assert!(text.contains("UDP works"));
         assert!(text.contains("easy NAT"));
         assert!(text.contains("No public IPv6"));
-        assert!(text.contains("should work with most friends"));
+        assert!(text.contains("should work with your friends"));
         let topics: Vec<Topic> = diagnose(&report).iter().map(|f| f.topic).collect();
         assert!(topics.contains(&Topic::Internet(40)));
         assert!(topics.contains(&Topic::EasyNat));
