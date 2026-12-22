@@ -380,6 +380,10 @@ for ever: the portal closing the session before the share ran, or never answerin
 - A session closed while the start is pending answers it as failed ("the system closed the
   session"). `CreateSession` and `SelectSources` are given 30 s to be answered; `Start`,
   which waits for the person in the system's dialog, has no limit.
+- The portal's replies are waited for 60 s, not D-Bus's own 25: as it opens the connection
+  to PipeWire (`OpenPipeWireRemote`), a portal without its "Disable loading module-rt"
+  (June 2026) may wait 25 s for itself, and then answers; the share the person had chosen
+  failed a moment before (item 54). It now begins then.
 - PipeWire going away while the screen is captured (its connection's error, or the stream
   unconnected after it ran) ends the share, told as any capture that ends by itself.
 - What the portal offers (its kinds of source, its cursor modes) is asked for again once it

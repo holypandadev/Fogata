@@ -90,28 +90,12 @@ static void start_again_in_software(MyApplication* self) {
             g_strerror(errno));
 }
 
-// The view's widgets, kept from the window's destruction until the engine has shut down.
-struct KeptWidgets {
-  GPtrArray* widgets;
-  GThread* gtk_thread;
-};
-
-// Adds a reference to `widget` and to every widget inside it to the array `data`.
+// Adds a reference to `widget` and to every widget inside it, never let go of.
 static void keep_widgets(GtkWidget* widget, gpointer data) {
-  g_ptr_array_add(static_cast<GPtrArray*>(data), g_object_ref(widget));
+  g_object_ref(widget);
   if (GTK_IS_CONTAINER(widget)) {
     gtk_container_forall(GTK_CONTAINER(widget), keep_widgets, data);
   }
-}
-
-// Called once the engine has shut down, its threads stopped.
-static void engine_gone_cb(gpointer data, GObject* engine) {
-  auto* kept = static_cast<KeptWidgets*>(data);
-  // Widgets only go on GTK's thread; left to the end of the process otherwise.
-  if (g_thread_self() == kept->gtk_thread) {
-    g_ptr_array_unref(kept->widgets);
-  }
-  delete kept;
 }
 
 // Called as the window is destroyed (when the application quits), before the widgets
@@ -120,8 +104,11 @@ static void engine_gone_cb(gpointer data, GObject* engine) {
 // Destroying the window frees the view's frame compositor while the engine still runs,
 // so a frame the engine's raster thread is presenting at that moment holds the
 // compositor's lock (GLib aborts the process on clearing a locked mutex) or finishes in
-// freed memory. The view's widgets, which own the compositor, are kept until the engine
-// has shut down, which waits for that frame.
+// freed memory. The view's widgets, which own the compositor, are kept to the end of the
+// process, which is near: let go of once the engine had shut down, they freed the
+// compositor's EGL images with no OpenGL context current, and libepoxy aborts the process on
+// that ("No provider of eglDestroyImageKHR found"), so that Fogata ended in a crash at every
+// quit where it draws through EGL (item 60).
 //
 // The engine is kept too, so that it shuts down once the main loop has ended, not while
 // it runs: the engine's platform task runner can leave a timeout behind (one posted from
@@ -134,10 +121,7 @@ static void window_destroy_cb(GtkWidget* window, MyApplication* self) {
   GtkWidget* view = gtk_bin_get_child(GTK_BIN(window));
   if (!FL_IS_VIEW(view)) return;
   FlEngine* engine = fl_view_get_engine(FL_VIEW(view));
-  auto* kept = new KeptWidgets{g_ptr_array_new_with_free_func(g_object_unref),
-                               g_thread_self()};
-  keep_widgets(view, kept->widgets);
-  g_object_weak_ref(G_OBJECT(engine), engine_gone_cb, kept);
+  keep_widgets(view, nullptr);
   g_set_object(&self->engine, engine);
 }
 

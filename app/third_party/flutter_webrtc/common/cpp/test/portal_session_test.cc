@@ -2,7 +2,9 @@
 // plugin's own code against a portal played by the test on a session bus of its own (GLib's
 // test bus; the person's session is not reached): a start is always answered, once, also
 // when the portal closes the session before the share began or never answers a request
-// (audit 21-Dec, NA206), and what a slow portal offers is asked for again (NA219).
+// (audit 21-Dec, NA206), and what a slow portal offers is asked for again (NA219). A call the
+// portal is slow to reply to is waited for as long as the plugin says, not D-Bus's own time
+// (item 54).
 
 #include <gio/gio.h>
 
@@ -34,6 +36,8 @@ constexpr char kXml[] =
     "<arg type='a{sv}' direction='in'/><arg type='o' direction='out'/></method>"
     "<method name='Start'><arg type='o' direction='in'/><arg type='s' direction='in'/>"
     "<arg type='a{sv}' direction='in'/><arg type='o' direction='out'/></method>"
+    "<method name='OpenPipeWireRemote'><arg type='o' direction='in'/>"
+    "<arg type='a{sv}' direction='in'/><arg type='h' direction='out'/></method>"
     "<property name='AvailableSourceTypes' type='u' access='read'/>"
     "<property name='AvailableCursorModes' type='u' access='read'/>"
     "</interface></node>";
@@ -44,6 +48,10 @@ struct Portal {
   bool answers_select = true;
   // Closes the session as the sources are asked for.
   bool closes = false;
+  // The person picks a screen in the dialog (else dismisses it).
+  bool shares = false;
+  // OpenPipeWireRemote is replied to, with an error, this long after it is asked.
+  guint remote_after_ms = 0;
   // How many property reads fail before they are told.
   int untold = 0;
   std::vector<std::string> asked;
@@ -78,6 +86,19 @@ void OnCall(GDBusConnection* bus, const gchar* sender, const gchar*, const gchar
   portal.asked.push_back(name);
   GVariant* options =
       g_variant_get_child_value(parameters, g_variant_n_children(parameters) - 1);
+  if (name == "OpenPipeWireRemote") {
+    g_variant_unref(options);
+    g_timeout_add(
+        portal.remote_after_ms,
+        [](gpointer data) -> gboolean {
+          g_dbus_method_invocation_return_dbus_error(static_cast<GDBusMethodInvocation*>(data),
+                                                     "org.freedesktop.DBus.Error.Failed",
+                                                     "said late");
+          return G_SOURCE_REMOVE;
+        },
+        call);
+    return;
+  }
   const std::string request = Path("request", sender, options, "handle_token");
   const std::string from = sender;
   g_dbus_method_invocation_return_value(call, g_variant_new("(o)", request.c_str()));
@@ -99,8 +120,13 @@ void OnCall(GDBusConnection* bus, const gchar* sender, const gchar*, const gchar
       Respond(bus, from.c_str(), request, 0, Nothing());
     }
   } else if (name == "Start") {
-    // The person dismisses the dialog.
-    Respond(bus, from.c_str(), request, 1, Nothing());
+    if (portal.shares) {
+      Respond(bus, from.c_str(), request, 0,
+              g_variant_new_parsed("{'streams': <[(uint32 7, {'source_type': <uint32 1>})]>}"));
+    } else {
+      // The person dismisses the dialog.
+      Respond(bus, from.c_str(), request, 1, Nothing());
+    }
   }
   g_variant_unref(options);
 }
@@ -201,6 +227,17 @@ int main() {
   portal.untold = 2;
   Answered(Share(5000), "a portal that was starting", "cancelled");
   Check(portal.types == 3 && portal.cursor == 2, "what a slow portal offers is asked for again");
+
+  // The test's plugin waits 1.5 s for a reply: one after 1 s is heard, one after 3 s is not
+  // (that call's own reply then goes nowhere).
+  portal = Portal();
+  portal.shares = true;
+  portal.remote_after_ms = 1000;
+  Answered(Share(5000), "PipeWire's connection given late", "said late");
+  portal.remote_after_ms = 3000;
+  const gint64 asked = g_get_monotonic_time();
+  Answered(Share(5000), "PipeWire's connection never given", "OpenPipeWireRemote: ");
+  Check(g_get_monotonic_time() - asked < 2800 * 1000, "the time given to a reply is the plugin's");
 
   if (failures == 0) std::printf("portal_session_test: ok\n");
   // The bus goes with the process: GTestDBus waits for the connection the plugin keeps.

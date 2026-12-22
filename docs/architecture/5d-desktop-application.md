@@ -507,8 +507,9 @@ platform task runner can leave a timer behind (one posted from another thread wh
 earlier one ran), which ran on the freed task runner at the main loop's next turn. The
 runner (`linux/runner/my_application.cc`) keeps the view's widgets and the engine from the
 window's destruction: the engine shuts down once the main loop has ended (the runner's
-application object goes), its frame finished and its threads stopped, and the widgets go
-after it. Windows takes the view from the engine, waiting for its frame, before destroying
+application object goes), its frame finished and its threads stopped. The widgets are left
+to the end of the process: freed after the engine, the compositor let go of its EGL images
+with no OpenGL context current, which aborts the process where Flutter draws through EGL. Windows takes the view from the engine, waiting for its frame, before destroying
 it, and macOS shuts the engine down as the application terminates, its window still there.
 
 The bridge library is built with `cargo` from the workspace on every desktop system

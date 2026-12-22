@@ -93,10 +93,11 @@ env -u FOGATA_SCREEN_SOUND_FROM -u FOGATA_CALL_LOG TSAN_OPTIONS="halt_on_error=1
   -lpthread -o "$out/silent_input_test"
 TSAN_OPTIONS="halt_on_error=1 exitcode=66" "$out/silent_input_test"
 # A shared screen's start through a portal the test plays on a bus of its own (dbus-daemon),
-# whose requests are waited for half a second instead of 30: AddressSanitizer (GLib keeps
+# whose requests are waited for half a second instead of 30, and its replies 1.5 s instead
+# of 60: AddressSanitizer (GLib keeps
 # what it made, so no leaks are looked for).
 "${CXX:-clang++}" -std=c++17 -g -O1 -Wall -fsanitize=address -DHAVE_PIPEWIRE \
-  -DFOGATA_PORTAL_ANSWER_MS=500 -I"$root/linux" \
+  -DFOGATA_PORTAL_ANSWER_MS=500 -DFOGATA_PORTAL_REPLY_MS=1500 -I"$root/linux" \
   $(pkg-config --cflags libpipewire-0.3 gio-2.0 gio-unix-2.0 gtk+-3.0) \
   "$here/portal_session_test.cc" "$root/linux/portal_screen_capturer.cc" \
   "$root/linux/desktop_session.cc" \

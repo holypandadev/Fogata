@@ -180,6 +180,18 @@ std::string RequestPath(GDBusConnection* bus, const std::string& token) {
   return std::string(kPortalPath) + "/request/" + sender + "/" + token;
 }
 
+// How long a call to the portal is waited for: longer than D-Bus's own 25 s. The portal
+// opens a connection to PipeWire for OpenPipeWireRemote, and as it does may call itself
+// for real-time priority and wait those same 25 s for its own answer (fixed there by
+// "pipewire: Disable loading module-rt", June 2026); it then goes on and answers. Given up
+// at 25 s, a share the person had just chosen failed a moment before it would have begun
+// (item 54: once in 60 calls).
+#ifdef FOGATA_PORTAL_REPLY_MS
+constexpr int kReplyTimeoutMs = FOGATA_PORTAL_REPLY_MS;  // tests
+#else
+constexpr int kReplyTimeoutMs = 60000;
+#endif
+
 // How long a property of the portal is waited for before its default is taken.
 constexpr int kPropertyTimeoutMs = 5000;
 
@@ -368,9 +380,9 @@ void OnCalled(GObject* source, GAsyncResult* result, gpointer data) {
   Fail(pending->state, message);
 }
 
-// How long the portal has to answer a request that asks the person nothing: only the call's
-// reply has D-Bus's 25 s, and a portal that gave it and then no answer left the share
-// starting for good (audit 21-Dec, NA206).
+// How long the portal has to answer a request that asks the person nothing: the time a call
+// is given is for its reply only, and a portal that gave it and then no answer left the
+// share starting for good (audit 21-Dec, NA206).
 #ifdef FOGATA_PORTAL_ANSWER_MS
 constexpr guint kAnswerTimeoutMs = FOGATA_PORTAL_ANSWER_MS;  // tests
 #else
@@ -416,7 +428,7 @@ void Ask(const StatePtr& s,
   }
   g_dbus_connection_call(s->bus, kPortal, kPortalPath, kScreenCast, method,
                          parameters, G_VARIANT_TYPE("(o)"),
-                         G_DBUS_CALL_FLAGS_NONE, -1, nullptr, OnCalled,
+                         G_DBUS_CALL_FLAGS_NONE, kReplyTimeoutMs, nullptr, OnCalled,
                          new std::shared_ptr<Pending>(pending));
 }
 
@@ -734,8 +746,8 @@ void StartCast(const StatePtr& s) {
         g_dbus_connection_call_with_unix_fd_list(
             s->bus, kPortal, kPortalPath, kScreenCast, "OpenPipeWireRemote",
             g_variant_new("(oa{sv})", s->session.c_str(), &none),
-            G_VARIANT_TYPE("(h)"), G_DBUS_CALL_FLAGS_NONE, -1, nullptr, nullptr,
-            OnRemote, new StatePtr(s));
+            G_VARIANT_TYPE("(h)"), G_DBUS_CALL_FLAGS_NONE, kReplyTimeoutMs, nullptr,
+            nullptr, OnRemote, new StatePtr(s));
       });
 }
 
