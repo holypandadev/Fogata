@@ -393,6 +393,12 @@ impl Core {
     ) -> Result<GroupId> {
         let without = without.iter().copied().collect();
         let log = self.log(group).await?;
+        // One that moved goes on in its new log, unless nobody can have it.
+        if log.moved().is_some() {
+            let groups = self.inner.node.groups().await?;
+            let nowhere = (groups.iter()).any(|g| g.group_id == group && g.leads_nowhere);
+            anyhow::ensure!(nowhere, "the group moved to a new log");
+        }
         let new = log.new_log_to_continue(&self.inner.identity, name, &without, now_ms())?;
         let to = new.group_id();
         self.inner.store.save_group_log(&new, &new.state().name)?;

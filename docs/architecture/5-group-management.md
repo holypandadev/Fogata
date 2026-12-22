@@ -709,15 +709,32 @@ rests on one device:
   (`GroupState::could_move`, `GroupLog::may_move`). The application offers it to every
   manager then. Whether it is a move is judged on its author's view, as at five, so every
   copy agrees. Of moves written apart from each other, that of the member higher on the ladder
-  applies (of one member's own, the first in the order), the other never does, and a member
-  that followed the other follows again once it has both
+  applies (of one member's own, the first in the order), however late it was written, the
+  other never does, and a member that followed the other follows again once it has both: so a
+  move a member above signs weeks later, on what it saw before, does take the group from the
+  log it followed. The ladder is the one the group has with none of the moves applied, so
+  which applies never depends on itself, nor changes with removals that have nothing to do
+  with it (`unrelated_removals_never_change_which_move_applies`); a member taken out apart
+  from its move goes after the others, and a move that a removal before it in the order
+  outranks leaves it to the next. One move of each member goes past the ceiling
+  (`MOVES_IN_RESERVE`, 16 members at most, those highest on the ladder where they wrote
+  theirs; each is under 3 KiB), not only the first in the order, so that neither the room left
+  nor what a member below writes on what it saw before keeps the higher one out
   (`two_managers_moving_at_once_end_with_the_same_move`). The order alone would not do: it
   puts the devices that came in last first, so a manager could sign a move onto entries from
   before one the members followed long ago and take the group back
-  (`a_late_move_by_a_member_below_does_not_take_the_group_back`). A device keeps running the
+  (`a_late_move_by_a_member_below_does_not_take_the_group_back`,
+  `a_late_move_from_below_never_wins_by_the_room_left`). A device keeps running the
   log it followed until it has the other, and stays in it where the author of the other move
-  is no longer a member there: removed after the move, it still stands in the old log. A member
+  is no longer a member there: removed after the move, it still stands in the old log. Only a log the group did move to
+  counts for that (`GroupLog::leads_to`), not any group a `Moved` names. A member
   that does not manage still cannot.
+- *a move that leads nowhere*: a manager can write a move to a log that is not the group, or
+  that nobody has. A device finds the first by judging the new log, the second once every
+  member it met was asked for it twice, a while apart, and none had it
+  (`GroupSummary::leads_nowhere`). A member above its author may then move the group over it
+  (`GroupLog::may_move_over`), and any member may go on in a new group without its author, as
+  where nobody manages the group.
 - *the step down*: a `Create` makes its author first, so a manager's new log could not give
   back a ladder with the first member above it. Its start ends with a `StepDown` (kind 30,
   which earlier levels keep as a kind they do not know) naming the member just above the

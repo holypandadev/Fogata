@@ -177,6 +177,7 @@ impl Node {
                     .groups
                     .values()
                     .map(|s| crate::GroupSummary {
+                        leads_nowhere: s.leads_nowhere(),
                         moves_over: s.moves_over(),
                         ..crate::GroupSummary::of(s.ctx.log())
                     })

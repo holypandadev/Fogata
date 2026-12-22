@@ -222,7 +222,8 @@ impl GroupLog {
     }
 
     /// Whether this device may move the group again over the move that applies, which this
-    /// copy found to lead to no log a member follows ([`NOT_THE_SAME_GROUP`]): from level
+    /// copy found to lead to no log a member follows (one that is not the group,
+    /// [`NOT_THE_SAME_GROUP`], or that no member has): from level
     /// seven, a member above its author that could have moved the group where that one did.
     /// Nothing else applies after a move, so without this a manager would stop a nearly full
     /// group for good with a move to a log that is not it (audit 21-Dec, CS203).
@@ -311,7 +312,8 @@ impl GroupLog {
     /// on for who stays. Its author is first in it, the others follow in ladder order, and
     /// as many of those that managed here and go on manage there. The rooms, who may enter
     /// each, the time outs in force, the icon, picture and limits are as here. Nobody left
-    /// out gets its key.
+    /// out gets its key. A group that moved is continued too, as it was where it did: whether
+    /// the move leads anywhere, only who asked the members for the new log knows.
     pub fn new_log_to_continue(
         &self,
         identity: &DeviceIdentity,
@@ -328,9 +330,6 @@ impl GroupLog {
             return Err(StateError::NotAllowed(
                 "a group is continued without someone in it",
             ));
-        }
-        if was.moved.is_some() {
-            return Err(StateError::NotAllowed(crate::state::MOVED_AWAY));
         }
         self.like(&was, identity, name, without, now_ms)
     }
@@ -458,6 +457,29 @@ impl GroupLog {
     /// but keys and history may differ: a member follows only to such a log.
     pub fn follows(&self, new: &GroupLog) -> Result<(), &'static str> {
         let (hash, moved) = self.moved().ok_or("the group did not move")?;
+        self.follows_by(&hash, &moved, new)
+    }
+
+    /// Whether `new` is the group entry `hash` moved this one to, whether or not that move is
+    /// the one that applies: a move its author could make, to a log that is this group as it
+    /// saw it ([`Self::follows`]).
+    pub fn leads_to(&self, hash: &EntryHash, new: &GroupLog) -> bool {
+        (self.entries.get(hash))
+            .and_then(|e| Moved::of(&e.body))
+            .is_some_and(|moved| {
+                !self.unjudged.contains(hash)
+                    && self.moves(hash)
+                    && self.follows_by(hash, &moved, new).is_ok()
+            })
+    }
+
+    /// [`Self::follows`] for the move `moved`, entry `hash` here.
+    fn follows_by(
+        &self,
+        hash: &EntryHash,
+        moved: &Moved,
+        new: &GroupLog,
+    ) -> Result<(), &'static str> {
         if new.group_id() != moved.to {
             return Err("not the group the move names");
         }
@@ -466,12 +488,12 @@ impl GroupLog {
         }
         let start = new.made_of(&new.before_and(&moved.setup));
         let at = start.entries[&moved.setup].time_ms;
-        let mover = self.entries[&hash].author;
+        let mover = self.entries[hash].author;
         if start.entries.values().any(|e| e.author != mover) {
             return Err(NOT_THE_SAME_GROUP);
         }
         same_group(
-            &self.group_on(&self.entries[&hash].parents),
+            &self.group_on(&self.entries[hash].parents),
             &start.state(),
             at,
             &mover,

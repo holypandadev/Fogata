@@ -60,6 +60,13 @@
 //! therefore never holds more than [`CEILING_ENTRIES`], [`SLACK`] and [`RESERVE`] together:
 //! under what every release takes from a friend.
 //!
+//! From level seven any manager moves a nearly full log, so moves written apart from each
+//! other are several, and which applies is settled by who wrote them
+//! ([`GroupLog::state`]), never by the order: not only the first in it but one of each member
+//! goes past the ceiling, [`MOVES_IN_RESERVE`] at most, those of the members highest on the
+//! ladder where they wrote them. Otherwise one by a member below, signed late on what it saw
+//! before, would take the only room and put the move the members followed past the ceiling.
+//!
 //! From level seven, in a log ordered at it, the hybrid boxes of a rotation that counts (its
 //! author's `Rotate` or `Remove`, part of a run, which they are signed on directly, the first
 //! such for it) go into the slack as a removal does: a rotation the order puts under the
@@ -156,6 +163,12 @@ pub(crate) const RESERVE: RunRoom = RunRoom {
     entries: 64,
     bytes: 64 << 10,
 };
+
+/// From level seven, how many moves written apart from each other go past the ceiling, one of
+/// each member at most (see [`GroupLog::reserved_moves`]). Each is one small entry (its
+/// parents, 64 at most, and two hashes: under 3 KiB), so all of them hold less than what the
+/// ceiling, the slack and the reserve leave under a friend's offer.
+pub(crate) const MOVES_IN_RESERVE: usize = 16;
 
 /// Whether a log whose entries that count hold `total` is full for a move, under `ceiling`:
 /// less than [`RESERVE`] is left under it, entries or bytes.
@@ -316,9 +329,12 @@ pub(crate) struct Budget {
     /// The highest level a `Level` entry of a run placed so far names: only one naming a
     /// higher one gets past the ceiling.
     highest_named: u32,
-    /// Whether a move part of a run was placed already: only the first goes into the
-    /// reserve.
+    /// Below level seven, whether a move part of a run was placed already: only the first
+    /// goes into the reserve.
     moved: bool,
+    /// From level seven, the moves that go into the reserve: one of each member that wrote
+    /// one, [`MOVES_IN_RESERVE`] at most (see [`GroupLog::reserved_moves`]).
+    reserved: Entries,
     /// From level six, the entries placed so far that are a `Level` entry naming six or
     /// more, part of a run, or signed on one, directly or through others: those whose
     /// author saw the raise. Only such a [`PqKey`] or [`PqBoxes`] is part of a run; one
@@ -382,6 +398,23 @@ impl Budget {
         self.by_seven.contains(hash)
     }
 
+    /// Notes the moves that go into the reserve from level seven (see [`Self::reserved`]),
+    /// before any entry is placed.
+    pub(crate) fn set_reserved(&mut self, moves: Entries) {
+        self.reserved = moves;
+    }
+
+    /// Whether move `hash` is one of those that go into the reserve from level seven: every
+    /// copy needs it, applied or not, since it settles which others do.
+    pub(crate) fn reserves(&self, hash: &EntryHash) -> bool {
+        self.reserved.contains(hash)
+    }
+
+    /// Whether the log holds a move, from level seven.
+    pub(crate) fn has_moves(&self) -> bool {
+        !self.reserved.is_empty()
+    }
+
     /// The level the order is worked out at.
     pub(crate) fn level(&self) -> Level {
         self.level
@@ -418,11 +451,19 @@ impl Budget {
         }
     }
 
-    /// Whether `entry` is the move that goes into the reserve: the first counted, by an
-    /// author that did not leave. One by an author that left never applies (see
+    /// Whether `entry` is a move that goes into the reserve: below level seven the first
+    /// counted; from seven one of [`Self::reserved`], or one about to be written or kept
+    /// (`placed` is `None`, see [`Self::in_share`]), whose author saw no other. By an author
+    /// that did not leave: one by an author that left never applies (see
     /// [`crate::state::NOT_A_MOVE`]), so it must not take the room of the move that will.
-    fn takes_reserve(&self, log: &GroupLog, entry: &Entry) -> bool {
-        Moved::of(&entry.body).is_some() && !self.moved && !log.left(&entry.author)
+    fn takes_reserve(&self, log: &GroupLog, entry: &Entry, placed: Option<&EntryHash>) -> bool {
+        Moved::of(&entry.body).is_some()
+            && if self.level >= Level::Seven {
+                placed.is_none_or(|hash| self.reserved.contains(hash))
+            } else {
+                !self.moved
+            }
+            && !log.left(&entry.author)
     }
 
     fn kind(&self, log: &GroupLog, entry: &Entry) -> Kind {
@@ -586,7 +627,7 @@ impl Budget {
             && kind == Kind::Counted
             && self.past_seven(entry, placed)
             && !self.gets_out(entry, kind)
-            && !self.takes_reserve(log, entry)
+            && !self.takes_reserve(log, entry, placed)
             && !(PqBoxes::of(&entry.body).is_some() && self.boxes_of_a_rotation(log, entry))
     }
 
@@ -685,7 +726,7 @@ impl Budget {
         }
         let at_five = self.level >= Level::Five;
         let gets_out = at_five && self.gets_out(entry, kind);
-        let first_move = at_five && self.takes_reserve(log, entry);
+        let first_move = at_five && self.takes_reserve(log, entry, placed);
         // From seven, the boxes of a rotation that counts go as far as a removal: they are
         // what its members with a key read its epoch with (see the module).
         let boxes = self.level >= Level::Seven
@@ -723,7 +764,12 @@ impl Budget {
                 entries: SLACK.entries + RESERVE.entries,
                 bytes: SLACK.bytes + RESERVE.bytes,
             };
-            let held = if first_move || (gets_out && kind != Kind::Out) {
+            let held = if first_move && self.level >= Level::Seven {
+                // Bounded by how many there are ([`MOVES_IN_RESERVE`]), not by what is left of
+                // the reserve, so that nothing written apart (raises naming levels of their
+                // own, a flood its author had not seen) keeps out the move that should apply.
+                !brings.is_empty() && past(slack_and_reserve)
+            } else if first_move || (gets_out && kind != Kind::Out) {
                 past(slack_and_reserve) || (!brings.is_empty() && past(SLACK))
             } else if gets_out || boxes {
                 past(SLACK)
@@ -844,7 +890,7 @@ impl Budget {
         {
             self.after_seven.insert(*hash);
         }
-        if kind == Kind::Counted && self.takes_reserve(log, entry) {
+        if kind == Kind::Counted && self.takes_reserve(log, entry, Some(hash)) {
             self.moved = true;
         }
         if self.level >= Level::Seven && kind == Kind::Counted {

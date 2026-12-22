@@ -245,8 +245,9 @@ pub enum NodeEvent {
         log: GroupLog,
     },
     /// `group` moved to a log that is not the group as it was where the move was made: the
-    /// device that moved it wrote another group there. This device stays in `group`, which
-    /// takes nothing more. Told once.
+    /// device that moved it wrote another group there; or no member met has that log (see
+    /// [`GroupSummary::leads_nowhere`]). This device stays in `group`, which takes nothing
+    /// more, and still follows if the log comes. Told once.
     MoveRefused {
         group: GroupId,
     },
@@ -545,8 +546,10 @@ pub struct GroupSummary {
     /// How full the log is, for a group judged at level five or higher (see
     /// [`GroupLog::fill`]); None below it, where no ceiling holds.
     pub fill: Option<fogata_state::LogFill>,
-    /// The group moved to a log that is not it, which no member follows, and this device may
-    /// move it again (see [`GroupLog::may_move_over`]).
+    /// The group moved to a log that is not it, or that no member met has: the move leads
+    /// nowhere, as far as this device can tell.
+    pub leads_nowhere: bool,
+    /// And this device may move it again (see [`GroupLog::may_move_over`]).
     pub moves_over: bool,
 }
 
@@ -562,6 +565,7 @@ impl GroupSummary {
             banner: log.banner().map(fogata_state::GroupBanner::digest),
             level_ahead: log.level_ahead(),
             fill: (state.log_level >= fogata_state::Level::Five).then(|| log.fill()),
+            leads_nowhere: false,
             moves_over: false,
             state,
         }

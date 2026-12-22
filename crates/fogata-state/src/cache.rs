@@ -14,7 +14,7 @@ use std::{
 use fogata_crypto::{DeviceIdentity, DevicePublicKey, GroupSecret};
 
 use crate::{
-    budget::{Budget, Entries},
+    budget::{Budget, Entries, MOVES_IN_RESERVE},
     entry::{Body, EntryHash, Moved, NamedInvite, secret_context},
     log::{GroupLog, raises_to_four},
     state::{GroupState, Level, OUTRANKED, RuleStand},
@@ -92,6 +92,27 @@ pub(crate) struct Settled {
     pub(crate) held: Arc<BTreeSet<EntryHash>>,
 }
 
+/// Which moves of a log may apply as it is settled (see [`GroupLog::settle_holding`]).
+#[derive(Clone, Copy)]
+enum Moving {
+    /// Any: the first in the order does.
+    First,
+    /// None.
+    None,
+    /// That one.
+    Only(EntryHash),
+}
+
+impl Moving {
+    fn may(self, hash: &EntryHash) -> bool {
+        match self {
+            Moving::First => true,
+            Moving::None => false,
+            Moving::Only(only) => only == *hash,
+        }
+    }
+}
+
 /// Where each room rule of the common order not past its author's run stands from the
 /// losses of its author in the group as the rest settles it (see
 /// [`GroupState::apply_rule`]).
@@ -132,6 +153,9 @@ pub(crate) struct Cache {
     /// The group as entries signed on each set of parents saw it, and the runs (see
     /// [`GroupLog::insert`]): they depend only on those parents, which their hashes fix.
     pub(crate) views: Arc<Mutex<HashMap<Vec<EntryHash>, Arc<View>>>>,
+    /// Where the author of a move stood where it wrote it (see
+    /// [`GroupLog::reserved_moves`]), fixed as [`Self::judged`] is.
+    ranks: Arc<Mutex<HashMap<EntryHash, usize>>>,
     /// Boxes this device opened, by entry and device, and what each gave: opening one costs
     /// a key agreement, and a box never changes.
     opened: Opened,
@@ -144,6 +168,7 @@ impl Cache {
         Self {
             judged: self.judged.clone(),
             views: self.views.clone(),
+            ranks: self.ranks.clone(),
             opened: self.opened.clone(),
             ..Self::default()
         }
@@ -285,7 +310,9 @@ impl GroupLog {
     pub(crate) fn needed_cache(&self) -> &Arc<Needed> {
         self.cache.needed.get_or_init(|| {
             let budget = &self.full().budget;
-            let live = |h: &EntryHash| budget.live.contains(h) || budget.settles_seven(h);
+            let live = |h: &EntryHash| {
+                budget.live.contains(h) || budget.settles_seven(h) || budget.reserves(h)
+            };
             let mut hashes = HashSet::new();
             let mut named = HashSet::new();
             let mut tips = Vec::new();
@@ -369,7 +396,10 @@ impl GroupLog {
         // A `Level` entry naming a level above the one the log is ordered at changes how the
         // whole log is ordered (from five, under a ceiling).
         // So does one naming seven or more in a log ordered at seven (see `orders_again`).
-        if orders_again(entry, full.budget.level()) {
+        // And, from seven, a move: which of them go past the ceiling is settled among them all.
+        if orders_again(entry, full.budget.level())
+            || (full.budget.level() >= Level::Seven && Moved::of(&entry.body).is_some())
+        {
             *self.cache = self.cache.kept();
             return;
         }
@@ -480,6 +510,8 @@ impl GroupLog {
             && (on_top || self.outranks_nothing_new(&f.order, &hash))
             && (on_top || !raises_to_four(entry))
             && !raise_unsure
+            // Which move applies is settled on the group with none (see `settle_holding`).
+            && !f.budget.has_moves()
             && let Some(mut settled) = settled.filter(|s| s.still)
         {
             let s = Arc::make_mut(&mut settled);
@@ -754,6 +786,9 @@ impl GroupLog {
         {
             budget.set_before_seven(before, by);
         }
+        if level >= Level::Seven {
+            budget.set_reserved(self.reserved_moves(before.iter().chain(&rest)));
+        }
         let mut ready: BTreeSet<(Reverse<u64>, EntryHash)> = BTreeSet::new();
         let key = |hash: &EntryHash, budget: &Budget| match level {
             Level::Two | Level::Three | Level::Four | Level::Five | Level::Six | Level::Seven => {
@@ -825,6 +860,61 @@ impl GroupLog {
         Some((common.into_iter().collect(), by.into_iter().collect()))
     }
 
+    /// Of the moves among `hashes`, those that go past the ceiling in a log ordered at seven
+    /// (see [`crate::budget`]): one of each member that did not leave, that of the smallest
+    /// hash, and of [`MOVES_IN_RESERVE`] members at most, those highest on the ladder where
+    /// they wrote theirs (nobody stands higher there than a member above lets it), then by
+    /// hash. Only those with every entry before them here. Which they are depends only on the
+    /// moves kept, and leaving out one that is not among them changes nothing of it.
+    fn reserved_moves<'a>(&self, hashes: impl Iterator<Item = &'a EntryHash>) -> Entries {
+        let mut by: BTreeMap<DevicePublicKey, EntryHash> = BTreeMap::new();
+        for hash in hashes {
+            let entry = &self.entries[hash];
+            if Moved::of(&entry.body).is_none()
+                || by.get(&entry.author).is_some_and(|had| had <= hash)
+                || self.left(&entry.author)
+                || !(self.ancestors(hash).iter()).all(|h| self.entries.contains_key(h))
+                || !self.moves(hash)
+            {
+                continue;
+            }
+            by.insert(entry.author, *hash);
+        }
+        if by.len() <= MOVES_IN_RESERVE {
+            return by.into_values().collect();
+        }
+        let mut ranked: Vec<(usize, EntryHash)> = by
+            .into_iter()
+            .map(|(author, hash)| (self.rank_where_written(&hash, &author), hash))
+            .collect();
+        ranked.sort_unstable();
+        ranked.truncate(MOVES_IN_RESERVE);
+        ranked.into_iter().map(|(_, hash)| hash).collect()
+    }
+
+    /// Where `author` stood on the ladder as entry `hash`, its own, saw the group; kept once
+    /// every entry before it is judged, as [`Self::moves`] is.
+    fn rank_where_written(&self, hash: &EntryHash, author: &DevicePublicKey) -> usize {
+        let lock = || {
+            self.cache
+                .ranks
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+        };
+        if let Some(rank) = lock().get(hash) {
+            return *rank;
+        }
+        let before = self.ancestors(hash);
+        let judged = !self.unjudged.contains(hash) && before.is_disjoint(&self.unjudged);
+        let rank = (self.state_of(before.into_iter().collect()))
+            .rank(author)
+            .unwrap_or(usize::MAX);
+        if judged {
+            lock().insert(*hash, rank);
+        }
+        rank
+    }
+
     /// The levels the common order of `before` and `rest` may be worked out at, highest
     /// first: those `Level` entries among them that this copy judged name, and level two.
     /// The order places every entry at once, those before a `Level` entry too, so a level
@@ -885,11 +975,53 @@ impl GroupLog {
     }
 
     /// [`Self::settle`] holding to level four the rotations and removals in `held`.
+    ///
+    /// One move at most applies. Below level seven only the first member moves a group, and
+    /// the first move in the order applies. From seven any manager moves a nearly full log,
+    /// and of moves written apart from each other the one by the member highest on the ladder
+    /// applies, however late it was signed: otherwise a manager could sign one onto entries
+    /// from before the move the members follow, and take the group back from the log they went
+    /// to (audit 21-Dec, CS201). That ladder is the one the group has with no move applied at
+    /// all, so which move applies never changes it (audit 22-Dec, M2); a member no longer in it
+    /// (removed apart from its move) goes after the others. A move that does not hold where
+    /// it alone may apply (a loss before it outranks it) leaves it to the next, for good.
     fn settle_holding(
         &self,
         order: &Order,
         budget: &Budget,
         held: Arc<BTreeSet<EntryHash>>,
+    ) -> Settled {
+        if budget.level() < Level::Seven || !budget.has_moves() {
+            return self.settle_moving(order, budget, held, Moving::First);
+        }
+        let unmoved = self.settle_moving(order, budget, held.clone(), Moving::None);
+        let mut moves: Vec<(usize, EntryHash)> = (order.hashes.iter())
+            .filter(|h| Moved::of(&self.entries[*h].body).is_some())
+            .filter(|h| !budget.over.contains(*h) && self.moves(h))
+            .filter_map(|h| {
+                let author = &self.entries[h].author;
+                let rank = unmoved.state.rank(author).unwrap_or(usize::MAX);
+                (!self.left(author)).then_some((rank, *h))
+            })
+            .collect();
+        // Those of one member, and of members no longer in, stay as the order has them.
+        moves.sort_by_key(|(rank, _)| *rank);
+        for (_, hash) in moves {
+            let settled = self.settle_moving(order, budget, held.clone(), Moving::Only(hash));
+            if settled.still && settled.state.moved.is_some() {
+                return settled;
+            }
+        }
+        unmoved
+    }
+
+    /// [`Self::settle_holding`], where of the moves those `moving` says may apply.
+    fn settle_moving(
+        &self,
+        order: &Order,
+        budget: &Budget,
+        held: Arc<BTreeSet<EntryHash>>,
+        moving: Moving,
     ) -> Settled {
         let over = &budget.over;
         #[cfg(any(test, feature = "counts"))]
@@ -897,7 +1029,7 @@ impl GroupLog {
         let hashes = &order.hashes;
         let graph = OnceCell::new();
         let mut outranked = BTreeMap::new();
-        let mut state = self.apply_in_order(order, &outranked, budget, &held);
+        let mut state = self.apply_in_order(order, &outranked, budget, &held, moving);
         // Losses come from what applied, and what applies depends on what was refused: go on
         // until nothing changes. A loss is only ever signed by someone above, so that comes
         // within a round for each loss; past that, the last round stands, the same everywhere.
@@ -919,7 +1051,7 @@ impl GroupLog {
                 break;
             }
             outranked = next;
-            state = self.apply_in_order(order, &outranked, budget, &held);
+            state = self.apply_in_order(order, &outranked, budget, &held, moving);
         }
         Settled {
             state: Arc::new(state),
@@ -929,63 +1061,15 @@ impl GroupLog {
         }
     }
 
-    /// The group after the entries of `order`, one move of it at most. From level seven any
-    /// manager moves a nearly full log, and moves written apart from each other compete: the
-    /// one that applies is that of the member highest on the ladder, not the first in the
-    /// order (which puts the devices that came in last first). Otherwise a manager could sign
-    /// a move onto entries from before one the members follow already, long after it, and
-    /// take the group back from the log they went to (audit 21-Dec, CS201). Below seven only
-    /// the first member moves a group, and the first in the order applies.
+    /// The group after the entries of `order`, where of the moves those `moving` says may
+    /// apply, one at most.
     fn apply_in_order(
         &self,
         order: &Order,
         outranked: &BTreeMap<EntryHash, EntryHash>,
         budget: &Budget,
         held: &BTreeSet<EntryHash>,
-    ) -> GroupState {
-        let first = self.apply_moving(order, outranked, budget, held, None);
-        let Some((applied, _)) = first
-            .moved
-            .as_ref()
-            .filter(|_| budget.level() >= Level::Seven)
-        else {
-            return first;
-        };
-        // Nothing but room rules applies after a move: this is the ladder it was made on.
-        let mover = first.rank(&self.entries[applied].author);
-        let mut above: BTreeMap<usize, EntryHash> = BTreeMap::new();
-        for hash in &order.hashes {
-            let entry = &self.entries[hash];
-            if Moved::of(&entry.body).is_none() {
-                continue;
-            }
-            if let Some(rank) = first.rank(&entry.author)
-                && mover.is_none_or(|m| rank < m)
-                && !outranked.contains_key(hash)
-                && !budget.over.contains(hash)
-                && self.moves(hash)
-            {
-                above.entry(rank).or_insert(*hash);
-            }
-        }
-        // One that does not apply after all (its author left, say) leaves it to the next.
-        for hash in above.values() {
-            let state = self.apply_moving(order, outranked, budget, held, Some(hash));
-            if state.moved.as_ref().is_some_and(|(h, _)| h == hash) {
-                return state;
-            }
-        }
-        first
-    }
-
-    /// [`Self::apply_in_order`], where of the moves only `only` may apply (any, without it).
-    fn apply_moving(
-        &self,
-        order: &Order,
-        outranked: &BTreeMap<EntryHash, EntryHash>,
-        budget: &Budget,
-        held: &BTreeSet<EntryHash>,
-        only: Option<&EntryHash>,
+        moving: Moving,
     ) -> GroupState {
         let mut state = GroupState::default();
         state.log_level = budget.level();
@@ -1012,10 +1096,10 @@ impl GroupLog {
                 && !(self.moves(hash) && !left.get_or_init(leavers).contains(&entry.author))
             {
                 state.refuse(*hash, crate::state::NOT_A_MOVE);
-            } else if only.is_some_and(|only| only != hash) && Moved::of(&entry.body).is_some() {
-                state.refuse(*hash, crate::state::MOVED_BY_ONE_ABOVE);
             } else if outranked.contains_key(hash) {
                 state.refuse_kept(*hash, entry, OUTRANKED);
+            } else if !moving.may(hash) && Moved::of(&entry.body).is_some() {
+                state.refuse(*hash, crate::state::MOVED_BY_ONE_ABOVE);
             } else {
                 let needed = self.seen_to_apply(&state, hash, entry, held);
                 let before = |h: &EntryHash| self.is_before(&order.place, &entry.parents, h);

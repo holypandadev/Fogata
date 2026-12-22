@@ -426,7 +426,9 @@ async fn handle(inner: &Arc<Inner>, event: NodeEvent) {
         NodeEvent::Removed { group, log } => handle_removed(inner, group, log).await,
         NodeEvent::GroupMoved { from, log } => handle_group_moved(inner, from, log).await,
         NodeEvent::MoveRefused { group } => {
-            tracing::warn!("{group:?} moved to a log that is not the same group; staying");
+            tracing::warn!("{group:?} moved to a log that is not the group, or nobody has");
+            // Whoever may do something about it is offered it now (see `Core::groups`).
+            inner.emit(CoreEvent::GroupsChanged);
         }
         NodeEvent::MemberProfile { profile } => handle_member_profile(inner, profile),
         NodeEvent::Animation { animation } => handle_animation(inner, animation),

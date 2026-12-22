@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::{
-    budget::{CEILING, PAST_CEILING, PAST_SHARE},
+    budget::{CEILING, MOVES_IN_RESERVE, PAST_CEILING, PAST_SHARE},
     entry::{Changes, EpochLink, Moved, PqBoxes, PqKey, StepDown, payload_digest},
     state::{MOVED_NOT_FIRST, NOT_A_STEP_DOWN},
 };
@@ -997,6 +997,186 @@ fn entries_signed_off_the_raise_to_seven_count_in_their_authors_share() {
             fresh.insert_all(all);
             assert_eq!(fresh.fill(), log.fill(), "{own_raise}");
             assert_eq!(fresh.state().applied, log.state().applied, "{own_raise}");
+        }
+    }
+}
+
+/// Which move applies: whose, for a message.
+fn whose(log: &GroupLog, moves: &[(&'static str, &Entry)]) -> &'static str {
+    match log.moved() {
+        None => "none",
+        Some((hash, _)) => (moves.iter())
+            .find(|(_, e)| e.hash() == hash)
+            .map_or("another", |(who, _)| who),
+    }
+}
+
+/// `log` and a copy of its entries given at once, in the order of their hashes.
+fn and_afresh(log: &GroupLog) -> [GroupLog; 2] {
+    let mut fresh = GroupLog::empty(log.group_id());
+    fresh.set_ceiling(log.fill().max_entries, log.fill().max_bytes);
+    let mut all: Vec<Entry> = log.entries().cloned().collect();
+    all.sort_by_key(Entry::hash);
+    fresh.insert_all(all);
+    [log.clone(), fresh]
+}
+
+/// However little room is left under the ceiling, and whatever a member below writes on what
+/// it saw before its late move, the move of the member above that the others followed stays
+/// (audit 22-Dec, H1): both moves go past the ceiling, and who wrote them settles it.
+#[test]
+fn a_late_move_from_below_never_wins_by_the_room_left() {
+    for (room, filler) in [(10, 0), (3, 0), (1, 0), (0, 0), (10, 10), (4, 4), (4, 3)] {
+        let (mut log, ana, bea, _) = with_keys(Level::Seven);
+        log.set_ceiling(log.fill().entries + room, CEILING.bytes);
+        let mut copy = log.clone();
+        // Signed on a change of Ana's own, which the filler puts past the ceiling.
+        if room > 3 {
+            rename_by(&mut copy, &ana, 39).unwrap();
+        }
+        let new = copy.new_log_for_move(&ana.id, 40).unwrap();
+        let followed = copy.move_to(&ana.id, &new, 41).unwrap();
+        let mut stale = log.clone();
+        let mut late = Vec::new();
+        for k in 0..filler {
+            late.push(rename_by(&mut stale, &bea, 80_000 + k).unwrap());
+        }
+        let other = stale.new_log_for_move(&bea.id, 90_000).unwrap();
+        let taken = stale.move_to(&bea.id, &other, 90_001).unwrap();
+        late.push(taken.clone());
+        copy.insert_all(late);
+        for at in and_afresh(&copy) {
+            let won = whose(&at, &[("Ana's", &followed), ("Bea's", &taken)]);
+            assert_eq!(won, "Ana's", "room {room}, filler {filler}");
+            at.follows(&new).unwrap();
+        }
+    }
+}
+
+/// Which move applies does not change with removals that have nothing to do with it, nor does
+/// who is in: here Bea moves the log, Ana, above her, takes her out apart from that, and Dan
+/// moves it too (audit 22-Dec, M2).
+#[test]
+fn unrelated_removals_never_change_which_move_applies() {
+    let (mut log, ana, bea, carlos) = two_managers();
+    let dan = Device::new();
+    log.append(&ana.id, Body::SetManagers { first: Some(4) }, 4)
+        .unwrap();
+    for (level, t) in [(Level::Five, 5), (Level::Six, 6), (Level::Seven, 7)] {
+        log.raise_level(&ana.id, level, t).unwrap();
+    }
+    log.add(&ana.id, dan.key(), "dan", 8).unwrap();
+    let extra: Vec<Device> = (0..5).map(|_| Device::new()).collect();
+    for (i, d) in extra.iter().enumerate() {
+        log.add(&ana.id, d.key(), &format!("x{i}"), 9 + i as u64)
+            .unwrap();
+    }
+    log.set_ceiling(log.fill().entries + 10, CEILING.bytes);
+    // Moved by Bea once: she came first in the new log, so the order puts Ana's entries
+    // before hers there.
+    let mut two = log.new_log_for_move(&bea.id, 40).unwrap();
+    assert_eq!(
+        two.state().ladder[..4],
+        [ana.key(), bea.key(), carlos.key(), dan.key()]
+    );
+    two.set_ceiling(two.fill().entries + 12, CEILING.bytes);
+    let (mut anas, mut beas, mut dans) = (two.clone(), two.clone(), two.clone());
+    let removal = anas.remove(&ana.id, bea.key(), 60).unwrap();
+    let to_bea = beas.new_log_for_move(&bea.id, 60).unwrap();
+    let by_bea = beas.move_to(&bea.id, &to_bea, 61).unwrap();
+    let to_dan = dans.new_log_for_move(&dan.id, 60).unwrap();
+    let by_dan = dans.move_to(&dan.id, &to_dan, 61).unwrap();
+    let mut all = two.clone();
+    all.insert_all([removal, by_bea.clone(), by_dan.clone()]);
+    let mut seen = Vec::new();
+    for (i, gone) in extra.iter().enumerate() {
+        for at in and_afresh(&all) {
+            seen.push((
+                whose(&at, &[("Bea's", &by_bea), ("Dan's", &by_dan)]),
+                at.state().is_member(&bea.key()),
+            ));
+        }
+        let removal = anas.remove(&ana.id, gone.key(), 100 + i as u64).unwrap();
+        all.insert(removal).unwrap();
+    }
+    assert!(seen.iter().all(|s| *s == seen[0]), "{seen:?}");
+    assert_eq!(seen[0].0, "Dan's");
+}
+
+/// A move by a member above given last to a copy that applies another's, one entry after the
+/// other: it comes to the same as all at once.
+#[test]
+fn a_move_from_above_given_last_applies_as_given_at_once() {
+    let (log, ana, bea, _) = full(Level::Seven);
+    let (mut anas, mut beas) = (log.clone(), log.clone());
+    let new = beas.new_log_for_move(&bea.id, 40).unwrap();
+    beas.move_to(&bea.id, &new, 41).unwrap();
+    assert!(beas.moved().is_some());
+    let new = anas.new_log_for_move(&ana.id, 42).unwrap();
+    let by_ana = anas.move_to(&ana.id, &new, 43).unwrap();
+    beas.insert(by_ana.clone()).unwrap();
+    for at in and_afresh(&beas) {
+        assert_eq!(at.moved().map(|(h, _)| h), Some(by_ana.hash()));
+        assert_eq!(at.state().applied, beas.state().applied);
+    }
+}
+
+/// Moves of many devices a manager brings in, each made a manager on a branch of its own: the
+/// log stays bounded, and they never keep out the move of the member above.
+#[test]
+fn many_moves_from_below_keep_out_none_from_above() {
+    let (mut log, ana, bea, _) = with_keys(Level::Seven);
+    log.append(&ana.id, Body::SetManagers { first: Some(3) }, 30)
+        .unwrap();
+    let many: Vec<Device> = (0..MOVES_IN_RESERVE + 6).map(|_| Device::new()).collect();
+    log.set_ceiling(log.fill().entries + 20, CEILING.bytes);
+    let mut copy = log.clone();
+    let new = copy.new_log_for_move(&ana.id, 40).unwrap();
+    let by_ana = copy.move_to(&ana.id, &new, 41).unwrap();
+    for (i, d) in many.iter().enumerate() {
+        let mut branch = log.clone();
+        let at = 50 + i as u64;
+        let third = branch.state().ladder[2];
+        branch.remove(&bea.id, third, at).unwrap();
+        branch.add(&bea.id, d.key(), "d", at).unwrap();
+        let to = branch.new_log_for_move(&d.id, at).unwrap();
+        branch.move_to(&d.id, &to, at + 1).unwrap();
+        copy.insert_all(branch.entries().cloned().collect::<Vec<_>>());
+    }
+    for at in and_afresh(&copy) {
+        let moves = |h: &EntryHash| at.full().budget.reserves(h);
+        assert_eq!(
+            at.entries.keys().filter(|h| moves(h)).count(),
+            MOVES_IN_RESERVE
+        );
+        assert_eq!(at.moved().map(|(h, _)| h), Some(by_ana.hash()));
+        assert!(at.fill().entries <= at.fill().max_entries + 256 + 64 + MOVES_IN_RESERVE as u32);
+        at.follows(&new).unwrap();
+    }
+}
+
+/// A move to a log nobody has leaves the group a way out however little room is left: a
+/// member above moves over it, and any member goes on in a new group without its author
+/// (audit 22-Dec, M1).
+#[test]
+fn a_move_to_a_log_nobody_has_is_got_out_of_with_no_room_left() {
+    for room in [10, 1, 0] {
+        let (mut log, ana, bea, carlos) = with_keys(Level::Seven);
+        log.set_ceiling(log.fill().entries + room, CEILING.bytes);
+        let forged = Moved {
+            to: GroupId::random().unwrap(),
+            setup: [7; 32],
+        };
+        log.append(&bea.id, forged.body(), 30).unwrap();
+        let without = BTreeSet::from([bea.key()]);
+        let on = log.new_log_to_continue(&carlos.id, "x", &without, 40);
+        let state = on.unwrap().state();
+        assert!(state.is_member(&ana.key()) && !state.is_member(&bea.key()));
+        let over = log.new_log_over_move(&ana.id, 50).unwrap();
+        let moved = log.move_over(&ana.id, &over, 51).unwrap();
+        for at in and_afresh(&log) {
+            assert_eq!(at.moved().map(|(h, _)| h), Some(moved.hash()), "{room}");
+            at.follows(&over).unwrap();
         }
     }
 }
