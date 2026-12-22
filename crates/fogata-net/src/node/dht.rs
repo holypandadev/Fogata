@@ -179,7 +179,19 @@ impl Node {
         let proof = own_friends.map(|secret| (secret, fogata_crypto::window_at(now_ms() / 1000)));
         // Names go out even with no local address to seal (random ones), so that their
         // number says nothing.
-        let inputs = match lan::local(&self.listen_addrs) {
+        // Behind a NAT that changes the port per destination, its public address goes along,
+        // for the hole punch that takes many ports (see wide.rs).
+        let local = lan::local(&self.listen_addrs)
+            .or_else(|| Some((lan::quic_port(&self.listen_addrs)?, Vec::new())))
+            .map(|(port, mut ips)| {
+                if let Some(at) = self.hard_nat {
+                    ips.truncate(lan::MAX_IPS - 1);
+                    ips.push(at);
+                }
+                (port, ips)
+            })
+            .filter(|(_, ips)| !ips.is_empty());
+        let inputs = match local {
             Some((port, ips)) => Some(NamesFrom {
                 port,
                 ips,

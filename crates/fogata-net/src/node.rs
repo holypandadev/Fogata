@@ -49,6 +49,7 @@ mod transfer;
 pub(crate) mod typing;
 mod udp_check;
 mod wanted;
+mod wide;
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
@@ -187,6 +188,7 @@ pub(crate) fn start_with(
         known: known.clone(),
     };
 
+    let sockets = libp2p::quic::Sockets::default();
     let dns = crate::dns::system_settings();
     let dns_note = dns.note.clone();
     let mut swarm = SwarmBuilder::with_existing_identity(keypair)
@@ -204,6 +206,7 @@ pub(crate) fn start_with(
             // a flood of first packets with made-up source addresses holds no handshake
             // state, and the limits per address in strangers.rs count real addresses.
             quic.retry_above = QUIC_RETRY_ABOVE;
+            quic.sockets = sockets.clone();
             quic
         })
         // TCP as the builder's own, with a shorter time for strangers' incoming connections.
@@ -419,6 +422,8 @@ pub(crate) fn start_with(
         lan_keys,
         lan_names: LanNames::default(),
         port_change_reported: false,
+        hard_nat: None,
+        wide: wide::Wide::new(sockets, tasks.clone()),
         udp: udp_check::UdpCheck::default(),
         dialled_tcp: HashMap::new(),
         dialled_public: HashSet::new(),
@@ -1327,6 +1332,11 @@ struct Node {
     /// This device's own sealed local addresses, announced on the DHT only.
     lan_names: LanNames,
     port_change_reported: bool,
+    /// The public IPv4 address of the NAT this device is behind, when that NAT gives it a
+    /// new port for every destination.
+    hard_nat: Option<std::net::Ipv4Addr>,
+    /// The hole punches that take many ports (see wide.rs).
+    wide: wide::Wide,
     /// Whether UDP gets out of this network (see udp_check.rs).
     udp: udp_check::UdpCheck,
     /// Open TCP connections this node dialled itself to public addresses, with the address

@@ -96,6 +96,8 @@ pub struct GenTransport<P: Provider> {
     /// Fogata: the turns of dials to addresses of the device's own networks that have not
     /// answered yet (see `on_link`).
     dial_room: DialRoom,
+    /// Fogata: see [`Config::sockets`].
+    sockets: crate::Sockets,
 }
 
 #[expect(deprecated)]
@@ -104,6 +106,7 @@ impl<P: Provider> GenTransport<P> {
     pub fn new(config: Config) -> Self {
         let handshake_timeout = config.handshake_timeout;
         let retry_above = config.retry_above;
+        let sockets = config.sockets.clone();
         let support_draft_29 = config.support_draft_29;
         let quinn_config = config.into();
         Self {
@@ -118,6 +121,7 @@ impl<P: Provider> GenTransport<P> {
             support_draft_29,
             hole_punch_attempts: Default::default(),
             dial_room: DialRoom::default(),
+            sockets,
         }
     }
 
@@ -246,7 +250,11 @@ impl<P: Provider> GenTransport<P> {
         Ok(socket)
     }
 
-    fn bound_socket(&mut self, socket_addr: SocketAddr) -> Result<quinn::Endpoint, Error> {
+    fn bound_socket(
+        &mut self,
+        socket_addr: SocketAddr,
+        given: Option<UdpSocket>,
+    ) -> Result<quinn::Endpoint, Error> {
         let socket_family = socket_addr.ip().into();
         if let Some(waker) = self.waker.take() {
             waker.wake();
@@ -255,7 +263,15 @@ impl<P: Provider> GenTransport<P> {
             SocketFamily::Ipv4 => SocketAddr::new(Ipv4Addr::UNSPECIFIED.into(), 0),
             SocketFamily::Ipv6 => SocketAddr::new(Ipv6Addr::UNSPECIFIED.into(), 0),
         };
-        let socket = Self::dialling_socket(listen_socket_addr)?;
+        // Fogata: a socket given for this address first (see `sockets`).
+        let socket = match given {
+            Some(socket) => {
+                widen_send_buffer(socket2::SockRef::from(&socket));
+                widen_receive_buffer(socket2::SockRef::from(&socket));
+                socket
+            }
+            None => Self::dialling_socket(listen_socket_addr)?,
+        };
         let endpoint_config = self.quinn_config.endpoint_config.clone();
         let endpoint = Self::new_endpoint(endpoint_config, None, socket)?;
         Ok(endpoint)
@@ -502,7 +518,8 @@ impl<P: Provider> Transport for GenTransport<P> {
         let server_config = self.quinn_config.server_config.clone();
         let socket = self.create_socket(socket_addr).map_err(Self::Error::from)?;
 
-        let socket_c = socket.try_clone().map_err(Self::Error::from)?;
+        let socket_c = Arc::new(socket.try_clone().map_err(Self::Error::from)?);
+        self.sockets.listens(&socket_c);
         let endpoint = Self::new_endpoint(endpoint_config, Some(server_config), socket)?;
         let listener = Listener::new(
             listener_id,
@@ -566,12 +583,13 @@ impl<P: Provider> Transport for GenTransport<P> {
                         if let Some(occupied) = self.dialer.get(&socket_family) {
                             occupied.clone()
                         } else {
-                            let endpoint = self.bound_socket(socket_addr)?;
+                            let endpoint = self.bound_socket(socket_addr, None)?;
                             self.dialer.insert(socket_family, endpoint.clone());
                             endpoint
                         }
                     } else {
-                        self.bound_socket(socket_addr)?
+                        let given = self.sockets.take(&socket_addr);
+                        self.bound_socket(socket_addr, given)?
                     }
                 };
                 let handshake_timeout = self.handshake_timeout;
@@ -763,7 +781,7 @@ struct Listener<P: Provider> {
     endpoint: quinn::Endpoint,
 
     /// An underlying copy of the socket to be able to hole punch with
-    socket: UdpSocket,
+    socket: Arc<UdpSocket>,
 
     /// A future to poll new incoming connections.
     accept: BoxFuture<'static, Option<quinn::Incoming>>,
@@ -803,7 +821,7 @@ struct Listener<P: Provider> {
 impl<P: Provider> Listener<P> {
     fn new(
         listener_id: ListenerId,
-        socket: UdpSocket,
+        socket: Arc<UdpSocket>,
         endpoint: quinn::Endpoint,
         handshake_timeout: Duration,
         (pending_inbound, retry_above, retries): (Arc<AtomicUsize>, usize, Arc<AtomicUsize>),

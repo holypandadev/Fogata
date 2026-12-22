@@ -38,6 +38,8 @@ pub struct Config {
     /// made-up source addresses can then hold no handshakes past this number; a sender
     /// at a real address that comes back with the token is accepted as usual.
     pub retry_above: usize,
+    /// Fogata: the listeners' sockets, lent, and sockets given for dials (see `sockets`).
+    pub sockets: crate::Sockets,
     /// Maximum duration of inactivity in ms to accept before timing out the connection.
     pub max_idle_timeout: u32,
     /// Period of inactivity before sending a keep-alive packet.
@@ -97,6 +99,7 @@ impl Config {
             support_draft_29: false,
             handshake_timeout: Duration::from_secs(5),
             retry_above: 64,
+            sockets: Default::default(),
             max_idle_timeout: 10 * 1000,
             max_concurrent_stream_limit: 256,
             keep_alive_interval: Duration::from_secs(5),
@@ -146,6 +149,7 @@ impl From<Config> for QuinnConfig {
             support_draft_29,
             handshake_timeout: _,
             retry_above: _,
+            sockets: _,
             keypair,
             mtu_discovery_config,
         } = config;

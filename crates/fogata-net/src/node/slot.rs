@@ -147,6 +147,8 @@ impl Node {
             let _ = self.dial_candidate(peer, Some(addrs), Some(slot));
         }
 
+        self.wide_slot(slot);
+
         // Heartbeat: keeps connections and NAT mappings alive and refreshes rosters.
         if self.slot_count.is_multiple_of(2) {
             self.member_heartbeat();

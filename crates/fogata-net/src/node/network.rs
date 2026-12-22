@@ -343,6 +343,7 @@ impl Node {
     /// connections count again at their next ping.
     fn forget_network_view(&mut self) {
         self.port_change_reported = false;
+        self.hard_nat = None;
         self.udp.forget();
         self.public_contact = None;
         self.failed_public_dials = 0;
@@ -428,7 +429,7 @@ impl Node {
         // Same public IP seen with different ports, each from at least two addresses: this
         // NAT picks a new port per destination, which only a member in between can work
         // around. A single report, or several from one machine, is not enough.
-        if !self.port_change_reported {
+        if !self.port_change_reported || self.confirmed.is_empty() {
             let ip = addr::ip(&observed);
             let same_ip: Vec<&HashMap<PeerId, Report>> = self
                 .observed
@@ -454,8 +455,9 @@ impl Node {
                 .collect();
             let all_different = all_ips.len() >= 3 && same_ip.iter().all(|r| r.len() == 1);
             if confirmed_ports >= 2 || all_different {
-                self.port_change_reported = true;
-                self.emit(NodeEvent::PortChangesPerDestination);
+                if !std::mem::replace(&mut self.port_change_reported, true) {
+                    self.emit(NodeEvent::PortChangesPerDestination);
+                }
                 // No port is right for everyone, but announcing the public IP still lets
                 // members whose router filters by address only open it for us: once peers
                 // on three networks said so, strangers among them only if this device
@@ -469,6 +471,9 @@ impl Node {
                         networks = distinct_networks(&counted),
                         "this device's public address taken, its port changing per destination"
                     );
+                    if let Some(IpAddr::V4(ip)) = ip {
+                        self.hard_nat = Some(ip);
+                    }
                     self.confirmed_seen.insert(observed.clone(), Instant::now());
                     self.swarm.add_external_address(observed);
                 }
@@ -529,6 +534,10 @@ impl Node {
             "this device's public address confirmed"
         );
         let ip = addr::ip(observed);
+        // One port seen from several networks: the NAT keeps it after all.
+        if self.hard_nat.map(IpAddr::V4) == ip {
+            self.hard_nat = None;
+        }
         let same_family = |a: &Multiaddr| {
             addr::ip(a).is_some_and(|a| Some(a.is_ipv4()) == ip.map(|ip| ip.is_ipv4()))
         };
@@ -582,6 +591,9 @@ impl Node {
             self.confirmed_seen.remove(&address);
             self.observed.remove(&address);
             self.swarm.remove_external_address(&address);
+            if self.confirmed.is_empty() {
+                self.hard_nat = None;
+            }
             self.provided.1 = None;
         }
     }

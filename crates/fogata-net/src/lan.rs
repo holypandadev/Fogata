@@ -24,6 +24,7 @@
 //! under a friend's secret only once the proof in it opens and verifies as that friend.
 
 use std::{
+    collections::HashMap,
     net::{IpAddr, Ipv4Addr},
     sync::{Arc, Mutex},
 };
@@ -49,8 +50,9 @@ pub(crate) const ANNOUNCED_ADDRESSES: usize = 20;
 // Every name and the proof leave room for eight real public addresses, more than a device
 // confirms (one or two of each kind of address).
 const _: () = assert!(MAX_NAMES + 1 + 8 <= ANNOUNCED_ADDRESSES);
-/// Most local addresses in one name (a DNS label holds 63 characters).
-const MAX_IPS: usize = 3;
+/// Most addresses in one name (a DNS label holds 63 characters, and releases before the
+/// public address in some of them open names of one label only).
+pub(crate) const MAX_IPS: usize = 3;
 const DOMAIN: &str = ".fogata";
 const CONTEXT: &[u8] = b"fogata/v1/lan";
 const PROOF_CONTEXT: &[u8] = b"fogata/v1/friend-announcement";
@@ -65,6 +67,19 @@ const PROOF_WINDOWS_AFTER: u64 = 1;
 /// so a DHT node that keeps an announcement could change the port, to point this device's
 /// dials at another service of a local address. A name with any other port opens to nothing.
 pub(crate) const PORTS: std::ops::Range<u16> = 20000..40000;
+
+/// Whether `ip` is an address of the internet a device behind a NAT may be at.
+fn is_internet(ip: &Ipv4Addr) -> bool {
+    let o = ip.octets();
+    !(ip.is_private()
+        || ip.is_loopback()
+        || ip.is_link_local()
+        || ip.is_unspecified()
+        || ip.is_multicast()
+        || o[0] == 0
+        || o[0] >= 240
+        || (o[0] == 100 && (o[1] & 0xc0) == 64))
+}
 
 /// The key that seals names for those who know `rendezvous_secret`.
 pub(crate) fn key_of(rendezvous_secret: &[u8; 32]) -> [u8; 32] {
@@ -244,6 +259,22 @@ pub(crate) fn open(name: &Multiaddr, keys: &[[u8; 32]]) -> Vec<Multiaddr> {
         .unwrap_or_default()
 }
 
+/// The public address in `name`, if one of `keys` opens it and there is one: the device that
+/// sealed it is there behind a NAT that gives it a new port for every destination (see
+/// `node/wide.rs`). Releases that do not know this leave public addresses in a name out.
+fn hard_nat_in(name: &Multiaddr, keys: &[[u8; 32]]) -> Option<Ipv4Addr> {
+    let sealed = sealed_of(name)?;
+    let plain = keys
+        .iter()
+        .find_map(|key| fogata_crypto::open_short(key, CONTEXT, &sealed).ok())?;
+    plain
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|o| Ipv4Addr::from(*o))
+        .find(is_internet)
+}
+
 /// As [`open`], with the key that opened the name.
 fn open_keyed(name: &Multiaddr, keys: &[[u8; 32]]) -> Option<([u8; 32], Vec<Multiaddr>)> {
     let mut parts = name.iter();
@@ -295,7 +326,14 @@ pub(crate) type OpeningKey = ([u8; 32], Option<PeerId>);
 /// Keys this device opens names with (those of its friends, of its groups, and of a friend
 /// link or code or a move), shared with the code that picks the addresses of a dial.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct LanKeys(Arc<Mutex<Vec<OpeningKey>>>);
+pub(crate) struct LanKeys(Arc<Mutex<Vec<OpeningKey>>>, Arc<Mutex<HardNats>>);
+
+/// Peers whose names said they are behind a NAT that gives a new port for every
+/// destination, and its public address.
+type HardNats = HashMap<PeerId, Ipv4Addr>;
+
+/// Such peers kept at most.
+const MAX_HARD_NATS: usize = 256;
 
 impl LanKeys {
     pub(crate) fn set(&self, keys: Vec<OpeningKey>) {
@@ -306,6 +344,12 @@ impl LanKeys {
     #[cfg(test)]
     pub(crate) fn held(&self) -> Vec<OpeningKey> {
         crate::locked(&self.0).clone()
+    }
+
+    /// The public address of the NAT `peer` is behind, when its last names said that NAT gives
+    /// it a new port for every destination.
+    pub(crate) fn hard_nat(&self, peer: &PeerId) -> Option<Ipv4Addr> {
+        crate::locked(&self.1).get(peer).copied()
     }
 
     /// The keys that open names for a dial to `peer`.
@@ -322,6 +366,23 @@ impl LanKeys {
     /// that expired or was used).
     pub(crate) fn open_all(&self, names: &[Multiaddr], peer: Option<PeerId>) -> Opened {
         let keys = self.for_peer(peer);
+        if let Some(peer) = peer
+            && !names.is_empty()
+        {
+            let at = names.iter().find_map(|name| hard_nat_in(name, &keys));
+            let mut hard = crate::locked(&self.1);
+            match at {
+                Some(at) => {
+                    if hard.len() >= MAX_HARD_NATS && !hard.contains_key(&peer) {
+                        hard.clear();
+                    }
+                    hard.insert(peer, at);
+                }
+                None => {
+                    hard.remove(&peer);
+                }
+            }
+        }
         let mut out = Opened::new();
         for (key, addresses) in names.iter().filter_map(|name| open_keyed(name, &keys)) {
             for address in addresses {
@@ -366,6 +427,35 @@ mod tests {
         }));
         assert_eq!(kept.iter().count(), ANNOUNCED_ADDRESSES);
         assert!(!kept.iter().any(|a| *a == all[0]));
+    }
+
+    /// A device behind a NAT that changes its port seals that NAT's public address with its
+    /// local ones: whoever has the key is told, and dials only the local ones, as releases
+    /// that do not know of it do. Another key, or names without one, tell nothing.
+    #[test]
+    fn a_name_tells_of_a_nat_that_changes_the_port() {
+        let key = key_of(&[3u8; 32]);
+        let peer = PeerId::random();
+        let (local, public) = (Ipv4Addr::new(192, 168, 1, 3), Ipv4Addr::new(203, 0, 113, 7));
+        let keys = LanKeys::default();
+        keys.set(vec![(key_of(&[4u8; 32]), None)]);
+        let hard = names(31234, &[local, public], &[key]);
+        assert!(keys.open_all(&hard, Some(peer)).is_empty());
+        assert_eq!(keys.hard_nat(&peer), None);
+        keys.set(vec![(key, None)]);
+        assert_eq!(
+            keys.open_all(&hard, Some(peer)),
+            vec![(quic("/ip4/192.168.1.3/udp/31234/quic-v1"), vec![key])]
+        );
+        assert_eq!(keys.hard_nat(&peer), Some(public));
+        // The names nobody opens are as long as the one that holds something.
+        let lengths: HashSet<usize> = hard.iter().map(|n| n.to_string().len()).collect();
+        assert_eq!(lengths.len(), 1);
+        // A dial with no announcement at hand changes nothing; one without it, does.
+        keys.open_all(&[], Some(peer));
+        assert_eq!(keys.hard_nat(&peer), Some(public));
+        keys.open_all(&names(31234, &[local], &[key]), Some(peer));
+        assert_eq!(keys.hard_nat(&peer), None);
     }
 
     /// An address in two names under two keys comes once, with both keys, so that it stays

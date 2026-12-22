@@ -67,6 +67,7 @@ mod hole_punching;
 mod neighbours;
 pub mod on_link;
 mod provider;
+mod sockets;
 mod transport;
 
 use std::net::SocketAddr;
@@ -76,6 +77,7 @@ pub use connection::{Connecting, Connection, Stream};
 pub use provider::Provider;
 #[cfg(feature = "tokio")]
 pub use provider::tokio;
+pub use sockets::Sockets;
 pub use transport::GenTransport;
 
 /// Errors that may happen on the [`GenTransport`] or a single [`Connection`].

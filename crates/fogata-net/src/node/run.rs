@@ -506,6 +506,7 @@ impl Node {
                 Some(command) => self.on_command(command),
                 None => return Some(Vec::new()),
             },
+            Some(hit) = self.wide.hit() => self.on_wide_hit(hit),
             () = slot.as_mut() => {
                 self.on_slot();
                 slot.as_mut().reset(tokio::time::Instant::now() + until_next_slot());
