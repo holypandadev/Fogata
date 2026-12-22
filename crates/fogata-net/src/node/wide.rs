@@ -31,7 +31,7 @@
 //! [`EAGER_AGAIN`].
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4},
     sync::Arc,
     time::{Duration, Instant},
@@ -124,15 +124,37 @@ fn place(a: &PeerId, b: &PeerId, slot: u64) -> u64 {
         .fold(0, |n, b| n << 8 | u64::from(*b))
 }
 
-/// A peer the hard side may dial now, from the socket its packet came to.
+/// An address the hard side may dial now, from the socket its packet came to, and whose it
+/// may be.
 pub(super) struct Hit {
-    peer: PeerId,
+    peers: Vec<PeerId>,
     at: SocketAddrV4,
     socket: std::net::UdpSocket,
 }
 
-/// Whom to send to from every socket.
-type Targets = Vec<(PeerId, SocketAddrV4)>;
+/// The addresses to send to from every socket, and the peers that announce each: the one a
+/// friend's device was and the one it is, after it started again, have the same address.
+type Targets = Vec<(SocketAddrV4, Vec<PeerId>)>;
+
+/// `peers`, in their order, by where each is: [`PEERS`] of them, those at an address another
+/// one gave not counted (one that ended takes no turn of the one that runs there now).
+fn by_place<A: PartialEq>(peers: impl Iterator<Item = (PeerId, Vec<A>)>) -> Vec<(A, Vec<PeerId>)> {
+    let mut places: Vec<(A, Vec<PeerId>)> = Vec::new();
+    let mut taken = 0;
+    for (peer, at) in peers {
+        let mut new = Vec::new();
+        for at in at {
+            match places.iter_mut().find(|(known, _)| *known == at) {
+                Some((_, there)) => there.push(peer),
+                None if taken < PEERS => new.push((at, vec![peer])),
+                None => {}
+            }
+        }
+        taken += usize::from(!new.is_empty());
+        places.extend(new);
+    }
+    places
+}
 
 pub(super) struct Wide {
     sockets: Sockets,
@@ -140,8 +162,8 @@ pub(super) struct Wide {
     hits: (mpsc::Sender<Hit>, mpsc::Receiver<Hit>),
     /// The hard side's sockets at work, until there is nobody to reach.
     holding: Option<watch::Sender<Targets>>,
-    /// The easy side: the ports tried so far for each peer (where they start, how many).
-    knocked: HashMap<PeerId, (Ipv4Addr, u32, u32)>,
+    /// The easy side: the ports tried so far of each NAT (where they start, how many).
+    knocked: HashMap<Ipv4Addr, (u32, u32)>,
     /// When each peer tried lately was found first (see [`EAGER_AGAIN`]).
     found: HashMap<PeerId, Instant>,
 }
@@ -180,25 +202,24 @@ impl Wide {
         self.tasks.spawn(hold(told, self.hits.0.clone()));
     }
 
-    /// Tries the next ports of each of `peers`' NATs for one slot.
-    fn knock(&mut self, peers: Vec<(PeerId, Ipv4Addr)>) {
-        self.knocked
-            .retain(|peer, (at, ..)| peers.contains(&(*peer, *at)));
-        if peers.is_empty() {
+    /// Tries the next ports of each of `nats` for one slot.
+    fn knock(&mut self, nats: Vec<Ipv4Addr>) {
+        self.knocked.retain(|at, _| nats.contains(at));
+        if nats.is_empty() {
             return;
         }
         let Some(Ok(socket)) = self.sockets.listening_v4() else {
             return;
         };
         let mut tries = Vec::new();
-        let among = peers.len();
-        for (i, (peer, at)) in peers.into_iter().enumerate() {
-            let (_, start, done) = self.knocked.entry(peer).or_insert_with(|| {
+        let among = nats.len();
+        for (i, at) in nats.into_iter().enumerate() {
+            let (start, done) = self.knocked.entry(at).or_insert_with(|| {
                 let mut bytes = [0u8; 4];
                 let _ = fogata_crypto::random_bytes(&mut bytes);
-                (at, u32::from_le_bytes(bytes) % PORTS, 0)
+                (u32::from_le_bytes(bytes) % PORTS, 0)
             });
-            tracing::debug!(%peer, done, "knocking at many ports of its NAT");
+            tracing::debug!(%at, done, "knocking at many ports of a NAT");
             tries.push((at, *start, *done));
             *done = (*done + bursts(i, among) * BURST) % PORTS;
         }
@@ -269,7 +290,7 @@ async fn hold(mut told: watch::Receiver<Targets>, hits: mpsc::Sender<Hit>) {
                 numbers.retain(|i| *i < sockets_for(targets.len()));
                 for (sent, i) in numbers.into_iter().enumerate() {
                     let socket = &sockets[&i];
-                    for (_, at) in &targets {
+                    for (at, _) in &targets {
                         let _ = socket.try_send_to(&noise(), SocketAddr::V4(*at));
                     }
                     // Not all at once: a home router drops a burst of new ports.
@@ -281,20 +302,20 @@ async fn hold(mut told: watch::Receiver<Targets>, hits: mpsc::Sender<Hit>) {
             Some((i, from)) = hearing.next() => {
                 let target = match from {
                     Some(SocketAddr::V4(from)) => {
-                        told.borrow().iter().find(|(_, at)| *at == from).copied()
+                        told.borrow().iter().find(|(at, _)| *at == from).cloned()
                     }
                     _ => None,
                 };
                 let busy = |at| dialling.get(at).is_some_and(|t: &Instant| t.elapsed() < DIALLING);
                 match target {
-                    Some((peer, at)) if !busy(&at) => {
+                    Some((at, peers)) if !busy(&at) => {
                         // Nothing else holds the socket: what heard on it is done.
                         let socket = sockets.remove(&i).and_then(Arc::into_inner);
                         let Some(socket) = socket.and_then(|s| s.into_std().ok()) else {
                             continue;
                         };
                         dialling.insert(at, Instant::now());
-                        if hits.send(Hit { peer, at, socket }).await.is_err() {
+                        if hits.send(Hit { peers, at, socket }).await.is_err() {
                             return;
                         }
                     }
@@ -330,8 +351,8 @@ fn public_v4(address: &Multiaddr) -> Option<SocketAddrV4> {
 }
 
 impl Node {
-    /// The peers of `may` to try in this slot, [`PEERS`] at most: those someone waits for
-    /// first, then as [`place`] says.
+    /// The peers of `may` to try in this slot: those someone waits for first, then as
+    /// [`place`] says.
     fn wide_peers(&mut self, slot: u64, may: impl Fn(&Self, &PeerId) -> bool) -> Vec<PeerId> {
         let mut found = std::mem::take(&mut self.wide.found);
         found.retain(|_, at| at.elapsed() < EAGER_AGAIN);
@@ -361,7 +382,6 @@ impl Node {
         }
         self.wide.found = found;
         peers.sort_unstable();
-        peers.truncate(PEERS);
         peers.into_iter().map(|(.., peer)| peer).collect()
     }
 
@@ -380,17 +400,18 @@ impl Node {
                     .filter_map(public_v4)
                     .filter(|at| !own_ips.contains(&IpAddr::V4(*at.ip())))
                     .collect();
-                let mut seen = HashSet::new();
-                at.retain(|at| seen.insert(*at));
-                at.truncate(ADDRESSES);
+                at.sort_unstable();
+                at.dedup();
+                if at.len() > ADDRESSES {
+                    // Each its turn, a minute long: every change takes as many ports again.
+                    let first = (slot / LATER) as usize * ADDRESSES % at.len();
+                    at.rotate_left(first);
+                    at.truncate(ADDRESSES);
+                }
                 at
             };
             let peers = self.wide_peers(slot, |n, peer| !at(n, peer).is_empty());
-            let mut reached = HashSet::new();
-            let targets: Targets = (peers.iter())
-                .flat_map(|peer| at(self, peer).into_iter().map(move |a| (*peer, a)))
-                .filter(|(_, at)| reached.insert(*at))
-                .collect();
+            let targets = by_place(peers.iter().map(|peer| (*peer, at(self, peer))));
             self.wide.hold(targets);
             return;
         }
@@ -404,35 +425,54 @@ impl Node {
             (n.lan_keys.hard_nat(peer)).filter(|at| !own_ips.contains(&IpAddr::V4(*at)))
         };
         let peers = self.wide_peers(slot, |n, peer| at(n, peer).is_some());
-        let knocked = (peers.into_iter())
-            .filter_map(|peer| Some((peer, at(self, &peer)?)))
-            .collect();
-        self.wide.knock(knocked);
+        let nats = by_place((peers.iter()).map(|p| (*p, at(self, p).into_iter().collect())));
+        self.wide
+            .knock(nats.into_iter().map(|(at, _)| at).collect());
     }
 
     /// A peer's packet came to one of the many sockets: it is dialled from it.
     pub(super) fn on_wide_hit(&mut self, hit: Hit) {
-        let Hit { peer, at, socket } = hit;
-        if self.swarm.is_connected(&peer) && !self.only_relayed(&peer) {
+        let Hit {
+            mut peers,
+            at,
+            socket,
+        } = hit;
+        peers.retain(|peer| !self.swarm.is_connected(peer) || self.only_relayed(peer));
+        let Some(&peer) = peers.first() else {
             return;
-        }
-        tracing::info!(%peer, "a hole punch through many ports got through; dialling");
+        };
+        tracing::info!(
+            ?peers,
+            "a hole punch through many ports got through; dialling"
+        );
         let address = Multiaddr::empty()
             .with(Protocol::Ip4(*at.ip()))
             .with(Protocol::Udp(at.port()))
             .with(Protocol::QuicV1);
         self.wide.sockets.give(SocketAddr::V4(at), socket);
-        self.wanted.want(peer);
+        for peer in &peers {
+            self.wanted.want(*peer);
+            self.punching.insert(*peer, Instant::now());
+        }
         // Beside the slot's own dial, which goes from a port the other end does not expect.
-        let opts = DialOpts::peer_id(peer)
-            .addresses(vec![address])
-            .condition(PeerCondition::Always)
-            .allocate_new_port()
-            .build();
-        self.punching.insert(peer, Instant::now());
+        // With several at the address, whoever answers there is the one that runs now, and
+        // its handshake says which: a dial to one that ended would fail, and the socket whose
+        // packet got through with it.
+        let opts = if peers.len() == 1 {
+            DialOpts::peer_id(peer)
+                .addresses(vec![address])
+                .condition(PeerCondition::Always)
+                .allocate_new_port()
+                .build()
+        } else {
+            DialOpts::unknown_peer_id()
+                .address(address)
+                .allocate_new_port()
+                .build()
+        };
         self.punch_dials.insert(opts.connection_id());
         if let Err(e) = self.swarm.dial(opts) {
-            tracing::debug!(%peer, "the dial did not start: {e}");
+            tracing::debug!(%at, "the dial did not start: {e}");
             self.wide.sockets.take(&SocketAddr::V4(at));
         }
     }
@@ -440,6 +480,8 @@ impl Node {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+
     use super::*;
 
     /// No port is tried twice before each was once, wherever it starts, and none is below
@@ -486,6 +528,29 @@ mod tests {
         for targets in 1..=PEERS * ADDRESSES {
             assert!(sockets_for(targets) >= 64 && sockets_for(targets) * targets <= HELD);
         }
+    }
+
+    /// A device started again has the address it had, and those it was before may be found
+    /// still: they are one place to try, not one each, and take nobody else's turn.
+    #[test]
+    fn those_at_one_address_are_one_place() {
+        let peer: Vec<PeerId> = (0..8).map(|_| PeerId::random()).collect();
+        let at = |i: usize, at: &[u32]| (peer[i], at.to_vec());
+        let places = by_place([at(0, &[1]), at(1, &[1]), at(2, &[1]), at(3, &[1])].into_iter());
+        assert_eq!(places, vec![(1, peer[..4].to_vec())]);
+        // Four places, whoever comes after them; one more there is not left out.
+        let all = [
+            at(0, &[1]),
+            at(1, &[1, 2]),
+            at(2, &[3]),
+            at(3, &[4, 5]),
+            at(4, &[6]),
+            at(5, &[7, 3]),
+        ];
+        let places = by_place(all.into_iter());
+        let addresses: Vec<u32> = places.iter().map(|(at, _)| *at).collect();
+        assert_eq!(addresses, [1, 2, 3, 4, 5]);
+        assert_eq!(places[2].1, [peer[2], peer[5]]);
     }
 
     /// With many to try, each has its turn, whatever their number (with 60 of them, a turn
@@ -575,7 +640,7 @@ mod tests {
         };
         let tasks = Tasks::new();
         let mut wide = Wide::new(Sockets::default(), tasks.clone());
-        wide.hold(vec![(peer, at)]);
+        wide.hold(vec![(at, vec![peer])]);
         let mut ports = HashSet::new();
         let mut buffer = [0u8; 64];
         while ports.len() < 32 {
@@ -597,7 +662,7 @@ mod tests {
             .await
             .expect("the peer's packet gave nothing")
             .unwrap();
-        assert_eq!((hit.peer, hit.at), (peer, at));
+        assert_eq!((hit.peers, hit.at), (vec![peer], at));
         assert_eq!(hit.socket.local_addr().unwrap().port(), open.port());
         // Another right after: the first is being dialled.
         easy.send_to(b"x", ports.next().unwrap()).await.unwrap();

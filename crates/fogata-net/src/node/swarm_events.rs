@@ -116,6 +116,7 @@ impl Node {
                 error,
             } => {
                 self.explicit_dials.remove(&connection_id);
+                self.punch_dials.remove(&connection_id);
                 if !udp_check::not_tried(&error) {
                     self.count_failed_dial(&error);
                 }

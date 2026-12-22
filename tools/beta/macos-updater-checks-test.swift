@@ -85,7 +85,9 @@ for one in watched {
       looks += 1
       return one.runs(looks)
     }, launch: { one.opened.map { looks >= $0 } ?? false ? .opened : .asked },
-    most: 0.5, appear: one.appear, pause: 0.01)
+    // Only the one with no end waits the whole time: a loaded computer took over half a second
+    // for a dozen looks.
+    most: one.is == .unknown ? 0.5 : 60, appear: one.appear, pause: 0.01)
   if outcome != one.is {
     print("FAIL: a new version that \(one.name): \(outcome)")
     failed += 1

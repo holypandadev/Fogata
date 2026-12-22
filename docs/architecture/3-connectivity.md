@@ -687,7 +687,9 @@ sends small packets from 256 sockets to the other's one public port, which opens
 of its NAT to that address, and the other side sends one small packet, from the socket it
 listens on, to 384 ports of the hard NAT in each 10-second slot, none twice. One that meets
 an open port gets through, and the hard side dials from the socket it came to: an ordinary
-QUIC connection, whose handshake proves who answers. A slot misses in 22 % of cases, two in
+QUIC connection, whose handshake proves who answers. A device that started again has the
+address it had, and who it was before may be found still: they count as one place, and the
+dial there is for whoever answers. A slot misses in 22 % of cases, two in
 5 %, three in 1 %, four in 0.2 %. The hard side puts its public IPv4 address in the names it seals for
 its friends, members, links and codes (3.3), which DHT nodes cannot read and older versions
 pass over; that address, of a kind those names never held, is what says the NAT is hard. It
