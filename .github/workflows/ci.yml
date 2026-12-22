@@ -650,10 +650,13 @@ jobs:
             tee -a "$GITHUB_STEP_SUMMARY"
 
       # What release.py checks before it packs the app: a release build, universal, its
-      # Info.plist naming this build. Podfile.lock is shown if CocoaPods wrote it again.
+      # Info.plist naming this build. And what release-build.yml checks of the locks: the build
+      # was made of what they name (Podfile.lock is shown if CocoaPods wrote it again).
       - name: Check the build as release.py will
         run: |
           git diff -- app/macos/Podfile.lock
+          git diff --exit-code -- app/pubspec.lock
+          python3 -I -B tools/podfile_lock.py
           python3 -I -B tools/beta/ci_builds.py check-build macos app/build/macos/Build/Products/Release/Fogata.app
 
   windows:

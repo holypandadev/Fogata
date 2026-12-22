@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Tests of the small checks of the repository tools/check.sh runs: the fuzz workspace's lock
 against the main one (tools/fuzz_lock.py), the layers of the workspace's crates
-(tools/crate_layers.py), the app's limits against the Rust ones (tools/limits.py), and the
+(tools/crate_layers.py), the app's limits against the Rust ones (tools/limits.py), what
+CocoaPods installed against Podfile.lock (tools/podfile_lock.py), and the
 offline parts of the comparison of the vendored crates with crates.io (tools/vendor_diff.py)
 and of the WebRTC pins with Chrome's Stable channel (tools/webrtc/check_stable.py); the
 Flutter every computer builds with, the setting that keeps the jni plugin out of the Linux
@@ -38,6 +39,7 @@ def load(name, folder=TOOLS):
 fuzz_lock = load("fuzz_lock")
 crate_layers = load("crate_layers")
 limits = load("limits")
+podfile_lock = load("podfile_lock")
 vendor_diff = load("vendor_diff")
 check_stable = load("check_stable", TOOLS / "webrtc")
 deadlines = load("deadlines", TOOLS / "beta")
@@ -171,6 +173,40 @@ class Limits(unittest.TestCase):
                               + "FgField(maxLength: 30, label: l10n.somethingNew);\n")
         [line] = limits.problems(self.root)
         self.assertIn("label l10n.somethingNew", line)
+
+
+class PodfileLock(unittest.TestCase):
+    """tools/podfile_lock.py on the lock as committed, changed as CocoaPods would."""
+
+    def setUp(self):
+        self.lock = (TOOLS.parent / podfile_lock.LOCK).read_text()
+
+    def changed(self, pattern, new):
+        text, count = re.subn(pattern, new, self.lock, flags=re.M)
+        self.assertGreater(count, 0, pattern)
+        return podfile_lock.differences(self.lock, text)
+
+    def test_checksums_of_folders_may_differ(self):
+        self.assertEqual(podfile_lock.differences(self.lock, self.lock), [])
+        self.assertIn("flutter_webrtc", podfile_lock.local_pods(self.lock))
+        self.assertNotIn("WebRTC-SDK", podfile_lock.local_pods(self.lock))
+        for pod in podfile_lock.local_pods(self.lock):
+            self.assertEqual(self.changed(rf"^  {pod}: [0-9a-f]{{40}}$", f"  {pod}: {'0' * 40}"),
+                             [])
+
+    def test_nothing_else_may(self):
+        for pattern, new in [
+            (r"^  WebRTC-SDK: [0-9a-f]{40}$", f"  WebRTC-SDK: {'0' * 40}"),
+            (r"^PODFILE CHECKSUM: .*$", f"PODFILE CHECKSUM: {'0' * 40}"),
+            (r"^COCOAPODS: .*$", "COCOAPODS: 1.0.0"),
+            (r"^  - WebRTC-SDK \(.*\)$", "  - WebRTC-SDK (1.0)"),
+            (r"^  - tray_manager \(0\.0\.1\):$", "  - tray_manager (0.0.2):"),
+            (r"^    :podspec: .*$", "    :path: elsewhere"),
+            (r"^  tray_manager: [0-9a-f]{40}\n", ""),
+            (r"^    :path: Flutter/ephemeral$", "    :path: elsewhere"),
+        ]:
+            with self.subTest(pattern=pattern):
+                self.assertNotEqual(self.changed(pattern, new), [])
 
 
 class VendorDiff(unittest.TestCase):
