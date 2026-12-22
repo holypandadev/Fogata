@@ -423,7 +423,7 @@ class L10nZh extends L10n {
 
   @override
   String get findingSummaryEasyNat =>
-      '总结：同时打开两端的路由器，应该可以与好友直接连接；与处于严格NAT之后的好友连接可能需要稍长时间。';
+      '总结：同时打开两端的路由器，应该可以与好友直接连接；与处于严格型NAT之后的好友连接可能需要稍长时间。';
 
   @override
   String get findingSummaryHardNatWithIpv6 =>
@@ -6174,7 +6174,7 @@ class L10nZh extends L10n {
 
   @override
   String get reachSymmetricNat =>
-      '你的路由器对每个目标分配不同的公网端口（对称型NAT），因此无法穿过它打开直接通路。位于其他路由器之后的好友只能通过你们共同群组的成员连接到你。';
+      '你的路由器对每个目标分配不同的公网端口（严格型NAT），因此直接连接可能需要稍长时间。如果好友的路由器也是这样，则只能通过你们共同群组的成员连接。';
 
   @override
   String get reachNoIpv6 => '也没有可用的IPv6来绕过路由器。';
@@ -6323,7 +6323,7 @@ class L10nZh extends L10n {
 
   @override
   String get groupSettingsContinueText =>
-      '将创建一个新群组，房间和成员与现在相同，但不包括你在这里勾选的人。你将排在首位。其他人连接时会被询问是否加入；对于没有退出的人，此群组保持不变。';
+      '将创建一个新群组，房间和成员与现在相同，但不包括你在这里勾选的人。你将排在首位。其他人连接时会被询问是否加入；使用旧版本且与已加入的人都不是好友的人，要在更新后才会被询问。对于没有退出的人，此群组及其历史记录会保留在这里。在其他人加入新群组之前，请留在此群组中：询问由同时在两个群组中的人发出。';
 
   @override
   String get groupSettingsContinueWho => '谁不参加';
@@ -6338,7 +6338,7 @@ class L10nZh extends L10n {
 
   @override
   String groupSettingsContinueMade(String name) {
-    return '“$name”已准备好。其他人连接时会收到询问。';
+    return '“$name”已准备好。其他人连接时会收到询问，部分使用旧版本的人要在更新后才会收到。';
   }
 
   @override

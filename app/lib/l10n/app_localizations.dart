@@ -9295,10 +9295,10 @@ abstract class L10n {
   /// **'This network or this computer blocks UDP. Calls and direct connections through routers need it; until it is allowed, others reach you only through a group member or from a public address.'**
   String get reachUdpBlocked;
 
-  /// Why someone could not be reached: the router changes its public port for each destination (a symmetric, or hard, NAT), so hole punching cannot work from here.
+  /// Why someone could not be reached: the router changes its public port for each destination (a hard NAT, called as in findingHardNat). A direct way to someone whose router keeps its port still opens, more slowly; to one whose router does the same, only a member in between works.
   ///
   /// In en, this message translates to:
-  /// **'Your router gives a different public port to each destination (a symmetric NAT), so no direct way can be opened through it. Friends behind another router reach you only through a member of a group you share.'**
+  /// **'Your router gives a different public port to each destination (a hard NAT), so a direct connection can take a little longer. With a friend whose router does the same, it only works through a member of a group you share.'**
   String get reachSymmetricNat;
 
   /// Said after reachSymmetricNat only: there is no public IPv6 address that peers reached, which would have gone around the router.
@@ -9493,10 +9493,10 @@ abstract class L10n {
   /// **'Continue this group without someone'**
   String get groupSettingsContinueTitle;
 
-  /// Text of the window opened by groupSettingsContinue: what it does.
+  /// Text of the window opened by groupSettingsContinue: what it does, who is asked later that the history is not taken along, and to stay in the old group meanwhile (only a device in both groups asks the others). Short and plain.
   ///
   /// In en, this message translates to:
-  /// **'It makes a new group with the same rooms and people, except those you mark here. You will be first in it. The others are asked whether to join as they connect, and this group stays as it is for whoever does not leave it.'**
+  /// **'It makes a new group with the same rooms and people, except those you mark here. You will be first in it. The others are asked whether to join as they connect; anyone on an older version who is not a friend of someone already in it is asked only once they update. This group and its history stay here for whoever does not leave it. Stay in this group until the others have joined the new one: they are asked by someone who is in both.'**
   String get groupSettingsContinueText;
 
   /// Above the list of members to leave out of the new group.
@@ -9520,7 +9520,7 @@ abstract class L10n {
   /// Shown for a moment once the new group is made.
   ///
   /// In en, this message translates to:
-  /// **'“{name}” is ready. The others are asked as they connect.'**
+  /// **'“{name}” is ready. The others are asked as they connect; some on an older version, once they update.'**
   String groupSettingsContinueMade(String name);
 
   /// Home page, a group invitation card: the group was made to go on from another one here, without some member.

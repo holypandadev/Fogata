@@ -8980,9 +8980,9 @@
   "@reachUdpBlocked": {
     "description": "Why someone could not be reached: peers that answered over TCP did not over QUIC, so this network or this computer's firewall does not let UDP out."
   },
-  "reachSymmetricNat": "Your router gives a different public port to each destination (a symmetric NAT), so no direct way can be opened through it. Friends behind another router reach you only through a member of a group you share.",
+  "reachSymmetricNat": "Your router gives a different public port to each destination (a hard NAT), so a direct connection can take a little longer. With a friend whose router does the same, it only works through a member of a group you share.",
   "@reachSymmetricNat": {
-    "description": "Why someone could not be reached: the router changes its public port for each destination (a symmetric, or hard, NAT), so hole punching cannot work from here."
+    "description": "Why someone could not be reached: the router changes its public port for each destination (a hard NAT, called as in findingHardNat). A direct way to someone whose router keeps its port still opens, more slowly; to one whose router does the same, only a member in between works."
   },
   "reachNoIpv6": "There is no working IPv6 either, which would get around the router.",
   "@reachNoIpv6": {
@@ -9170,9 +9170,9 @@
   "@groupSettingsContinueTitle": {
     "description": "Title of the window that makes a new group with the people of this one but some."
   },
-  "groupSettingsContinueText": "It makes a new group with the same rooms and people, except those you mark here. You will be first in it. The others are asked whether to join as they connect, and this group stays as it is for whoever does not leave it.",
+  "groupSettingsContinueText": "It makes a new group with the same rooms and people, except those you mark here. You will be first in it. The others are asked whether to join as they connect; anyone on an older version who is not a friend of someone already in it is asked only once they update. This group and its history stay here for whoever does not leave it. Stay in this group until the others have joined the new one: they are asked by someone who is in both.",
   "@groupSettingsContinueText": {
-    "description": "Text of the window opened by groupSettingsContinue: what it does."
+    "description": "Text of the window opened by groupSettingsContinue: what it does, who is asked later that the history is not taken along, and to stay in the old group meanwhile (only a device in both groups asks the others). Short and plain."
   },
   "groupSettingsContinueWho": "Who is not coming",
   "@groupSettingsContinueWho": {
@@ -9191,7 +9191,7 @@
   "@groupSettingsContinueMake": {
     "description": "The button that makes the new group."
   },
-  "groupSettingsContinueMade": "“{name}” is ready. The others are asked as they connect.",
+  "groupSettingsContinueMade": "“{name}” is ready. The others are asked as they connect; some on an older version, once they update.",
   "@groupSettingsContinueMade": {
     "description": "Shown for a moment once the new group is made.",
     "placeholders": {

@@ -164,6 +164,78 @@ void main() {
       expect(pseudo.listTwo('Marta', 'Leo'), endsWith('Leo'));
     },
   );
+
+  test('a NAT that changes the port has one name in each language, and what is '
+      'said of it is what it can do (audit 22-Dec, D5, D7)', () {
+    // As findingHardNat names it; German, declined, by its stem.
+    const names = {
+      'en': 'hard NAT',
+      'es': 'NAT estricto',
+      'pt': 'NAT difícil',
+      'fr': 'NAT strict',
+      'de': 'strikte',
+      'it': 'NAT difficile',
+      'ru': 'NAT',
+      'ja': 'ハードNAT',
+      'zh': '严格型NAT',
+    };
+    for (final MapEntry(key: code, value: arb) in arbs.entries) {
+      for (final key in [
+        'findingHardNat',
+        'findingSummaryEasyNat',
+        'reachSymmetricNat',
+      ]) {
+        expect(arb[key], contains(names[code]), reason: '$code $key');
+        if (code == 'ru') {
+          expect(arb[key], matches(r'жёстк(ий|им) NAT'), reason: key);
+        }
+      }
+    }
+    // A direct way does open through one, only slower.
+    expect(en['reachSymmetricNat'], contains('can take a little longer'));
+  });
+
+  test('going on without someone says who is asked later and where the history '
+      'stays (audit 22-Dec, D5)', () {
+    // The words for history, for updating and for staying in the old group meanwhile.
+    const words = {
+      'en': ('history', 'update', 'Stay in this group'),
+      'es': ('historial', 'actualice', 'Quédate en este grupo'),
+      'pt': ('histórico', 'atualizar', 'Fique neste grupo'),
+      'fr': ('historique', 'mise à jour', 'Reste dans ce groupe'),
+      'de': ('Verlauf', 'Aktualisieren', 'Bleib in dieser Gruppe'),
+      'it': ('cronologia', 'aggiornamento', 'Resta in questo gruppo'),
+      'ru': ('история', 'обновления', 'Оставайтесь в этой группе'),
+      'ja': ('履歴', 'アップデート', 'このグループに残って'),
+      'zh': ('历史记录', '更新', '留在此群组'),
+    };
+    for (final MapEntry(key: code, value: arb) in arbs.entries) {
+      final (history, update, stay) = words[code]!;
+      final text = arb['groupSettingsContinueText'];
+      expect(text, contains(history), reason: code);
+      expect(text, contains(update), reason: code);
+      expect(arb['groupSettingsContinueMade'], contains(update), reason: code);
+      // Only a device in both groups asks the others: whoever makes it stays meanwhile.
+      expect(text, contains(stay), reason: code);
+    }
+  });
+
+  test('French calls the person tu in what came last (audit 22-Dec, D7)', () {
+    final fr = arbs['fr']!;
+    for (final key in fr.keys) {
+      if (key.startsWith('@')) continue;
+      if (!key.startsWith('findingSummary') &&
+          !key.startsWith('groupSettingsContinue') &&
+          key != 'reachSymmetricNat') {
+        continue;
+      }
+      expect(
+        fr[key],
+        isNot(matches(RegExp(r'\b(vos|votre|pouvez|cochez|serez)\b'))),
+        reason: key,
+      );
+    }
+  });
 }
 
 /// Languages whose "one" counts more than 1: 0 in French and Portuguese, 21, 31… in

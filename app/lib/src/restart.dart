@@ -133,13 +133,18 @@ Future<void> readRestart(String dataDir) async {
   } catch (_) {}
 }
 
+/// The program tests start in place of this application, as Linux and Windows start it
+/// whatever system runs the test.
+@visibleForTesting
+String? restartedInTests;
+
 /// Starts another copy of this application, detached from this one, with the same
 /// arguments and environment. On macOS Launch Services opens the bundle again as a new
 /// instance (the runner's `fogata/restart` channel), as the Finder would, so the system
 /// sees the application itself start, sandbox and permissions included; the `FOGATA_*`
 /// environment of a test copy goes along.
 Future<void> _startAgain() async {
-  if (Platform.isMacOS) {
+  if (Platform.isMacOS && restartedInTests == null) {
     await const MethodChannel('fogata/restart')
         .invokeMethod<void>('startAgain', {
           'arguments': launchArguments,
@@ -151,7 +156,7 @@ Future<void> _startAgain() async {
     return;
   }
   await Process.start(
-    relaunched(Platform.environment),
+    relaunched(Platform.environment, executable: restartedInTests),
     launchArguments,
     mode: ProcessStartMode.detached,
   );

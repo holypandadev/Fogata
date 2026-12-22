@@ -492,7 +492,7 @@ class L10nIt extends L10n {
 
   @override
   String get findingSummaryEasyNat =>
-      'In breve: le connessioni dirette dovrebbero funzionare con i tuoi amici, aprendo entrambi i router insieme; con un amico dietro un NAT rigido possono richiedere un po’ più di tempo.';
+      'In breve: le connessioni dirette dovrebbero funzionare con i tuoi amici, aprendo entrambi i router insieme; con un amico dietro un NAT difficile possono richiedere un po’ più di tempo.';
 
   @override
   String get findingSummaryHardNatWithIpv6 =>
@@ -6629,7 +6629,7 @@ class L10nIt extends L10n {
 
   @override
   String get reachSymmetricNat =>
-      'Il tuo router assegna una porta pubblica diversa per ogni destinazione (un NAT simmetrico), quindi non si può aprire una via diretta attraverso di esso. Gli amici dietro un altro router ti raggiungono solo tramite un membro di un gruppo che avete in comune.';
+      'Il tuo router assegna una porta pubblica diversa per ogni destinazione (un NAT difficile), quindi una connessione diretta può richiedere un po’ più di tempo. Con un amico il cui router fa lo stesso, funziona solo tramite un membro di un gruppo che avete in comune.';
 
   @override
   String get reachNoIpv6 =>
@@ -6795,7 +6795,7 @@ class L10nIt extends L10n {
 
   @override
   String get groupSettingsContinueText =>
-      'Viene creato un nuovo gruppo con le stesse stanze e persone, tranne quelle che segni qui. Tu sarai al primo posto. Agli altri viene chiesto se vogliono unirsi quando si connettono, e questo gruppo resta com’è per chi non ne esce.';
+      'Viene creato un nuovo gruppo con le stesse stanze e persone, tranne quelle che segni qui. Tu sarai al primo posto. Agli altri viene chiesto se vogliono unirsi quando si connettono; a chi ha una versione precedente e non è amico di qualcuno che ne fa già parte, solo dopo l’aggiornamento. Questo gruppo e la sua cronologia restano qui per chi non ne esce. Resta in questo gruppo finché gli altri non si sono uniti al nuovo: a chiederglielo è qualcuno che è in entrambi.';
 
   @override
   String get groupSettingsContinueWho => 'Chi non viene';
@@ -6810,7 +6810,7 @@ class L10nIt extends L10n {
 
   @override
   String groupSettingsContinueMade(String name) {
-    return '“$name” è pronto. Agli altri viene chiesto quando si connettono.';
+    return '“$name” è pronto. Agli altri viene chiesto quando si connettono; ad alcuni con una versione precedente, dopo l’aggiornamento.';
   }
 
   @override

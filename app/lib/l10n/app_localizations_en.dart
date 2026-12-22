@@ -6504,7 +6504,7 @@ class L10nEn extends L10n {
 
   @override
   String get reachSymmetricNat =>
-      'Your router gives a different public port to each destination (a symmetric NAT), so no direct way can be opened through it. Friends behind another router reach you only through a member of a group you share.';
+      'Your router gives a different public port to each destination (a hard NAT), so a direct connection can take a little longer. With a friend whose router does the same, it only works through a member of a group you share.';
 
   @override
   String get reachNoIpv6 =>
@@ -6668,7 +6668,7 @@ class L10nEn extends L10n {
 
   @override
   String get groupSettingsContinueText =>
-      'It makes a new group with the same rooms and people, except those you mark here. You will be first in it. The others are asked whether to join as they connect, and this group stays as it is for whoever does not leave it.';
+      'It makes a new group with the same rooms and people, except those you mark here. You will be first in it. The others are asked whether to join as they connect; anyone on an older version who is not a friend of someone already in it is asked only once they update. This group and its history stay here for whoever does not leave it. Stay in this group until the others have joined the new one: they are asked by someone who is in both.';
 
   @override
   String get groupSettingsContinueWho => 'Who is not coming';
@@ -6683,7 +6683,7 @@ class L10nEn extends L10n {
 
   @override
   String groupSettingsContinueMade(String name) {
-    return '“$name” is ready. The others are asked as they connect.';
+    return '“$name” is ready. The others are asked as they connect; some on an older version, once they update.';
   }
 
   @override

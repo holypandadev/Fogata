@@ -623,8 +623,11 @@ class Call extends ChangeNotifier {
 
   MediaStream? _cameraStream;
 
-  /// The camera being opened ([_openCamera]): one at a time.
+  /// The camera being opened ([_openCamera]): one at a time. Which try that is, and since
+  /// when the system has been asked for it.
   Future<void>? _cameraOpening;
+  int _cameraTry = 0;
+  DateTime? _cameraAskedAt;
 
   /// The screen or window shared, when it was picked from Fogata's own list (not the
   /// system's dialog), and the frame rate it is captured at.
@@ -2283,6 +2286,37 @@ class Call extends ChangeNotifier {
       for (final source in sources)
         if (!ownWindow(source.type, source.name, linux: onLinux)) source,
     ];
+  }
+
+  /// What a press of Share began and is not over: the screens being listed, or the capture
+  /// asked for (the system's own dialog open, maybe).
+  Object? _shareStart;
+
+  /// Whether a share is being started: the button shows it, and does nothing meanwhile.
+  bool get shareStarting => _shareStart != null && !sharing;
+
+  /// Does [step] of starting a share, one at a time: null at once while another goes on, or
+  /// two presses opened two pickers, or two of the system's dialogs, one over the other
+  /// (audit 22-Dec, D3). One that has not answered after [shareStartLimit] no longer keeps
+  /// the next from starting, and what it says then is null too.
+  Future<T?> startShare<T>(Future<T> Function() step) async {
+    if (_shareStart != null) return null;
+    final mine = _shareStart = Object();
+    void over() {
+      if (_shareStart != mine) return;
+      _shareStart = null;
+      if (!_closed) notifyListeners();
+    }
+
+    if (!_closed) notifyListeners();
+    final limit = Timer(shareStartLimit, over);
+    try {
+      final answer = await step();
+      return _shareStart == mine ? answer : null;
+    } finally {
+      limit.cancel();
+      over();
+    }
   }
 
   /// How many times [screens] listed, and which of them the screen shared was picked from:

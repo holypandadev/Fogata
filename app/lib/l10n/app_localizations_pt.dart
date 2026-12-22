@@ -500,7 +500,7 @@ class L10nPt extends L10n {
 
   @override
   String get findingSummaryEasyNat =>
-      'Em resumo: as conexões diretas devem funcionar com seus amigos, abrindo os dois roteadores ao mesmo tempo; com um amigo atrás de um NAT restrito, podem demorar um pouco mais.';
+      'Em resumo: as conexões diretas devem funcionar com seus amigos, abrindo os dois roteadores ao mesmo tempo; com um amigo atrás de um NAT difícil, podem demorar um pouco mais.';
 
   @override
   String get findingSummaryHardNatWithIpv6 =>
@@ -6680,7 +6680,7 @@ class L10nPt extends L10n {
 
   @override
   String get reachSymmetricNat =>
-      'Seu roteador dá uma porta pública diferente para cada destino (um NAT simétrico), então não dá para abrir um caminho direto através dele. Amigos atrás de outro roteador só alcançam você através de um membro de um grupo em comum.';
+      'Seu roteador dá uma porta pública diferente para cada destino (um NAT difícil), então uma conexão direta pode demorar um pouco mais. Com um amigo cujo roteador faz o mesmo, ela só funciona através de um membro de um grupo em comum.';
 
   @override
   String get reachNoIpv6 =>
@@ -6852,7 +6852,7 @@ class L10nPt extends L10n {
 
   @override
   String get groupSettingsContinueText =>
-      'É criado um grupo novo com as mesmas salas e pessoas, menos as que você marcar aqui. Você ficará em primeiro lugar nele. Os outros escolhem se querem entrar quando se conectarem, e este grupo continua igual para quem não sair dele.';
+      'É criado um grupo novo com as mesmas salas e pessoas, menos as que você marcar aqui. Você ficará em primeiro lugar nele. Os outros escolhem se querem entrar quando se conectarem; quem tem uma versão mais antiga e não é amigo de alguém que já está nele, só depois de atualizar. Este grupo e o histórico dele ficam aqui para quem não sair. Fique neste grupo até que os outros tenham entrado no novo: quem faz a pergunta a eles é alguém que está nos dois.';
 
   @override
   String get groupSettingsContinueWho => 'Quem não vem';
@@ -6867,7 +6867,7 @@ class L10nPt extends L10n {
 
   @override
   String groupSettingsContinueMade(String name) {
-    return '“$name” está pronto. Os outros recebem a pergunta quando se conectarem.';
+    return '“$name” está pronto. Os outros recebem a pergunta quando se conectarem; alguns com uma versão mais antiga, depois de atualizar.';
   }
 
   @override

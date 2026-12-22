@@ -353,5 +353,11 @@ void main() {
   test('the name proposed is never longer than a name may be', () {
     expect(continuedName('Sundays'), 'Sundays (new)');
     expect(continuedName('x' * 60).length, 60);
+    // Counted as the core does, in code points: this family is one character and seven of
+    // them (audit 22-Dec, D8). None is cut in the middle.
+    const family = '👨‍👩‍👧‍👦';
+    final name = continuedName(family * 8);
+    expect(name.runes.length, lessThanOrEqualTo(60));
+    expect(name, '${family * 7} (new)');
   });
 }

@@ -71,6 +71,23 @@ final _corpus = <String, _Case>{
     gone: ['9fKz3Q', 'YdNe', 'a7k2', 'c9d2'],
     kept: ['key ‹key› failed, then ‹key› too'],
   ),
+  // ----- As the core's own rule has it (audit 22-Dec, D6) -----
+  'a key in base64url with an underscore, and a long one in small letters': _c(
+    'WARN x: key 9fKz3Qw_mT7xRb2VpHc8YdNe failed, then '
+    'a7k2m9q4x8r3t6w1z5b0c9d2f4g6h8j1 too',
+    gone: ['9fKz3Q', 'YdNe', 'a7k2', 'h8j1'],
+    kept: ['key ‹key› failed, then ‹key› too'],
+  ),
+  'a domain that is also a word, where a host stands': _c(
+    'WARN x: cannot reach martaruiz.it now, connected to leo.ruiz.me, '
+    'dial kenji.name:443 failed, host=tanaka.app',
+    gone: ['martaruiz', 'ruiz', 'kenji', 'tanaka'],
+    kept: ['cannot reach ‹host› now, connected to ‹host›'],
+  ),
+  'words of the code that look like such a domain': _c(
+    'at tester.it and log.info in person.name, server fogata.app:443',
+    kept: ['at tester.it and log.info in person.name, server fogata.app:'],
+  ),
   'a long name of the code': _c(
     'at _RoomScreenStateController (package:fogata/src/x.dart)',
     kept: ['_RoomScreenStateController'],

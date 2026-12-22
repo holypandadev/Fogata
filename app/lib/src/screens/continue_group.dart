@@ -26,8 +26,13 @@ Future<void> showContinueGroup(BuildContext context, UiGroup group) =>
 /// and no longer than a name may be.
 @visibleForTesting
 String continuedName(String name) {
-  final extra = l10n.groupSettingsContinueName('').length;
-  final kept = name.characters.take(_maxName - extra).toString().trim();
+  // Counted in code points, as the core and the field count it: a family emoji is one
+  // character and seven of them (audit 22-Dec, D8). Cut between whole characters.
+  var room = _maxName - l10n.groupSettingsContinueName('').runes.length;
+  final kept = name.characters
+      .takeWhile((c) => (room -= c.runes.length) >= 0)
+      .toString()
+      .trim();
   return l10n.groupSettingsContinueName(kept);
 }
 
@@ -59,6 +64,9 @@ class _ContinueGroupState extends State<_ContinueGroup> {
   }
 
   Future<void> _make() async {
+    // Pressed again before the button shows it is under way: one group is made
+    // (audit 22-Dec, D4).
+    if (_busy) return;
     final state = AppScope.read(context);
     final name = tidyName(_name.text);
     setState(() => _busy = true);
@@ -77,7 +85,14 @@ class _ContinueGroupState extends State<_ContinueGroup> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => PopScope(
+    // While the group is made the dialog stays: closed, it would look called off, and the
+    // group would be made and offered to everyone all the same (audit 22-Dec, D4).
+    canPop: !_busy,
+    child: _content(context),
+  );
+
+  Widget _content(BuildContext context) {
     final state = AppScope.of(context);
     final c = context.fg;
     final others = [
@@ -162,7 +177,7 @@ class _ContinueGroupState extends State<_ContinueGroup> {
             const Spacer(),
             FgButton(
               text: l10n.commonCancel,
-              onTap: () => Navigator.of(context).pop(),
+              onTap: _busy ? null : () => Navigator.of(context).pop(),
             ),
             const SizedBox(width: 10),
             FgButton(

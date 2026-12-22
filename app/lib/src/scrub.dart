@@ -318,7 +318,7 @@ class Scrubber {
       _r(
         r'(?<![\p{L}\p{N}_\-.@/\\:‹])((?:[\p{L}\p{N}][\p{L}\p{N}\-]{0,62}\.){1,8})(\p{L}{2,24})(?![\p{L}\p{N}_\-]|\.[\p{L}\p{N}]|::)',
       ),
-      (m) => _isDomain(m[1]!, m[2]!) ? '‹host›' : m[0]!,
+      (m) => _isDomain(m[1]!, m[2]!) || _isHostHere(m) ? '‹host›' : m[0]!,
     ),
   ];
 
@@ -499,36 +499,26 @@ class Scrubber {
             : t;
       },
     ),
-    (
-      const _RunOf(32),
-      _r(r'(?<![A-Za-z0-9+/_\-])[A-Za-z0-9+/_\-]{32,}={0,2}'),
-      (m) {
-        final t = m[0]!;
-        final random =
-            t.contains(RegExp(r'\d')) &&
-            t.contains(RegExp('[A-Z]')) &&
-            t.contains(RegExp('[a-z]'));
-        return random ? '‹key›' : t;
-      },
-    ),
-    // 16 bytes in base64 (22 characters, and the padding when there is one) and up to the
-    // 32 of the rule above; or digits and letters of one case, four of each at least, from
-    // 24 on, as the core's own rule has it.
+    // Keys and other long runs of base64, base58 or base32, as the core's own rule has it
+    // (`key` in crates/fogata-ffi/src/logs/scrub.rs; audit 22-Dec, D6): from 24 characters
+    // on with digits, capitals and small letters, or with digits and letters of one case,
+    // four of each at least; or 16 bytes in base64 (22 characters, and its padding when it
+    // has one). A name of the code with a digit in it may go too.
     (
       const _RunOf(22),
-      _r(
-        r'(?<![A-Za-z0-9+/_\-])[A-Za-z0-9+/_\-]{22,31}(={1,2})?(?![A-Za-z0-9+/_\-=])',
-      ),
+      _r(r'(?<![A-Za-z0-9+/_\-])([A-Za-z0-9+/_\-]{22,})(={0,2})'),
       (m) {
-        final t = m[0]!.replaceAll('=', '');
+        final t = m[1]!;
         final digits = RegExp(r'\d').allMatches(t).length;
         final upper = RegExp('[A-Z]').allMatches(t).length;
         final lower = RegExp('[a-z]').allMatches(t).length;
+        final whole = !t.contains('_');
         final random =
             digits > 0 &&
-            (m[1] != null || !t.contains('_')) &&
-            ((upper >= 2 && lower >= 2) ||
-                (t.length >= 24 && digits >= 4 && (upper >= 4 || lower >= 4)));
+            (t.length >= 24
+                ? (upper > 0 && lower > 0) ||
+                      (whole && digits >= 4 && (upper >= 4 || lower >= 4))
+                : upper >= 2 && lower >= 2 && (whole || m[2]!.isNotEmpty));
         return random ? '‹key›' : m[0]!;
       },
     ),
@@ -578,6 +568,48 @@ class Scrubber {
     final domain = '${labels.toLowerCase()}$tld';
     return !_public.any((p) => domain == p || domain.endsWith('.$p'));
   }
+
+  /// Whether [m] ([_isDomain]'s two parts) ends as a domain that is also a word of the code
+  /// or of a message (`name.it`, `log.info`) and stands where a host does: before a port,
+  /// or after a word that says so ([_beforeHost]) (audit 22-Dec, D6).
+  static bool _isHostHere(Match m) {
+    final (labels, end) = (m[1]!, m[2]!.toLowerCase());
+    if (!_unsure.contains(end) || !labels.contains(_letter)) return false;
+    final domain = '${labels.toLowerCase()}$end';
+    if (_public.any((p) => domain == p || domain.endsWith('.$p'))) return false;
+    final s = m.input;
+    return _portNext.matchAsPrefix(s, m.end) != null ||
+        _beforeHost.hasMatch(s.substring(math.max(0, m.start - 24), m.start));
+  }
+
+  static final _portNext = RegExp(r':\d{2,5}\b');
+  static final _beforeHost = RegExp(
+    r'\b(?:reach|resolv(?:e|ed|ing)|look(?:ing)? ?up|dial(?:led|ing)?|host(?:name)?|'
+    r'domain|dns|server|relay|connect(?:ed|ing|ion)? to)[ =]+$',
+    caseSensitive: false,
+  );
+
+  /// Endings of domains taken for one only where a host stands ([_isHostHere]).
+  static const _unsure = {
+    'it',
+    'at',
+    'be',
+    'me',
+    'pl',
+    'us',
+    'in',
+    'is',
+    'no',
+    'to',
+    'am',
+    'id',
+    'my',
+    'by',
+    'as',
+    'app',
+    'info',
+    'name',
+  };
 
   /// Two letters that end a domain but also a file of code or a short word of a message.
   static const _notCountries = {

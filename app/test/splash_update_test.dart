@@ -80,15 +80,16 @@ void main() {
   });
 
   /// Runs the splash's end as Fogata does after starting; true when it opened this version.
-  Future<bool> splash({bool askFriends = true}) => finishSplash(
-    splash: Splash(),
-    updates: Updates(),
-    started: true,
-    askFriends: askFriends,
-    shownAt: splashClock(),
-    say: (_, {error = false}) {},
-    nameOf: (_) => null,
-  );
+  Future<bool> splash({bool askFriends = true, Updates? updates}) =>
+      finishSplash(
+        splash: Splash(),
+        updates: updates ?? Updates(),
+        started: true,
+        askFriends: askFriends,
+        shownAt: splashClock(),
+        say: (_, {error = false}) {},
+        nameOf: (_) => null,
+      );
 
   UiUpdateState at(Duration since, List<(int ms, UiUpdateState state)> steps) {
     var state = steps.first.$2;
@@ -111,12 +112,15 @@ void main() {
       final wait = Updates.quitWait;
       Updates.quitWait = const Duration(seconds: 2);
       addTearDown(() => Updates.quitWait = wait);
-      expect(await splash(), isFalse);
+      final updates = Updates();
+      expect(await splash(updates: updates), isFalse);
       expect(core.installs, 1);
       await Future<void>.delayed(const Duration(milliseconds: 700));
       expect(quits, 1);
       // A quit that never comes frees the install for the window (audit 21-Dec, BA203).
+      expect(updates.installing, isTrue);
       await Future<void>.delayed(Updates.quitWait);
+      expect(updates.installing, isFalse);
     }),
   );
 

@@ -92,4 +92,66 @@ void main() {
     expect(call.localCamera.srcObject?.id, 's2');
     expect(disposed, ['s1']);
   });
+
+  test('a camera that never opens does not hold every later try', () async {
+    final real = callClock;
+    addTearDown(() => callClock = real);
+    var now = DateTime(2026, 12, 22, 9);
+    callClock = () => now;
+    final call = await begin();
+    unawaited(call.setCamera(true));
+    await pumpEventQueue();
+    expect(asked, hasLength(1));
+    // Off and on soon after is the same opening still.
+    now = now.add(cameraOpenLimit - const Duration(seconds: 1));
+    await call.setCamera(false);
+    unawaited(call.setCamera(true));
+    await pumpEventQueue();
+    expect(asked, hasLength(1));
+    // Past the limit it is another.
+    now = now.add(const Duration(seconds: 1));
+    await call.setCamera(false);
+    final later = call.setCamera(true);
+    await pumpEventQueue();
+    expect(asked, hasLength(2));
+    held.last.complete();
+    await later;
+    expect(call.localCamera.srcObject?.id, 's2');
+    // The first answers after all: let go of, and the camera on stays.
+    held.first.complete();
+    await pumpEventQueue();
+    expect(disposed, ['s1']);
+    expect(call.localCamera.srcObject?.id, 's2');
+    expect(call.camera, isTrue);
+  });
+
+  test(
+    'a try given up on that fails late leaves the later one alone',
+    () async {
+      final real = callClock;
+      addTearDown(() => callClock = real);
+      var now = DateTime(2026, 12, 22, 9);
+      callClock = () => now;
+      final call = await begin();
+      final problems = <String>[];
+      call.onProblem = problems.add;
+      unawaited(call.setCamera(true));
+      await pumpEventQueue();
+      now = now.add(cameraOpenLimit);
+      await call.setCamera(false);
+      final later = call.setCamera(true);
+      await pumpEventQueue();
+      held.first.completeError(PlatformException(code: 'getUserMedia'));
+      await pumpEventQueue();
+      expect(problems, isEmpty);
+      expect(call.camera, isTrue);
+      // Still the one opening of the later try.
+      unawaited(call.setCamera(true));
+      await pumpEventQueue();
+      expect(asked, hasLength(2));
+      held.last.complete();
+      await later;
+      expect(call.localCamera.srcObject?.id, 's2');
+    },
+  );
 }

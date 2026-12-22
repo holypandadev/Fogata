@@ -95,8 +95,9 @@ class _ControlsState extends State<_Controls> {
       Color? color,
       Color? fill,
       bool on = false,
+      bool busy = false,
     }) => Opacity(
-      opacity: onTap == null ? .45 : 1,
+      opacity: onTap == null && !busy ? .45 : 1,
       child: Springy(
         onTap: onTap,
         tooltip: tip,
@@ -111,7 +112,9 @@ class _ControlsState extends State<_Controls> {
             color: fill ?? (hovered || on ? c.hover : null),
             shape: BoxShape.circle,
           ),
-          child: FgIcon(icon, size: compact ? 16 : 18, color: color ?? c.fg2),
+          child: busy
+              ? Spinner(size: 14, color: color ?? c.fg2)
+              : FgIcon(icon, size: compact ? 16 : 18, color: color ?? c.fg2),
         ),
       ),
     );
@@ -153,6 +156,9 @@ class _ControlsState extends State<_Controls> {
       muted ? c.redSoft : c.hover,
     );
     final sharing = call != null && call.sharing;
+    // The screens being listed, or the system's own dialog open: a press would open
+    // another (audit 22-Dec, D3).
+    final starting = call != null && call.shareStarting;
     // The screen and, beside it, how it goes out: like the microphone and its device.
     final screen = AnimatedContainer(
       duration: const Duration(milliseconds: 180),
@@ -166,8 +172,11 @@ class _ControlsState extends State<_Controls> {
           tool(
             sharing ? Ic.screenOff : Ic.screen,
             sharing ? l10n.roomStopSharingScreen : l10n.roomShareScreen,
-            call == null ? null : () => _toggleScreen(context, call),
+            call == null || starting
+                ? null
+                : () => _toggleScreen(context, call),
             color: sharing ? c.blue : c.fg2,
+            busy: starting,
             fill: Colors.transparent,
           ),
           Builder(
@@ -388,15 +397,18 @@ Future<void> _toggleScreen(BuildContext context, Call call) async {
     await call.stopSharing();
     return;
   }
-  List<DesktopCapturerSource> sources;
-  try {
-    sources = await call.screens();
-  } catch (_) {
-    sources = const [];
-  }
+  final sources = await call.startShare(() async {
+    try {
+      return await call.screens();
+    } catch (_) {
+      return const <DesktopCapturerSource>[];
+    }
+  });
+  // Pressed again before the button showed the first press at work.
+  if (sources == null) return;
   // One screen is shared without asking.
   if (sources.length <= 1) {
-    await call.shareScreen(sources.firstOrNull);
+    await call.startShare(() => call.shareScreen(sources.firstOrNull));
     return;
   }
   if (!context.mounted) return Call.forgetScreens();
@@ -491,7 +503,7 @@ Future<void> _toggleScreen(BuildContext context, Call call) async {
     ),
   );
   if (chosen != null) {
-    await call.shareScreen(chosen);
+    await call.startShare(() => call.shareScreen(chosen));
   } else {
     await Call.forgetScreens();
   }

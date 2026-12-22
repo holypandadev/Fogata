@@ -48,6 +48,12 @@ class FakeCore implements RustLibApi {
   /// Turning on fails this many times first.
   int turnOnFails = 0;
 
+  /// Turning on waits for this, when set.
+  Completer<void>? turnOnWaits;
+
+  /// How many times it was asked to turn on.
+  int turnOns = 0;
+
   /// Making a copy, or deleting the replaced account, fails.
   bool fails = false;
 
@@ -70,6 +76,8 @@ class FakeCore implements RustLibApi {
     opened = _opened;
     here = null;
     turnOnFails = 0;
+    turnOnWaits = null;
+    turnOns = 0;
     fails = false;
     exportWaits = null;
   }
@@ -128,6 +136,8 @@ class FakeCore implements RustLibApi {
     required String dataDir,
     required String id,
   }) async {
+    turnOns++;
+    await turnOnWaits?.future;
     if (turnOnFails > 0) {
       turnOnFails--;
       throw AnyhowException('cannot write recovery.bin');
@@ -342,6 +352,56 @@ void main() {
     expect(find.text('On · key 7Q4M K2XR'), findsOneWidget);
     await _end(tester, state);
   });
+
+  testWidgets(
+    'while copies are turned on the window stays, and it is done once '
+    '(audit 21-Dec, UI203)',
+    (tester) async {
+      final state = await _show(
+        tester,
+        const RecoveryCopyPanel(),
+        fakeRoom(people: 1),
+      );
+      await tester.tap(find.text('Turn on…'));
+      await _settle(tester);
+      await tester.tap(find.text('I wrote it down'));
+      await _settle(tester);
+      final asked = [
+        for (final w in tester.widgetList<Text>(
+          find.textContaining(RegExp(r'^Group \d+$')),
+        ))
+          int.parse(w.data!.split(' ').last) - 1,
+      ];
+      for (final (i, group) in asked.indexed) {
+        await tester.enterText(
+          find.byKey(ValueKey('recovery-group-$i')),
+          _key.split(' ')[group],
+        );
+      }
+      await tester.pump();
+      final wait = core.turnOnWaits = Completer();
+      final press = tester
+          .widget<FgButton>(find.widgetWithText(FgButton, 'Turn on copies'))
+          .onTap!;
+      press();
+      press();
+      await _settle(tester);
+      expect(core.turnOns, 1);
+      // Neither Escape nor a click outside closes it, which forgot the key under it.
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await _settle(tester);
+      await tester.tapAt(const Offset(5, 5));
+      await _settle(tester);
+      expect(find.byKey(const ValueKey('recovery-check')), findsOneWidget);
+      expect(core.forgotKey, isFalse);
+      wait.complete();
+      await _settle(tester);
+      expect(find.byKey(const ValueKey('recovery-check')), findsNothing);
+      expect(core.forgotKey, isFalse);
+      expect(_said(state), contains('Copies are on, for the key 7Q4M K2XR.'));
+      await _end(tester, state);
+    },
+  );
 
   testWidgets('a key shown and not taken goes', (tester) async {
     core.on = true;

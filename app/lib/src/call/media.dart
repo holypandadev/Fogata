@@ -608,6 +608,16 @@ Future<bool> suppressNoise(bool on) async {
 @visibleForTesting
 Duration micOpensAfter = Duration.zero;
 
+/// How long the system may take to open the camera before another try of the person's asks
+/// it again: longer than a camera takes, and than most take to answer its question.
+@visibleForTesting
+const cameraOpenLimit = Duration(seconds: 30);
+
+/// How long starting a share may take before Share can be pressed again: longer than the
+/// 60 s the capture waits for the system's own dialog on Linux.
+@visibleForTesting
+const shareStartLimit = Duration(seconds: 90);
+
 /// What this device sends from its own microphone, camera and screen: opening and closing
 /// them, and following the microphone as the system's devices come and go.
 extension _LocalMedia on Call {
@@ -655,12 +665,32 @@ extension _LocalMedia on Call {
 
   /// Opens the camera, one opening at a time: asked again while the system's question is
   /// open (camera off and on), it is the same opening, not a second one whose end stopped
-  /// the first (audit 21-Dec, NA214).
-  Future<void> _openCamera() => _cameraOpening ??= _whileOpening(() async {
+  /// the first (audit 21-Dec, NA214). Unless the system has not answered for
+  /// [cameraOpenLimit]: then it is another, or one that never answers would keep the camera
+  /// from opening for the rest of the call (audit 22-Dec). What the first brings after that
+  /// is let go of.
+  Future<void> _openCamera() {
+    final opening = _cameraOpening;
+    final asked = _cameraAskedAt;
+    if (opening != null &&
+        (asked == null || callClock().difference(asked) < cameraOpenLimit)) {
+      return opening;
+    }
+    final mine = ++_cameraTry;
+    _cameraAskedAt = callClock();
+    return _cameraOpening = _whileOpening(() => _tryCamera(mine))
+        .whenComplete(() {
+          if (mine == _cameraTry) _cameraOpening = null;
+        });
+  }
+
+  /// Opens the camera for the try [mine], as long as no later one took its place.
+  Future<void> _tryCamera(int mine) async {
     // The settings' preview gives the camera up first.
     await cameraPreview.stop();
-    while (!_closed && camera && _cameraStream == null) {
+    while (!_closed && camera && _cameraStream == null && mine == _cameraTry) {
       final id = cameraId;
+      _cameraAskedAt = callClock();
       final MediaStream stream;
       try {
         stream = await openCameraStream(id);
@@ -668,11 +698,13 @@ extension _LocalMedia on Call {
         _trace('camera: $e');
         // Another was chosen meanwhile: that one is tried.
         if (id != cameraId) continue;
+        // Given up on: the later try says how it went.
+        if (mine != _cameraTry) return;
         camera = false;
         _report(cameraFailure(e));
         return;
       }
-      if (_closed || !camera || id != cameraId) {
+      if (_closed || !camera || id != cameraId || mine != _cameraTry) {
         await Call._free(stream);
         continue;
       }
@@ -681,7 +713,7 @@ extension _LocalMedia on Call {
       _cameraWidth = 0;
       localCamera.srcObject = stream;
     }
-  }).whenComplete(() => _cameraOpening = null);
+  }
 
   /// Takes the microphone out of the call at once, and has the plugin close it apart
   /// ([_letMicGo]): from here on nothing sends its track, and an unmute opens another

@@ -496,15 +496,15 @@ class L10nFr extends L10n {
 
   @override
   String get findingSummaryEasyNat =>
-      'En bref : les connexions directes devraient marcher avec vos amis, en ouvrant les deux routeurs à la fois ; avec un ami derrière un NAT strict, cela peut prendre un peu plus de temps.';
+      'En bref : les connexions directes devraient marcher avec tes amis, en ouvrant les deux routeurs à la fois ; avec un ami derrière un NAT strict, cela peut prendre un peu plus de temps.';
 
   @override
   String get findingSummaryHardNatWithIpv6 =>
-      'En bref : les connexions directes devraient marcher avec la plupart de vos amis, même si certaines prennent un peu plus de temps ; avec un ami dont le routeur est comme celui-ci et qui n’a pas IPv6, il faut un membre du groupe entre vous.';
+      'En bref : les connexions directes devraient marcher avec la plupart de tes amis, même si certaines prennent un peu plus de temps ; avec un ami dont le routeur est comme celui-ci et qui n’a pas IPv6, il faut un membre du groupe entre vous.';
 
   @override
   String get findingSummaryHardNat =>
-      'En bref : les connexions directes devraient marcher avec la plupart de vos amis, même si certaines prennent un peu plus de temps ; avec un ami dont le routeur est comme celui-ci, il faut un membre du groupe entre vous.';
+      'En bref : les connexions directes devraient marcher avec la plupart de tes amis, même si certaines prennent un peu plus de temps ; avec un ami dont le routeur est comme celui-ci, il faut un membre du groupe entre vous.';
 
   @override
   String get findingSummaryUnknown =>
@@ -6682,7 +6682,7 @@ class L10nFr extends L10n {
 
   @override
   String get reachSymmetricNat =>
-      'Ton routeur donne un port public différent pour chaque destination (un NAT symétrique) : aucun chemin direct ne peut s’ouvrir à travers lui. Les amis derrière un autre routeur ne te joignent qu’à travers un membre d’un groupe que vous partagez.';
+      'Ton routeur donne un port public différent pour chaque destination (un NAT strict) : une connexion directe peut donc prendre un peu plus de temps. Avec un ami dont le routeur fait de même, elle ne passe que par un membre d’un groupe que vous partagez.';
 
   @override
   String get reachNoIpv6 =>
@@ -6847,14 +6847,14 @@ class L10nFr extends L10n {
 
   @override
   String get groupSettingsContinueNote =>
-      'Si la personne qui gère ce groupe a perdu son appareil, vous pouvez continuer dans un nouveau groupe avec tous les autres.';
+      'Si la personne qui gère ce groupe a perdu son appareil, tu peux continuer dans un nouveau groupe avec tous les autres.';
 
   @override
   String get groupSettingsContinueTitle => 'Continuer ce groupe sans quelqu’un';
 
   @override
   String get groupSettingsContinueText =>
-      'Un nouveau groupe est créé avec les mêmes salons et les mêmes personnes, sauf celles que vous cochez ici. Vous y serez en première place. Les autres choisissent de le rejoindre ou non quand ils se connectent, et ce groupe reste tel quel pour ceux qui ne le quittent pas.';
+      'Un nouveau groupe est créé avec les mêmes salons et les mêmes personnes, sauf celles que tu coches ici. Tu y seras en première place. Les autres choisissent de le rejoindre ou non quand ils se connectent ; ceux qui ont une version plus ancienne et ne sont amis avec personne qui y est déjà, seulement après leur mise à jour. Ce groupe et son historique restent ici pour ceux qui ne le quittent pas. Reste dans ce groupe jusqu’à ce que les autres aient rejoint le nouveau : la question leur vient de quelqu’un qui est dans les deux.';
 
   @override
   String get groupSettingsContinueWho => 'Qui ne vient pas';
@@ -6869,7 +6869,7 @@ class L10nFr extends L10n {
 
   @override
   String groupSettingsContinueMade(String name) {
-    return '« $name » est prêt. Les autres reçoivent la question quand ils se connectent.';
+    return '« $name » est prêt. Les autres reçoivent la question quand ils se connectent ; certains, dont la version est plus ancienne, après leur mise à jour.';
   }
 
   @override
