@@ -429,8 +429,11 @@ impl Node {
         // Same public IP seen with different ports, each from at least two addresses: this
         // NAT picks a new port per destination, which the punch that takes many ports gets
         // past (wide.rs), or a member in between where both do. A single report, or several from one machine, is not enough.
-        if !self.port_change_reported || self.confirmed.is_empty() {
-            let ip = addr::ip(&observed);
+        let ip = addr::ip(&observed);
+        // An address of the other family says nothing of this one's NAT: a device with IPv6
+        // has that confirmed, and its IPv4 may still change port (audit 22-Dec, M8).
+        let none_confirmed = !self.has_public(ip.is_none_or(|ip| ip.is_ipv4()));
+        if !self.port_change_reported || none_confirmed {
             let same_ip: Vec<&HashMap<PeerId, Report>> = self
                 .observed
                 .iter()
@@ -462,7 +465,7 @@ impl Node {
                 // members whose router filters by address only open it for us: once peers
                 // on three networks said so, strangers among them only if this device
                 // dialled them, as for any address taken by strangers (see `Report`).
-                if self.confirmed.is_empty()
+                if none_confirmed
                     && distinct_networks(&counted) >= NETWORKS_OF_STRANGERS
                     && self.confirmed.insert(observed.clone())
                 {
@@ -479,6 +482,11 @@ impl Node {
                 }
             }
         }
+    }
+
+    /// Whether an IPv4 address (or an IPv6 one) of this device was confirmed by others.
+    pub(super) fn has_public(&self, v4: bool) -> bool {
+        (self.confirmed.iter()).any(|a| addr::ip(a).is_some_and(|ip| ip.is_ipv4() == v4))
     }
 
     /// Takes `observed` for this device's address once peers on enough networks say so (see
@@ -591,7 +599,7 @@ impl Node {
             self.confirmed_seen.remove(&address);
             self.observed.remove(&address);
             self.swarm.remove_external_address(&address);
-            if self.confirmed.is_empty() {
+            if !self.has_public(true) {
                 self.hard_nat = None;
             }
             self.provided.1 = None;
@@ -839,6 +847,47 @@ mod tests {
                 (true, false, false)
             ]
         );
+        node.shutdown().await.unwrap();
+    }
+
+    /// A device whose IPv6 address is confirmed is still found to be behind a NAT that gives
+    /// its IPv4 a new port for each destination, and announces that address: the punch
+    /// through many ports starts from there (audit 22-Dec, M8). Its IPv4 going stale ends it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_hard_nat_is_found_beside_a_confirmed_ipv6() {
+        let (node, _group) = lone_member();
+        let (six, hard, both, after) = inspect(&node, |n| {
+            let mut next = 9300;
+            let mut report = |n: &mut Node, from: &str, says: &Multiaddr| {
+                let peer = PeerId::random();
+                next += 1;
+                let id = ConnectionId::new_unchecked(next);
+                n.on_connection_established(peer, id, &dialled_at(from));
+                n.on_observed_address(peer, says.clone());
+            };
+            let says: Multiaddr = quic_at("2001:db8:9::7");
+            for from in ["2001:db8:1::1", "2001:db8:2::1", "2001:db8:3::1"] {
+                report(n, from, &says);
+            }
+            let six = n.confirmed.contains(&says);
+            for (port, from) in ["203.0.113.20", "192.0.2.21", "198.18.0.22"]
+                .iter()
+                .enumerate()
+            {
+                let says = format!("/ip4/198.51.100.9/udp/{}/quic-v1", 5000 + port);
+                report(n, from, &says.parse().unwrap());
+            }
+            let (hard, both) = (n.hard_nat, (n.has_public(true), n.has_public(false)));
+            let four = |a: &Multiaddr| addr::ip(a).is_some_and(|ip| ip.is_ipv4());
+            n.confirmed_seen.retain(|a, _| !four(a));
+            n.forget_stale_addresses();
+            (six, hard, both, (n.hard_nat, n.has_public(false)))
+        })
+        .await;
+        assert!(six);
+        assert_eq!(hard, Some(std::net::Ipv4Addr::new(198, 51, 100, 9)));
+        assert_eq!(both, (true, true));
+        assert_eq!(after, (None, true));
         node.shutdown().await.unwrap();
     }
 

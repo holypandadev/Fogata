@@ -331,7 +331,7 @@ impl Node {
         }
         self.wide.hold(Vec::new());
         // Only from a port this device knows its NAT keeps, the one it announces.
-        let knocked = if self.confirmed.is_empty() {
+        let knocked = if !self.has_public(true) {
             Vec::new()
         } else {
             peers
