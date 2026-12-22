@@ -433,6 +433,17 @@ impl Rooms {
 }
 
 impl World {
+    /// The same world again, to go on another way.
+    fn copied(&self) -> World {
+        World {
+            entries: self.entries.clone(),
+            devices: (self.devices.iter())
+                .map(|d| DeviceIdentity::from_secret_bytes(&d.secret_bytes()))
+                .collect(),
+            ..*self
+        }
+    }
+
     fn rooms(&self) -> Rooms {
         Rooms {
             run: self.run,
@@ -1738,7 +1749,7 @@ const JUDGED_SEVEN: &str = include_str!("level-seven.txt");
 /// counts for nothing.
 const JUDGING_ON: (u32, &str) = (
     8,
-    "62357b5a5e7bbeb3fd746d9de5bb7e7ab37336ad29711645a5c5195aba0d7ceb",
+    "6e98b81465691cda1176cb8b8f4fd175812c62d9964745cc67cfec762bae18e5",
 );
 
 /// The digest of what the corpora of every level judge, as their `.txt` files have it.
@@ -1776,8 +1787,10 @@ fn noted(log: &mut GroupLog, world: &mut World, entry: Entry) -> EntryHash {
 /// the manager that moved it included), a step down written later, that manager writing
 /// alone until its share is used up, then moving the new log, which holds a share but is not
 /// full for a move, and the first member writing after that move; none where the share was
-/// not reached or the move was not one. Every entry written is noted, kept or not.
-fn level_seven_corpus_worlds(seed: u64) -> Option<[World; 2]> {
+/// not reached or the move was not one. Then the first world again with, in place of what
+/// followed the move, one the first member makes apart from it, with little room left, and
+/// a removal of someone else. Every entry written is noted, kept or not.
+fn level_seven_corpus_worlds(seed: u64) -> Option<[World; 3]> {
     let mut world = pq_world(seed, Level::Seven);
     world.variants = false;
     let mut log = judged_world(&world, world.entries.iter().cloned());
@@ -1823,11 +1836,18 @@ fn level_seven_corpus_worlds(seed: u64) -> Option<[World; 2]> {
     let entry = Entry::sign(&member_id, group, parents, time, resync);
     noted(&mut log, &mut world, entry);
     // The move, by a manager that is not first, and what a member writes after it.
+    let (mut apart, mut rival) = (log.clone(), world.copied());
     time += 1;
     let new = log.new_log_for_move(&mover_id, time).ok()?;
     time += 1;
     let moved = log.move_to(&mover_id, &new, time).ok()?;
-    world.entries.push(moved);
+    world.entries.push(moved.clone());
+    // Beside it, in a world of their own: a move by the first member, and its removal of
+    // someone else, both on what it saw before that move.
+    let gone = (apart.clone().remove(&first_id, member, time + 3)).ok()?;
+    let of_first = apart.new_log_for_move(&first_id, time + 1).ok()?;
+    let theirs = apart.move_to(&first_id, &of_first, time + 2).ok()?;
+    rival.entries.extend([moved, theirs, gone]);
     time += 1;
     let after = Body::Rename {
         name: "after the move".into(),
@@ -1887,7 +1907,7 @@ fn level_seven_corpus_worlds(seed: u64) -> Option<[World; 2]> {
     };
     let entry = Entry::sign(&first_id, new_group, new.heads(), time, after);
     noted(&mut new, &mut next, entry);
-    Some([world, next])
+    Some([world, next, rival])
 }
 
 /// What level seven keeps and applies of its corpus is what it kept and applied when the

@@ -199,11 +199,9 @@ impl Node {
             ours: Some(to),
             ..Following::default()
         };
-        if let Some(lost) = lost {
-            self.drop_group(lost);
-        }
         // The new group first: the old one, moved, then asks nobody for it.
         self.add_group(GroupSetup::Member(new.clone()));
+        self.let_go_of_lost(lost, to);
         self.after_group_change(group, vec![moved], None);
         self.emit(NodeEvent::GroupMoved {
             from: group,
@@ -637,6 +635,26 @@ impl Node {
         }
     }
 
+    /// Stops `lost`, the log of a move followed or made here before another won, once the log
+    /// of that one, `to`, runs: who was taken out of it by this device is taken out of `to`
+    /// too (see [`GroupLog::again_after_lost_into`]).
+    fn let_go_of_lost(&mut self, lost: Option<GroupId>, to: GroupId) {
+        let Some(lost) = lost else {
+            return;
+        };
+        let log = self.groups.get(&lost).map(|s| s.ctx.log().clone());
+        self.drop_group(lost);
+        let Some((log, new)) = log.zip(self.groups.get_mut(&to)) else {
+            return;
+        };
+        if new.ctx.joining().is_none() && new.ctx.i_am_member() {
+            let written = new.ctx.again_after_lost(&log, now_ms());
+            if !written.is_empty() {
+                self.after_group_change(to, written, None);
+            }
+        }
+    }
+
     /// Takes what judging the start `peer` sent of the log `group` moved to came to.
     pub(super) fn start_judged(&mut self, peer: PeerId, group: GroupId, verdict: StartVerdict) {
         // The copy run here, judged: no member to try another time.
@@ -678,13 +696,11 @@ impl Node {
                 slot.following.followed = true;
                 slot.following.instead = None;
                 let lost = slot.following.ours.replace(to).filter(|ours| *ours != to);
-                if let Some(lost) = lost {
-                    self.drop_group(lost);
-                }
                 // Run already, another way: that is the new log core is told of.
                 if let Some(running) = self.groups.get(&to) {
                     let log = running.ctx.log().clone();
                     self.emit(NodeEvent::GroupMoved { from: group, log });
+                    self.let_go_of_lost(lost, to);
                     return;
                 }
                 tracing::info!("{group:?} moved to {to:?}: following it");
@@ -693,6 +709,7 @@ impl Node {
                     from: group,
                     log: *new,
                 });
+                self.let_go_of_lost(lost, to);
             }
             StartVerdict::NotTheGroup(to) => {
                 // Judged for a move that still applies here.
@@ -1063,6 +1080,59 @@ mod tests {
         assert!(!still, "the log of the move that lost stops then");
         ana_node.shutdown().await.unwrap();
         bea_node.shutdown().await.unwrap();
+    }
+
+    /// Who this device took out of the log it went to is taken out of the one of the move that
+    /// won over it later, once it follows that (audit 22-Dec).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn who_was_taken_out_before_another_move_won_stays_out() {
+        let (ana, _, mut log) = group();
+        let carla = DeviceIdentity::generate().unwrap().public_key();
+        log.add(&ana, carla, "Carla", 4).unwrap();
+        let x = log.group_id();
+        let (ana_node, _) = node(&ana, &log);
+        let me = ana.clone();
+        let ours = inspect(&ana_node, move |n| {
+            let to = n.move_group(x, keep()).unwrap();
+            let mut without = n.groups[&to].ctx.log().clone();
+            without.remove(&me, carla, now_ms()).unwrap();
+            n.add_group(GroupSetup::Member(without));
+            assert!(!n.groups[&to].ctx.log().state().is_member(&carla));
+            to
+        })
+        .await;
+        for t in 0..1024 {
+            let mut copy = log.clone();
+            let new = copy.new_log_for_move(&ana, 1000 + t).unwrap();
+            copy.move_to(&ana, &new, 1001 + t).unwrap();
+            let to = new.group_id();
+            assert!(new.state().is_member(&carla));
+            let won = inspect(&ana_node, move |n| {
+                n.add_group(GroupSetup::Member(copy));
+                let won = n.groups[&x].ctx.moved().is_some_and(|(_, m)| m.to == to);
+                if won {
+                    // As a member's start judged good comes back.
+                    let verdict = StartVerdict::Follows(Box::new(new));
+                    n.start_judged(PeerId::random(), x, verdict);
+                }
+                won
+            })
+            .await;
+            if won {
+                let (still, member) = inspect(&ana_node, move |n| {
+                    (
+                        n.groups.contains_key(&ours),
+                        n.groups[&to].ctx.log().state().is_member(&carla),
+                    )
+                })
+                .await;
+                assert!(!still, "the log that lost stops");
+                assert!(!member, "Carla is back in");
+                ana_node.shutdown().await.unwrap();
+                return;
+            }
+        }
+        panic!("no other move came first in 1024");
     }
 
     /// A move that wins over the one followed here, made by a device taken out of the log

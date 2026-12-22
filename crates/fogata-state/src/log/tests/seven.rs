@@ -1001,6 +1001,46 @@ fn entries_signed_off_the_raise_to_seven_count_in_their_authors_share() {
     }
 }
 
+/// A move by the member above comes after the others followed a manager's and took people out
+/// there: each device takes out of the log that applies who it had taken out, and the first
+/// member who left on their own; nobody else, and nobody twice (audit 22-Dec).
+#[test]
+fn who_went_from_a_log_that_lost_goes_from_the_one_that_applies() {
+    let (log, ana, bea, carlos) = full(Level::Seven);
+    let (mut anas, mut beas) = (log.clone(), log.clone());
+    let mut lost = beas.new_log_for_move(&bea.id, 40).unwrap();
+    beas.move_to(&bea.id, &lost, 41).unwrap();
+    let mut new = anas.new_log_for_move(&ana.id, 42).unwrap();
+    let by_ana = anas.move_to(&ana.id, &new, 43).unwrap();
+    beas.insert(by_ana.clone()).unwrap();
+    assert_eq!(beas.moved().map(|(h, _)| h), Some(by_ana.hash()));
+    let again = |new: &mut GroupLog, by: &Device, lost: &GroupLog, t| {
+        let mut written = Vec::new();
+        new.again_after_lost_into(&by.id, lost, t, &mut written)
+            .unwrap();
+        written
+    };
+    // Nobody went: nothing to write.
+    assert!(again(&mut new, &bea, &lost, 50).is_empty());
+    let mut left = lost.clone();
+    lost.remove(&bea.id, carlos.key(), 51).unwrap();
+    assert!(new.state().is_member(&carlos.key()));
+    // Not by a device that did not take them out, though it is above them.
+    assert!(again(&mut new.clone(), &ana, &lost, 52).is_empty());
+    let mut taken = new.clone();
+    assert_eq!(again(&mut taken, &bea, &lost, 52).len(), 1);
+    assert!(!taken.state().is_member(&carlos.key()));
+    assert!(taken.state().is_member(&ana.key()) && taken.state().is_member(&bea.key()));
+    // Once: let in again there, they stay.
+    assert!(again(&mut taken, &bea, &lost, 53).is_empty());
+    taken.add(&ana.id, carlos.key(), "carlos", 54).unwrap();
+    assert!(again(&mut taken, &bea, &lost, 55).is_empty());
+    // Who left on their own.
+    left.append(&carlos.id, Body::Leave, 51).unwrap();
+    assert_eq!(again(&mut new, &ana, &left, 52).len(), 1);
+    assert!(!new.state().is_member(&carlos.key()));
+}
+
 /// Which move applies: whose, for a message.
 fn whose(log: &GroupLog, moves: &[(&'static str, &Entry)]) -> &'static str {
     match log.moved() {

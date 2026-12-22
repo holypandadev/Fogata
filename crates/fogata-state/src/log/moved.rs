@@ -623,6 +623,56 @@ impl GroupLog {
         Ok(written)
     }
 
+    /// Takes out of this log, that the group's move leads to, who went from `lost`, the log
+    /// of another move this device followed before that one won: a move by a higher member may
+    /// come weeks after the other was followed, and brings back, with this log's keys, who
+    /// was taken out since (audit 22-Dec). Each device writes again the removals it wrote
+    /// itself; for a member that left, the first member here or the one that made `lost` does. Only of
+    /// members it is above here, and not of one this log took out before, so that what members decide
+    /// here later stands. Notes what it wrote in `written`, as
+    /// [`Self::again_after_move_into`].
+    pub fn again_after_lost_into(
+        &mut self,
+        identity: &DeviceIdentity,
+        lost: &GroupLog,
+        now_ms: u64,
+        written: &mut Vec<Entry>,
+    ) -> Result<(), StateError> {
+        let me = identity.public_key();
+        let there = lost.state();
+        let mut gone: BTreeMap<DevicePublicKey, DevicePublicKey> = BTreeMap::new();
+        for hash in &there.applied {
+            let entry = &lost.entries[hash];
+            match &entry.body {
+                Body::Remove { member, .. } => gone.insert(*member, entry.author),
+                Body::Leave => gone.insert(entry.author, entry.author),
+                _ => None,
+            };
+        }
+        let out: BTreeSet<DevicePublicKey> = (self.entries.values())
+            .filter_map(|entry| match &entry.body {
+                Body::Remove { member, .. } => Some(*member),
+                Body::Leave => Some(entry.author),
+                _ => None,
+            })
+            .collect();
+        for (member, by) in gone {
+            let state = self.state();
+            let writes = by == me
+                || (by == member && (state.first() == Some(me) || there.creator == Some(me)));
+            let above = (state.rank(&me)).is_some_and(|rank| Some(rank) < state.rank(&member));
+            if writes
+                && above
+                && state.is_member(&member)
+                && !there.is_member(&member)
+                && !out.contains(&member)
+            {
+                written.push(self.remove(identity, member, now_ms)?);
+            }
+        }
+        Ok(())
+    }
+
     /// [`Self::again_after_move`], with what it wrote in `written` even when a later entry
     /// cannot be written: those are in this log already, and are to be sent.
     pub fn again_after_move_into(

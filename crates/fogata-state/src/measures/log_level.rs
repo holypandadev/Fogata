@@ -208,8 +208,8 @@ fn write_the_level_six_corpus() {
 /// any later level, and never while level seven judges the corpus there otherwise than
 /// [`JUDGED_SEVEN`] says. Its worlds hold what level seven was made for: boxes in the slack,
 /// keys, boxes, Commits and Resyncs that count as nothing, a manager's move and the step
-/// down its new log starts with, a member's share of a log, and a manager's move of a log
-/// holding one.
+/// down its new log starts with, a member's share of a log, a manager's move of a log
+/// holding one, and two moves made apart from each other.
 #[test]
 #[ignore]
 fn write_the_level_seven_corpus() {
@@ -226,13 +226,14 @@ fn write_the_level_seven_corpus() {
     // The first three even histories (the usual room for a run) that reach seven with keys
     // and boxes, fill the log for a move, and that a manager not first moves; with
     // the new log of each, which starts with that manager's step down, where it wrote alone
-    // past its share and then moved that log, holding a share but not full for a move.
+    // past its share and then moved that log, holding a share but not full for a move; and
+    // the old one with a move by the first member apart from the manager's.
     let mut worlds = Vec::new();
     for k in 1..64 {
-        if worlds.len() == 6 {
+        if worlds.len() == 9 {
             break;
         }
-        let Some([old, new]) = level_seven_corpus_worlds(2 * k) else {
+        let Some([old, new, rival]) = level_seven_corpus_worlds(2 * k) else {
             continue;
         };
         let (was, now) = (
@@ -251,7 +252,17 @@ fn write_the_level_seven_corpus() {
             .is_some_and(|(h, _)| new_state.ladder.first() != Some(&now.entries[&h].author))
             && now.fill().nearly_full_for_move()
             && !now.fill().full_for_move();
+        // Of the two moves made apart, the first member's applies, though the other came
+        // first in the order and little room was left.
+        let both = judged_world(&rival, rival.entries.iter().cloned());
+        let first = both.state().ladder.first().copied();
+        let mut moves =
+            (both.entries_in_order().into_iter()).filter(|e| Moved::of(&e.body).is_some());
+        let first_wins = (both.moved())
+            .is_some_and(|(h, _)| Some(both.entries[&h].author) == first)
+            && moves.next().is_some_and(|e| Some(e.author) != first);
         if state.level == Level::Seven
+            && first_wins
             && (state.applied.iter()).any(|h| PqBoxes::of(&was.entries[h].body).is_some())
             && was.fill().full_for_move()
             && moved_by_manager
@@ -259,10 +270,10 @@ fn write_the_level_seven_corpus() {
             && stepped
             && moved_holding_a_share
         {
-            worlds.extend([old, new]);
+            worlds.extend([old, new, rival]);
         }
     }
-    assert_eq!(worlds.len(), 6);
+    assert_eq!(worlds.len(), 9);
     let bytes = corpus_five_bytes(&worlds);
     assert_eq!(corpus_five_of(&bytes).len(), worlds.len());
     let dir = std::path::Path::new(&dir);
