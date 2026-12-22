@@ -45,7 +45,7 @@ LAB_TARGET=$ROOT/target/netlab
 BIN=${FOGATA_BIN:-$LAB_TARGET/release/fogata}
 BIN_A=${OLD_A:-$BIN}
 BIN_B=${OLD_B:-$BIN}
-SCENARIOS=(selftest cone-cone cone-cone-member cone-symmetric symmetric-symmetric cone-symmetric-member
+SCENARIOS=(selftest punch-load punch-load-hard cone-cone cone-cone-member cone-symmetric symmetric-symmetric cone-symmetric-member
     symmetric-symmetric-member member-lost-direct home-two-routers home-two-routers-firewall
     home-two-routers-closed group-join group-behind group-move friends-link friends-code friends-link-two-routers
     friends-link-two-routers-back friends-code-two-routers friends-code-two-routers-back
@@ -786,6 +786,49 @@ json.dump(m, open(sys.argv[2], "w"), indent=2)
         nat_host B 203.0.113.22 symmetric
         DURATION=125 SAY_AT=100
         DEVICES=(A B) ;;
+    punch-load|punch-load-hard)
+        # What the punch of many ports takes of a router's table of connections at worst:
+        # four members this device cannot reach, whatever it tries (nothing passes between
+        # them and it on the internet), A behind the easy NAT and they behind hard ones, or
+        # (-hard) the other way round. A home router's table holds a few thousand, for
+        # everyone in the house, and a carrier gives a home some hundreds of ports.
+        kinds=(cone symmetric) most=${PUNCH_MOST:-2200}
+        [[ $SCENARIO == punch-load-hard ]] && kinds=(symmetric cone) most=${PUNCH_MOST:-900}
+        nat_host A 203.0.113.21 "${kinds[0]}"
+        for n in 2 3 4 5; do
+            nat_host "B$n" "203.0.113.2$n" "${kinds[1]}"
+        done
+        in_ns net nft -f - <<EOF
+table bridge apart {
+    chain between {
+        type filter hook forward priority 0;
+        ip saddr 203.0.113.21 ip daddr 203.0.113.22-203.0.113.25 drop
+        ip saddr 203.0.113.22-203.0.113.25 ip daddr 203.0.113.21 drop
+    }
+}
+EOF
+        DURATION=170 SAY_AT=150
+        members A B2 B3 B4 B5
+        export RUST_LOG=${RUST_LOG:-warn,fogata_net::node::wide=debug}
+        for device in A B2 B3 B4 B5; do run_device "$device"; done
+        # Each second, the connections A's router tracks: all, and those to the four.
+        for _ in $(seq $((DURATION / 2))); do
+            all=$(in_ns r-A cat /proc/sys/net/netfilter/nf_conntrack_count)
+            ports=$(in_ns r-A cat /proc/net/nf_conntrack 2> /dev/null |
+                grep -c -E 'dst=203\.0\.113\.2[2-5] ' || true)
+            echo "$all $ports" >> "$WORK/tracked"
+            sleep 2
+        done
+        echo "=== $SCENARIO"
+        peak=$(sort -n "$WORK/tracked" | tail -1 | cut -d' ' -f1)
+        echo "connections A's router tracked, all and to the four, every 2 s:"
+        tr '\n' ',' < "$WORK/tracked"
+        echo
+        tried=$(grep -c -h -E 'knocking at many ports|punching from many ports' "$WORK/A.out" || true)
+        echo "at most $peak; punches of many ports begun by A: $tried   (expected: at most $most, and some)"
+        [[ $tried -gt 0 && $peak -le $most ]] && result=0 || result=1
+        echo "result: $([[ $result == 0 ]] && echo PASS || echo FAIL)   logs: $WORK"
+        exit $result ;;
     symmetric-symmetric)
         # Known limit: without a member in between these two cannot connect.
         nat_host A 203.0.113.21 symmetric

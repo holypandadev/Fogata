@@ -39,6 +39,7 @@ MINUTES = {
     "friends-link-symmetric-cone": 2.0, "friends-link-symmetric-cone-back": 2.0,
     "transfer-two-routers-back": 1.6, "fake-observed": 1.5, "transfer-lan": 1.4,
     "inbound-flood": 1.2, "mdns-stale": 1.1, "media-silent": 1.1, "update-refusals": 0.8,
+    "punch-load": 3.0, "punch-load-hard": 3.0,
     "network-check": 0.7, "network-check-negative": 0.7, "selftest": 0.1,
 }
 DEFAULT = 1.5
