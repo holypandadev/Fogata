@@ -5,15 +5,19 @@
 //! not dial it, and a new run of this device is a new peer to everyone. So an address given
 //! that was not reached yet is dialled again after [`GIVEN_FIRST_WAIT`], then after twice as
 //! long each time, up to [`GIVEN_MAX_WAIT`], and from the first wait again after a network
-//! change. Once reached it is left to what brings back friends and members lost (`redial_lost`,
-//! the remembered addresses), as a peer there that is neither is let go.
+//! change. Once a member or friend is reached there it is left to what brings back those lost
+//! (`redial_lost`, the remembered addresses). A connection alone is not that: this end of a
+//! handshake may take it as made while the other gave up on it (its last packets lost), and
+//! something else may answer there first. While such a connection lasts the address is not
+//! dialled; once it is gone, it is again (item 53: a device started again over a way that lost
+//! packets connected so once, forgot the address, and never got to its member).
 
 use std::{
-    collections::HashSet,
+    collections::HashMap,
     time::{Duration, Instant},
 };
 
-use libp2p::{Multiaddr, multiaddr::Protocol};
+use libp2p::{Multiaddr, PeerId, multiaddr::Protocol};
 
 use super::{Node, PUNCH_ATTEMPT};
 use crate::addr;
@@ -25,7 +29,7 @@ const _: () = assert!(PUNCH_ATTEMPT.as_millis() < GIVEN_FIRST_WAIT.as_millis());
 /// Longest wait between dials of an address given that keeps failing.
 const GIVEN_MAX_WAIT: Duration = Duration::from_secs(120);
 
-/// An address given not reached yet, and when it is looked at next.
+/// An address given where no member or friend was reached yet, and when it is looked at next.
 #[derive(Debug)]
 pub(super) struct GivenAddress {
     address: Multiaddr,
@@ -52,29 +56,35 @@ fn wait_after(failed: u32) -> Duration {
 }
 
 impl Node {
-    /// Dials the addresses given that are due, and forgets those reached: connected at
-    /// that address, or to the peer it names.
+    /// Dials the addresses given that are due, and forgets those where a member or friend was
+    /// reached: one connected at that address, or the peer it names.
     pub(super) fn redial_given(&mut self) {
         if self.stopping.is_some() || self.given.is_empty() {
             return;
         }
         let now = Instant::now();
-        let at: HashSet<Multiaddr> = self
-            .connections
-            .values()
-            .map(|c| addr::without_peer(&c.address))
-            .collect();
-        let swarm = &self.swarm;
-        self.given.retain(|given| {
+        // Where this device is connected, and whether to a member or friend.
+        let mut at: HashMap<Multiaddr, bool> = HashMap::new();
+        let mut to: HashMap<PeerId, bool> = HashMap::new();
+        for c in self.connections.values() {
+            let proven = self.members.contains_key(&c.peer) || self.is_friend_peer(&c.peer);
+            *at.entry(addr::without_peer(&c.address)).or_default() |= proven;
+            *to.entry(c.peer).or_default() |= proven;
+        }
+        let reached = |given: &GivenAddress| {
             let named = given.address.iter().find_map(|p| match p {
-                Protocol::P2p(peer) => Some(peer),
+                Protocol::P2p(peer) => to.get(&peer),
                 _ => None,
             });
-            !at.contains(&addr::without_peer(&given.address))
-                && !named.is_some_and(|peer| swarm.is_connected(&peer))
-        });
+            let there = at.get(&addr::without_peer(&given.address));
+            match (there, named) {
+                (None, None) => None,
+                (there, named) => Some(there == Some(&true) || named == Some(&true)),
+            }
+        };
+        self.given.retain(|given| reached(given) != Some(true));
         let mut due = Vec::new();
-        for given in self.given.iter_mut().filter(|g| g.next <= now) {
+        for given in (self.given.iter_mut()).filter(|g| g.next <= now && reached(g).is_none()) {
             given.failed = given.failed.saturating_add(1);
             given.next = now + wait_after(given.failed);
             due.push(given.address.clone());

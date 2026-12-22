@@ -48,6 +48,10 @@ pub(super) struct Offering {
     tries: u8,
 }
 
+/// The entries of a part of a long log, with its number and how many there are when there
+/// are more than one.
+pub(super) type OfferedPart = (Vec<serde_bytes::ByteBuf>, Option<(u32, u32)>);
+
 impl Offering {
     /// A log in `parts`, none sent yet.
     pub(super) fn new(parts: Vec<Vec<Vec<u8>>>) -> Self {
@@ -64,7 +68,7 @@ impl Offering {
 
     /// The part to send now, with its number and how many there are when there are more
     /// than one; none once all were taken.
-    pub(super) fn part(&self) -> Option<(Vec<serde_bytes::ByteBuf>, Option<(u32, u32)>)> {
+    pub(super) fn part(&self) -> Option<OfferedPart> {
         let entries = self.parts.front().cloned()?;
         Some((entries, (self.count > 1).then_some((self.next, self.count))))
     }
