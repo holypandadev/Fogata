@@ -446,7 +446,7 @@ pub struct InvitationView {
     pub by: Person,
     pub members: usize,
     /// The name of the group here it goes on from without someone, when `by` made it for
-    /// that ([`Core::continue_group`]).
+    /// that ([`Core::continue_group`]) and only people of that group are in it.
     pub continues: Option<String>,
 }
 

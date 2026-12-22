@@ -12,7 +12,7 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use fogata_crypto::{DevicePublicKey, GroupId};
@@ -30,23 +30,36 @@ use super::{
 /// See [`CONTINUE_MARKER`].
 pub(super) const CONTINUE_PROTOCOL: StreamProtocol = StreamProtocol::new(CONTINUE_MARKER);
 
+/// How long after a new group was sent to a member it is sent again because it changed: each
+/// time its whole log goes, to everyone who has not answered yet (audit 22-Dec).
+const AGAIN: Duration = Duration::from_secs(10 * 60);
+
 /// The groups here that go on from others, and what of them is on its way.
 #[derive(Default)]
 pub(super) struct Continued {
     /// For each new group, the one it goes on from.
     from: HashMap<GroupId, GroupId>,
-    /// Peers sent a new group on this connection, or being sent it.
-    sent: HashSet<(PeerId, GroupId)>,
+    /// Peers sent a new group on this connection, or being sent it: when, and whether it
+    /// changed since.
+    sent: HashMap<(PeerId, GroupId), (Instant, bool)>,
     sending: HashMap<(PeerId, GroupId), Offering>,
     /// Parts of new groups that members are sending.
     offers_in: OffersIn,
 }
 
 impl Continued {
-    /// `group` changed (a member added again, say): it is offered again to who is not in it.
+    /// `group` changed (a member added again, say): it is offered again to who is not in it,
+    /// [`AGAIN`] after it was last.
     pub(super) fn changed(&mut self, group: GroupId) {
-        let sending = &self.sending;
-        (self.sent).retain(|(p, g)| *g != group || sending.contains_key(&(*p, *g)));
+        for ((_, to), (_, changed)) in &mut self.sent {
+            *changed |= *to == group;
+        }
+    }
+
+    /// Whether the new group `to` goes to `peer`: not sent on this connection, or changed
+    /// since, a while ago.
+    fn is_due(&self, peer: PeerId, to: GroupId) -> bool {
+        (self.sent.get(&(peer, to))).is_none_or(|(at, changed)| *changed && at.elapsed() >= AGAIN)
     }
 }
 
@@ -77,7 +90,7 @@ impl Node {
         let here = |peer: &PeerId, to: &GroupId| {
             (from.get(to).and_then(|f| groups.get(f))).is_some_and(|s| s.members.contains(peer))
         };
-        self.continued.sent.retain(|(p, to)| here(p, to));
+        self.continued.sent.retain(|(p, to), _| here(p, to));
         self.continued.sending.retain(|(p, to), _| here(p, to));
         let mut due = Vec::new();
         for (to, from) in &self.continued.from {
@@ -95,7 +108,7 @@ impl Node {
                 let busy = self.continued.sending.keys().any(|(p, _)| p == peer);
                 if lacks
                     && !busy
-                    && !self.continued.sent.contains(&(*peer, *to))
+                    && self.continued.is_due(*peer, *to)
                     && !due.iter().any(|(p, _)| p == peer)
                     && self.takes_continued(peer)
                 {
@@ -105,7 +118,9 @@ impl Node {
         }
         for (peer, to) in due {
             let offering = Offering::new(self.groups[&to].ctx.encoded_parts());
-            self.continued.sent.insert((peer, to));
+            self.continued
+                .sent
+                .insert((peer, to), (Instant::now(), false));
             self.continued.sending.insert((peer, to), offering);
             self.send_continued(peer, to);
         }

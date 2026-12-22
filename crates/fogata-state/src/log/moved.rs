@@ -304,6 +304,34 @@ impl GroupLog {
         Ok(log)
     }
 
+    /// Whether the people of this log are those of `old`, as one that goes on from it has
+    /// ([`Self::new_log_to_continue`]): each was a member there, and none was taken out there
+    /// before this log was made. Who left it, or was taken out later, still counts.
+    pub fn is_of_the_people_of(&self, old: &GroupLog) -> bool {
+        let made = (self.entries.values())
+            .find(|e| matches!(e.body, Body::Create { .. }))
+            .map_or(0, |e| e.time_ms);
+        let there = old.state();
+        let (mut came, mut out) = (HashSet::new(), HashSet::new());
+        for entry in there.applied.iter().map(|hash| &old.entries[hash]) {
+            match &entry.body {
+                Body::Create { .. } | Body::Join { .. } => {
+                    came.insert(entry.author);
+                    out.remove(&entry.author);
+                }
+                Body::Add { member, .. } => {
+                    came.insert(*member);
+                    out.remove(member);
+                }
+                Body::Remove { member, .. } if entry.time_ms <= made => {
+                    out.insert(*member);
+                }
+                _ => {}
+            }
+        }
+        (self.state().members.keys()).all(|m| came.contains(m) && !out.contains(m))
+    }
+
     /// A new group with the people of this one but those in `without`, made by any member
     /// (`identity`), called `name`: for a group nobody manages any more, as when its only
     /// manager lost their device, or whose full log nobody may move. Unlike a move

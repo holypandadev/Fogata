@@ -26,7 +26,7 @@
 //! included (audit 21-Dec, NW101).
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     io,
     net::IpAddr,
     sync::{
@@ -35,6 +35,7 @@ use std::{
     },
 };
 
+use fogata_crypto::DevicePublicKey;
 use futures::{AsyncRead, AsyncReadExt as _, AsyncWrite};
 use libp2p::{
     PeerId, StreamProtocol,
@@ -77,19 +78,20 @@ pub(crate) struct Known(Arc<Mutex<KnownPeers>>);
 
 #[derive(Default)]
 pub(crate) struct KnownPeers {
-    proven: HashSet<PeerId>,
+    /// The device each is.
+    proven: HashMap<PeerId, DevicePublicKey>,
     /// The network each peer with a direct connection talks from (an IPv4 address, an IPv6
     /// /64).
     sources: HashMap<PeerId, IpAddr>,
     /// What strangers from each network hold, while one of theirs is read.
     readings: HashMap<IpAddr, Weak<Reading>>,
-    /// What each proven peer's requests, and its answers, hold while one is read.
-    proven_readings: HashMap<(PeerId, bool), Weak<Reading>>,
+    /// What each proven device's requests, and its answers, hold while one is read.
+    proven_readings: HashMap<(DevicePublicKey, bool), Weak<Reading>>,
 }
 
 impl Known {
-    pub(crate) fn add(&self, peer: PeerId) {
-        crate::locked(&self.0).proven.insert(peer);
+    pub(crate) fn add(&self, peer: PeerId, device: DevicePublicKey) {
+        crate::locked(&self.0).proven.insert(peer, device);
     }
 
     pub(crate) fn remove(&self, peer: &PeerId) {
@@ -97,7 +99,7 @@ impl Known {
     }
 
     fn has(&self, peer: &PeerId) -> bool {
-        crate::locked(&self.0).proven.contains(peer)
+        crate::locked(&self.0).proven.contains_key(peer)
     }
 
     /// Notes that `peer` talks from `ip` (a direct connection of its own), or from no
@@ -115,13 +117,18 @@ impl Known {
     }
 
     /// What a proven peer's message holds besides the budget of members and friends: its own
-    /// part, for its requests and its answers (`answer`) each, whatever connections they
-    /// come on (audit 21-Dec, NW206: one member with 16 streams stalled held all of it, and
+    /// device's part, for its requests and its answers (`answer`) each, whatever connections
+    /// they come on, and whatever peers it is at once: each start of the app is another
+    /// (audit 21-Dec, NW206: one member with 16 streams stalled held all of it, and
     /// every other's messages were refused).
     fn proven_part(&self, peer: &PeerId, answer: bool) -> Vec<Arc<Reading>> {
         let mut known = crate::locked(&self.0);
         known.proven_readings.retain(|_, r| r.strong_count() > 0);
-        let key = (*peer, answer);
+        // No longer proven, in the moment since that was asked: the budget of all bounds it.
+        let Some(device) = known.proven.get(peer).copied() else {
+            return Vec::new();
+        };
+        let key = (device, answer);
         let reading = known
             .proven_readings
             .get(&key)
@@ -494,6 +501,12 @@ pub(crate) fn too_many_items(bytes: &[u8], max: usize) -> bool {
 mod tests {
     use super::*;
 
+    fn device() -> DevicePublicKey {
+        fogata_crypto::DeviceIdentity::generate()
+            .unwrap()
+            .public_key()
+    }
+
     /// Damaged copies of `good`, as a hostile peer could send: bits flipped, bytes and
     /// lengths changed, cut short, grown, and plain noise. The same ones every run.
     fn damaged(good: &[u8], seed: u64) -> Vec<Vec<u8>> {
@@ -676,7 +689,7 @@ mod tests {
         );
         let protocol = StreamProtocol::new("/fogata/member/1");
         let (stranger, member) = (PeerId::random(), PeerId::random());
-        known.add(member);
+        known.add(member, device());
         let mut theirs = codec.for_connection(&stranger);
         let mut streams: Vec<_> = (0..2)
             // Each holds twice what it sent: room for more.
@@ -729,7 +742,7 @@ mod tests {
         );
         let protocol = StreamProtocol::new("/fogata/member/1");
         let (stranger, member) = (PeerId::random(), PeerId::random());
-        known.add(member);
+        known.add(member, device());
         let theirs = codec.for_connection(&stranger);
         let mut streams: Vec<_> = (0..2)
             .map(|_| Stalls {
@@ -806,8 +819,8 @@ mod tests {
     }
 
     /// One member's or friend's messages hold a part of the budget of them all at most,
-    /// whatever connections they come on, its requests and its answers apart; another's are
-    /// still read (audit 21-Dec, NW206).
+    /// whatever connections they come on and as whatever peers, its requests and its answers
+    /// apart; another's are still read (audit 21-Dec, NW206).
     #[test]
     fn one_proven_peer_holds_a_part_of_the_budget() {
         use futures::FutureExt as _;
@@ -815,7 +828,12 @@ mod tests {
         let mut cx = std::task::Context::from_waker(&waker);
         let known = Known::default();
         let reading = Reading::new(MAX_READING_BYTES);
-        let (one, other) = (PeerId::random(), PeerId::random());
+        // Four peers of one device, as an app started four times is, and one of another.
+        let ones: Vec<PeerId> = (0..4).map(|_| PeerId::random()).collect();
+        let (one, other) = (ones[0], PeerId::random());
+        let same = device();
+        ones.iter().for_each(|p| known.add(*p, same));
+        known.add(other, device());
         let mut streams: Vec<_> = (0..16)
             .map(|_| Stalls {
                 left: (2 << 20) + 1,
@@ -823,7 +841,11 @@ mod tests {
             .collect();
         let mut reads: Vec<_> = streams
             .iter_mut()
-            .map(|io| read_checked(io, 4 << 20, &reading, known.proven_part(&one, false)).boxed())
+            .enumerate()
+            .map(|(i, io)| {
+                let part = known.proven_part(&ones[i % 4], false);
+                read_checked(io, 4 << 20, &reading, part).boxed()
+            })
             .collect();
         let refused = reads
             .iter_mut()

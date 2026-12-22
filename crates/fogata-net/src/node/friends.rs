@@ -1414,7 +1414,9 @@ impl Node {
         // connection dropped) does so for free, with the same first message or a new one, as
         // versions up to beta 14 send: its gate, checked above, already says that it knows
         // the stretched code, so it guesses nothing (audit 21-Dec, CS211).
-        let began = f.inviting.remove(&peer).map(|(_, began)| began);
+        // It is a new run, with its whole time to end: its last message comes on this one
+        // (audit 22-Dec).
+        f.inviting.remove(&peer);
         let expired = f
             .inviting
             .iter()
@@ -1440,9 +1442,7 @@ impl Node {
             &start,
         ) {
             Ok((inviter, reply)) => {
-                // A run started again keeps the time it began: it is still one run.
-                let began = began.unwrap_or_else(Instant::now);
-                f.inviting.insert(peer, (inviter, began));
+                f.inviting.insert(peer, (inviter, Instant::now()));
                 FriendResponse::CodeReply {
                     spake: reply.spake,
                     sealed: reply.sealed,
@@ -2922,6 +2922,11 @@ mod tests {
                 if !matches!(send(n), FriendResponse::CodeReply { .. }) {
                     return "a lost answer cost the code";
                 }
+            }
+            // The connection comes back after longer than a run may take: this one begins now
+            // (audit 22-Dec).
+            for (_, began) in n.friends.as_mut().unwrap().inviting.values_mut() {
+                *began = Instant::now().checked_sub(CODE_RUN).unwrap();
             }
             let FriendResponse::CodeReply { spake, sealed } = send(n) else {
                 return "the fourth run was refused";

@@ -1102,9 +1102,13 @@ not: every device that is in both groups sends the new one, in parts, to the mem
 it meets in the old one (`Continued`, in `fogata-net`'s `node/continued.rs`, only to devices
 that advertise `/fogata/continue/1`; older ones get it only from friends). It is judged away
 from the loop and kept as an invitation, under the bounds of a friend's offers, and shown
-with the name of the group it goes on from; the `Leave` that declines it goes back the same
+with the name of the group it goes on from, if everyone in it was in that group and nobody
+in it had been taken out there before (`GroupLog::is_of_the_people_of`); the `Leave` that declines it goes back the same
 way. The groups that go on from others are noted in `groups.json` (`continues`), so a
-member that was away is offered it later too, by whoever has joined it.
+member that was away is offered it later too, by whoever has joined it and is still in the
+old group: with nobody in both, those not reached yet, friends aside, never get it, which the
+dialog says. A new group that changes goes again to who has not answered, at most every ten
+minutes.
 
 ### 5.3 Invites
 

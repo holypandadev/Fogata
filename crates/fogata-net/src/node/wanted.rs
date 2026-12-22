@@ -70,10 +70,11 @@ impl Node {
     /// Tells the codecs whether `peer` is a member or a friend here now, after either
     /// changed: requests of the others are read apart (see codec.rs).
     pub(super) fn reknow(&self, peer: &PeerId) {
-        if self.members.contains_key(peer) || self.is_friend_peer(peer) {
-            self.known.add(*peer);
-        } else {
-            self.known.remove(peer);
+        let member = self.members.get(peer).map(|m| m.device);
+        let friend = || self.friends.as_ref()?.online.get(peer).copied();
+        match member.or_else(friend) {
+            Some(device) => self.known.add(*peer, device),
+            None => self.known.remove(peer),
         }
     }
 

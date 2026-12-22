@@ -175,5 +175,9 @@ QUIC in 4.2 and the bounds of incoming connections in 3.2, says why):
    one of many sockets, and only that one can be dialled from. In `src/transport.rs` a
    listener keeps its socket shared for this, and `bound_socket` takes the one given.
 
+10. `src/transport.rs`, `pass_over_expired`: on Windows each socket asks the system not to
+   fail a read because a packet sent before ran out of hops (`SIO_UDP_NETRESET`), which quinn
+   takes for the end of the endpoint. Test: `windows_passes_over_expired_packets` (Windows).
+
 To move to a new upstream version: download it, apply these changes again, keep this list
 true, and run `tools/vendor_diff.py libp2p-quic` to see that nothing else differs.

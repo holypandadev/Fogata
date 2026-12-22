@@ -685,14 +685,19 @@ Known limits:
 aim at the other: nobody knows the port the first ("hard") NAT will give. So the hard side
 sends small packets from 256 sockets to the other's one public port, which opens 256 ports
 of its NAT to that address, and the other side sends one small packet, from the socket it
-listens on, to 512 ports of the hard NAT in each 10-second slot, none twice. One that meets
+listens on, to 384 ports of the hard NAT in each 10-second slot, none twice. One that meets
 an open port gets through, and the hard side dials from the socket it came to: an ordinary
-QUIC connection, whose handshake proves who answers. A slot misses in 13 % of cases, two in
-1.7 %, three in 0.2 %. The hard side puts its public IPv4 address in the names it seals for
+QUIC connection, whose handshake proves who answers. A slot misses in 22 % of cases, two in
+5 %, three in 1 %, four in 0.2 %. The hard side puts its public IPv4 address in the names it seals for
 its friends, members, links and codes (3.3), which DHT nodes cannot read and older versions
 pass over; that address, of a kind those names never held, is what says the NAT is hard. It
 is done with at most four peers at once, for the first two minutes after one is found and
-then one minute in ten (always while a link, a code or a move waits).
+then one minute in ten (always while a link, a code or a move waits); one given up and found
+again within the hour, as an announcement that outlived its app is, gets no new two minutes.
+Each of those ports is an entry in the router's table of connections, which holds a few
+thousand for the whole home and keeps each 30 s or more: so the 384 ports of a slot, and 512
+open ones of the hard side, are shared by the peers tried, not taken for each (`punch-load`
+and `punch-load-hard` in the lab measure it).
 
 ### 3.5 Results in the network lab
 
@@ -1350,6 +1355,13 @@ calls, and their pictures are not dimmed; they show a moon instead of the green 
 - Videos play only up to 8K pictures (7680 by 4320 pixels, no side over 8192), on every
   system, and a call's camera or screen frames larger than that are not drawn: each picture
   is copied at four bytes a pixel, and a file or a peer can claim up to a gigabyte a frame.
+  A video's size is read both where its container gives it and in its stream's own headers
+  (H.264 and H.265 sequence parameter sets, VP8, VP9 and AV1 frames, MPEG-4 Part 2, JPEG),
+  which are what a decoder makes room for, before any decoder runs: by GStreamer's parsers on
+  Linux, by `fogata_video/common/stream_size.h` on macOS and Windows, which reads what the
+  container keeps for the decoder and the first picture. A stream that grows later than its
+  first picture is not seen there before the system's decoder reaches it; its pictures are
+  then not drawn.
 - On Windows a video's first picture and length are read with Media Foundation's
   asynchronous source resolver and source reader (`fogata_video/windows/video_probe.cpp`):
   opening the file, choosing the decoder and decoding the first picture get 10 seconds in

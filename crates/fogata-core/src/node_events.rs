@@ -1684,6 +1684,21 @@ mod tests {
         assert_eq!(invited.continues.as_deref(), Some("Campfire"));
         // Not one to offer on until it is taken.
         assert_eq!(inner.store.continued().unwrap(), [(from, mine)]);
+        // With someone who was never in the group, it is not said to go on from it (audit
+        // 22-Dec).
+        let mut other = (old.new_log_to_continue(&carlos, "Not it", &without, 11)).unwrap();
+        let dan = fogata_crypto::DeviceIdentity::generate().unwrap();
+        other.add(&carlos, dan.public_key(), "Dan", 12).unwrap();
+        let not_it = other.group_id();
+        let offer = NodeEvent::GroupOffered {
+            log: other,
+            by: carlos.public_key(),
+            continues: Some(from),
+        };
+        handle(&inner, offer).await;
+        let invited = core.group_invitations().await.unwrap();
+        let invited = invited.iter().find(|i| i.id == not_it).unwrap();
+        assert_eq!((invited.members, &invited.continues), (3, &None));
         core.accept_group_invitation(his).await.unwrap();
         assert_eq!(
             inner.store.continued().unwrap(),

@@ -500,6 +500,57 @@ const RECEIVE_BUFFER: usize = 4 * 1024 * 1024;
 /// Fogata: asks for [`RECEIVE_BUFFER`].
 fn widen_receive_buffer(socket: socket2::SockRef<'_>) {
     let _ = socket.set_recv_buffer_size(RECEIVE_BUFFER);
+    #[cfg(windows)]
+    if let Err(e) = pass_over_expired(&socket) {
+        tracing::debug!("a UDP socket still tells of expired packets: {e}");
+    }
+}
+
+/// Fogata: asks Windows not to fail a read of `socket` because a packet it sent before ran
+/// out of hops on its way (`WSAENETRESET`): quinn passes over a refused one
+/// (`WSAECONNRESET`), and ends the endpoint, listener and all, at any other error, which a
+/// router on the way to any address dialled could cause.
+#[cfg(windows)]
+fn pass_over_expired(socket: &socket2::Socket) -> io::Result<()> {
+    use std::{ffi::c_void, os::windows::io::AsRawSocket};
+    /// `SIO_UDP_NETRESET`, as mstcpip.h defines it: `_WSAIOW(IOC_VENDOR, 15)`.
+    const SIO_UDP_NETRESET: u32 = 0x8000_0000 | 0x1800_0000 | 15;
+    #[link(name = "ws2_32")]
+    unsafe extern "system" {
+        fn WSAIoctl(
+            socket: usize,
+            code: u32,
+            input: *const c_void,
+            input_bytes: u32,
+            output: *mut c_void,
+            output_bytes: u32,
+            returned: *mut u32,
+            overlapped: *mut c_void,
+            completion: *const c_void,
+        ) -> i32;
+    }
+    let (tell, mut returned) = (0i32, 0u32);
+    // SAFETY: the call reads one BOOL (four bytes) from `tell` and writes one u32 to
+    // `returned`, both alive for the whole call, which is not overlapped (null) and so is
+    // over when it returns; the socket is open while it is borrowed.
+    let result = unsafe {
+        WSAIoctl(
+            socket.as_raw_socket() as usize,
+            SIO_UDP_NETRESET,
+            (&raw const tell).cast(),
+            4,
+            std::ptr::null_mut(),
+            0,
+            &raw mut returned,
+            std::ptr::null_mut(),
+            std::ptr::null(),
+        )
+    };
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
 }
 
 impl<P: Provider> Transport for GenTransport<P> {
@@ -1380,6 +1431,14 @@ mod tests {
             )
             .unwrap();
         assert!(!transport.dialer.contains_key(&SocketFamily::Ipv4));
+    }
+
+    /// Fogata: Windows takes the request not to fail reads for packets that ran out of hops.
+    #[cfg(windows)]
+    #[test]
+    fn windows_passes_over_expired_packets() {
+        let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+        pass_over_expired(&socket2::SockRef::from(&socket)).unwrap();
     }
 
     /// Fogata: on Linux a socket's packets to an address on the local network that no host

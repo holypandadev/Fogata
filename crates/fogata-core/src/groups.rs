@@ -233,8 +233,12 @@ impl Core {
             let from = (stored.continues.as_deref())
                 .and_then(|h| hex::decode(h).ok())
                 .and_then(|b| GroupId::from_bytes(&b).ok())
-                .and_then(|from| self.inner.store.load_log_of(&from).ok())
-                .map(|log| log.state());
+                .and_then(|from| self.inner.store.load_log_of(&from).ok());
+            // Said to go on from it only with its people: whoever sends it could put anyone in.
+            let goes_on = from
+                .as_ref()
+                .is_some_and(|old| log.is_of_the_people_of(old));
+            let from = from.map(|log| log.state());
             let names = from.as_ref().unwrap_or(&state);
             out.push(InvitationView {
                 id: log.group_id(),
@@ -244,7 +248,7 @@ impl Core {
                     None => person(self.me(), "?"),
                 },
                 members: state.members.len(),
-                continues: from.as_ref().map(|s| s.name.clone()),
+                continues: from.as_ref().filter(|_| goes_on).map(|s| s.name.clone()),
             });
         }
         Ok(out)
