@@ -158,8 +158,9 @@ class Limits(unittest.TestCase):
         self.edit("crates/fogata-state/src/room.rs", "4000", "2000")
         self.edit("crates/fogata-state/src/state.rs", "MAX_GROUP_NAME_CHARS: usize = 60;",
                   "MAX_GROUP_NAME_CHARS: usize = 80;")
-        [line] = limits.problems(self.root)
-        self.assertIn("l10n.newGroupName takes 60 characters", line)
+        constant, field = limits.problems(self.root)
+        self.assertIn("_maxName is 60, MAX_GROUP_NAME_CHARS", constant)
+        self.assertIn("l10n.newGroupName takes 60 characters", field)
 
     def test_a_dart_limit_changed_alone_fails(self):
         self.edit("app/lib/src/names.dart", "const maxBioChars = 190;", "const maxBioChars = 200;")

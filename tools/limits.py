@@ -35,6 +35,7 @@ DART_CONSTANTS = {
     ("app/lib/src/format.dart", "maxMessage"): "MAX_CHAT_CHARS",
     ("app/lib/src/names.dart", "maxBioChars"): "MAX_BIO_CHARS",
     ("app/lib/src/names.dart", "maxBioLines"): "MAX_BIO_LINES",
+    ("app/lib/src/screens/continue_group.dart", "_maxName"): "MAX_GROUP_NAME_CHARS",
 }
 
 # A field whose maxLength is a number, by its label, and the Rust constant it mirrors.
