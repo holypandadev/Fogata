@@ -118,6 +118,9 @@ device module, desktop capture, audio processing...), not the C++ wrapper.
    all of them but five, which it names: those check that the audio processing is told of
    a mute only as the last channel that sends stops, which 0001's own rule does not do. None
    needs an audio device.
+   Two more are left out by name: they turn adaptive packet lengths on, whose
+   configuration WebRTC makes only when built with protobuf, which `args/common.gn`
+   leaves out.
 
 The macOS framework is all these patches are for: the iOS framework and WebRTC's own
 Objective-C tests, which still name the VideoToolbox codecs, are not built from them.

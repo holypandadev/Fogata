@@ -58,12 +58,16 @@ run_added() {
 run_added media_media_engine_unittest_bin '*'
 # All of the voice engine's but five, of WebRTC's own rule for telling the audio processing
 # of a mute, which patches/apple 0001 replaces with webrtc-sdk's (patches/apple 0018).
+# And but the two that turn adaptive packet lengths on: WebRTC makes their configuration
+# only when built with protobuf, which args/common.gn leaves out.
 fake='*/WebRtcVoiceEngineTestFake'
 run_added media_webrtc_voice_engine_unittest_bin "-$fake.SendStateMuteUnmuteAcrossMultipleChannels/*:\
 $fake.RemoveUnmutedStreamWhileOtherChannelMutedUpdatesApm/*:\
 $fake.UnconfiguredSendStreamDoesNotPreventMuteOrTriggerSpuriousApmUpdate/*:\
 $fake.DestroyingChannelWithUnmutedAndMutedStreamsDoesNotTriggerSpuriousMute/*:\
-$fake.DestroyUnmutedChannelWhileOtherChannelUnmuted/*"
+$fake.DestroyUnmutedChannelWhileOtherChannelUnmuted/*:\
+$fake.SetRtpParametersAdaptivePtime/*:\
+*/WebRtcVoiceEngineTestWithAdaptivePtime.AdaptivePtimeFieldTrial/*"
 
 joined=$work/out/mac-universal
 rm -rf "${joined:?}"
