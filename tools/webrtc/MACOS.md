@@ -108,7 +108,16 @@ device module, desktop capture, audio processing...), not the C++ wrapper.
    microphone's block never writes past its buffer; and a device's name that was cut
    within a character no longer ends the application.
 16. `0016-build-the-voice-engine-s-tests`: the voice engine's tests build with M160 as
-   patched here, and pass. `build-macos.sh` builds and runs them now.
+   patched here. `build-macos.sh` builds them, and runs those 0018 says.
+17. `0017-record-a-block-larger-than-the-buffer-in-pieces` (audit 22-Dec): a block of the
+   microphone of more than 3072 frames is converted and delivered in pieces. Since 0015 it
+   was refused, and a device that gives such blocks was silent for the whole call. Blocks
+   that fit go as before. Tested by `fogata_audio_device_thread_unittests`.
+18. `0018-run-the-voice-engine-s-other-tests` (audit 22-Dec): the voice engine's tests
+   expect what 0001 changed of the gain control and of a mute, and `build-macos.sh` runs
+   all of them but five, which it names: those check that the audio processing is told of
+   a mute only as the last channel that sends stops, which 0001's own rule does not do. None
+   needs an audio device.
 
 The macOS framework is all these patches are for: the iOS framework and WebRTC's own
 Objective-C tests, which still name the VideoToolbox codecs, are not built from them.
@@ -124,7 +133,7 @@ x64 (`args/common.gn`, `args/mac.gn`, macOS 12 and later), joins them with `lipo
 that the framework exports no class of a codec other than Opus and VP8 and names no source
 file of one (nor of the frame cryptor), makes
 `WebRTC.xcframework` with WebRTC's `LICENSE` and the licences of everything built in
-(`NOTICE.md`), and writes `~/webrtc-work/dist/fogata-libwebrtc.m160.8195.3/WebRTC.xcframework.zip`
+(`NOTICE.md`), and writes `~/webrtc-work/dist/fogata-libwebrtc.m160.8195.4/WebRTC.xcframework.zip`
 with its SHA-256.
 
 To change the port, fix it in `~/webrtc-work/webrtc/src`, build again with `--no-prepare`,

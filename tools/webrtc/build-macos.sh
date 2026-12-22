@@ -56,7 +56,14 @@ run_added() {
     ! grep -q '^\[  PASSED  \] 0 tests' "$test_out/$1.out"
 }
 run_added media_media_engine_unittest_bin '*'
-run_added media_webrtc_voice_engine_unittest_bin 'AudioProcessing*'
+# All of the voice engine's but five, of WebRTC's own rule for telling the audio processing
+# of a mute, which patches/apple 0001 replaces with webrtc-sdk's (patches/apple 0018).
+fake='*/WebRtcVoiceEngineTestFake'
+run_added media_webrtc_voice_engine_unittest_bin "-$fake.SendStateMuteUnmuteAcrossMultipleChannels/*:\
+$fake.RemoveUnmutedStreamWhileOtherChannelMutedUpdatesApm/*:\
+$fake.UnconfiguredSendStreamDoesNotPreventMuteOrTriggerSpuriousApmUpdate/*:\
+$fake.DestroyingChannelWithUnmutedAndMutedStreamsDoesNotTriggerSpuriousMute/*:\
+$fake.DestroyUnmutedChannelWhileOtherChannelUnmuted/*"
 
 joined=$work/out/mac-universal
 rm -rf "${joined:?}"

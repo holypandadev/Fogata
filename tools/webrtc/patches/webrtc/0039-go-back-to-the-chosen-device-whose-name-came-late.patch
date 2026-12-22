@@ -1,0 +1,218 @@
+Go back to the chosen device whose name came late
+
+Since patch 0036 a chosen microphone or output the PulseAudio server does not name in time
+is replaced with the default one. It stayed so for good, and nothing told it (audit 22-Dec):
+the device was not marked as standing in for another, and its name, asked for as it was
+chosen, stayed empty when that answer was the late one, so that it was not found again
+either.
+
+The start says in the log that the chosen device was not named, and marks it as the start on
+the default after a server's return already was. The server is then asked a question nothing
+waits for (patch 0038): once it answers, the names it owes are asked for again, and what
+plays or records moves to the chosen device, the way it does when a device is back. If the
+device is not in the list, it stays on the default until the server adds it. An empty name
+no longer matches a device whose own name does not come.
+
+A device named in time, or the default one, goes the way it went. Nothing of the sound's
+processing changes. No test here drives a PulseAudio server.
+
+diff --git a/modules/audio_device/linux/audio_device_pulse_linux.cc b/modules/audio_device/linux/audio_device_pulse_linux.cc
+index 2f4f618842..67ac02b5a2 100644
+--- a/modules/audio_device/linux/audio_device_pulse_linux.cc
++++ b/modules/audio_device/linux/audio_device_pulse_linux.cc
+@@ -763,6 +763,11 @@ int32_t AudioDeviceLinuxPulse::SetPlayoutDevice(uint16_t index) {
+   // Fogata: by its name too, which stays when the list changes.
+   play_name_ = DeviceNameAt(false, index);
+   play_on_default_ = false;
++  if (index > 0 && play_name_.empty()) {
++    // Fogata, patch 0039: not told in time: asked again once the server answers.
++    RTC_LOG(LS_WARNING) << "PulseAudio did not name the chosen output in time";
++    AskServer();
++  }
+ 
+   return 0;
+ }
+@@ -892,6 +897,11 @@ int32_t AudioDeviceLinuxPulse::SetRecordingDevice(uint16_t index) {
+   // Fogata: by its name too, which stays when the list changes.
+   rec_name_ = DeviceNameAt(true, index);
+   rec_on_default_ = false;
++  if (index > 0 && rec_name_.empty()) {
++    // Fogata, patch 0039: not told in time: asked again once the server answers.
++    RTC_LOG(LS_WARNING) << "PulseAudio did not name the chosen input in time";
++    AskServer();
++  }
+ 
+   return 0;
+ }
+@@ -1192,6 +1202,7 @@ int32_t AudioDeviceLinuxPulse::StartRecording() {
+     // Set state to ensure that the recording starts from the audio thread.
+     _startRec = true;
+     rec_start_timed_out_ = false;
++    rec_name_late_ = false;
+   }
+ 
+   // The audio thread will signal when recording has started.
+@@ -1202,12 +1213,14 @@ int32_t AudioDeviceLinuxPulse::StartRecording() {
+       !_recStartEvent.Wait(TimeDelta::Seconds(kPulseStartTimeoutSec));
+ 
+   bool recording = false;
++  bool name_late = false;
+   {
+     MutexLock lock(&mutex_);
+     if (timed_out) {
+       _startRec = false;
+     }
+     timed_out = timed_out || rec_start_timed_out_;
++    name_late = rec_name_late_;
+     recording = _recording;
+     if (!recording) {
+       RTC_LOG(LS_ERROR) << "recording thread failed to activate recording";
+@@ -1216,6 +1229,14 @@ int32_t AudioDeviceLinuxPulse::StartRecording() {
+   if (!recording) {
+     return RecordingNotStarted(timed_out);
+   }
++  if (_inputDeviceIndex > 0) {
++    // Fogata, patch 0039: on the default because the server did not name the
++    // chosen device in time: moved to it once the server answers.
++    rec_on_default_ = name_late;
++    if (name_late) {
++      AskServer();
++    }
++  }
+ 
+   return 0;
+ }
+@@ -1338,6 +1359,7 @@ int32_t AudioDeviceLinuxPulse::StartPlayout() {
+     // Set state to ensure that playout starts from the audio thread.
+     _startPlay = true;
+     play_start_timed_out_ = false;
++    play_name_late_ = false;
+   }
+ 
+   // Both `_startPlay` and `_playing` needs protction since they are also
+@@ -1351,12 +1373,14 @@ int32_t AudioDeviceLinuxPulse::StartPlayout() {
+       !_playStartEvent.Wait(TimeDelta::Seconds(kPulseStartTimeoutSec));
+ 
+   bool playing = false;
++  bool name_late = false;
+   {
+     MutexLock lock(&mutex_);
+     if (timed_out) {
+       _startPlay = false;
+     }
+     timed_out = timed_out || play_start_timed_out_;
++    name_late = play_name_late_;
+     playing = _playing;
+     if (!playing) {
+       RTC_LOG(LS_ERROR) << "playout thread failed to activate playing";
+@@ -1365,6 +1389,14 @@ int32_t AudioDeviceLinuxPulse::StartPlayout() {
+   if (!playing) {
+     return PlayoutNotStarted(timed_out);
+   }
++  if (_outputDeviceIndex > 0) {
++    // Fogata, patch 0039: on the default because the server did not name the
++    // chosen device in time: moved to it once the server answers.
++    play_on_default_ = name_late;
++    if (name_late) {
++      AskServer();
++    }
++  }
+ 
+   return 0;
+ }
+@@ -1614,11 +1646,21 @@ void AudioDeviceLinuxPulse::ServerAnswered() {
+   if (!_initialized || asked != connection_ || ServerGone()) {
+     return;
+   }
++  // Fogata, patch 0039: the names of the chosen devices it did not tell in time as
++  // they were chosen, whose places in its list hold until it goes.
++  if (_outputDeviceIndex > 0 && play_name_.empty()) {
++    play_name_ = DeviceNameAt(false, _outputDeviceIndex);
++  }
++  if (_inputDeviceIndex > 0 && rec_name_.empty()) {
++    rec_name_ = DeviceNameAt(true, _inputDeviceIndex);
++  }
+   if ((play_wanted_ == Wanted::kStarted && !_playing) ||
+       (rec_wanted_ == Wanted::kStarted && !_recording)) {
+     RTC_LOG(LS_INFO) << "PulseAudio sound server answers again";
+     Restore(0);
+   }
++  // On the default for want of an answer: to the chosen devices.
++  FollowChosen();
+ }
+ 
+ void AudioDeviceLinuxPulse::LoseServer() {
+@@ -1744,6 +1786,12 @@ void AudioDeviceLinuxPulse::Restore(int round) {
+     }
+   }
+   restoring_ = false;
++  // Fogata, patch 0039: the chosen device may be missing from the list only because
++  // the server did not answer in time: looked for again once it does (PulseAudio
++  // tells of a device it adds, not of one it had).
++  if ((play_on_default_ && _playing) || (rec_on_default_ && _recording)) {
++    AskServer();
++  }
+   // Fogata, patch 0015: recording started again by the device itself while the
+   // call still records (the server back): the echo controller aligns again.
+   if (restarted && rec_wanted_ == Wanted::kStarted && _recording) {
+@@ -1843,6 +1891,10 @@ std::string AudioDeviceLinuxPulse::DeviceNameAt(bool recDevice,
+ 
+ uint16_t AudioDeviceLinuxPulse::DeviceIndexOf(bool recDevice,
+                                               const std::string& name) {
++  if (name.empty()) {
++    // A device whose name does not come in time has this one too.
++    return 0;
++  }
+   const int16_t count = recDevice ? RecordingDevices() : PlayoutDevices();
+   for (int16_t i = 1; i < count; ++i) {
+     if (DeviceNameAt(recDevice, static_cast<uint16_t>(i)) == name) {
+@@ -2916,6 +2968,10 @@ bool AudioDeviceLinuxPulse::PlayThreadProcess() {
+       _deviceIndex = _outputDeviceIndex;
+       PlayoutDevices();
+       if (_playDeviceName[0] == '\0') {
++        RTC_LOG(LS_WARNING) << "PulseAudio did not name the chosen output (no "
++                               "answer in time, or it went): on the default "
++                               "until it does";
++        play_name_late_ = true;
+         delete[] _playDeviceName;
+         _playDeviceName = nullptr;
+       }
+@@ -3117,6 +3173,10 @@ bool AudioDeviceLinuxPulse::RecThreadProcess() {
+       _deviceIndex = _inputDeviceIndex;
+       RecordingDevices();
+       if (_recDeviceName[0] == '\0') {
++        RTC_LOG(LS_WARNING) << "PulseAudio did not name the chosen input (no "
++                               "answer in time, or it went): on the default "
++                               "until it does";
++        rec_name_late_ = true;
+         delete[] _recDeviceName;
+         _recDeviceName = nullptr;
+       }
+diff --git a/modules/audio_device/linux/audio_device_pulse_linux.h b/modules/audio_device/linux/audio_device_pulse_linux.h
+index db54532ef2..93e441d9a4 100644
+--- a/modules/audio_device/linux/audio_device_pulse_linux.h
++++ b/modules/audio_device/linux/audio_device_pulse_linux.h
+@@ -394,6 +394,10 @@ class AudioDeviceLinuxPulse : public AudioDeviceGeneric {
+   // Fogata, patch 0038: the start under way, or the last, had no answer in time.
+   bool rec_start_timed_out_ RTC_GUARDED_BY(&mutex_) = false;
+   bool play_start_timed_out_ RTC_GUARDED_BY(&mutex_) = false;
++  // Fogata, patch 0039: that start went to the default because the server did not
++  // name the chosen device in time.
++  bool rec_name_late_ RTC_GUARDED_BY(&mutex_) = false;
++  bool play_name_late_ RTC_GUARDED_BY(&mutex_) = false;
+   bool update_speaker_volume_at_startup_;
+   bool quit_ RTC_GUARDED_BY(&mutex_);
+ 
+@@ -458,9 +462,9 @@ class AudioDeviceLinuxPulse : public AudioDeviceGeneric {
+   // differ.
+   std::string play_name_;
+   std::string rec_name_;
+-  // Playout or recording started again on the default because the chosen device
+-  // was not listed yet (a server answers before its devices are back): moved to it
+-  // as soon as the server adds it.
++  // Playout or recording started on the default because the chosen device was not
++  // listed yet (a server answers before its devices are back), or not named in time
++  // (patch 0039): moved to it as soon as the server adds it, or answers.
+   bool play_on_default_ = false;
+   bool rec_on_default_ = false;
+   // Fogata, patch 0011: each sink's and source's active port, and the server's

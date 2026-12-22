@@ -1,0 +1,253 @@
+Bring the slower of two watchers back to the shared encoder
+
+A watcher with an encoder of its own came back to the shared one once its bitrate had been
+at least the group's for 10 s. The group's is its lowest member's: with two watchers, the
+other's own. Since patch 0034 the slower of two is isolated, and could only come back by
+overtaking the faster: a watcher whose estimate was still climbing as the share began left
+two encoders at work for the rest of it (audit 22-Dec).
+
+It comes back also with three quarters (rejoin_ratio) of the median of the group's members,
+held for those 10 s. The median is what isolates a watcher, under half of it for 3 s: with
+three or more, a share of the lowest bitrate could be too little to stay. Between a half and
+three quarters it stays where it is, so one that came back has to lose a third of its
+bitrate to go again, and it lowers the others' picture by a quarter at most when they are
+alike. As before, each return that does not last 20 s doubles the wait for the next, up to
+160 s.
+
+Tested in test/shared_encoder.test.cc: one that dips as the share begins and comes back, one
+that stays slow and stays out, one that comes and goes, and four watchers.
+
+diff --git a/src/internal/shared_encoder.cc b/src/internal/shared_encoder.cc
+index f44272cde6..6507e1eb6c 100644
+--- a/src/internal/shared_encoder.cc
++++ b/src/internal/shared_encoder.cc
+@@ -458,12 +458,20 @@ class SharedEncodeGroup final : public EncodedImageCallback {
+     return info;
+   }
+ 
+-  std::optional<uint32_t> AppliedBitrateBps() const {
++  // Whether a member of its own encoder with this bitrate would do well here:
++  // it lowers nobody's picture, or not by much and it would not be isolated again.
++  bool HasRoomFor(uint32_t bitrate_bps) const {
+     MutexLock lock(&mutex_);
+-    if (!applied_rates_) {
+-      return std::nullopt;
++    if (!applied_rates_ ||
++        bitrate_bps >= applied_rates_->bitrate.get_sum_bps()) {
++      return true;
++    }
++    std::vector<uint32_t> members;
++    for (const Member* member : RatedMembers()) {
++      members.push_back(member->rates->bitrate.get_sum_bps());
+     }
+-    return applied_rates_->bitrate.get_sum_bps();
++    return !members.empty() &&
++           bitrate_bps >= config_.rejoin_ratio * Median(std::move(members));
+   }
+ 
+   // A member's VideoStreamEncoder asks for `frame` to be encoded (from the
+@@ -1191,6 +1199,15 @@ class SharedEncodeGroup final : public EncodedImageCallback {
+     return rates;
+   }
+ 
++  // Of at least one bitrate.
++  static double Median(std::vector<uint32_t> rates) {
++    std::sort(rates.begin(), rates.end());
++    const size_t half = rates.size() / 2;
++    return rates.size() % 2 == 1
++               ? rates[half]
++               : (static_cast<double>(rates[half - 1]) + rates[half]) / 2;
++  }
++
+   // A member whose bitrate stays far under the others' is isolated.
+   void CheckSlowMembers(Timestamp now) RTC_EXCLUSIVE_LOCKS_REQUIRED(mutex_) {
+     std::vector<Member*> live;
+@@ -1215,14 +1232,8 @@ class SharedEncodeGroup final : public EncodedImageCallback {
+         member->low_since.reset();
+         continue;
+       }
+-      std::sort(others.begin(), others.end());
+-      const size_t half = others.size() / 2;
+-      const double median =
+-          others.size() % 2 == 1
+-              ? others[half]
+-              : (static_cast<double>(others[half - 1]) + others[half]) / 2;
+       if (member->rates->bitrate.get_sum_bps() >=
+-          config_.isolate_ratio * median) {
++          config_.isolate_ratio * Median(std::move(others))) {
+         member->low_since.reset();
+       } else if (!member->low_since) {
+         member->low_since = now;
+@@ -1562,8 +1573,8 @@ class SharedEncoderProxy final : public VideoEncoder {
+                      << " for at least " << rejoin_wait_.ms() << " ms";
+   }
+ 
+-  // Back to the shared group once its bitrate has been at least the group's
+-  // for long enough (or the group is gone).
++  // Back to the shared group once its bitrate has been good enough for it for long
++  // enough (or the group is gone).
+   void MaybeRejoin(int slot, Timestamp now) {
+     if (last_rejoin_check_ &&
+         now - *last_rejoin_check_ < kRejoinCheckInterval) {
+@@ -1572,12 +1583,8 @@ class SharedEncoderProxy final : public VideoEncoder {
+     last_rejoin_check_ = now;
+     std::shared_ptr<SharedEncodeGroup> shared =
+         registry_->Find(KeyFor(slot, 0));
+-    std::optional<uint32_t> group_bps;
+-    if (shared != nullptr) {
+-      group_bps = shared->AppliedBitrateBps();
+-    }
+     const uint32_t own_bps = rates_ ? rates_->bitrate.get_sum_bps() : 0;
+-    if (shared == nullptr || !group_bps || own_bps >= *group_bps) {
++    if (shared == nullptr || shared->HasRoomFor(own_bps)) {
+       if (!good_since_) {
+         good_since_ = now;
+       }
+@@ -1804,6 +1811,7 @@ SharedEncodeConfig SharedEncodeConfig::Parse(
+       "isolate_ratio", &config.isolate_ratio,  //
+       "isolate_ms", &config.isolate_ms,        //
+       "isolate_keys", &config.isolate_keys,    //
++      "rejoin_ratio", &config.rejoin_ratio,    //
+       "rejoin_ms", &config.rejoin_ms,          //
+       "threads", &config.threads)
+       ->Parse(trials.Lookup(kSharedScreenEncodeTrial));
+diff --git a/src/internal/shared_encoder.h b/src/internal/shared_encoder.h
+index 5956750967..5d6d6dc93c 100644
+--- a/src/internal/shared_encoder.h
++++ b/src/internal/shared_encoder.h
+@@ -110,8 +110,13 @@ struct SharedEncodeConfig {
+   int isolate_ms = 3000;
+   // So does a member that asks for a key frame this many times in 10 s.
+   int isolate_keys = 3;
+-  // An isolated member whose bitrate has been at least the group's for this
+-  // long rejoins it (doubling, up to 16 times, each time it did not stay 20 s).
++  // An isolated member whose bitrate has been, for this long, at least the
++  // group's or rejoin_ratio times the median of its members' rejoins it (doubling,
++  // up to 16 times, each time it did not stay 20 s). The median, as what isolates
++  // it: a share of the group's bitrate, its lowest member's, could be too little
++  // to stay. Between the two ratios it stays where it is: one back at 0.75 has to
++  // lose a third of its bitrate, for isolate_ms, to be isolated again.
++  double rejoin_ratio = 0.75;
+   int rejoin_ms = 10000;
+   // Encoder threads of a group's encoder; unset keeps what the connections ask.
+   std::optional<int> threads;
+diff --git a/test/shared_encoder.test.cc b/test/shared_encoder.test.cc
+index 861f8cf351..2dae1f0cfb 100644
+--- a/test/shared_encoder.test.cc
++++ b/test/shared_encoder.test.cc
+@@ -478,6 +478,17 @@ class SharedEncoderTest : public ::testing::Test {
+   // Lets the group encode what was asked for, then one frame's time pass.
+   void Encode() { time_.AdvanceTime(TimeDelta::Zero()); }
+   void NextFrame() { time_.AdvanceTime(TimeDelta::Millis(kFrameMs)); }
++  // Every one of `watchers` asks for each of the next frames of source 1, for
++  // `seconds`; `n` counts them.
++  void Watch(const std::vector<Watcher*>& watchers, int& n, int seconds) {
++    for (const int end = n + seconds * 1000 / kFrameMs; n < end; ++n) {
++      const VideoFrame frame = Frame(1, n);
++      for (Watcher* watcher : watchers) {
++        watcher->Ask(frame);
++      }
++      NextFrame();
++    }
++  }
+ 
+   webrtc::GlobalSimulatedTimeController time_;
+   const Environment env_;
+@@ -885,6 +896,97 @@ TEST_F(SharedEncoderTest, TwoOfNearRatesStayTogether) {
+   EXPECT_EQ(encoders[0]->bitrate_bps, 1600000u);
+ }
+ 
++constexpr webrtc::VideoCodecMode kMode = webrtc::VideoCodecMode::kRealtimeVideo;
++
++TEST_F(SharedEncoderTest, TheSlowerOfTwoComesBackOnceItsBitrateHasGrown) {
++  // b's estimate still climbs as the share starts; it settles under a's.
++  auto a = NewWatcher(10);
++  auto b = NewWatcher(20);
++  a->Init(1280, 720, kMode, 3000000);
++  b->Init(1280, 720, kMode, 300000);
++  int n = 0;
++  Watch({a.get(), b.get()}, n, 5);
++  ASSERT_EQ(inner_->Used().size(), 2u);
++  b->encoder().SetRates(Rates(2400000));  // 80 % of a's.
++  Watch({a.get(), b.get()}, n, 8);
++  EXPECT_EQ(b->encoder().GetEncoderInfo().implementation_name, "fake libvpx");
++  Watch({a.get(), b.get()}, n, 4);
++  EXPECT_EQ(b->encoder().GetEncoderInfo().implementation_name,
++            "fake libvpx (shared)");
++  // And stays.
++  Watch({a.get(), b.get()}, n, 30);
++  auto encoders = inner_->Used();
++  ASSERT_EQ(encoders.size(), 2u);
++  EXPECT_EQ(encoders[0]->bitrate_bps, 2400000u);
++  EXPECT_FALSE(encoders[0]->destroyed);
++  EXPECT_TRUE(encoders[1]->destroyed);
++  ExpectContinuous(a->callback.images());
++}
++
++TEST_F(SharedEncoderTest, TheSlowerOfTwoThatStaysSlowStaysOut) {
++  auto a = NewWatcher(10);
++  auto b = NewWatcher(20);
++  a->Init(1280, 720, kMode, 3000000);
++  b->Init(1280, 720, kMode, 300000);
++  int n = 0;
++  Watch({a.get(), b.get()}, n, 30);
++  // Over what isolates it, under what brings it back.
++  b->encoder().SetRates(Rates(1950000));  // 65 % of a's.
++  Watch({a.get(), b.get()}, n, 30);
++  auto encoders = inner_->Used();
++  ASSERT_EQ(encoders.size(), 2u);
++  EXPECT_EQ(encoders[0]->bitrate_bps, 3000000u);
++  EXPECT_EQ(encoders[1]->bitrate_bps, 1950000u);
++  EXPECT_EQ(Keys(a->callback.images()), 1);
++}
++
++TEST_F(SharedEncoderTest, ASlowerOneThatComesAndGoesWaitsLonger) {
++  // b does well for 12 s and badly for 4 s, again and again.
++  auto a = NewWatcher(10);
++  auto b = NewWatcher(20);
++  a->Init(1280, 720, kMode, 3000000);
++  b->Init(1280, 720, kMode, 300000);
++  int n = 0;
++  Watch({a.get(), b.get()}, n, 4);
++  for (int turn = 0; turn < 5; ++turn) {
++    b->encoder().SetRates(Rates(2400000));
++    Watch({a.get(), b.get()}, n, 12);
++    b->encoder().SetRates(Rates(300000));
++    Watch({a.get(), b.get()}, n, 4);
++  }
++  // The group's, b's first and the one it got after it came back once: from then on
++  // 12 s are not enough.
++  EXPECT_EQ(inner_->Used().size(), 3u);
++  // a pays a key frame for that return, no more.
++  EXPECT_LE(Keys(a->callback.images()), 2);
++}
++
++TEST_F(SharedEncoderTest, OfSeveralTheMedianDecidesWhoComesBack) {
++  auto a = NewWatcher(10);
++  auto b = NewWatcher(20);
++  auto c = NewWatcher(30);
++  auto d = NewWatcher(40);
++  a->Init(1280, 720, kMode, 3000000);
++  b->Init(1280, 720, kMode, 3000000);
++  c->Init(1280, 720, kMode, 1600000);
++  d->Init(1280, 720, kMode, 300000);
++  const std::vector<Watcher*> all = {a.get(), b.get(), c.get(), d.get()};
++  int n = 0;
++  Watch(all, n, 5);
++  ASSERT_EQ(inner_->Used().size(), 2u);
++  // 81 % of the lowest one's, 43 % of the median: it would be isolated again.
++  d->encoder().SetRates(Rates(1300000));
++  Watch(all, n, 25);
++  ASSERT_EQ(inner_->Used().size(), 2u);
++  EXPECT_EQ(inner_->Used()[0]->bitrate_bps, 1600000u);
++  // It lowers nobody's: back, as ever.
++  d->encoder().SetRates(Rates(1600000));
++  Watch(all, n, 25);
++  auto encoders = inner_->Used();
++  ASSERT_EQ(encoders.size(), 2u);
++  EXPECT_TRUE(encoders[1]->destroyed);
++}
++
+ TEST_F(SharedEncoderTest, WhatAMemberMissedWhileSilentComesWhenItAsks) {
+   // b asks for nothing for longer than images are pushed and less than live_ms:
+   // it is given every image once it asks again, in order, with no key frame.

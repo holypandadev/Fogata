@@ -83,10 +83,10 @@ Rust and sysroot its hooks fetch) and the wrapper, each at its pinned commit.
 `build-linux.sh` resets the tree (`prepare.sh`), applies the patches, builds, runs the
 wrapper's tests of the size check, of the microphone's channels, of the voice engine's
 muted state, of the echo controller made anew, of the arrays it hands across, of the
-shared screen encoder and of a connection closed while another thread calls it, and writes
-into `<work>/dist`:
+shared screen encoder, of the lists of screens and windows and of a connection closed while
+another thread calls it, and writes into `<work>/dist`:
 
-    fogata-libwebrtc.m160.8195.3/libwebrtc-linux-x64-release.zip   (+ .sha256)
+    fogata-libwebrtc.m160.8195.4/libwebrtc-linux-x64-release.zip   (+ .sha256)
 
 laid out like webrtc-sdk's archives (`linux-x64-release/{lib,include,LICENSE,NOTICE.md}`),
 with `PATCHES.txt` beside them (below).
@@ -493,6 +493,16 @@ On a Mac, with the Objective-C SDK of webrtc-sdk moved to M160 (`patches/apple`)
    its observer under the lock it is taken away with.
 37. `0037-build-the-echo-canceller-s-tests-with-m160-s-log-sink`: the tests of 0026 and
    0027 take the log lines M160 gives. `build-linux.sh` builds and runs them now.
+38. `0038-keep-a-start-that-timed-out-on-a-sound-server-that-does-not-answer` (Linux,
+   audit 22-Dec, the part of WP208 that 0036 left): a start of playout or recording that
+   runs out of time is kept too, and told done, if the server does not answer a question
+   within a second; it is done when the server answers again. With a server that answers,
+   the device does not start and the start fails, as before.
+39. `0039-go-back-to-the-chosen-device-whose-name-came-late` (Linux, audit 22-Dec): a
+   start on the default device because the server did not name the chosen one in time
+   (0036) says so in the log, and what plays or records moves to the chosen one once the
+   server names it. It stayed on the default for good. No test here drives a PulseAudio
+   server for 38 and 39: the call lab does, freezing its process.
 
 `patches/apple` (macOS only, after `patches/webrtc`): see `MACOS.md`.
 
@@ -650,6 +660,18 @@ On a Mac, with the Objective-C SDK of webrtc-sdk moved to M160 (`patches/apple`)
     its own, as it did the slowest of three or more, and stops giving images to a watcher
     that asks for none after 100 ms rather than 250; what it is not given is kept, and it
     gets it all when it asks again before the pause, with no key frame. With its tests in
+    `test/shared_encoder.test.cc`.
+35. a list of screens or windows ends once its last holder lets go of it, with its thread
+    and its capturer; the desktop device kept every one it made. Its sources and capturers
+    may outlive it. With its tests in `test/desktop_media_list.test.cc`.
+36. the shared screen's encoder takes a watcher with an encoder of its own back once its
+    bitrate has been for 10 s at least the group's, as before, or three quarters
+    (`rejoin_ratio`) of the median of the group's members: the slower of two could only
+    come back by overtaking the other. What isolates one is under half of that median for
+    3 s, so that none comes and goes at the edge.
+37. a watcher that asks for no frame (34) is given what it is held once the screen has
+    stayed still for 250 ms, unless it was paused meanwhile: it kept the picture from before
+    the last change until the next one. With its tests, and those of 36, in
     `test/shared_encoder.test.cc`.
 
 webrtc-sdk/webrtc's m150 branch carries much more (Apple audio engine, Android, H.265,

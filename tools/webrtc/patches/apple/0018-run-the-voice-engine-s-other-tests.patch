@@ -1,0 +1,87 @@
+Run the voice engine's other tests
+
+Patch 0016 made the voice engine's tests build, and build-macos.sh ran those of the
+platform's processing, 38 of 212 (audit 22-Dec, WP203). The others use no audio device
+either, but expect what patch 0001 changed: on macOS the software gain control is the fixed
+digital one, and at each mute and unmute the voice engine tells the audio processing and
+asks the audio device module to mute the microphone, whatever the other channels send.
+Their fixture expects that now. Only tests change.
+
+Five tests are left out by build-macos.sh, by name: they check that the audio processing is
+told of a mute only as the last channel that sends stops, which is WebRTC's rule and not
+patch 0001's.
+
+diff --git a/media/engine/webrtc_voice_engine_unittest.cc b/media/engine/webrtc_voice_engine_unittest.cc
+index ad87630fc9..86e6e7c4e4 100644
+--- a/media/engine/webrtc_voice_engine_unittest.cc
++++ b/media/engine/webrtc_voice_engine_unittest.cc
+@@ -90,6 +90,7 @@
+ namespace webrtc {
+ namespace {
+ using ::testing::_;
++using ::testing::AnyNumber;
+ using ::testing::ContainerEq;
+ using ::testing::Contains;
+ using ::testing::Field;
+@@ -149,7 +150,7 @@ constexpr uint32_t kSsrcs4[] = {11, 200, 30, 44};
+ constexpr int kRtpHistoryMs = 5000;
+ 
+ constexpr AudioProcessing::Config::GainController1::Mode kDefaultAgcMode =
+-#if defined(WEBRTC_IOS) || defined(WEBRTC_ANDROID)
++#if defined(WEBRTC_IOS) || defined(WEBRTC_MAC) || defined(WEBRTC_ANDROID)
+     AudioProcessing::Config::GainController1::kFixedDigital;
+ #else
+     AudioProcessing::Config::GainController1::kAdaptiveAnalog;
+@@ -984,12 +985,22 @@ class FakeAudioSource : public AudioSource {
+   void SetSink(Sink* /* sink */) override {}
+ };
+ 
++// Fogata: asked at a mute what the voice engine asks the audio engine's module, which
++// keeps recording and mutes the microphone (AudioEngineDevice::IsStopOnMuteModeEnabled).
++class MuteMockAudioDeviceModule : public test::MockAudioDeviceModule {
++ public:
++  MuteMockAudioDeviceModule() {
++    EXPECT_CALL(*this, SetMicrophoneMute(_)).WillRepeatedly(Return(0));
++  }
++  bool IsStopOnMuteModeEnabled() const override { return false; }
++};
++
+ class WebRtcVoiceEngineTestFake : public ::testing::TestWithParam<bool> {
+  public:
+   explicit WebRtcVoiceEngineTestFake(absl::string_view field_trials_string = "")
+       : use_null_apm_(GetParam()),
+         env_(CreateTestEnvironment({.field_trials = field_trials_string})),
+-        adm_(test::MockAudioDeviceModule::CreateStrict()),
++        adm_(make_ref_counted<StrictMock<MuteMockAudioDeviceModule>>()),
+         apm_(use_null_apm_
+                  ? nullptr
+                  : make_ref_counted<StrictMock<test::MockAudioProcessing>>()),
+@@ -1004,6 +1015,8 @@ class WebRtcVoiceEngineTestFake : public ::testing::TestWithParam<bool> {
+       EXPECT_CALL(*apm_, ApplyConfig(_))
+           .WillRepeatedly(SaveArg<0>(&apm_config_));
+       EXPECT_CALL(*apm_, DetachAecDump());
++      // Fogata: told at every mute and unmute, not only as what is sent changes.
++      EXPECT_CALL(*apm_, set_output_will_be_muted(_)).Times(AnyNumber());
+     }
+ 
+     // Default Options.
+@@ -1058,9 +1071,6 @@ class WebRtcVoiceEngineTestFake : public ::testing::TestWithParam<bool> {
+     if (!send_channel_->AddSendStream(sp)) {
+       return false;
+     }
+-    if (!use_null_apm_) {
+-      EXPECT_CALL(*apm_, set_output_will_be_muted(false));
+-    }
+     return send_channel_->SetAudioSend(kSsrcX, true, nullptr, &fake_source_);
+   }
+ 
+@@ -1141,9 +1151,6 @@ class WebRtcVoiceEngineTestFake : public ::testing::TestWithParam<bool> {
+                     AudioSource* source,
+                     const AudioOptions* options = nullptr) {
+     ASSERT_TRUE(send_channel_);
+-    if (!use_null_apm_ && GetSendStream(ssrc).muted() == enable) {
+-      EXPECT_CALL(*apm_, set_output_will_be_muted(!enable));
+-    }
+     EXPECT_TRUE(send_channel_->SetAudioSend(ssrc, enable, options, source));
+   }
+ 

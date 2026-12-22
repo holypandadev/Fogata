@@ -1,0 +1,138 @@
+Give a watcher the last picture of a screen that stays still
+
+Since patch 0034 a watcher that asks for no frame for 100 ms is given no more pictures; they
+are kept until it asks again. With a screen that goes still just then there is no frame to
+ask for: it kept the picture from before the last change until the screen changed again
+(audit 22-Dec). Screens captured only as they change (PipeWire's portal, and macOS) do
+that.
+
+When a picture is held back and nothing newer is encoded in the time after which a watcher
+is paused (250 ms), it is given what is held for it, once, with no key frame. One paused
+meanwhile holds nothing and gets nothing, as before. One whose screen was taken away less
+than that before the screen went still is given those pictures too, a tenth of a second or
+so of what was already captured; the application closes its track all the same.
+
+Tested in test/shared_encoder.test.cc.
+
+diff --git a/src/internal/shared_encoder.cc b/src/internal/shared_encoder.cc
+index 6507e1eb6c..888ba8e756 100644
+--- a/src/internal/shared_encoder.cc
++++ b/src/internal/shared_encoder.cc
+@@ -60,7 +60,8 @@ constexpr size_t kCachedImages = 16;
+ // A member that asks for nothing is given the images others asked for, each a
+ // frame late, for this long (of frame time). Longer, and one whose screen was
+ // taken away went on being sent it until it was paused (live_ms). What it is not
+-// given is kept, and it gets it all the moment it asks again.
++// given is kept, and it gets it all the moment it asks again, or once the screen
++// stays still (PushLast).
+ constexpr int64_t kPushForUs = 100000;
+ // Frames a member asked for whose RTP timestamps it remembers.
+ constexpr size_t kAskedFrames = 32;
+@@ -916,6 +917,11 @@ class SharedEncodeGroup final : public EncodedImageCallback {
+         const Cached* image = FindCached(seq);
+         if (image != nullptr && member->first_missed_us &&
+             image->key.timestamp_us - *member->first_missed_us >= kPushForUs) {
++          if (seq == seq_) {
++            queue_->PostDelayedTask(
++                [this, member_id, seq] { PushLast(member_id, seq); },
++                TimeDelta::Millis(config_.live_ms));
++          }
+           return;
+         }
+         if (member->in_sync &&
+@@ -928,6 +934,27 @@ class SharedEncodeGroup final : public EncodedImageCallback {
+     }
+   }
+ 
++  // On `queue_`: nothing was encoded since image `seq`, held back from a member
++  // that asks for nothing, for live_ms: the screen stays still. With no frame to
++  // ask for, the member would keep the picture from before the last change until
++  // the next one: it gets what it holds, once. Only images from before its pause
++  // are held; one that was paused or left holds none.
++  void PushLast(int member_id, int64_t seq) {
++    MutexLock lock(&mutex_);
++    if (seq != seq_ || encode_scheduled_) {
++      return;
++    }
++    for (Member* member : members_) {
++      if (member->id == member_id) {
++        if (member->in_sync && !member->held.empty() &&
++            member->held.back() == seq) {
++          DeliverUpTo(member, seq);
++        }
++        return;
++      }
++    }
++  }
++
+   const Cached* FindCached(int64_t seq) const
+       RTC_EXCLUSIVE_LOCKS_REQUIRED(mutex_) {
+     for (const Cached& cached : cache_) {
+diff --git a/test/shared_encoder.test.cc b/test/shared_encoder.test.cc
+index 2dae1f0cfb..af541a3f6e 100644
+--- a/test/shared_encoder.test.cc
++++ b/test/shared_encoder.test.cc
+@@ -1015,6 +1015,63 @@ TEST_F(SharedEncoderTest, WhatAMemberMissedWhileSilentComesWhenItAsks) {
+   EXPECT_EQ(Keys(a->callback.images()), 1);
+ }
+ 
++TEST_F(SharedEncoderTest, TheLastPictureOfAScreenThatStopsMovingComes) {
++  // b asks for nothing for the last frames before the screen stays still (its
++  // VideoStreamEncoder dropped them): too late to be pushed, too soon to pause it.
++  auto a = NewWatcher(10);
++  auto b = NewWatcher(20);
++  a->Init();
++  b->Init();
++  int n = 0;
++  for (; n < 10; ++n) {
++    a->Ask(Frame(1, n));
++    b->Ask(Frame(1, n));
++    NextFrame();
++  }
++  for (; n < 10 + 200 / kFrameMs; ++n) {
++    a->Ask(Frame(1, n));
++    NextFrame();
++  }
++  EXPECT_LT(b->callback.size(), static_cast<size_t>(n));
++  // Still: no frame for anyone.
++  time_.AdvanceTime(TimeDelta::Seconds(1));
++  const auto images = b->callback.images();
++  EXPECT_EQ(images.size(), static_cast<size_t>(n));
++  ExpectContinuous(images);
++  EXPECT_EQ(Keys(images), 1);
++  EXPECT_EQ(a->callback.size(), static_cast<size_t>(n));
++  // Once, and the next frame goes on from there.
++  time_.AdvanceTime(TimeDelta::Seconds(5));
++  EXPECT_EQ(b->callback.size(), static_cast<size_t>(n));
++  a->Ask(Frame(1, n));
++  b->Ask(Frame(1, n));
++  NextFrame();
++  EXPECT_EQ(b->callback.size(), static_cast<size_t>(n) + 1);
++  ExpectContinuous(b->callback.images());
++  EXPECT_EQ(Keys(b->callback.images()), 1);
++}
++
++TEST_F(SharedEncoderTest, APausedMemberGetsNothingOfAStillScreen) {
++  auto a = NewWatcher(10);
++  auto b = NewWatcher(20);
++  a->Init();
++  b->Init();
++  int n = 0;
++  for (; n < 10; ++n) {
++    a->Ask(Frame(1, n));
++    b->Ask(Frame(1, n));
++    NextFrame();
++  }
++  // Longer than live_ms: its screen was taken away, or its connection paused.
++  for (; n < 10 + 400 / kFrameMs; ++n) {
++    a->Ask(Frame(1, n));
++    NextFrame();
++  }
++  const size_t given = b->callback.size();
++  time_.AdvanceTime(TimeDelta::Seconds(5));
++  EXPECT_EQ(b->callback.size(), given);
++}
++
+ TEST_F(SharedEncoderTest, ALossyMemberIsIsolated) {
+   auto a = NewWatcher(10);
+   auto b = NewWatcher(20);

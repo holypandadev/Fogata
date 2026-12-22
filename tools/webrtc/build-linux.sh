@@ -44,7 +44,7 @@ same_layout "$apm_out"
 (cd "$src" && nice -n 10 ninja -C "$apm_out" -j "${JOBS:-8}" \
     modules/audio_processing:audio_processing_impl_unittest_bin)
 LD_LIBRARY_PATH="$out" "$out/libwebrtc_cpp_api_unittests" \
-    --gtest_filter='Vp8SizeGate.*:CustomAudioTransport.*:VoiceEngineMuted.*:EchoRestart.*:EchoRoom.*:EchoCall*:PortableVector.*:SharedEncoder*:SharedEncodeSlots.*:ClosedConnection.*:AudioDeviceThread.*:StatsCallback.*'
+    --gtest_filter='Vp8SizeGate.*:CustomAudioTransport.*:VoiceEngineMuted.*:EchoRestart.*:EchoRoom.*:EchoCall*:PortableVector.*:SharedEncoder*:SharedEncodeSlots.*:DesktopMediaLists.*:ClosedConnection.*:AudioDeviceThread.*:StatsCallback.*'
 # Runs one of WebRTC's own tests, <folder>:<name>, from a build's folder.
 run_test() {
     local name=${2//[\/:]/_}_bin found

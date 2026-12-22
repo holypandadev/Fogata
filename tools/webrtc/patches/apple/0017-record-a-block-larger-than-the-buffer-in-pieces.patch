@@ -1,0 +1,297 @@
+Record a block larger than the buffer in pieces
+
+The audio engine's microphone block converts what CoreAudio gives into a buffer of 3072
+frames. Since patch 0015 a block larger than that is refused instead of written past the
+buffer's end: with a device that gives such blocks the microphone was silent for the whole
+call, and nothing said so (audit 22-Dec).
+
+It is converted and delivered in pieces of the buffer's size, each with its own time of
+capture. No memory is taken and nothing is waited for on the audio thread. The loop is a
+file of its own, convert_in_pieces.h, with its tests in fogata_audio_device_thread_tests:
+blocks that fit, one as large as the buffer, and one of 7000 frames, through the system's
+own converter.
+
+A device whose blocks fit is converted and delivered once for each, with the same frames and
+the same time as before. Nothing of the sound's processing changes.
+
+diff --git a/modules/audio_device/BUILD.gn b/modules/audio_device/BUILD.gn
+index 572238fc3c..1c67379dee 100644
+--- a/modules/audio_device/BUILD.gn
++++ b/modules/audio_device/BUILD.gn
+@@ -369,6 +369,7 @@ rtc_library("audio_device_impl") {
+         sources += [
+           "audio_engine_device.h",
+           "audio_engine_device.mm",
++          "convert_in_pieces.h",
+         ]
+       }
+       if (is_ios) {
+diff --git a/modules/audio_device/audio_engine_device.mm b/modules/audio_device/audio_engine_device.mm
+index 033418ee88..3f4337775d 100644
+--- a/modules/audio_device/audio_engine_device.mm
++++ b/modules/audio_device/audio_engine_device.mm
+@@ -30,6 +30,7 @@
+ #include "api/audio/audio_processing_options_resolver.h"
+ #include "api/task_queue/default_task_queue_factory.h"
+ #include "api/task_queue/pending_task_safety_flag.h"
++#include "modules/audio_device/convert_in_pieces.h"
+ #include "modules/audio_device/fine_audio_buffer.h"
+ #include "rtc_base/checks.h"
+ #include "rtc_base/logging.h"
+@@ -2801,43 +2802,39 @@ void WhileListening(const void* module, Post post) {
+       });
+     }
+ 
++    const UInt32 input_bytes_per_frame = engine_input_format.streamDescription->mBytesPerFrame;
++    const double input_sample_rate = engine_input_format.sampleRate;
++
+     // Convert to Int16 buffers within the sink block.
+     AVAudioSinkNodeReceiverBlock sink_block =
+         ^OSStatus(const AudioTimeStamp* timestamp, AVAudioFrameCount frameCount,
+                   const AudioBufferList* inputData) {
+           RTC_DCHECK(inputData->mNumberBuffers == 1);
+-          // Fogata: more than the buffer holds would be written past its end.
+-          if (converter_buffer_ == nil || frameCount > converter_buffer_.frameCapacity) {
+-            return kAudioUnitErr_TooManyFramesToProcess;
++          if (converter_buffer_ == nil) {
++            return kAudioUnitErr_Uninitialized;
+           }
+ 
+           AudioBufferList* converter_buffer_abl =
+               const_cast<AudioBufferList*>(converter_buffer_.audioBufferList);
+           RTC_DCHECK(converter_buffer_abl->mNumberBuffers == inputData->mNumberBuffers);
+ 
+-          // Fails for conversions where there is a variation between the input and output data
+-          // buffer sizes.
+-          converter_buffer_abl->mBuffers[0].mDataByteSize = inputData->mBuffers[0].mDataByteSize;
+-
+-          RTC_DCHECK(converter_buffer_abl->mBuffers[0].mDataByteSize ==
+-                     inputData->mBuffers[0].mDataByteSize);
+-
+-          OSStatus err = AudioConverterConvertComplexBuffer(converter_ref_, frameCount, inputData,
+-                                                            converter_buffer_abl);
+-          RTC_DCHECK(err == noErr);
+-          // Fogata: not converted, the buffer still holds the sound before.
+-          if (err != noErr) {
+-            return err;
+-          }
+-
+           const int16_t* rtc_buffer = (int16_t*)converter_buffer_abl->mBuffers[0].mData;  // Float32
+           const int64_t capture_time_ns = timestamp->mHostTime * machTickUnitsToNanoseconds_;
+ 
+-          fine_audio_buffer_->DeliverRecordedData(
+-              webrtc::ArrayView<const int16_t>(rtc_buffer, frameCount), kFixedRecordDelayEstimate,
+-              capture_time_ns);
+-
+-          return noErr;
++          // Fogata: a block larger than the buffer, which would be written past its end, is
++          // recorded in pieces. Not converted, the buffer still holds the sound before, and
++          // nothing is delivered.
++          OSStatus err = ConvertInPieces(
++              converter_ref_, *inputData, frameCount, input_bytes_per_frame, *converter_buffer_abl,
++              converter_buffer_.frameCapacity, [&](UInt32 first, UInt32 count) {
++                const int64_t later_ns =
++                    first == 0 ? 0 : static_cast<int64_t>(first * 1e9 / input_sample_rate);
++                fine_audio_buffer_->DeliverRecordedData(
++                    webrtc::ArrayView<const int16_t>(rtc_buffer, count), kFixedRecordDelayEstimate,
++                    capture_time_ns + later_ns);
++              });
++          RTC_DCHECK(err == noErr);
++          return err;
+         };
+ 
+     NSMutableArray<AVAudioConnectionPoint*>* input_mixer_connections = [NSMutableArray array];
+diff --git a/modules/audio_device/convert_in_pieces.h b/modules/audio_device/convert_in_pieces.h
+new file mode 100644
+index 0000000000..b2d575701e
+--- /dev/null
++++ b/modules/audio_device/convert_in_pieces.h
+@@ -0,0 +1,52 @@
++#ifndef MODULES_AUDIO_DEVICE_CONVERT_IN_PIECES_H_
++#define MODULES_AUDIO_DEVICE_CONVERT_IN_PIECES_H_
++
++#include <AudioToolbox/AudioToolbox.h>
++
++#include <algorithm>
++
++namespace webrtc {
++
++// Converts the `frames` frames of `input` (one buffer, `input_bytes_per_frame` each)
++// with `converter`, which only changes the samples' format, into `output` (one
++// buffer), which holds `capacity` frames, and calls `piece(first, count)` for each part
++// converted, `first` counted from the input's start. An input that fits is converted
++// as one part. Stops at the first error. Makes nothing and waits for nothing: it runs
++// on the audio thread.
++template <typename Piece>
++OSStatus ConvertInPieces(AudioConverterRef converter,
++                         const AudioBufferList& input,
++                         UInt32 frames,
++                         UInt32 input_bytes_per_frame,
++                         AudioBufferList& output,
++                         UInt32 capacity,
++                         Piece piece) {
++  if (capacity == 0) {
++    return kAudioUnitErr_TooManyFramesToProcess;
++  }
++  UInt32 first = 0;
++  do {
++    const UInt32 count = std::min(frames - first, capacity);
++    AudioBufferList part = input;
++    if (frames > capacity) {
++      part.mBuffers[0].mData = static_cast<char*>(input.mBuffers[0].mData) +
++                               first * input_bytes_per_frame;
++      part.mBuffers[0].mDataByteSize = count * input_bytes_per_frame;
++    }
++    // Fails for conversions where there is a variation between the input and
++    // output data buffer sizes.
++    output.mBuffers[0].mDataByteSize = part.mBuffers[0].mDataByteSize;
++    const OSStatus err =
++        AudioConverterConvertComplexBuffer(converter, count, &part, &output);
++    if (err != noErr) {
++      return err;
++    }
++    piece(first, count);
++    first += count;
++  } while (first < frames);
++  return noErr;
++}
++
++}  // namespace webrtc
++
++#endif  // MODULES_AUDIO_DEVICE_CONVERT_IN_PIECES_H_
+diff --git a/modules/audio_device/convert_in_pieces_unittest.cc b/modules/audio_device/convert_in_pieces_unittest.cc
+new file mode 100644
+index 0000000000..0b2018f6bc
+--- /dev/null
++++ b/modules/audio_device/convert_in_pieces_unittest.cc
+@@ -0,0 +1,109 @@
++#include "modules/audio_device/convert_in_pieces.h"
++
++#include <AudioToolbox/AudioToolbox.h>
++
++#include <cmath>
++#include <cstdint>
++#include <utility>
++#include <vector>
++
++#include "test/gtest.h"
++
++namespace webrtc {
++namespace {
++
++constexpr UInt32 kCapacity = 3072;
++
++AudioStreamBasicDescription Mono(UInt32 bytes, AudioFormatFlags flags) {
++  AudioStreamBasicDescription format = {};
++  format.mSampleRate = 48000;
++  format.mFormatID = kAudioFormatLinearPCM;
++  format.mFormatFlags = flags | kAudioFormatFlagIsPacked;
++  format.mBytesPerPacket = bytes;
++  format.mFramesPerPacket = 1;
++  format.mBytesPerFrame = bytes;
++  format.mChannelsPerFrame = 1;
++  format.mBitsPerChannel = 8 * bytes;
++  return format;
++}
++
++// As AudioEngineDevice records: 32-bit float to 16-bit.
++class ConvertInPiecesTest : public ::testing::Test {
++ protected:
++  void SetUp() override {
++    const AudioStreamBasicDescription from =
++        Mono(sizeof(float), kAudioFormatFlagIsFloat);
++    const AudioStreamBasicDescription to =
++        Mono(sizeof(int16_t), kAudioFormatFlagIsSignedInteger);
++    ASSERT_EQ(AudioConverterNew(&from, &to, &converter_), noErr);
++  }
++  void TearDown() override {
++    if (converter_ != nullptr) {
++      AudioConverterDispose(converter_);
++    }
++  }
++
++  // Converts `frames` of a tone, through a buffer of kCapacity frames.
++  OSStatus Convert(UInt32 frames) {
++    tone_.resize(frames);
++    for (UInt32 i = 0; i < frames; ++i) {
++      tone_[i] = 0.5f * std::sin(0.05f * static_cast<float>(i));
++    }
++    AudioBufferList input;
++    input.mNumberBuffers = 1;
++    input.mBuffers[0] = {1, static_cast<UInt32>(frames * sizeof(float)),
++                         tone_.data()};
++    // What is past the buffer's end must stay as it is.
++    std::vector<int16_t> buffer(2 * kCapacity, 12345);
++    AudioBufferList output;
++    output.mNumberBuffers = 1;
++    output.mBuffers[0] = {
++        1, static_cast<UInt32>(kCapacity * sizeof(int16_t)), buffer.data()};
++    const OSStatus err = ConvertInPieces(
++        converter_, input, frames, sizeof(float), output, kCapacity,
++        [&](UInt32 first, UInt32 count) {
++          pieces_.emplace_back(first, count);
++          recorded_.insert(recorded_.end(), buffer.begin(),
++                           buffer.begin() + count);
++        });
++    for (UInt32 i = kCapacity; i < buffer.size(); ++i) {
++      EXPECT_EQ(buffer[i], 12345) << "at " << i;
++    }
++    return err;
++  }
++
++  void ExpectTheTone() {
++    ASSERT_EQ(recorded_.size(), tone_.size());
++    for (size_t i = 0; i < tone_.size(); ++i) {
++      ASSERT_NEAR(recorded_[i], tone_[i] * 32768.0f, 1.5f) << "at " << i;
++    }
++  }
++
++  AudioConverterRef converter_ = nullptr;
++  std::vector<float> tone_;
++  std::vector<int16_t> recorded_;
++  std::vector<std::pair<UInt32, UInt32>> pieces_;
++};
++
++using Pieces = std::vector<std::pair<UInt32, UInt32>>;
++
++TEST_F(ConvertInPiecesTest, ABlockThatFitsIsOnePiece) {
++  EXPECT_EQ(Convert(512), noErr);
++  EXPECT_EQ(pieces_, (Pieces{{0, 512}}));
++  ExpectTheTone();
++}
++
++TEST_F(ConvertInPiecesTest, ABlockAsLargeAsTheBufferIsOnePiece) {
++  EXPECT_EQ(Convert(kCapacity), noErr);
++  EXPECT_EQ(pieces_, (Pieces{{0, kCapacity}}));
++  ExpectTheTone();
++}
++
++TEST_F(ConvertInPiecesTest, ALargerBlockIsRecordedWhole) {
++  EXPECT_EQ(Convert(7000), noErr);
++  EXPECT_EQ(pieces_, (Pieces{{0, 3072}, {3072, 3072}, {6144, 856}}));
++  ExpectTheTone();
++}
++
++}  // namespace
++}  // namespace webrtc
+diff --git a/sdk/BUILD.gn b/sdk/BUILD.gn
+index eacaeae07b..7da15266d0 100644
+--- a/sdk/BUILD.gn
++++ b/sdk/BUILD.gn
+@@ -1407,7 +1407,15 @@ if (is_ios || is_mac) {
+       if (is_mac) {
+         # Fogata: built and run by tools/webrtc/build-macos.sh (patches/apple 0014).
+         rtc_cc_test("fogata_audio_device_thread_tests") {
+-          sources = [ "objc/native/src/audio/threaded_audio_device_module_unittest.cc" ]
++          sources = [
++            "../modules/audio_device/convert_in_pieces.h",
++            "../modules/audio_device/convert_in_pieces_unittest.cc",
++            "objc/native/src/audio/threaded_audio_device_module_unittest.cc",
++          ]
++          frameworks = [
++            "AudioToolbox.framework",
++            "CoreAudio.framework",
++          ]
+           deps = [
+             ":threaded_audio_device_module",
+             "../api:make_ref_counted",

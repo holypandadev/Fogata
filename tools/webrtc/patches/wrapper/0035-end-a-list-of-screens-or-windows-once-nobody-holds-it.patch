@@ -1,0 +1,557 @@
+End a list of screens or windows once nobody holds it
+
+RTCDesktopDevice kept every list of screens or windows it had made for as long as it lived
+itself, to the end of the application (audit 22-Dec): each with its thread, its capturer
+(on Linux, a connection to the display) and its pictures, once a list had been asked for.
+
+The device only knows its lists now. Whoever asks while one is held gets that one, as
+before, and it ends as its last holder lets go of it: its capturer on its own thread, where
+it was made, leaving out the pictures still waiting to be taken. Sources and capturers may
+outlive their list: a source holds a link to it that the list empties as it ends, under a
+lock, and asking it for its picture then answers that there is none.
+
+Tested by test/desktop_media_list.test.cc, with a capturer of the test's own.
+
+diff --git a/BUILD.gn b/BUILD.gn
+index 27b3e9f8c0..2ce6af6202 100644
+--- a/BUILD.gn
++++ b/BUILD.gn
+@@ -478,6 +478,27 @@ if (rtc_include_tests) {
+         "../rtc_base/win:scoped_com_initializer",
+       ]
+     }
++
++    # The lists of screens and windows, with a capturer of the test's own.
++    if (libwebrtc_desktop_capture && (is_linux || is_win)) {
++      sources += [
++        "src/internal/jpeg_util.cc",
++        "src/internal/jpeg_util.h",
++        "src/rtc_desktop_media_list_impl.cc",
++        "src/rtc_desktop_media_list_impl.h",
++        "test/desktop_media_list.test.cc",
++      ]
++      deps += [
++        "../common_video",
++        "../modules/desktop_capture",
++        "../rtc_base:threading",
++        "//third_party/libjpeg_turbo:libjpeg",
++        "//third_party/libyuv",
++      ]
++      if (is_linux) {
++        configs += [ ":gio" ]
++      }
++    }
+   }
+ 
+   rtc_test_suite("libwebrtc_cpp_api_unittests") {
+diff --git a/include/rtc_desktop_device.h b/include/rtc_desktop_device.h
+index f1ed36fbf4..3a05b88c41 100644
+--- a/include/rtc_desktop_device.h
++++ b/include/rtc_desktop_device.h
+@@ -51,6 +51,12 @@ class RTCDesktopDevice : public RefCountInterface {
+  public:
+   virtual scoped_refptr<RTCDesktopCapturer> CreateDesktopCapturer(
+       scoped_refptr<MediaSource> source, bool showCursor = true) = 0;
++  /**
++   * @brief The list of the screens or of the windows. Callers share one of each
++   *        kind while any of them holds it; the last to let it go ends it, with
++   *        its thread and its pictures, which waits for the picture being taken.
++   *        The sources it gave may be held for longer.
++   */
+   virtual scoped_refptr<RTCDesktopMediaList> GetDesktopMediaList(
+       DesktopType type) = 0;
+   /**
+diff --git a/src/rtc_desktop_device_impl.cc b/src/rtc_desktop_device_impl.cc
+index a5dda5f2ce..67030fe441 100644
+--- a/src/rtc_desktop_device_impl.cc
++++ b/src/rtc_desktop_device_impl.cc
+@@ -1,7 +1,7 @@
+ #include "rtc_desktop_device_impl.h"
+ 
+ #include "rtc_base/thread.h"
+-#include "rtc_desktop_capturer.h"
++#include "rtc_desktop_capturer_impl.h"
+ #include "rtc_desktop_media_list.h"
+ #include "rtc_video_device_impl.h"
+ 
+@@ -32,11 +32,7 @@ RTCDesktopDeviceImpl::CreateDesktopCapturerWithOptions(
+ 
+ scoped_refptr<RTCDesktopMediaList> RTCDesktopDeviceImpl::GetDesktopMediaList(
+     DesktopType type) {
+-  if (desktop_media_lists_.find(type) == desktop_media_lists_.end()) {
+-    desktop_media_lists_[type] =
+-        new RefCountedObject<RTCDesktopMediaListImpl>(type, signaling_thread_);
+-  }
+-  return desktop_media_lists_[type];
++  return desktop_media_lists_.Get(type, signaling_thread_);
+ }
+ 
+ }  // namespace libwebrtc
+diff --git a/src/rtc_desktop_device_impl.h b/src/rtc_desktop_device_impl.h
+index 93430aca85..afbb35a855 100644
+--- a/src/rtc_desktop_device_impl.h
++++ b/src/rtc_desktop_device_impl.h
+@@ -31,8 +31,7 @@ class RTCDesktopDeviceImpl : public RTCDesktopDevice {
+ 
+  private:
+   webrtc::Thread* signaling_thread_ = nullptr;
+-  std::map<DesktopType, scoped_refptr<RTCDesktopMediaListImpl>>
+-      desktop_media_lists_;
++  DesktopMediaLists desktop_media_lists_;
+ };
+ 
+ }  // namespace libwebrtc
+diff --git a/src/rtc_desktop_media_list_impl.cc b/src/rtc_desktop_media_list_impl.cc
+index 9ed2defdb0..599de0fdd4 100644
+--- a/src/rtc_desktop_media_list_impl.cc
++++ b/src/rtc_desktop_media_list_impl.cc
+@@ -16,6 +16,11 @@
+ 
+ #include "rtc_desktop_media_list_impl.h"
+ 
++#include <set>
++#include <string>
++#include <utility>
++
++#include "common_video/libyuv/include/webrtc_libyuv.h"
+ #include "internal/jpeg_util.h"
+ #include "rtc_base/checks.h"
+ #include "rtc_base/logging.h"
+@@ -30,8 +35,9 @@
+ 
+ namespace libwebrtc {
+ 
+-RTCDesktopMediaListImpl::RTCDesktopMediaListImpl(DesktopType type,
+-                                                 webrtc::Thread* signaling_thread)
++RTCDesktopMediaListImpl::RTCDesktopMediaListImpl(
++    DesktopType type, webrtc::Thread* signaling_thread,
++    MakeCapturer make_capturer)
+     : thread_(webrtc::Thread::Create()),
+       type_(type),
+       signaling_thread_(signaling_thread) {
+@@ -48,8 +54,14 @@ RTCDesktopMediaListImpl::RTCDesktopMediaListImpl(DesktopType type,
+   }
+ #endif
+   callback_ = std::make_unique<CallbackProxy>();
+-  thread_->BlockingCall([this, type] {
+-    if (type == kScreen) {
++  {
++    webrtc::MutexLock lock(&link_->mutex);
++    link_->list = this;
++  }
++  thread_->BlockingCall([this, type, &make_capturer] {
++    if (make_capturer) {
++      capturer_ = make_capturer(type, options_);
++    } else if (type == kScreen) {
+       capturer_ = webrtc::DesktopCapturer::CreateScreenCapturer(options_);
+     } else {
+       capturer_ = webrtc::DesktopCapturer::CreateWindowCapturer(options_);
+@@ -67,7 +79,18 @@ RTCDesktopMediaListImpl::RTCDesktopMediaListImpl(DesktopType type,
+   });
+ }
+ 
+-RTCDesktopMediaListImpl::~RTCDesktopMediaListImpl() { thread_->Stop(); }
++RTCDesktopMediaListImpl::~RTCDesktopMediaListImpl() {
++  {
++    // Its sources may be held for longer, and ask it for nothing from here on.
++    webrtc::MutexLock lock(&link_->mutex);
++    link_->list = nullptr;
++  }
++  // Waits for the picture being taken, not for those of every other window. The
++  // capturer goes on the thread it was made and used on, as Windows' own ask.
++  ending_ = true;
++  thread_->BlockingCall([this] { capturer_.reset(); });
++  thread_->Stop();
++}
+ 
+ int32_t RTCDesktopMediaListImpl::UpdateSourceList(bool force_reload,
+                                                   bool get_thumbnail) {
+@@ -118,7 +141,7 @@ int32_t RTCDesktopMediaListImpl::UpdateSourceList(bool force_reload,
+     for (size_t i = 0; i < new_sources.size(); ++i) {
+       if (old_source_set.find(new_sources[i].id) == old_source_set.end()) {
+         auto source =
+-            new RefCountedObject<MediaSourceImpl>(this, new_sources[i], type_);
++            new RefCountedObject<MediaSourceImpl>(link_, new_sources[i], type_);
+         sources_.insert(sources_.begin() + i, source);
+         GetThumbnail(source, true);
+         if (observer_) {
+@@ -176,6 +199,9 @@ bool RTCDesktopMediaListImpl::GetThumbnail(scoped_refptr<MediaSource> source,
+     return false;
+   }
+   thread_->PostTask([this, source, notify] {
++    if (ending_) {
++      return;
++    }
+     MediaSourceImpl* source_impl = static_cast<MediaSourceImpl*>(source.get());
+     if (capturer_->SelectSource(source_impl->source_id())) {
+       callback_->SetCallback([&](webrtc::DesktopCapturer::Result result,
+@@ -201,11 +227,67 @@ scoped_refptr<MediaSource> RTCDesktopMediaListImpl::GetSource(int index) {
+ }
+ 
+ bool MediaSourceImpl::UpdateThumbnail() {
+-  return mediaList_->GetThumbnail(this);
++  // Under the lock, which the list's end waits for.
++  webrtc::MutexLock lock(&link_->mutex);
++  return link_->list != nullptr && link_->list->GetThumbnail(this);
++}
++
++struct DesktopMediaLists::Held {
++  webrtc::Mutex mutex;
++  // Not held: each takes itself out as its last holder lets it go.
++  std::map<DesktopType, HeldList*> lists RTC_GUARDED_BY(mutex);
++};
++
++class DesktopMediaLists::HeldList
++    : public RefCountedObject<RTCDesktopMediaListImpl> {
++ public:
++  HeldList(std::shared_ptr<Held> held, DesktopType type,
++           webrtc::Thread* signaling_thread,
++           RTCDesktopMediaListImpl::MakeCapturer make_capturer)
++      : RefCountedObject<RTCDesktopMediaListImpl>(type, signaling_thread,
++                                                  std::move(make_capturer)),
++        held_(std::move(held)) {}
++
++  // The last hold is let go of under the lock Get() takes a new one under, so that
++  // Get() never gives a list that is ending.
++  int Release() const override {
++    int count;
++    {
++      webrtc::MutexLock lock(&held_->mutex);
++      count = AtomicOps::Decrement(&ref_count_);
++      if (count == 0) {
++        held_->lists.erase(type());
++      }
++    }
++    if (count == 0) {
++      delete this;
++    }
++    return count;
++  }
++
++ private:
++  ~HeldList() override = default;
++
++  const std::shared_ptr<Held> held_;
++};
++
++DesktopMediaLists::DesktopMediaLists(
++    RTCDesktopMediaListImpl::MakeCapturer make_capturer)
++    : make_capturer_(std::move(make_capturer)),
++      held_(std::make_shared<Held>()) {}
++
++scoped_refptr<RTCDesktopMediaList> DesktopMediaLists::Get(
++    DesktopType type, webrtc::Thread* signaling_thread) {
++  webrtc::MutexLock lock(&held_->mutex);
++  HeldList*& list = held_->lists[type];
++  if (list == nullptr) {
++    list = new HeldList(held_, type, signaling_thread, make_capturer_);
++  }
++  return scoped_refptr<RTCDesktopMediaList>(list);
+ }
+ 
+ #ifdef WEBRTC_WIN
+-extern int filterException(int code, PEXCEPTION_POINTERS ex);
++static int FilterException() { return EXCEPTION_EXECUTE_HANDLER; }
+ #endif
+ 
+ void MediaSourceImpl::SaveCaptureResult(
+@@ -264,7 +346,7 @@ void MediaSourceImpl::SaveCaptureResult(
+                                  kColorPlanes, 75);
+   }
+ #ifdef WEBRTC_WIN
+-  __except (filterException(GetExceptionCode(), GetExceptionInformation())) {
++  __except (FilterException()) {
+   }
+ #endif
+ }
+diff --git a/src/rtc_desktop_media_list_impl.h b/src/rtc_desktop_media_list_impl.h
+index 230a03eec5..eef567a8bb 100644
+--- a/src/rtc_desktop_media_list_impl.h
++++ b/src/rtc_desktop_media_list_impl.h
+@@ -17,24 +17,38 @@
+ #ifndef LIBWEBRTC_RTC_DESKTOP_MEDIA_LIST_IMPL_HXX
+ #define LIBWEBRTC_RTC_DESKTOP_MEDIA_LIST_IMPL_HXX
+ 
++#include <atomic>
++#include <functional>
++#include <map>
++#include <memory>
++#include <vector>
++
+ #include "api/video/i420_buffer.h"
+ #include "api/video/video_frame.h"
+ #include "modules/desktop_capture/desktop_capture_options.h"
+ #include "modules/desktop_capture/desktop_capturer.h"
+ #include "modules/desktop_capture/desktop_frame.h"
++#include "rtc_base/synchronization/mutex.h"
+ #include "rtc_base/thread.h"
+-#include "rtc_desktop_capturer_impl.h"
++#include "rtc_base/thread_annotations.h"
+ #include "rtc_desktop_media_list.h"
+ 
+ namespace libwebrtc {
+ 
+ class RTCDesktopMediaListImpl;
+ 
++// A list, for the sources it gave, which whoever took one may hold for longer
++// (a share holds its window's): null once the list has ended.
++struct MediaListLink {
++  webrtc::Mutex mutex;
++  RTCDesktopMediaListImpl* list RTC_GUARDED_BY(mutex) = nullptr;
++};
++
+ class MediaSourceImpl : public MediaSource {
+  public:
+-  MediaSourceImpl(RTCDesktopMediaListImpl* mediaList,
++  MediaSourceImpl(std::shared_ptr<MediaListLink> link,
+                   webrtc::DesktopCapturer::Source src, DesktopType type)
+-      : source(src), mediaList_(mediaList), type_(type) {}
++      : source(src), link_(std::move(link)), type_(type) {}
+   virtual ~MediaSourceImpl() {}
+ 
+   webrtc::DesktopCapturer::Source source;
+@@ -56,6 +70,7 @@ class MediaSourceImpl : public MediaSource {
+ 
+   DesktopType type() const override { return type_; }
+ 
++  // False once its list has ended: no picture is taken any more.
+   bool UpdateThumbnail() override;
+ 
+   void SaveCaptureResult(webrtc::DesktopCapturer::Result result,
+@@ -64,7 +79,7 @@ class MediaSourceImpl : public MediaSource {
+  private:
+   std::vector<unsigned char> thumbnail_;
+   webrtc::scoped_refptr<webrtc::I420Buffer> i420_buffer_;
+-  RTCDesktopMediaListImpl* mediaList_;
++  const std::shared_ptr<MediaListLink> link_;
+   DesktopType type_;
+ };
+ 
+@@ -73,7 +88,13 @@ class RTCDesktopMediaListImpl : public RTCDesktopMediaList {
+   enum CaptureState { CS_RUNNING, CS_STOPPED, CS_FAILED };
+ 
+  public:
+-  RTCDesktopMediaListImpl(DesktopType type, webrtc::Thread* signaling_thread);
++  // Makes what lists and captures the sources of a kind; WebRTC's own when none is
++  // given (tests give one).
++  using MakeCapturer = std::function<std::unique_ptr<webrtc::DesktopCapturer>(
++      DesktopType type, const webrtc::DesktopCaptureOptions& options)>;
++
++  RTCDesktopMediaListImpl(DesktopType type, webrtc::Thread* signaling_thread,
++                          MakeCapturer make_capturer = nullptr);
+ 
+   virtual ~RTCDesktopMediaListImpl();
+ 
+@@ -125,6 +146,29 @@ class RTCDesktopMediaListImpl : public RTCDesktopMediaList {
+   MediaListObserver* observer_ = nullptr;
+   DesktopType type_;
+   webrtc::Thread* signaling_thread_ = nullptr;
++  const std::shared_ptr<MediaListLink> link_ =
++      std::make_shared<MediaListLink>();
++  // The destructor runs: the pictures still to be taken are left out.
++  std::atomic<bool> ending_{false};
++};
++
++// The lists callers hold: one of each kind at a time, shared by whoever asks for it
++// while another holds it, and ended by the last of them, on its thread. Thread-safe.
++class DesktopMediaLists {
++ public:
++  explicit DesktopMediaLists(
++      RTCDesktopMediaListImpl::MakeCapturer make_capturer = nullptr);
++
++  scoped_refptr<RTCDesktopMediaList> Get(DesktopType type,
++                                         webrtc::Thread* signaling_thread);
++
++ private:
++  struct Held;
++  class HeldList;
++
++  const RTCDesktopMediaListImpl::MakeCapturer make_capturer_;
++  // Kept by every list too, which may outlive this.
++  const std::shared_ptr<Held> held_;
+ };
+ 
+ }  // namespace libwebrtc
+diff --git a/test/desktop_media_list.test.cc b/test/desktop_media_list.test.cc
+new file mode 100644
+index 0000000000..6609b3241c
+--- /dev/null
++++ b/test/desktop_media_list.test.cc
+@@ -0,0 +1,177 @@
++#include "src/rtc_desktop_media_list_impl.h"
++
++#include <atomic>
++#include <memory>
++#include <thread>
++#include <utility>
++
++#include "api/units/time_delta.h"
++#include "modules/desktop_capture/desktop_capture_options.h"
++#include "modules/desktop_capture/desktop_capturer.h"
++#include "modules/desktop_capture/desktop_frame.h"
++#include "rtc_base/event.h"
++#include "rtc_base/platform_thread_types.h"
++#include "test/gtest.h"
++
++namespace {
++
++using libwebrtc::DesktopMediaLists;
++using libwebrtc::DesktopType;
++using libwebrtc::kScreen;
++using libwebrtc::kWindow;
++using libwebrtc::MediaSource;
++using libwebrtc::RTCDesktopMediaList;
++using libwebrtc::scoped_refptr;
++
++constexpr int kWindows = 20;
++
++// What the capturers of a test did.
++struct Seen {
++  std::atomic<int> made{0};
++  std::atomic<int> ended{0};
++  std::atomic<int> ended_elsewhere{0};
++  std::atomic<int> pictures{0};
++  // The first picture says it has begun and waits, when `hold` is set.
++  bool hold = false;
++  webrtc::Event begun;
++  webrtc::Event go_on;
++};
++
++// Lists kWindows windows, whose pictures all fail.
++class FakeCapturer : public webrtc::DesktopCapturer {
++ public:
++  explicit FakeCapturer(Seen& seen)
++      : seen_(seen), thread_(webrtc::CurrentThreadId()) {
++    ++seen_.made;
++  }
++  ~FakeCapturer() override {
++    if (webrtc::CurrentThreadId() != thread_) {
++      ++seen_.ended_elsewhere;
++    }
++    ++seen_.ended;
++  }
++
++  void Start(Callback* callback) override { callback_ = callback; }
++  void CaptureFrame() override {
++    if (++seen_.pictures == 1 && seen_.hold) {
++      seen_.begun.Set();
++      seen_.go_on.Wait(webrtc::Event::kForever);
++    }
++    callback_->OnCaptureResult(Result::ERROR_TEMPORARY, nullptr);
++  }
++  bool GetSourceList(SourceList* sources) override {
++    for (int i = 1; i <= kWindows; ++i) {
++      Source source;
++      source.id = i;
++      source.title = "window";
++      sources->push_back(source);
++    }
++    return true;
++  }
++  bool SelectSource(SourceId) override { return true; }
++
++ private:
++  Seen& seen_;
++  const webrtc::PlatformThreadId thread_;
++  Callback* callback_ = nullptr;
++};
++
++std::unique_ptr<DesktopMediaLists> ListsOf(Seen& seen) {
++  return std::make_unique<DesktopMediaLists>(
++      [&seen](DesktopType, const webrtc::DesktopCaptureOptions&)
++          -> std::unique_ptr<webrtc::DesktopCapturer> {
++        return std::make_unique<FakeCapturer>(seen);
++      });
++}
++
++TEST(DesktopMediaLists, AListEndsOnceItsLastHolderLetsItGo) {
++  Seen seen;
++  auto lists = ListsOf(seen);
++  scoped_refptr<RTCDesktopMediaList> a = lists->Get(kWindow, nullptr);
++  scoped_refptr<RTCDesktopMediaList> b = lists->Get(kWindow, nullptr);
++  EXPECT_EQ(a.get(), b.get());
++  EXPECT_EQ(a->UpdateSourceList(true, false), kWindows);
++  a = nullptr;
++  EXPECT_EQ(seen.ended, 0);
++  EXPECT_EQ(b->GetSourceCount(), kWindows);
++  b = nullptr;
++  // Before the device that made it goes, on the thread it was used on.
++  EXPECT_EQ(seen.made, 1);
++  EXPECT_EQ(seen.ended, 1);
++  EXPECT_EQ(seen.ended_elsewhere, 0);
++
++  // Asked for again: another one, listing anew.
++  a = lists->Get(kWindow, nullptr);
++  EXPECT_EQ(seen.made, 2);
++  EXPECT_EQ(a->GetSourceCount(), 0);
++  EXPECT_EQ(a->UpdateSourceList(true, false), kWindows);
++}
++
++TEST(DesktopMediaLists, ScreensAndWindowsHaveAListEach) {
++  Seen seen;
++  auto lists = ListsOf(seen);
++  scoped_refptr<RTCDesktopMediaList> screens = lists->Get(kScreen, nullptr);
++  scoped_refptr<RTCDesktopMediaList> windows = lists->Get(kWindow, nullptr);
++  EXPECT_NE(screens.get(), windows.get());
++  EXPECT_EQ(screens->type(), kScreen);
++  EXPECT_EQ(windows->type(), kWindow);
++  screens = nullptr;
++  EXPECT_EQ(seen.ended, 1);
++  EXPECT_EQ(windows.get(), lists->Get(kWindow, nullptr).get());
++}
++
++TEST(DesktopMediaLists, ASourceAndAListOutliveWhatMadeThem) {
++  Seen seen;
++  auto lists = ListsOf(seen);
++  scoped_refptr<RTCDesktopMediaList> list = lists->Get(kWindow, nullptr);
++  list->UpdateSourceList(true, false);
++  scoped_refptr<MediaSource> source = list->GetSource(2);
++  EXPECT_TRUE(source->UpdateThumbnail());
++  lists = nullptr;
++  EXPECT_TRUE(source->UpdateThumbnail());
++  list = nullptr;
++  EXPECT_EQ(seen.ended, 1);
++  // Shared from still, its list gone: no picture, and nothing of the list is used.
++  const int pictures = seen.pictures;
++  EXPECT_FALSE(source->UpdateThumbnail());
++  EXPECT_EQ(seen.pictures, pictures);
++  EXPECT_EQ(source->id().std_string(), "3");
++  EXPECT_EQ(source->name().std_string(), "window");
++}
++
++TEST(DesktopMediaLists, TheEndLeavesOutThePicturesNotTakenYet) {
++  Seen seen;
++  seen.hold = true;
++  auto lists = ListsOf(seen);
++  scoped_refptr<RTCDesktopMediaList> list = lists->Get(kWindow, nullptr);
++  list->UpdateSourceList(true, true);
++  ASSERT_TRUE(seen.begun.Wait(webrtc::TimeDelta::Seconds(10)));
++  // Lets the first picture go on once the end has had time to begin.
++  std::thread later([&seen] {
++    webrtc::Event().Wait(webrtc::TimeDelta::Millis(200));
++    seen.go_on.Set();
++  });
++  list = nullptr;
++  later.join();
++  EXPECT_EQ(seen.pictures, 1);
++  EXPECT_EQ(seen.ended, 1);
++}
++
++TEST(DesktopMediaLists, NobodyIsGivenAListThatEnds) {
++  Seen seen;
++  auto lists = ListsOf(seen);
++  auto take = [&lists] {
++    for (int i = 0; i < 200; ++i) {
++      scoped_refptr<RTCDesktopMediaList> list = lists->Get(kWindow, nullptr);
++      EXPECT_EQ(list->type(), kWindow);
++    }
++  };
++  std::thread one(take);
++  std::thread two(take);
++  one.join();
++  two.join();
++  EXPECT_EQ(seen.made, seen.ended);
++  EXPECT_EQ(seen.ended_elsewhere, 0);
++}
++
++}  // namespace

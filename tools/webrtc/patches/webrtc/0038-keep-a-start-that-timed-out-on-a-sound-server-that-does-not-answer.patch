@@ -1,0 +1,320 @@
+Keep a start that timed out on a sound server that does not answer
+
+Patch 0036 keeps a start of playout or recording that failed because the PulseAudio server
+had just gone, and does it at its return. One that ran out of time on a server that hangs,
+its connection still up (the server stopped, or the computer out of breath), was still
+forgotten (audit 21-Dec, WP208, the part left; audit 22-Dec): the call went on with no
+microphone or no sound after the server ran again.
+
+After a start that ran out of time the server is asked a question, for a second at most. If
+it does not answer, the start is kept as if the server had gone and told done, and another
+question is left with it that nothing waits for: its answer, as the server runs again,
+starts what was wanted. A server that does answer has a device that does not start, and the
+start is told as failed, as before. And a start the audio thread ends as the time runs out
+counts as what it is, a start.
+
+A device that starts in time goes the way it went. Nothing of the sound's processing
+changes. No test here drives a PulseAudio server; the call lab can, stopping its process.
+
+diff --git a/modules/audio_device/linux/audio_device_pulse_linux.cc b/modules/audio_device/linux/audio_device_pulse_linux.cc
+index 8ce279e245..2f4f618842 100644
+--- a/modules/audio_device/linux/audio_device_pulse_linux.cc
++++ b/modules/audio_device/linux/audio_device_pulse_linux.cc
+@@ -64,6 +64,9 @@ constexpr int kPulseStartTimeoutSec = kPulseStreamReadyTimeoutSec + 3;
+ // and to answer a question of the device.
+ constexpr int kPulseConnectTimeoutSec = 5;
+ constexpr int kPulseAnswerTimeoutSec = 5;
++// Fogata, patch 0038: how long a server is given to show, after a start that timed
++// out, that it still answers.
++constexpr int kPulseStillThereTimeoutSec = 1;
+ 
+ // Fogata: how long the device waits before connecting again to a sound server that
+ // went away: half a second, then twice as long after each try that failed, at most
+@@ -1188,45 +1191,48 @@ int32_t AudioDeviceLinuxPulse::StartRecording() {
+ 
+     // Set state to ensure that the recording starts from the audio thread.
+     _startRec = true;
++    rec_start_timed_out_ = false;
+   }
+ 
+   // The audio thread will signal when recording has started.
+   _timeEventRec.Set();
+-  if (!_recStartEvent.Wait(TimeDelta::Seconds(kPulseStartTimeoutSec))) {
+-    {
+-      MutexLock lock(&mutex_);
+-      _startRec = false;
+-    }
+-    return RecordingNotStarted();
+-  }
++  // Fogata, patch 0038: a start under way holds the lock to its end: one that ran
++  // out of time here and then succeeded has started.
++  bool timed_out =
++      !_recStartEvent.Wait(TimeDelta::Seconds(kPulseStartTimeoutSec));
+ 
+   bool recording = false;
+   {
+     MutexLock lock(&mutex_);
++    if (timed_out) {
++      _startRec = false;
++    }
++    timed_out = timed_out || rec_start_timed_out_;
+     recording = _recording;
+     if (!recording) {
+       RTC_LOG(LS_ERROR) << "recording thread failed to activate recording";
+     }
+   }
+   if (!recording) {
+-    return RecordingNotStarted();
++    return RecordingNotStarted(timed_out);
+   }
+ 
+   return 0;
+ }
+ 
+-int32_t AudioDeviceLinuxPulse::RecordingNotStarted() {
++int32_t AudioDeviceLinuxPulse::RecordingNotStarted(bool timed_out) {
+   RTC_LOG(LS_ERROR) << "failed to activate recording";
+   // Fogata, patch 0036: failed because the server has just gone, which this
+   // thread is still to be told: the start is kept for its return, and told done,
+   // as one asked for a moment later is (patch 0012). It was forgotten.
+   const Wanted wanted = rec_wanted_;
+-  const bool kept = !restoring_ && ServerGone();
++  const bool kept = !restoring_ && StartKept(timed_out);
+   StopRecording();
+   if (!kept) {
+     return -1;
+   }
+   rec_wanted_ = wanted;
++  AskServer();
+   return 0;
+ }
+ 
+@@ -1331,6 +1337,7 @@ int32_t AudioDeviceLinuxPulse::StartPlayout() {
+ 
+     // Set state to ensure that playout starts from the audio thread.
+     _startPlay = true;
++    play_start_timed_out_ = false;
+   }
+ 
+   // Both `_startPlay` and `_playing` needs protction since they are also
+@@ -1338,39 +1345,41 @@ int32_t AudioDeviceLinuxPulse::StartPlayout() {
+ 
+   // The audio thread will signal when playout has started.
+   _timeEventPlay.Set();
+-  if (!_playStartEvent.Wait(TimeDelta::Seconds(kPulseStartTimeoutSec))) {
+-    {
+-      MutexLock lock(&mutex_);
+-      _startPlay = false;
+-    }
+-    return PlayoutNotStarted();
+-  }
++  // Fogata, patch 0038: a start under way holds the lock to its end: one that ran
++  // out of time here and then succeeded has started.
++  bool timed_out =
++      !_playStartEvent.Wait(TimeDelta::Seconds(kPulseStartTimeoutSec));
+ 
+   bool playing = false;
+   {
+     MutexLock lock(&mutex_);
++    if (timed_out) {
++      _startPlay = false;
++    }
++    timed_out = timed_out || play_start_timed_out_;
+     playing = _playing;
+     if (!playing) {
+       RTC_LOG(LS_ERROR) << "playout thread failed to activate playing";
+     }
+   }
+   if (!playing) {
+-    return PlayoutNotStarted();
++    return PlayoutNotStarted(timed_out);
+   }
+ 
+   return 0;
+ }
+ 
+-int32_t AudioDeviceLinuxPulse::PlayoutNotStarted() {
++int32_t AudioDeviceLinuxPulse::PlayoutNotStarted(bool timed_out) {
+   RTC_LOG(LS_ERROR) << "failed to activate playout";
+   // Fogata: as RecordingNotStarted.
+   const Wanted wanted = play_wanted_;
+-  const bool kept = !restoring_ && ServerGone();
++  const bool kept = !restoring_ && StartKept(timed_out);
+   StopPlayout();
+   if (!kept) {
+     return -1;
+   }
+   play_wanted_ = wanted;
++  AskServer();
+   return 0;
+ }
+ 
+@@ -1545,6 +1554,73 @@ bool AudioDeviceLinuxPulse::ServerGone() {
+   return !PA_CONTEXT_IS_GOOD(state);
+ }
+ 
++// Fogata, patch 0038: a server that stopped answering, its connection still up (it
++// is stopped, or the computer is out of breath), makes a start time out as one that
++// has gone makes it fail: the start is kept the same way. One that answers at once has
++// a device that does not start: told as failed, as ever, or every try would hold this
++// thread, and whoever asks it for the lists of devices, for as long again.
++bool AudioDeviceLinuxPulse::StartKept(bool timed_out) {
++  RTC_DCHECK(thread_checker_.IsCurrent());
++  if (ServerGone()) {
++    return true;
++  }
++  if (!timed_out) {
++    return false;
++  }
++  PaLock();
++  const bool answers = WaitForPulseOperation(
++      _paMainloop,
++      LATE(pa_context_get_server_info)(
++          _paContext, [](pa_context*, const pa_server_info*, void*) {}, nullptr),
++      kPulseStillThereTimeoutSec);
++  PaUnLock();
++  if (!answers) {
++    RTC_LOG(LS_WARNING) << "PulseAudio sound server does not answer: what was "
++                           "started waits for it";
++  }
++  return !answers;
++}
++
++// Fogata, patch 0038: asks a question and waits for nothing: a server that hangs
++// answers it as soon as it runs again, and ServerAnswered does what waited for it.
++// One that goes instead never does, and LoseServer and ServerBack do.
++void AudioDeviceLinuxPulse::AskServer() {
++  RTC_DCHECK(thread_checker_.IsCurrent());
++  // Asked already (playout and recording may both wait), or nobody to ask.
++  if (asked_connection_ == connection_ || ServerGone()) {
++    return;
++  }
++  asked_connection_ = connection_;
++  PaLock();
++  pa_operation* op =
++      LATE(pa_context_get_server_info)(_paContext, PaAnsweredCallback, this);
++  if (op != nullptr) {
++    LATE(pa_operation_unref)(op);
++  }
++  PaUnLock();
++}
++
++void AudioDeviceLinuxPulse::PaAnsweredCallback(pa_context* /*c*/,
++                                               const pa_server_info* /*i*/,
++                                               void* pThis) {
++  // On the mainloop thread; also when the question failed (the server went).
++  auto* self = static_cast<AudioDeviceLinuxPulse*>(pThis);
++  self->PostToWorker([self] { self->ServerAnswered(); });
++}
++
++void AudioDeviceLinuxPulse::ServerAnswered() {
++  RTC_DCHECK(thread_checker_.IsCurrent());
++  const int asked = std::exchange(asked_connection_, -1);
++  if (!_initialized || asked != connection_ || ServerGone()) {
++    return;
++  }
++  if ((play_wanted_ == Wanted::kStarted && !_playing) ||
++      (rec_wanted_ == Wanted::kStarted && !_recording)) {
++    RTC_LOG(LS_INFO) << "PulseAudio sound server answers again";
++    Restore(0);
++  }
++}
++
+ void AudioDeviceLinuxPulse::LoseServer() {
+   RTC_DCHECK(thread_checker_.IsCurrent());
+   RTC_LOG(LS_WARNING) << "PulseAudio sound server lost: connecting again";
+@@ -2471,7 +2547,8 @@ void AudioDeviceLinuxPulse::PaUnLock() {
+ }
+ 
+ bool AudioDeviceLinuxPulse::WaitForPulseStreamReady(pa_stream* stream,
+-                                                    const char* stream_name) {
++                                                    const char* stream_name,
++                                                    bool& timed_out) {
+   // Bound the wait: callers enter this helper from the audio worker thread
+   // while holding mutex_. A PulseAudio server stuck in CREATING/UNCONNECTED
+   // would otherwise wedge the worker in pa_threaded_mainloop_wait(), blocking
+@@ -2521,6 +2598,7 @@ bool AudioDeviceLinuxPulse::WaitForPulseStreamReady(pa_stream* stream,
+       RTC_LOG(LS_ERROR) << stream_name << " stream wait timed out after "
+                         << kPulseStreamReadyTimeoutSec
+                         << "s, state=" << state;
++      timed_out = true;
+       break;
+     }
+     LATE(pa_threaded_mainloop_wait)(_paMainloop);
+@@ -2894,7 +2972,8 @@ bool AudioDeviceLinuxPulse::PlayThreadProcess() {
+ 
+     RTC_LOG(LS_VERBOSE) << "play stream connected";
+ 
+-    if (!WaitForPulseStreamReady(_playStream, "playout")) {
++    if (!WaitForPulseStreamReady(_playStream, "playout",
++                                 play_start_timed_out_)) {
+       PaUnLock();
+       if (_playDeviceName) {
+         delete[] _playDeviceName;
+@@ -3066,7 +3145,8 @@ bool AudioDeviceLinuxPulse::RecThreadProcess() {
+ 
+     RTC_LOG(LS_VERBOSE) << "connected";
+ 
+-    if (!WaitForPulseStreamReady(_recStream, "recording")) {
++    if (!WaitForPulseStreamReady(_recStream, "recording",
++                                 rec_start_timed_out_)) {
+       PaUnLock();
+       if (_recDeviceName) {
+         delete[] _recDeviceName;
+diff --git a/modules/audio_device/linux/audio_device_pulse_linux.h b/modules/audio_device/linux/audio_device_pulse_linux.h
+index e0c3b2e0a0..db54532ef2 100644
+--- a/modules/audio_device/linux/audio_device_pulse_linux.h
++++ b/modules/audio_device/linux/audio_device_pulse_linux.h
+@@ -236,9 +236,18 @@ class AudioDeviceLinuxPulse : public AudioDeviceGeneric {
+   void LoseServer();
+   // Whether the server has gone, noticed (LoseServer) or not yet.
+   bool ServerGone();
+-  // What a start that failed answers, stopped again.
+-  int32_t RecordingNotStarted();
+-  int32_t PlayoutNotStarted();
++  // What a start that failed answers, stopped again; `timed_out`: nothing came of it
++  // in time, rather than a failure.
++  int32_t RecordingNotStarted(bool timed_out);
++  int32_t PlayoutNotStarted(bool timed_out);
++  // Fogata, patch 0038: whether such a start waits for the server: it has gone, or
++  // does not answer. AskServer has ServerAnswered run once it does.
++  bool StartKept(bool timed_out);
++  void AskServer();
++  void ServerAnswered();
++  static void PaAnsweredCallback(pa_context* c,
++                                 const pa_server_info* i,
++                                 void* pThis);
+   void TryAgainLater();
+   void Reconnect(int attempt);
+   void ServerBack();
+@@ -334,7 +343,10 @@ class AudioDeviceLinuxPulse : public AudioDeviceGeneric {
+   int32_t GetDefaultDeviceInfo(bool recDevice, char* name, uint16_t& index);
+   int32_t InitPulseAudio();
+   int32_t TerminatePulseAudio();
+-  bool WaitForPulseStreamReady(pa_stream* stream, const char* stream_name);
++  // `timed_out` is set when neither came in time.
++  bool WaitForPulseStreamReady(pa_stream* stream,
++                               const char* stream_name,
++                               bool& timed_out);
+ 
+   void PaLock();
+   void PaUnLock();
+@@ -379,6 +391,9 @@ class AudioDeviceLinuxPulse : public AudioDeviceGeneric {
+   bool _playIsInitialized;
+   bool _startRec;
+   bool _startPlay;
++  // Fogata, patch 0038: the start under way, or the last, had no answer in time.
++  bool rec_start_timed_out_ RTC_GUARDED_BY(&mutex_) = false;
++  bool play_start_timed_out_ RTC_GUARDED_BY(&mutex_) = false;
+   bool update_speaker_volume_at_startup_;
+   bool quit_ RTC_GUARDED_BY(&mutex_);
+ 
+@@ -431,6 +446,8 @@ class AudioDeviceLinuxPulse : public AudioDeviceGeneric {
+   // earlier one does nothing.
+   int connection_ = 0;
+   int reconnect_tries_ = 0;
++  // Fogata, patch 0038: the connection AskServer asked on and waits for; -1: none.
++  int asked_connection_ = -1;
+   // Playout and recording stopped or started by the device itself, not asked
+   // for by the voice engine.
+   bool restoring_ = false;
