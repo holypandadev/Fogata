@@ -1141,7 +1141,7 @@ class Call extends ChangeNotifier {
       _ownSound = false;
       await _letGo('the screen sound', () => _takeSound(false));
     }
-    if (_source != null) await _letGo('the screens listed', forgetScreens);
+    if (_source != null) await _letGo('the screens listed', _forgetPicked);
     // Made ready by start(), which may still be at it.
     await _letGo('the own pictures', () async {
       await _rendering;
@@ -2275,6 +2275,7 @@ class Call extends ChangeNotifier {
   /// not tell a window's process, and it is known by its title.
   Future<List<DesktopCapturerSource>> screens() async {
     if (await screenThroughPortal()) return const [];
+    _lists++;
     final sources = await desktopCapturer.getSources(
       types: [SourceType.Screen, SourceType.Window],
     );
@@ -2282,6 +2283,17 @@ class Call extends ChangeNotifier {
       for (final source in sources)
         if (!ownWindow(source.type, source.name, linux: onLinux)) source,
     ];
+  }
+
+  /// How many times [screens] listed, and which of them the screen shared was picked from:
+  /// the plugin keeps one list, the last, so the end of a share leaves alone a list made
+  /// since, which a picker may be showing (audit 22-Dec, M6). That picker lets go of it.
+  static int _lists = 0;
+  int _pickedFrom = 0;
+
+  /// [forgetScreens] at the end of a share, unless the screens were listed again since.
+  Future<void> _forgetPicked() async {
+    if (_pickedFrom == _lists) await forgetScreens();
   }
 
   /// Lets the plugin forget what [screens] listed, with the pictures of the windows, once
@@ -2298,11 +2310,12 @@ class Call extends ChangeNotifier {
       _whileOpening(() async {
         // Another capture in place of the one shared: not a share that stops.
         _replacing = sharing;
+        if (source != null) _pickedFrom = _lists;
         try {
           await _shareScreen(source);
         } finally {
           _replacing = false;
-          if (source != null && !sharing) await forgetScreens();
+          if (source != null && !sharing) await _forgetPicked();
         }
       });
 
@@ -2431,7 +2444,7 @@ class Call extends ChangeNotifier {
         ]);
         await _letGoOfScreen(stream.dispose);
         // Another share may have begun meanwhile, from a list of its own.
-        if (listed && !_replacing && !sharing) await forgetScreens();
+        if (listed && !_replacing && !sharing) await _forgetPicked();
       });
     }
     if (was) onSound?.call(UiSound.shareStop);

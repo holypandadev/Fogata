@@ -25,6 +25,17 @@
 RTCDesktopMediaList* _screen = nil;
 RTCDesktopMediaList* _window = nil;
 NSArray<RTCDesktopSource*>* _captureSources;
+
+// Fogata: the queue that ends capturers and lists: the end of either waits for its own
+// thread, which may be busy for seconds.
+static dispatch_queue_t captureStops(void) {
+  static dispatch_queue_t stops;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    stops = dispatch_queue_create("fogata.capture-stop", DISPATCH_QUEUE_SERIAL);
+  });
+  return stops;
+}
 // Fogata: the ScreenCaptureKit captures running, by their track's id, to give their last
 // frame again (refreshScreenTrack:). Used on the main thread.
 NSMutableDictionary<NSString*, FlutterScreenCaptureKitCapturer*>* _refreshable = nil;
@@ -213,12 +224,7 @@ NSMutableDictionary<NSString*, FlutterScreenCaptureKitCapturer*>* _refreshable =
       // (seconds on a loaded computer), and the window froze meanwhile. The capturer is
       // let go of there too, as its end waits for that thread as well. Told on the main
       // thread once stopped, as ScreenCaptureKit's and the camera's stops are told late.
-      static dispatch_queue_t stops;
-      static dispatch_once_t once;
-      dispatch_once(&once, ^{
-        stops = dispatch_queue_create("fogata.capture-stop", DISPATCH_QUEUE_SERIAL);
-      });
-      dispatch_async(stops, ^{
+      dispatch_async(captureStops(), ^{
         [stopping stopCapture];
         stopping = nil;
         dispatch_async(dispatch_get_main_queue(), ^{
@@ -371,11 +377,22 @@ NSMutableDictionary<NSString*, FlutterScreenCaptureKitCapturer*>* _refreshable =
 }
 
 // Fogata: lets go of the lists and of the pictures of every window in them, once nothing is
-// shared from them (audit 21-Dec, NA219).
+// shared from them (audit 21-Dec, NA219). The sources go first, here: only then is nothing on
+// this thread asking a list for a picture as it ends, on a queue that may wait for it (the
+// window froze meanwhile; audit 22-Dec, M7).
 - (void)fogataForgetSources {
   _captureSources = nil;
+  __block RTCDesktopMediaList* screen = _screen;
+  __block RTCDesktopMediaList* window = _window;
   _screen = nil;
   _window = nil;
+  if (screen == nil && window == nil) {
+    return;
+  }
+  dispatch_async(captureStops(), ^{
+    screen = nil;
+    window = nil;
+  });
 }
 
 - (void)getDesktopSourceThumbnail:(NSDictionary*)argsMap result:(FlutterResult)result {
@@ -498,8 +515,8 @@ NSMutableDictionary<NSString*, FlutterScreenCaptureKitCapturer*>* _refreshable =
   }
 
   if (forceReload) {
-    _screen = nil;
-    _window = nil;
+    [self fogataForgetSources];
+    _captureSources = [NSMutableArray array];
   }
 
   if (captureWindow) {

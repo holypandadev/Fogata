@@ -1257,8 +1257,8 @@ The picker's list kept a picture of every window open, for as long as the applic
 
 - The method `fogataForgetSources` (`desktopCapturer.forgetSources()`) lets go of the lists
   and their pictures. The application calls it when the picker closes with nothing chosen
-  and when a share ends. On Linux and Windows the lists end on the capture worker, as each
-  waits for a thread of its own.
+  and when a share ends. The lists end on the capture worker (Linux and Windows) or the queue
+  that stops captures (macOS), as each waits for a thread of its own.
 
 ## Small answers and limits (all platforms)
 

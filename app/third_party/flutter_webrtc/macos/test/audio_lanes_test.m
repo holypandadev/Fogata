@@ -27,6 +27,7 @@
 // - statistics readings bounded: past four waiting answered at once during a stall; one
 //   of a connection whose close hangs told it is gone as the close starts, and those asked
 //   during the close answered at once;
+// - the picker's lists of screens and windows forgotten at once, though their end waits;
 // - an input chosen in one call and reached after the next began is not carried out.
 // Built with ThreadSanitizer by run_tests.sh, which fails on any data race it reports.
 #import <AVFoundation/AVFoundation.h>
@@ -875,6 +876,37 @@ static void Stale(void) {
   }
 }
 
+// The picker's lists (FlutterRTCDesktopCapturer.m), each the only holder of one here.
+extern RTCDesktopMediaList* _window;
+extern RTCDesktopMediaList* _screen;
+static atomic_int endedOff = 0, endedOn = 0;
+
+// In place of a list whose thread is busy: its end takes a second.
+@interface SlowList : NSObject
+@end
+@implementation SlowList
+- (void)dealloc {
+  sleep(1);
+  atomic_fetch_add([NSThread isMainThread] ? &endedOn : &endedOff, 1);
+}
+@end
+
+static void ListsForgotten(void) {
+  @autoreleasepool {
+    _window = (RTCDesktopMediaList*)[SlowList new];
+    _screen = (RTCDesktopMediaList*)[SlowList new];
+  }
+  check(ReturnsAtOnce(^{
+          Call(@"fogataForgetSources", nil);
+        }),
+        "the picker's lists forgotten do not hold the main thread");
+  check(_window == nil && _screen == nil, "the picker's lists are gone at once");
+  check(RunUntil(10, ^{
+          return (BOOL)(atomic_load(&endedOff) == 2);
+        }) && atomic_load(&endedOn) == 0,
+        "the picker's lists end off the main thread");
+}
+
 int main(void) {
   @autoreleasepool {
     gateFile = [NSTemporaryDirectory()
@@ -915,6 +947,7 @@ int main(void) {
     StatsBounded();
     StatsOfHungClose();
     Stale();
+    ListsForgotten();
     [staller close];
     OpenGate();
     [[NSFileManager defaultManager] removeItemAtPath:gateFile error:nil];

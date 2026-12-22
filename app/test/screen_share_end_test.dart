@@ -63,6 +63,8 @@ void main() {
             return <String, dynamic>{'textureId': id};
           case 'getDisplayMedia':
             return display();
+          case 'getDesktopSources':
+            return <String, dynamic>{'sources': <Object?>[]};
           case 'videoRendererSetSrcObject':
             // The capture's first picture: its size.
             final id = (call.arguments as Map)['textureId'] as int;
@@ -184,4 +186,32 @@ void main() {
     // macOS and Windows leave it out of the list themselves.
     expect(ownWindow(SourceType.Window, 'Fogata', linux: false), isFalse);
   });
+
+  test(
+    'the end of a share leaves alone the screens a picker shows, listed since '
+    '(audit 22-Dec M6)',
+    () async {
+      display = () async => {
+        'streamId': 'screen',
+        'audioTracks': [],
+        'videoTracks': [
+          {'id': 'window', 'label': 'window', 'kind': 'video', 'enabled': true},
+        ],
+      };
+      final (c, _) = await call();
+      await c.screens();
+      await c.shareScreen(Window());
+      expect(c.sharing, isTrue);
+      // The picker is opened again to share something else, and the share ends meanwhile.
+      await c.screens();
+      calls.clear();
+      await c.stopSharing();
+      expect(calls, isNot(contains('fogataForgetSources')));
+      // Another is picked from it: its end lets go of the list.
+      await c.shareScreen(Window());
+      calls.clear();
+      await c.stopSharing();
+      expect(calls, contains('fogataForgetSources'));
+    },
+  );
 }

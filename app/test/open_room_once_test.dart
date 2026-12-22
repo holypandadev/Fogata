@@ -8,6 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:fogata/src/call.dart';
 import 'package:fogata/src/rust/api/types.dart';
 import 'package:fogata/src/rust/frb_generated.dart';
+import 'package:fogata/src/state/navigation.dart';
 
 import 'fake_room.dart';
 
@@ -25,6 +26,15 @@ class FakeCore implements RustLibApi {
     joined.add(groupId);
     asked.add('join $groupId');
     return (joins[groupId] = Completer()).future;
+  }
+
+  /// Ends a direct call, once the test lets it.
+  Completer<void>? ending;
+
+  @override
+  Future<void> crateApiAppEndCall({required String groupId}) async {
+    asked.add('end $groupId');
+    await ending?.future;
   }
 
   /// Every join and leave asked, in turn.
@@ -51,6 +61,18 @@ class SlowStop extends Call {
   Future<void> stop() => stopped.future;
 }
 
+/// A direct call under way.
+const talking = UiCall(
+  groupId: 'c',
+  with_: me,
+  outgoing: true,
+  phase: UiCallPhase.connected,
+  sinceMs: 0,
+  members: [me],
+  adding: [],
+  away: [],
+);
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUpAll(() => RustLib.initMock(api: core));
@@ -58,6 +80,7 @@ void main() {
     core.joins.clear();
     core.joined.clear();
     core.asked.clear();
+    core.ending = null;
   });
 
   test('a room opened again while it opens is opened once', () async {
@@ -181,6 +204,54 @@ void main() {
     expect(core.joined, isEmpty);
     expect(state.roomState.roomGroup, 'g');
   });
+
+  test(
+    'a room opened from a direct call, and another before that call has ended: '
+    'the second keeps the window (audit 22-Dec M4)',
+    () async {
+      final state = fakeRoom(people: 2)..soundServer = () async => false;
+      state.callState.calls = [talking];
+      core.ending = Completer();
+      final a = state.openRoom('a').catchError((_) {});
+      await pumpEventQueue();
+      // The call is over for the second, which does not wait for the core's answer.
+      state.callState.calls = [];
+      final b = state.openRoom('b').catchError((_) {});
+      await pumpEventQueue();
+      expect(state.roomState.roomGroup, 'b');
+      core.ending!.complete();
+      await pumpEventQueue();
+      expect(state.roomState.roomGroup, 'b');
+      core.joins['b']!.complete();
+      await Future.wait([a, b]);
+      expect(core.joined, ['b']);
+      expect(state.roomState.roomGroup, 'b');
+    },
+  );
+
+  test(
+    'a room that cannot be entered goes back to the one entered while it was '
+    'being opened (audit 22-Dec M5)',
+    () async {
+      final state = fakeRoom(people: 2)..soundServer = () async => false;
+      // From the friends' page, not from a room.
+      state.nav.page = Screen.home;
+      state.nav.selectedGroup = null;
+      final g = state.openRoom('g', voice: 'other').catchError((_) {});
+      await pumpEventQueue();
+      final k = state.openRoom('k').catchError((_) {});
+      core.joins['g']!.complete();
+      await pumpEventQueue();
+      core.joins['k']!.completeError(
+        'that voice room is full: 8 people at most',
+      );
+      await Future.wait([g, k]);
+      expect(core.joined, ['g', 'k']);
+      expect(state.nav.page, Screen.room);
+      expect(state.roomState.roomGroup, 'g');
+      expect(state.nav.selectedGroup, 'g');
+    },
+  );
 
   test('a room left while its join is on its way is left after it '
       '(audit 21-Dec BA102)', () async {

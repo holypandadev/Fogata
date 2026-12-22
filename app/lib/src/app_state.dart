@@ -60,6 +60,16 @@ part 'app_state/calls.dart';
 part 'app_state/events.dart';
 part 'app_state/pictures.dart';
 
+/// Room opens cut short (see [AppState._cutShort]): whether any entered its room, and
+/// whether the last of them did.
+typedef _CutShort = ({
+  bool entered,
+  bool last,
+  Screen page,
+  String? selected,
+  bool camera,
+});
+
 /// The downloads folder when the system does not say where it is: under the home folder,
 /// which Windows names in `USERPROFILE` (it has no `HOME`), rather than one beside wherever
 /// the app was started from, often its own folder, where nothing can be written.
@@ -1948,11 +1958,12 @@ class AppState extends ChangeNotifier {
     await _roomTurn;
   }
 
-  /// The room open that something else took the window from before it was done: whether its
-  /// room was entered, and where the window was before it. Until what took over is done:
+  /// The room opens that something else took the window from before they were done: whether
+  /// any entered its room (the core is then in the last that did), and where the window was
+  /// before the first. Until what took over is done:
   /// a call that could not be answered or made leaves the window on that room, which the core
   /// may not be in (audit 21-Dec, BA201).
-  ({bool entered, Screen page, String? selected, bool camera})? _cutShort;
+  _CutShort? _cutShort;
 
   /// After a call that could not be answered or made: a room open it cut short leaves the
   /// window on a room not entered, or entered with no call, so the window goes back to the
@@ -1962,12 +1973,16 @@ class AppState extends ChangeNotifier {
     _cutShort = null;
     if (was == null) return;
     await refreshGroups();
-    await _backToJoined(
-      was.entered ? Screen.room : was.page,
-      was.entered ? contacts.joinedGroup?.id : was.selected,
-      camera: was.camera,
-    );
+    await _backFrom(was);
   }
+
+  /// The window goes back from the opens [was] tells of: to the room one of them entered,
+  /// or else to where it was before them.
+  Future<void> _backFrom(_CutShort was) => _backToJoined(
+    was.entered ? Screen.room : was.page,
+    was.entered ? contacts.joinedGroup?.id : was.selected,
+    camera: was.camera,
+  );
 
   /// Shows the room the core is in, in its page if the window was at a room ([page]), and
   /// starts its call again; none, and the window leaves the room.
@@ -2004,6 +2019,9 @@ class AppState extends ChangeNotifier {
       await attempt(() => api.endCall(groupId: direct.groupId));
       callState.callEnding = null;
       await refreshCalls();
+      // Something else took the window while the call ended (another room, a call answered):
+      // this open has touched nothing yet, and leaves it alone (audit 22-Dec, M4).
+      if (asked != _roomOpens) return;
     }
     final target = voice ?? contacts.voiceToOpen(group);
     final before = contacts.voiceRoom(group, target)?.room;
@@ -2071,9 +2089,10 @@ class AppState extends ChangeNotifier {
     if (asked != _roomOpens) {
       final before = _cutShort;
       _cutShort = (
-        entered: joined,
+        entered: joined || (before?.entered ?? false),
+        last: joined,
         page: before?.page ?? fromPage,
-        selected: before?.selected ?? fromSelected,
+        selected: before == null ? fromSelected : before.selected,
         camera: camera || (before?.camera ?? false),
       );
       return;
@@ -2081,11 +2100,15 @@ class AppState extends ChangeNotifier {
     final cut = _cutShort;
     _cutShort = null;
     if (joining && !joined) {
-      await _backToJoined(
-        cut?.page ?? fromPage,
-        cut?.selected ?? fromSelected,
+      // A room entered by an open this one cut short is where this device is, with no
+      // call yet (audit 22-Dec, M5).
+      await _backFrom((
+        entered: cut?.entered ?? false,
+        last: false,
+        page: cut?.page ?? fromPage,
+        selected: cut == null ? fromSelected : cut.selected,
         camera: camera || (cut?.camera ?? false),
-      );
+      ));
       return;
     }
     if (joined) {
@@ -2125,11 +2148,12 @@ class AppState extends ChangeNotifier {
     if (group == null) return;
     await _supersedeRoomOpens();
     await _endCall();
-    // Left before it was entered: the core is in the room before it, whose call ended.
+    // Left before it was entered: the core is in the room before it (the one this device
+    // was in, or one entered by an open cut short), whose call ended.
     final cut = _cutShort;
     _cutShort = null;
     final still = contacts.joinedGroup?.id;
-    if (cut != null && !cut.entered && still != null && still != group) {
+    if (cut != null && !cut.last && still != null && still != group) {
       await succeeds(() => api.leaveRoom(groupId: still));
     }
     if (await succeeds(() => api.leaveRoom(groupId: group))) {
