@@ -108,7 +108,7 @@ static void keep_widgets(GtkWidget* widget, gpointer data) {
 // process, which is near: let go of once the engine had shut down, they freed the
 // compositor's EGL images with no OpenGL context current, and libepoxy aborts the process on
 // that ("No provider of eglDestroyImageKHR found"), so that Fogata ended in a crash at every
-// quit where it draws through EGL (item 60).
+// quit where it draws through EGL (item 64).
 //
 // The engine is kept too, so that it shuts down once the main loop has ended, not while
 // it runs: the engine's platform task runner can leave a timeout behind (one posted from
