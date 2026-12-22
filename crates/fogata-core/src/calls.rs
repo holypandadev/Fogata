@@ -1097,6 +1097,8 @@ pub(crate) async fn on_call(inner: &Arc<Inner>, from: DevicePublicKey, message: 
         (CallSignal::Accept, CallPhase::Ringing) if from == with => {
             answered(&mut inner.lock(), group);
             tell_capable(inner, group, from).await;
+            // The friend's app may end before this device sees it in the room.
+            check_alone_later(inner, group);
             inner.emit(CoreEvent::CallAccepted { group });
             inner.emit(CoreEvent::CallsChanged);
         }
@@ -1566,6 +1568,8 @@ async fn answer_now(inner: &Arc<Inner>, from: DevicePublicKey, group: GroupId, l
         return;
     }
     tell_capable(inner, group, from).await;
+    // As in [`Core::accept_call`].
+    check_alone_later(inner, group);
     inner.emit(CoreEvent::CallAccepted { group });
     inner.emit(CoreEvent::CallsChanged);
 }
@@ -1645,9 +1649,9 @@ enum Rung {
 /// left it stay members, and [`MAX_IN_CALL`] counts only those in it now, see
 /// `add_blocked`); a call this device was never in, only when the one inviting is the one
 /// who put this device in its group, and with no more members than a call takes (as
-/// `ring_into` adds no one past them), or when this device made the call and put the one
-/// inviting in it (it lost its record of the call, stopped meanwhile: its own signature on the
-/// group says it chose these people; audit 21-Dec, CO204). Anything else would put this device, with its name
+/// `ring_into` adds no one past them), or when this device made the call (it lost its record
+/// of it, stopped meanwhile: it was in it with these people, whoever added each; audit
+/// 21-Dec, CO204). Anything else would put this device, with its name
 /// and picture, in a room with people it never chose to call, or that a friend took from
 /// someone else's call.
 fn ring_fits(log: &GroupLog, from: DevicePublicKey, me: DevicePublicKey, rung: Rung) -> bool {
@@ -1659,7 +1663,7 @@ fn ring_fits(log: &GroupLog, from: DevicePublicKey, me: DevicePublicKey, rung: R
         Rung::New => fits && state.members.len() == 2 && state.creator == Some(from),
         Rung::Known => fits && state.members.len() <= usize::from(fogata_state::MAX_MEMBERS),
         Rung::Invited => {
-            let mine = state.creator == Some(me) && added_by(log, &from) == Some(me);
+            let mine = state.creator == Some(me);
             fits && state.members.len() <= MAX_IN_CALL && (mine || added_by(log, &me) == Some(from))
         }
     }
@@ -2627,13 +2631,19 @@ mod tests {
         assert!(!ring_fits(&theirs, from, me, Rung::Invited));
         assert!(ring_fits(&theirs, carla.public_key(), me, Rung::Invited));
         assert!(ring_fits(&theirs, from, me, Rung::Known));
-        // This device's own call, its record lost: Ana, whom it put there, rings it back; not
-        // Carla, whom Ana put there.
+        // This device's own call, its record lost: Ana, whom it put there, rings it back, and
+        // so does Carla, whom Ana put there; not Dan, who is not in it.
         let mut mine = GroupLog::create(&bea, "Call", 1).unwrap();
         mine.add(&bea, from, "Ana", 1).unwrap();
         mine.add(&ana, carla.public_key(), "Carla", 1).unwrap();
         assert!(ring_fits(&mine, from, me, Rung::Invited));
-        assert!(!ring_fits(&mine, carla.public_key(), me, Rung::Invited));
+        assert!(ring_fits(&mine, carla.public_key(), me, Rung::Invited));
+        assert!(!ring_fits(
+            &mine,
+            identity().public_key(),
+            me,
+            Rung::Invited
+        ));
         assert!(!ring_fits(&mine, from, me, Rung::New));
         assert_eq!(added_by(&theirs, &me), Some(carla.public_key()));
         assert_eq!(added_by(&theirs, &carla.public_key()), None);
@@ -3511,6 +3521,40 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         assert_eq!(busy(), Some(false));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// The same for a call answered here at once, and for one of this device's own that the
+    /// friend answers: the friend's app ends before it shows in the room (audit 22-Dec).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_call_answered_at_once_or_by_the_friend_does_not_wait_for_ever() {
+        let base = std::env::temp_dir().join(format!("fogata-call-nobody-{}", std::process::id()));
+        let (ana, _events_a, bea, _events_b) = ana_and_bea(&base).await;
+        let waits = async |group: GroupId| {
+            let busy = || ana.inner.lock().calls.get(&group).map(CallEntry::busy);
+            assert_eq!(busy(), Some(true));
+            for _ in 0..200 {
+                if busy() == Some(false) {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            panic!("still waits as if someone were there");
+        };
+        // Bea's word that she answers, from no room.
+        let group = ana.start_call(bea.me()).await.unwrap();
+        on_call(&ana.inner, bea.me(), step(group, CallSignal::Accept)).await;
+        waits(group).await;
+        ana.end_call(group).await.unwrap();
+        // Bea's ring, answered here at once.
+        let mut log = GroupLog::create(&bea.inner.identity, "Call", now_ms()).unwrap();
+        log.add(&bea.inner.identity, ana.me(), "Ana", now_ms())
+            .unwrap();
+        let group = log.group_id();
+        let call = answered_at_once(bea.me(), log.clone());
+        ana.inner.lock().calls.insert(group, call);
+        answer_now(&ana.inner, bea.me(), group, log).await;
+        waits(group).await;
         let _ = std::fs::remove_dir_all(&base);
     }
 

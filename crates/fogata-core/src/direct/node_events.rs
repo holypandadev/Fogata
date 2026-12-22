@@ -234,6 +234,11 @@ pub(crate) async fn on_messages(
                         gone.push(target);
                     }
                 }
+                // As a deletion: its message may be in the chat, which cannot be read now, and
+                // must not be unpinned for the friend (audit 22-Dec).
+                DirectPayload::Pin { .. } if !reads => {
+                    takes_pins.insert(from);
+                }
                 payload => {
                     let id = match &payload {
                         DirectPayload::Message { id, .. } | DirectPayload::Timer { id, .. } => *id,
@@ -782,6 +787,76 @@ mod tests {
         assert!(holds(&inner, &[3; 16]));
         on_messages(&inner, group, friend, payloads).await;
         assert!(!holds(&inner, &deleted) && !holds(&inner, &expiring));
+        core.shutdown().await.unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A pin that comes while the chat cannot be read is neither confirmed nor undone: the
+    /// message may be there. It is taken when it comes again and the chat reads (audit
+    /// 22-Dec).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_pin_that_comes_while_the_chat_cannot_be_read_is_not_undone() {
+        let dir = std::env::temp_dir().join(format!("fogata-pin-unread-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let options = || crate::NetOptions {
+            listen_port: 0,
+            use_dht: false,
+            use_mdns: false,
+            ..Default::default()
+        };
+        let friend = fogata_crypto::DeviceIdentity::generate()
+            .unwrap()
+            .public_key();
+        let group = GroupId::random().unwrap();
+        let (message, pin): (ItemId, ItemId) = ([1; 16], [2; 16]);
+        let sent_ms = now_ms();
+        let (core, _events) = crate::Core::start(dir.clone(), options()).unwrap();
+        let inner = core.inner.clone();
+        {
+            let mut chats = inner.direct.lock();
+            chats.chats.insert(friend, Default::default());
+            chats.by_group.insert(group, friend);
+        }
+        let payload = DirectPayload::Message {
+            id: message,
+            sent_ms,
+            text: "hello".into(),
+            files: Vec::new(),
+            ttl_ms: 0,
+        };
+        on_messages(&inner, group, friend, vec![payload.encode()]).await;
+        inner.direct.written().await.unwrap();
+        let journal = inner.direct.store.chat_dir(&friend).join("journal");
+        core.shutdown().await.unwrap();
+        drop((inner, core, _events));
+
+        let (core, _events) = crate::Core::start(dir.clone(), options()).unwrap();
+        let inner = core.inner.clone();
+        assert!(inner.direct.lock().chats[&friend].chat.is_away());
+        let good = std::fs::read(&journal).unwrap();
+        std::fs::remove_file(&journal).unwrap();
+        std::fs::create_dir(&journal).unwrap();
+        inner.direct.lock().by_group.insert(group, friend);
+        let pinned = DirectPayload::Pin {
+            id: pin,
+            sent_ms: sent_ms + 1,
+            target: message,
+            pinned: true,
+        };
+        on_messages(&inner, group, friend, vec![pinned.encode()]).await;
+        let mine = |inner: &Inner| {
+            let state = inner.direct.lock();
+            let items = state.chats[&friend].chat.items();
+            items.iter().filter(|i| i.mine).count()
+        };
+        assert!(inner.direct.store.refuses_writes(&friend));
+        assert_eq!(mine(&inner), 0, "the friend's pin was undone");
+        // The chat reads again, and the friend, not told it came, sends it again.
+        std::fs::remove_dir(&journal).unwrap();
+        std::fs::write(&journal, good).unwrap();
+        on_messages(&inner, group, friend, vec![pinned.encode()]).await;
+        assert_eq!(mine(&inner), 0);
+        assert!(inner.direct.lock().chats[&friend].chat.contains(&pin));
         core.shutdown().await.unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }

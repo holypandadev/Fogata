@@ -1105,8 +1105,9 @@ fn readmit(
 /// Takes into `chat`, just read, what `records` say was done while an empty chat stood in
 /// for it. What they number (an item's place, what was read) counts from that empty chat, so
 /// it is worked out again on this one: an item goes after everything here, as when it
-/// arrives, unless it is here already or was taken out here, and what this device wrote
-/// counts everything as read, as writing does. A pin of a message that is not here goes
+/// arrives, unless it is here already or was taken out here, and what the person wrote here
+/// counts everything as read, as writing does; a call noted, or an unpin this device sends by
+/// itself, does not (audit 22-Dec). A pin of a message that is not here goes
 /// (audit 21-Dec, CO202).
 fn take_apart<'a>(
     chat: &mut Chat,
@@ -1123,8 +1124,13 @@ fn take_apart<'a>(
                 if known || pins_nothing {
                     continue;
                 }
+                let written = matches!(
+                    item.body,
+                    Body::Message { .. } | Body::Timer { .. } | Body::Pin { pinned: true, .. }
+                );
                 if let Some(added) = chat.add(item.clone())
                     && added.mine
+                    && written
                 {
                     chat.read_up_to(added.seq);
                 }
@@ -3513,7 +3519,27 @@ mod tests {
         let ids: Vec<ItemId> = chat.items().iter().map(|i| i.id).collect();
         assert_eq!(ids, [1, 2, 5, 7, 8].map(|n| theirs(n).id));
         assert_eq!(chat.unread(), 2);
-        // One of this device's own reads it all, as writing it does.
+        // A call noted, or an unpin sent by itself, reads nothing; a pin of nothing goes.
+        let of = |n: u64, body: Body| Record::Item {
+            item: Item {
+                body,
+                ..nth(n, 1_900 + n, Vec::new())
+            },
+        };
+        let unpin = |target, pinned| Body::Pin { target, pinned };
+        let call = Body::Call {
+            lasted_ms: 5,
+            starter: None,
+        };
+        let alone = [
+            of(10, call),
+            of(11, unpin(theirs(7).id, false)),
+            of(12, unpin(theirs(99).id, true)),
+        ];
+        take_apart(&mut chat, &mut ended, alone.iter());
+        assert_eq!(chat.unread(), 2);
+        assert!(!chat.contains(&nth(12, 0, Vec::new()).id));
+        // One the person wrote reads it all, as writing it does.
         let own = Record::Item {
             item: Chat::default().add(nth(9, 2_000, Vec::new())).unwrap(),
         };
