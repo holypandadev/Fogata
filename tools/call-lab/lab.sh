@@ -348,6 +348,11 @@ lab_sound_start() { # daemon...
   done
 }
 
+# PipeWire's PulseAudio service stops answering, its connections still up, as on a computer
+# out of breath (freeze), and goes on (thaw): its devices and streams are the ones it had.
+lab_sound_freeze() { kill -STOP "$(cat "$CALL_LAB_SESSION/pipewire-pulse.pid")"; }
+lab_sound_thaw() { kill -CONT "$(cat "$CALL_LAB_SESSION/pipewire-pulse.pid")"; }
+
 # A sound server that takes connections and never answers, at $RUN/hang.sock.
 lab_hanging_server() {
   python3 -I "$LAB_DIR/hang.py" "$RUN/hang.sock" &

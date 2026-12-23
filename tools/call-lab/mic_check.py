@@ -281,6 +281,8 @@ elif check == "restart":
     RESTART_WITHIN = 20.0
     settings = (run / "settings.txt").read_text().splitlines()
     notes += settings[1:]
+    # Frozen: a's microphone is off as the server stops answering, and turned on meanwhile.
+    frozen = any("RESTART_HOW=frozen" in line for line in settings)
     stopped, back = moment("sound-stopped"), moment("devices-back")
     if None in (stopped, back):
         problems.append(f"the sound server was not stopped and started again: {result('a')}")
@@ -288,7 +290,11 @@ elif check == "restart":
         notes.append(f"the lab's devices were back {back - stopped:.1f} s after the server stopped")
         for role in ("a", "b"):
             mine = f"lab{role}_mic"
-            if mine not in sources_at(role, stopped - 0.5):
+            if mine not in (
+                sources_between(role, 0, stopped)
+                if frozen
+                else sources_at(role, stopped - 0.5)
+            ):
                 problems.append(
                     f"{role} did not record from its microphone before the restart: "
                     f"{sorted(sources_at(role, stopped - 0.5)) or 'nothing'}"
@@ -325,9 +331,11 @@ elif check == "restart":
         notes += re.findall(r"restart[^\n]*", log("a") + log("b"))
         # How a's audio device lost the server and found it again (FOGATA_WEBRTC_LOG=info).
         device = re.findall(
-            r"[^\n]*PulseAudio(?: sound server|:)[^\n]*",
+            r"[^\n]*PulseAudio(?: sound server|:| did not name)[^\n]*",
             (run / "a.out").read_text(errors="replace"),
         )
+        if frozen and not any("what was started waits for it" in line for line in device):
+            problems.append("a's microphone was not started while the server was frozen")
         notes += [f"a's WebRTC: {line.strip()[:160]}" for line in device[:12]]
         lab = run / "lab.log"
         if lab.exists():

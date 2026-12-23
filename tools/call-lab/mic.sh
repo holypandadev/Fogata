@@ -179,9 +179,12 @@
 #            again (recordings.log), hear the other (its voice's packets and level) and list
 #            its devices; one away over 5 s must be told gone and back. RESTART_MUTED=1
 #            (with down20 or gone): a's microphone is off as the server goes and turned on
-#            while it is away; it must record once the server is back all the same
+#            while it is away; it must record once the server is back all the same.
+#            restart:frozen: PipeWire's PulseAudio service answers nothing for 25 s, its
+#            connections still up, and then goes on; a's microphone, turned on meanwhile
+#            as with RESTART_MUTED=1, must record after it (WebRTC patches 0038 and 0039)
 # Usage: tools/call-lab/mic.sh <check>...   (default: all of them but unmute; quit with QUIT_AFTER=0,
-#        300 and 1500, term with TERM_AFTER=1500, restart as pulse, all, down20 and gone). Build first as for
+#        300 and 1500, term with TERM_AFTER=1500, restart as pulse, all, down20, gone and frozen). Build first as for
 #        measure.sh. Prints PASS or FAIL for each and the run folders; exits non-zero when
 #        one failed.
 set -uo pipefail
@@ -267,6 +270,7 @@ if [ "${1:-}" = --inside ]; then
       lab_copy b 2 off FOGATA_TEST_MIC_CASE=quit
       ;;
     restart)
+      [ "${RESTART_HOW:-}" = frozen ] && RESTART_MUTED=1
       # a's WebRTC log tells how its audio device lost the server and found it again.
       lab_copy a 2 1 FOGATA_TEST_MIC_CASE=restart FOGATA_TEST_RESTART="${RESTART_HOW:-pulse}" \
         FOGATA_TEST_RESTART_MUTED="${RESTART_MUTED:-}" FOGATA_WEBRTC_LOG=info
@@ -323,10 +327,12 @@ if [ "${1:-}" = --inside ]; then
         now > "$M/sound-stopped"
         case "${RESTART_HOW:-pulse}" in
           pulse) lab_sound_stop pipewire-pulse ;;
+          frozen) lab_sound_freeze ;;
           *) lab_sound_stop "${all[@]}" ;;
         esac
         case "${RESTART_HOW:-pulse}" in
           down20) sleep 20 ;;
+          frozen) sleep 25 ;;
           gone)
             sleep 60
             now > "$M/still-gone"
@@ -336,13 +342,14 @@ if [ "${1:-}" = --inside ]; then
         esac
         case "${RESTART_HOW:-pulse}" in
           pulse) lab_sound_start pipewire-pulse ;;
+          frozen) lab_sound_thaw ;;
           *) lab_sound_start pipewire wireplumber pipewire-pulse ;;
         esac
         now > "$M/sound-back"
         # One copy's devices come back late (RESTART_LATE, <role>:<seconds>, b:8 unless
         # set; empty for none): its audio device starts again on the default first and
         # must move to them once they are there.
-        LAB_LATE_DEVICES=${RESTART_LATE-b:8} lab_devices 2
+        [ "${RESTART_HOW:-}" = frozen ] || LAB_LATE_DEVICES=${RESTART_LATE-b:8} lab_devices 2
         now > "$M/devices-back"
       fi
       lab_wait "a b" 300
@@ -414,7 +421,7 @@ if [ "${1:-}" = --inside ]; then
 fi
 
 checks=("$@")
-[ ${#checks[@]} -gt 0 ] || checks=(muted switch quiet-switch quiet-stall unplug late alone devices media rejoin echo noise broken alsa hang quit:0 quit:300 quit:1500 term:1500 restart:pulse restart:all restart:down20 restart:gone)
+[ ${#checks[@]} -gt 0 ] || checks=(muted switch quiet-switch quiet-stall unplug late alone devices media rejoin echo noise broken alsa hang quit:0 quit:300 quit:1500 term:1500 restart:pulse restart:all restart:down20 restart:gone restart:frozen)
 REPO=$(cd "$HERE/../.." && pwd)
 export BUNDLE=${BUNDLE:-$REPO/app/build/linux/x64/debug/bundle/fogata}
 [ -x "$BUNDLE" ] || { echo "no build at $BUNDLE" >&2; exit 1; }
