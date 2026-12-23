@@ -9,8 +9,9 @@ that.
 When a picture is held back and nothing newer is encoded in the time after which a watcher
 is paused (250 ms), it is given what is held for it, once, with no key frame. One paused
 meanwhile holds nothing and gets nothing, as before. One whose screen was taken away less
-than that before the screen went still is given those pictures too, a tenth of a second or
-so of what was already captured; the application closes its track all the same.
+than that before the screen went still is given those pictures too: what was captured in the
+250 ms after it was taken away, at most, and once. The encoder cannot tell it from one that
+only drops frames; the application closes its track all the same.
 
 Tested in test/shared_encoder.test.cc.
 

@@ -508,7 +508,8 @@ On a Mac, with the Objective-C SDK of webrtc-sdk moved to M160 (`patches/apple`)
    0039 tried a start again at each answer of the server, with no pause and leaving a
    delayed try each time. One try is due at a time, after the delay it always had. And a
    chosen device not named in time (0039) is asked for by its place in the list only while
-   no device came or went since.
+   no device came or went since. A start that ran out of time is kept (0038) also when the
+   server answers its question late: it hung until then.
 
 `patches/apple` (macOS only, after `patches/webrtc`): see `MACOS.md`.
 
@@ -677,7 +678,8 @@ On a Mac, with the Objective-C SDK of webrtc-sdk moved to M160 (`patches/apple`)
     3 s, so that none comes and goes at the edge.
 37. a watcher that asks for no frame (34) is given what it is held once the screen has
     stayed still for 250 ms, unless it was paused meanwhile: it kept the picture from before
-    the last change until the next one. With its tests, and those of 36, in
+    the last change until the next one. One whose screen was taken away just before it went
+    still gets, once, up to 250 ms of it from after that. With its tests, and those of 36, in
     `test/shared_encoder.test.cc`.
 
 webrtc-sdk/webrtc's m150 branch carries much more (Apple audio engine, Android, H.265,

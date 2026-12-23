@@ -16,14 +16,34 @@ while no device came or went since: otherwise the name of another could be taken
 plays or records stays on the default then, and the application, which knows the device by its
 name, chooses it again.
 
+A start that ran out of time is kept too when the server answers the question of patch 0038
+only after 200 ms or more: it hung until then. It was told as failed.
+
 A device that starts goes the way it went. Nothing of the sound's processing changes. No test
 here drives a PulseAudio server; the call lab does.
 
 diff --git a/modules/audio_device/linux/audio_device_pulse_linux.cc b/modules/audio_device/linux/audio_device_pulse_linux.cc
-index 67ac02b..7162bc8 100644
+index 67ac02b..49e5940 100644
 --- a/modules/audio_device/linux/audio_device_pulse_linux.cc
 +++ b/modules/audio_device/linux/audio_device_pulse_linux.cc
-@@ -748,6 +748,8 @@ int32_t AudioDeviceLinuxPulse::SetPlayoutDevice(uint16_t index) {
+@@ -32,6 +32,7 @@
+ #include "rtc_base/platform_thread.h"
+ #include "rtc_base/synchronization/mutex.h"
+ #include "rtc_base/thread_annotations.h"
++#include "rtc_base/time_utils.h"
+ 
+ #if defined(WEBRTC_USE_X11)
+ #include <X11/Xlib.h>
+@@ -67,6 +68,8 @@ constexpr int kPulseAnswerTimeoutSec = 5;
+ // Fogata, patch 0038: how long a server is given to show, after a start that timed
+ // out, that it still answers.
+ constexpr int kPulseStillThereTimeoutSec = 1;
++// Fogata, patch 0040: an answer that took this long came from a server that had hung.
++constexpr int64_t kPulseHungMs = 200;
+ 
+ // Fogata: how long the device waits before connecting again to a sound server that
+ // went away: half a second, then twice as long after each try that failed, at most
+@@ -748,6 +751,8 @@ int32_t AudioDeviceLinuxPulse::SetPlayoutDevice(uint16_t index) {
      return -1;
    }
  
@@ -32,7 +52,7 @@ index 67ac02b..7162bc8 100644
    const uint16_t nDevices = PlayoutDevices();
  
    RTC_LOG(LS_VERBOSE) << "number of availiable output devices is " << nDevices;
-@@ -882,6 +884,8 @@ int32_t AudioDeviceLinuxPulse::SetRecordingDevice(uint16_t index) {
+@@ -882,6 +887,8 @@ int32_t AudioDeviceLinuxPulse::SetRecordingDevice(uint16_t index) {
      return -1;
    }
  
@@ -41,7 +61,32 @@ index 67ac02b..7162bc8 100644
    const uint16_t nDevices(RecordingDevices());
  
    RTC_LOG(LS_VERBOSE) << "number of availiable input devices is " << nDevices;
-@@ -1648,14 +1652,34 @@ void AudioDeviceLinuxPulse::ServerAnswered() {
+@@ -1599,6 +1606,9 @@ bool AudioDeviceLinuxPulse::StartKept(bool timed_out) {
+   if (!timed_out) {
+     return false;
+   }
++  // Patch 0040: one that answers this only after a while hung until then, and the start
++  // ran out of time for that: kept too, and made at its next answer.
++  const int64_t asked = TimeMillis();
+   PaLock();
+   const bool answers = WaitForPulseOperation(
+       _paMainloop,
+@@ -1606,11 +1616,12 @@ bool AudioDeviceLinuxPulse::StartKept(bool timed_out) {
+           _paContext, [](pa_context*, const pa_server_info*, void*) {}, nullptr),
+       kPulseStillThereTimeoutSec);
+   PaUnLock();
+-  if (!answers) {
++  const bool kept = !answers || TimeMillis() - asked >= kPulseHungMs;
++  if (kept) {
+     RTC_LOG(LS_WARNING) << "PulseAudio sound server does not answer: what was "
+                            "started waits for it";
+   }
+-  return !answers;
++  return kept;
+ }
+ 
+ // Fogata, patch 0038: asks a question and waits for nothing: a server that hangs
+@@ -1648,14 +1659,34 @@ void AudioDeviceLinuxPulse::ServerAnswered() {
    }
    // Fogata, patch 0039: the names of the chosen devices it did not tell in time as
    // they were chosen, whose places in its list hold until it goes.
@@ -80,7 +125,7 @@ index 67ac02b..7162bc8 100644
      RTC_LOG(LS_INFO) << "PulseAudio sound server answers again";
      Restore(0);
    }
-@@ -1759,6 +1783,9 @@ void AudioDeviceLinuxPulse::Restore(int round) {
+@@ -1759,6 +1790,9 @@ void AudioDeviceLinuxPulse::Restore(int round) {
    if (!_initialized || !connected_) {
      return;
    }
@@ -90,7 +135,7 @@ index 67ac02b..7162bc8 100644
    bool failed = false;
    bool restarted = false;
    restoring_ = true;
-@@ -1803,9 +1830,10 @@ void AudioDeviceLinuxPulse::Restore(int round) {
+@@ -1803,9 +1837,10 @@ void AudioDeviceLinuxPulse::Restore(int round) {
                             "again; trying in "
                          << delay.ms() << " ms";
      const int connection = connection_;
@@ -103,7 +148,7 @@ index 67ac02b..7162bc8 100644
              Restore(round + 1);
            }
          },
-@@ -1961,6 +1989,11 @@ void AudioDeviceLinuxPulse::PaSubscribeCallback(pa_context* c,
+@@ -1961,6 +1996,11 @@ void AudioDeviceLinuxPulse::PaSubscribeCallback(pa_context* c,
      return;
    }
    const bool source = facility == PA_SUBSCRIPTION_EVENT_SOURCE;
