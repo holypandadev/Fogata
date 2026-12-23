@@ -889,14 +889,40 @@ extension _LocalMedia on Call {
     }
   }
 
+  /// A list of the devices that takes this long comes from a sound server that answers
+  /// nothing (the voice engine gives each question to it up 5 s later).
+  static const _listSlow = Duration(seconds: 4);
+
   /// The microphone on reads nothing: says why as well as can be told, and turns it off.
+  /// Not where the sound server answers nothing though its connection is up (Linux: a
+  /// computer out of breath): that is no fault of the microphone, which reads again with
+  /// the server. It stays on and is judged from the start once the server answers; the
+  /// person is told, as of a server that went away, when a second list takes as long.
   Future<void> _tellMicUnusable() async {
+    if (_askingWhyNoMic) return;
     final stream = _micStream;
     List<MediaDeviceInfo>? devices;
+    var slow = 0;
+    _askingWhyNoMic = true;
     try {
-      devices = await listDevices();
+      while (true) {
+        final asked = callClock();
+        devices = await listDevices();
+        if (_closed) return;
+        if (!onLinux || callClock().difference(asked) < _listSlow) break;
+        slow++;
+        _trace('sound server does not answer');
+        if (slow == 2) onNotice?.call(l10n.callSoundSystemLost);
+      }
     } catch (e) {
       _trace('devices: $e');
+    } finally {
+      _askingWhyNoMic = false;
+    }
+    if (slow > 0) {
+      _micCheck.reset();
+      if (slow > 1) onNotice?.call(l10n.callSoundSystemBack);
+      return;
     }
     // Turned off, or opened anew, meanwhile: that is judged again from the start.
     if (_closed || !mic || _micStream != stream) return;

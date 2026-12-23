@@ -783,6 +783,41 @@ void main() {
       },
     );
 
+    test('stays on while the sound server answers nothing', () async {
+      pinnedHost = HostSystem.linux;
+      var now = start;
+      callClock = () => now;
+      addTearDown(() {
+        pinnedHost = null;
+        callClock = DateTime.now;
+      });
+      Future<({List<String> said, bool off})> run(List<int> lists) async {
+        final c = Call(group: 'g', me: me);
+        final said = <String>[];
+        var off = false;
+        c.onNotice = said.add;
+        c.onMicUnusable = (_) => off = true;
+        var asked = 0;
+        c.listDevices = () async {
+          now = now.add(Duration(seconds: lists[asked++]));
+          return const <MediaDeviceInfo>[];
+        };
+        await c.tellMicUnusableForTests();
+        expect(asked, lists.length);
+        return (said: said, off: off);
+      }
+
+      // It answers at once: the microphone is at fault.
+      expect((await run([0])).off, isTrue);
+      // It answered nothing for a while: not the microphone.
+      final once = await run([20, 0]);
+      expect(once.off, isFalse);
+      expect(once.said, isEmpty);
+      final long = await run([20, 20, 20, 0]);
+      expect(long.off, isFalse);
+      expect(long.said, [l10n.callSoundSystemLost, l10n.callSoundSystemBack]);
+    });
+
     test('not while the microphone waits for a new description', () {
       // Turned on mid-call: the connection sends voice only once the other side answered,
       // which may take a resend (10 s); nothing is judged until then.

@@ -2776,6 +2776,13 @@ class Call extends ChangeNotifier {
   @visibleForTesting
   MicCheck get micCheckForTests => _micCheck;
 
+  /// Runs [_tellMicUnusable], as with the microphone on, for tests.
+  @visibleForTesting
+  Future<void> tellMicUnusableForTests() {
+    mic = true;
+    return _tellMicUnusable();
+  }
+
   /// Hands a microphone that reads nothing to whoever shows the call, with what to say;
   /// without one, the call says it and turns its microphone off itself.
   void Function(String text)? onMicUnusable;
@@ -2963,6 +2970,9 @@ class Call extends ChangeNotifier {
 
   /// The sound server going away and coming back (Linux), told once each way.
   final _soundServer = SoundServerWatch();
+
+  /// [_tellMicUnusable] is asking for the devices: asked once at a time.
+  bool _askingWhyNoMic = false;
 
   /// Reads the list again once the sound server has been gone long enough to tell.
   Timer? _soundServerAgain;
