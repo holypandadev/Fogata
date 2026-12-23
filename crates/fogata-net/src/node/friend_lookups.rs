@@ -194,7 +194,12 @@ impl Node {
 
     /// Keeps what the sealed names of `peer`, which a lookup running now found, say of it,
     /// also when it is being dialled already (see `StrangerDials::note_names`).
+    /// Not of one reached already, which every answer names again: opening them tries each
+    /// key held.
     pub(super) fn note_announced_names(&mut self, peer: PeerId) {
+        if self.swarm.is_connected(&peer) && !self.only_relayed(&peer) {
+            return;
+        }
         let mut names = self.announced_addresses(peer);
         names.retain(lan::is_name);
         if !names.is_empty() {

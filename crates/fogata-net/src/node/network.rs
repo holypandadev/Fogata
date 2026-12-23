@@ -499,7 +499,11 @@ impl Node {
         let Some(reporters) = self.observed.get(observed) else {
             return;
         };
-        if self.confirmed.contains(observed) {
+        // One taken as that of a NAT that changes the port (see `hard_nat`) is looked at
+        // again: it may be the port the NAT keeps after all (audit 23-Dec).
+        let ip = addr::ip(observed);
+        let known = self.confirmed.contains(observed);
+        if known && (ip.is_none() || self.hard_nat.map(IpAddr::V4) != ip) {
             return;
         }
         let contact = reporters
@@ -533,6 +537,12 @@ impl Node {
             }
             return;
         }
+        if known {
+            tracing::info!(%observed, networks, "this device's NAT keeps its port after all");
+            self.hard_nat = None;
+            self.provided.1 = None;
+            return;
+        }
         tracing::info!(
             %observed,
             reporters = reporters.len(),
@@ -541,7 +551,6 @@ impl Node {
             contact,
             "this device's public address confirmed"
         );
-        let ip = addr::ip(observed);
         // One port seen from several networks: the NAT keeps it after all.
         if self.hard_nat.map(IpAddr::V4) == ip {
             self.hard_nat = None;
@@ -878,6 +887,18 @@ mod tests {
                 report(n, from, &says.parse().unwrap());
             }
             let (hard, both) = (n.hard_nat, (n.has_public(true), n.has_public(false)));
+            // The port taken with the mark, said again from other networks: kept after all.
+            let taken = n
+                .confirmed
+                .iter()
+                .find(|a| udp_port(a) == Some(5002))
+                .cloned();
+            let mark = n.hard_nat;
+            for from in ["203.0.113.40", "192.0.2.41"] {
+                report(n, from, taken.as_ref().expect("the last one was taken"));
+            }
+            assert_eq!(n.hard_nat, None, "the port is the one it keeps");
+            n.hard_nat = mark;
             let four = |a: &Multiaddr| addr::ip(a).is_some_and(|ip| ip.is_ipv4());
             n.confirmed_seen.retain(|a, _| !four(a));
             n.forget_stale_addresses();

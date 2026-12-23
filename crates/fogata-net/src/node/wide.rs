@@ -14,7 +14,9 @@
 //! to that port), and the hard side dials from the socket it came to: an ordinary QUIC
 //! connection, whose handshake proves who answers as in any other dial. Of 64,512 ports with
 //! 256 open, 384 tries miss them all in 22% of cases, two slots' in 5%, three in 1%, and four in
-//! 0.2%. (Two hard NATs would need some 170,000 tries a side: they still need a member.)
+//! 0.2%. (Two hard NATs would need some 170,000 tries a side: they still need a member.) That
+//! is with one peer to reach at each end; with [`PEERS`] at both, each pair has 128 open and 96
+//! tries of a slot, which miss in 83% of cases, and a whole turn's in 39%.
 //!
 //! The easy side must know the hard one's public address and that its NAT is hard: the hard
 //! one puts the address in the names it seals for friends, members and links (see lan.rs),
@@ -25,7 +27,8 @@
 //! in front of it, which keeps it 30 s at least and holds a few thousand for everyone there:
 //! so a slot's [`KNOCKS`] and the hard side's [`HELD`] ports are shared by the peers tried
 //! ([`PEERS`] at most), and not for each (audit 22-Dec, M9: four friends that closed the app
-//! took 9,600 entries in the lab); and after [`IN_A_ROW`] slots the easy side knocks in every
+//! took 9,600 entries in the lab), the same peers for a minute, as each other one tried takes
+//! ports of its own (audit 23-Dec); and after [`IN_A_ROW`] slots the easy side knocks in every
 //! other one only. Past the first [`EAGER`] after a member or friend was found, it is
 //! tried one minute in ten, the same one of the wall clock at both ends; found again after it
 //! was given up (its announcement outlived its app), it counts as found before for
@@ -46,11 +49,12 @@ use tokio::{
 };
 
 use super::{Node, candidates::Budget, friends::Target};
-use crate::{Tasks, addr};
+use crate::{Path, Tasks, addr};
 
 /// Sockets the hard side sends from, each a port of its NAT.
 const SOCKETS: usize = 256;
-/// Ports of the hard side's NAT held open at once, whatever peers they are for.
+/// Ports of the hard side's NAT held open at once, whatever peers they are for: those of the
+/// minute before, with other peers, close by themselves half a minute or more later.
 const HELD: usize = 512;
 /// Ports the easy side tries in a slot, for all peers, over [`KNOCKING`].
 const KNOCKS: u32 = 384;
@@ -78,6 +82,9 @@ const IN_A_ROW: u64 = 4;
 /// How long a peer whose packet came through is left to its dial, before another socket of
 /// this device's is used for it.
 const DIALLING: Duration = Duration::from_secs(10);
+/// A connection not heard from for this long may be of a session that ended: QUIC's keep-alives
+/// come more often.
+const SILENT: Duration = Duration::from_secs(10);
 /// The ports a NAT gives: Linux's, and what most take; none below 1024.
 const FIRST_PORT: u32 = 1024;
 const PORTS: u32 = 65536 - FIRST_PORT;
@@ -111,13 +118,25 @@ fn sockets_for(targets: usize) -> usize {
     (HELD / targets.max(1)).min(SOCKETS)
 }
 
+/// Which turn of [`LATER`] slots `slot` is in: whom and where this device tries stays the
+/// same for a turn, as each change takes as many ports of the router again. One more in each
+/// later turn too, which are [`LATER_EVERY`] slots apart: counted by [`LATER`] they would all
+/// be multiples of ten, and one of four addresses the same one for ever (audit 23-Dec).
+fn turn(slot: u64) -> u64 {
+    if slot % LATER_EVERY < LATER {
+        slot / LATER_EVERY
+    } else {
+        slot / LATER
+    }
+}
+
 /// Where the pair of `a` and `b` stands among others in `slot`, the lowest first: the same
 /// at both ends, so that two with many to try mostly try each other in the same slot; and
-/// another in each slot, so that each pair gets its turn.
+/// another in each [`turn`], so that each pair gets its own.
 fn place(a: &PeerId, b: &PeerId, slot: u64) -> u64 {
     let (a, b) = (a.to_bytes(), b.to_bytes());
     let (low, high) = if a < b { (a, b) } else { (b, a) };
-    let hash = blake3::hash(&[&low[..], &high[..], &slot.to_be_bytes()[..]].concat());
+    let hash = blake3::hash(&[&low[..], &high[..], &turn(slot).to_be_bytes()[..]].concat());
     hash.as_bytes()
         .iter()
         .take(8)
@@ -355,6 +374,11 @@ fn public_v4(address: &Multiaddr) -> Option<SocketAddrV4> {
     if !addr::is_quic(address) || addr::is_local(address) || addr::is_relayed(address) {
         return None;
     }
+    socket_v4(address)
+}
+
+/// The IPv4 address and UDP port in `address`.
+fn socket_v4(address: &Multiaddr) -> Option<SocketAddrV4> {
     let IpAddr::V4(ip) = addr::ip(address)? else {
         return None;
     };
@@ -421,12 +445,12 @@ impl Node {
                     .filter(|a| own.may_dial(a, addr::Reach::OwnNetwork))
                     .filter_map(public_v4)
                     .filter(|at| !own_ips.contains(&IpAddr::V4(*at.ip())))
+                    .filter(|at| !n.reached_at(*at))
                     .collect();
                 at.sort_unstable();
                 at.dedup();
                 if at.len() > ADDRESSES {
-                    // Each its turn, a minute long: every change takes as many ports again.
-                    let first = (slot / LATER) as usize * ADDRESSES % at.len();
+                    let first = turn(slot) as usize * ADDRESSES % at.len();
                     at.rotate_left(first);
                     at.truncate(ADDRESSES);
                 }
@@ -457,6 +481,19 @@ impl Node {
         self.wide.knock(nats, &resting);
     }
 
+    /// Whether a direct QUIC connection from `at` is open and heard from lately. A friend's
+    /// device that started again has the address its session that ended had: once the new one
+    /// is connected, what is still announced of the old one leads nowhere else. A connection
+    /// gone silent does not count: it may be the one that ended.
+    fn reached_at(&self, at: SocketAddrV4) -> bool {
+        self.connections.values().any(|c| {
+            !matches!(c.path, Path::ThroughMember { .. })
+                && addr::is_quic(&c.address)
+                && socket_v4(&c.address) == Some(at)
+                && crate::datagram::silent_for(&c.peer).is_some_and(|d| d < SILENT)
+        })
+    }
+
     /// A peer's packet came to one of the many sockets: it is dialled from it.
     pub(super) fn on_wide_hit(&mut self, hit: Hit) {
         let Hit {
@@ -465,7 +502,9 @@ impl Node {
             socket,
         } = hit;
         peers.retain(|peer| !self.swarm.is_connected(peer) || self.only_relayed(peer));
-        if peers.is_empty() {
+        // The dial goes to whoever answers there: with one of them connected, it would open
+        // another connection to it, slot after slot (audit 23-Dec, M3).
+        if peers.is_empty() || self.reached_at(at) {
             tracing::debug!(%at, "a packet of someone reached already got through many ports");
             return;
         }
@@ -594,6 +633,30 @@ mod tests {
         assert_eq!(places[2].1, [peer[2], peer[5]]);
     }
 
+    /// Whom and where a slot tries stays the same for a turn, and every one of a peer's
+    /// addresses has its own in the later turns too, an hour's tenths apart (audit 23-Dec).
+    #[test]
+    fn a_turn_lasts_and_each_address_gets_one() {
+        let (a, b) = (PeerId::random(), PeerId::random());
+        for first in [0, 6, 54, 60, 6_000] {
+            let places: HashSet<u64> = (first..first + LATER).map(|s| place(&a, &b, s)).collect();
+            assert_eq!(places.len(), 1);
+        }
+        for len in 3..=12 {
+            let (mut later, mut soon) = (HashSet::new(), HashSet::new());
+            for slot in 60_000..66_000 {
+                let first = turn(slot) as usize * ADDRESSES % len;
+                for i in 0..ADDRESSES {
+                    soon.insert((first + i) % len);
+                    if is_turn(None, slot) {
+                        later.insert((first + i) % len);
+                    }
+                }
+            }
+            assert_eq!((later.len(), soon.len()), (len, len));
+        }
+    }
+
     /// With many to try, each has its turn, whatever their number (with 60 of them, a turn
     /// told by the slot alone left 51 out for good), and the two of a pair mostly have it in
     /// the same slot (audit 22-Dec).
@@ -617,7 +680,7 @@ mod tests {
                 theirs.push(me);
                 both += usize::from(first(&peer, &theirs, slot).contains(&me));
             }
-            if turns >= 2_400 {
+            if turns >= 12_000 {
                 break;
             }
         }
@@ -698,6 +761,22 @@ mod tests {
         })
         .await
         .expect("the one that answered was not connected");
+        // What still comes from there, meant for the session that ended, opens no other
+        // connection to the one that runs (audit 23-Dec, M3); nor is it sent to any more.
+        let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        socket.set_nonblocking(true).unwrap();
+        let at = SocketAddrV4::new(Ipv4Addr::LOCALHOST, port);
+        let (reached, dials) = inspect(&here, move |n| {
+            let before = n.punch_dials.len();
+            n.on_wide_hit(Hit {
+                peers: vec![PeerId::random()],
+                at,
+                socket,
+            });
+            (n.reached_at(at), n.punch_dials.len() - before)
+        })
+        .await;
+        assert_eq!((reached, dials), (true, 0));
         here.shutdown().await.unwrap();
         there.shutdown().await.unwrap();
     }

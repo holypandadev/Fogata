@@ -27,6 +27,7 @@ use std::{
     collections::HashMap,
     net::{IpAddr, Ipv4Addr},
     sync::{Arc, Mutex},
+    time::{Duration, Instant},
 };
 
 use fogata_crypto::{DeviceIdentity, DevicePublicKey, random_bytes};
@@ -330,7 +331,11 @@ pub(crate) struct LanKeys(Arc<Mutex<Vec<OpeningKey>>>, Arc<Mutex<HardNats>>);
 
 /// Peers whose names said they are behind a NAT that gives a new port for every
 /// destination, and its public address.
-type HardNats = HashMap<PeerId, Ipv4Addr>;
+type HardNats = HashMap<PeerId, (Ipv4Addr, Instant)>;
+
+/// How long such a peer stays one when other names of it say nothing of its NAT: the nodes a
+/// lookup asks answer one after the other, and one may still hold older names (audit 23-Dec).
+const HARD_KEPT: Duration = Duration::from_secs(60);
 
 /// Such peers kept at most.
 const MAX_HARD_NATS: usize = 256;
@@ -349,7 +354,7 @@ impl LanKeys {
     /// The public address of the NAT `peer` is behind, when its last names said that NAT gives
     /// it a new port for every destination.
     pub(crate) fn hard_nat(&self, peer: &PeerId) -> Option<Ipv4Addr> {
-        crate::locked(&self.1).get(peer).copied()
+        crate::locked(&self.1).get(peer).map(|(at, _)| *at)
     }
 
     /// The keys that open names for a dial to `peer`.
@@ -376,10 +381,15 @@ impl LanKeys {
                     if hard.len() >= MAX_HARD_NATS && !hard.contains_key(&peer) {
                         hard.clear();
                     }
-                    hard.insert(peer, at);
+                    hard.insert(peer, (at, Instant::now()));
                 }
+                // Names no key here opens (anyone may announce some) say nothing at all.
                 None => {
-                    hard.remove(&peer);
+                    if (hard.get(&peer)).is_some_and(|(_, said)| said.elapsed() >= HARD_KEPT)
+                        && names.iter().any(|name| open_keyed(name, &keys).is_some())
+                    {
+                        hard.remove(&peer);
+                    }
                 }
             }
         }
@@ -451,10 +461,19 @@ mod tests {
         // The names nobody opens are as long as the one that holds something.
         let lengths: HashSet<usize> = hard.iter().map(|n| n.to_string().len()).collect();
         assert_eq!(lengths.len(), 1);
-        // A dial with no announcement at hand changes nothing; one without it, does.
+        // A dial with no announcement at hand changes nothing, nor do older names another
+        // node of the same lookup gives, nor ever some that no key here opens; names without
+        // it a while later do.
+        let without = names(31234, &[local], &[key]);
+        let nobodys = names(31234, &[local], &[key_of(&[9u8; 32])]);
         keys.open_all(&[], Some(peer));
+        keys.open_all(&without, Some(peer));
         assert_eq!(keys.hard_nat(&peer), Some(public));
-        keys.open_all(&names(31234, &[local], &[key]), Some(peer));
+        let long_ago = Instant::now().checked_sub(HARD_KEPT).unwrap();
+        crate::locked(&keys.1).get_mut(&peer).unwrap().1 = long_ago;
+        keys.open_all(&nobodys, Some(peer));
+        assert_eq!(keys.hard_nat(&peer), Some(public));
+        keys.open_all(&without, Some(peer));
         assert_eq!(keys.hard_nat(&peer), None);
     }
 
