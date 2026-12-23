@@ -810,9 +810,16 @@ void main() {
       // It answers at once: the microphone is at fault.
       expect((await run([0])).off, isTrue);
       // It answered nothing for a while: not the microphone.
-      final once = await run([20, 0]);
-      expect(once.off, isFalse);
-      expect(once.said, isEmpty);
+      for (final lists in [
+        [20, 0],
+        // It went on as the list waited.
+        [2, 0],
+        [2, 2, 0],
+      ]) {
+        final once = await run(lists);
+        expect(once.off, isFalse);
+        expect(once.said, isEmpty);
+      }
       final long = await run([20, 20, 20, 0]);
       expect(long.off, isFalse);
       expect(long.said, [l10n.callSoundSystemLost, l10n.callSoundSystemBack]);

@@ -889,20 +889,24 @@ extension _LocalMedia on Call {
     }
   }
 
-  /// A list of the devices that takes this long comes from a sound server that answers
-  /// nothing (the voice engine gives each question to it up 5 s later).
-  static const _listSlow = Duration(seconds: 4);
+  /// A list of the devices that takes this long was held by a sound server that answered
+  /// nothing: one that does lists them in milliseconds. A server that goes on while the
+  /// list waits holds it for as little as was left, so this is short: a microphone at
+  /// fault is only told 8 s later, by the next check.
+  static const _listSlow = Duration(seconds: 1);
 
   /// The microphone on reads nothing: says why as well as can be told, and turns it off.
   /// Not where the sound server answers nothing though its connection is up (Linux: a
   /// computer out of breath): that is no fault of the microphone, which reads again with
   /// the server. It stays on and is judged from the start once the server answers; the
-  /// person is told, as of a server that went away, when a second list takes as long.
+  /// person is told, as of a server that went away, when a second list is held too.
   Future<void> _tellMicUnusable() async {
     if (_askingWhyNoMic) return;
     final stream = _micStream;
     List<MediaDeviceInfo>? devices;
     var slow = 0;
+    var told = false;
+    final since = callClock();
     _askingWhyNoMic = true;
     try {
       while (true) {
@@ -912,7 +916,12 @@ extension _LocalMedia on Call {
         if (!onLinux || callClock().difference(asked) < _listSlow) break;
         slow++;
         _trace('sound server does not answer');
-        if (slow == 2) onNotice?.call(l10n.callSoundSystemLost);
+        if (!told &&
+            slow > 1 &&
+            callClock().difference(since) >= SoundServerWatch.tellAfter) {
+          told = true;
+          onNotice?.call(l10n.callSoundSystemLost);
+        }
       }
     } catch (e) {
       _trace('devices: $e');
@@ -921,7 +930,7 @@ extension _LocalMedia on Call {
     }
     if (slow > 0) {
       _micCheck.reset();
-      if (slow > 1) onNotice?.call(l10n.callSoundSystemBack);
+      if (told) onNotice?.call(l10n.callSoundSystemBack);
       return;
     }
     // Turned off, or opened anew, meanwhile: that is judged again from the start.
