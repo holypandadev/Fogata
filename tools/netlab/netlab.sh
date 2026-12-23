@@ -51,6 +51,7 @@ SCENARIOS=(selftest punch-load punch-load-hard cone-cone cone-cone-member cone-s
     friends-link-two-routers-back friends-code-two-routers friends-code-two-routers-back
     friends-link-symmetric friends-link-symmetric-back
     friends-link-symmetric-cone friends-link-symmetric-cone-back
+    friends-link-symmetric-cone-late
     friends-later friends-later-code
     friends-remove friends-ex-mutual room-files network-check network-check-negative fake-observed inbound-flood
     silent-flood tcp-known tcp-slow mdns-flood mdns-stale dht-liars media-silent lan-first-contact lan-first-contact-quiet lan-sealed direct-apart transfer-cone-cone transfer-lan transfer-cone-symmetric transfer-symmetric-symmetric
@@ -1073,7 +1074,8 @@ print(" ".join(g["group_id"] for g in groups if g.get("moved_from") == sys.argv[
         # link and must dial B itself, found announced under the link; -back, B shows it
         # and A dials the address in it. -symmetric-cone (and -back): B behind a cone NAT,
         # which lets in only what comes from where it sent: they meet by the punch of many
-        # ports.
+        # ports. -late: B comes back 10 s after A, which punches first towards the B that
+        # ended, announced at the same address.
         inviter=A adder=B wait=200
         case $SCENARIO in
             *-two-routers*)
@@ -1086,7 +1088,8 @@ print(" ".join(g["group_id"] for g in groups if g.get("moved_from") == sys.argv[
                 case $SCENARIO in
                     friends-link-symmetric | friends-link-symmetric-back)
                         public_host B 203.0.113.22 ;;
-                    friends-link-symmetric-cone | friends-link-symmetric-cone-back)
+                    friends-link-symmetric-cone | friends-link-symmetric-cone-back | \
+                        friends-link-symmetric-cone-late)
                         nat_host B 203.0.113.22 cone ;;
                     *) echo "unknown scenario $SCENARIO" >&2; exit 2 ;;
                 esac
@@ -1128,6 +1131,7 @@ print(" ".join(g["group_id"] for g in groups if g.get("moved_from") == sys.argv[
         for device in A B; do
             bin=$BIN_A
             [[ $device == B ]] && bin=$BIN_B
+            [[ $device == B && $SCENARIO == *-late ]] && sleep 10
             ip netns exec "$device" timeout 100 "$bin" --data-dir "$WORK/data-$device" friends online \
                 --no-mdns $BOOT > "$WORK/$device-online.out" 2>&1 &
             PIDS+=($!)
@@ -1136,7 +1140,7 @@ print(" ".join(g["group_id"] for g in groups if g.get("moved_from") == sys.argv[
         echo "=== $SCENARIO"
         for file in $inviter-invite $adder-add A-online B-online; do
             echo "--- $file"
-            grep -E '^[0-9:]{8} [-+?·]' "$WORK/$file.out" | grep -v 'waiting for a friend' || true
+            grep -E '^[0-9:]{8} [-+?·]|through many ports' "$WORK/$file.out" | grep -v 'waiting for a friend' || true
         done
         # Met at a local address: said when the new friend came online, or (should its path
         # not be known yet then) when both came back later.

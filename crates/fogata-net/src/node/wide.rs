@@ -39,12 +39,7 @@ use std::{
 };
 
 use futures::{StreamExt, stream::FuturesUnordered};
-use libp2p::{
-    Multiaddr, PeerId,
-    multiaddr::Protocol,
-    quic::Sockets,
-    swarm::dial_opts::{DialOpts, PeerCondition},
-};
+use libp2p::{Multiaddr, PeerId, multiaddr::Protocol, quic::Sockets, swarm::dial_opts::DialOpts};
 use tokio::{
     net::UdpSocket,
     sync::{mpsc, watch},
@@ -295,6 +290,7 @@ async fn hold(mut told: watch::Receiver<Targets>, hits: mpsc::Sender<Hit>) {
                 let mut numbers: Vec<usize> = sockets.keys().copied().collect();
                 numbers.sort_unstable();
                 numbers.retain(|i| *i < sockets_for(targets.len()));
+                tracing::debug!(ports = numbers.len(), ?targets, "holding ports open");
                 for (sent, i) in numbers.into_iter().enumerate() {
                     let socket = &sockets[&i];
                     for (at, _) in &targets {
@@ -326,7 +322,10 @@ async fn hold(mut told: watch::Receiver<Targets>, hits: mpsc::Sender<Hit>) {
                             return;
                         }
                     }
-                    _ => {
+                    target => {
+                        if let Some((at, _)) = target {
+                            tracing::debug!(%at, "another packet through many ports, one being dialled");
+                        }
                         if let Some(socket) = sockets.get(&i) {
                             hearing.push(heard(i, socket.clone()));
                         }
@@ -466,9 +465,10 @@ impl Node {
             socket,
         } = hit;
         peers.retain(|peer| !self.swarm.is_connected(peer) || self.only_relayed(peer));
-        let Some(&peer) = peers.first() else {
+        if peers.is_empty() {
+            tracing::debug!(%at, "a packet of someone reached already got through many ports");
             return;
-        };
+        }
         tracing::info!(
             ?peers,
             "a hole punch through many ports got through; dialling"
@@ -483,21 +483,14 @@ impl Node {
             self.punching.insert(*peer, Instant::now());
         }
         // Beside the slot's own dial, which goes from a port the other end does not expect.
-        // With several at the address, whoever answers there is the one that runs now, and
-        // its handshake says which: a dial to one that ended would fail, and the socket whose
-        // packet got through with it.
-        let opts = if peers.len() == 1 {
-            DialOpts::peer_id(peer)
-                .addresses(vec![address])
-                .condition(PeerCondition::Always)
-                .allocate_new_port()
-                .build()
-        } else {
-            DialOpts::unknown_peer_id()
-                .address(address)
-                .allocate_new_port()
-                .build()
-        };
+        // Whoever answers there is the one that runs now, and its handshake says who: a dial
+        // to one that ended would fail, and the socket whose packet got through with it. So
+        // even with one known there: a friend that started again a moment ago is punched
+        // back before its new session is found here.
+        let opts = DialOpts::unknown_peer_id()
+            .address(address)
+            .allocate_new_port()
+            .build();
         self.punch_dials.insert(opts.connection_id());
         if let Err(e) = self.swarm.dial(opts) {
             tracing::debug!(%at, "the dial did not start: {e}");
@@ -658,6 +651,55 @@ mod tests {
         .await;
         assert_eq!(tried, (1, 0, 0));
         node.shutdown().await.unwrap();
+    }
+
+    /// A friend that started again answers a punch meant for its session that ended, the only
+    /// one known here yet: it is connected all the same (one run in a hundred of the lab's
+    /// friends-link-symmetric-cone failed so).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn whoever_answers_a_punch_is_connected() {
+        use crate::node::tests::{inspect, lone_member};
+        let ((here, _), (there, _)) = (lone_member(), lone_member());
+        let (now, port) = tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                let at = inspect(&there, |n| {
+                    let port = n.listen_addrs.iter().find_map(|a| {
+                        let quic = a.iter().any(|p| p == Protocol::QuicV1);
+                        a.iter().find_map(|p| match p {
+                            Protocol::Udp(port) if quic => Some(port),
+                            _ => None,
+                        })
+                    });
+                    port.map(|port| (n.local_peer(), port))
+                })
+                .await;
+                match at {
+                    Some(at) => break at,
+                    None => tokio::time::sleep(Duration::from_millis(20)).await,
+                }
+            }
+        })
+        .await
+        .expect("it does not listen");
+        let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        socket.set_nonblocking(true).unwrap();
+        inspect(&here, move |n| {
+            n.on_wide_hit(Hit {
+                peers: vec![PeerId::random()],
+                at: SocketAddrV4::new(Ipv4Addr::LOCALHOST, port),
+                socket,
+            });
+        })
+        .await;
+        tokio::time::timeout(Duration::from_secs(20), async {
+            while !inspect(&here, move |n| n.swarm.is_connected(&now)).await {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the one that answered was not connected");
+        here.shutdown().await.unwrap();
+        there.shutdown().await.unwrap();
     }
 
     #[test]
