@@ -187,7 +187,7 @@ impl GroupLog {
         // steps as `settled`, which they are checked against. What an entry is told by is
         // taken from the group as it goes, not from a copy of it at each entry, which would
         // cost the length of the log at every entry.
-        let over = &self.full().budget.over;
+        let over = |h: &EntryHash| self.is_over(h);
         let held = self.settled_cache().held.clone();
         let place = &self.full().order.place;
         let mut state = GroupState::default();
@@ -206,7 +206,7 @@ impl GroupLog {
                 continue;
             }
             let undone = outranked.get(&hash).and_then(loss);
-            if over.contains(&hash) {
+            if over(&hash) {
                 state.refuse(hash, PAST_RUN);
                 continue;
             }
@@ -317,7 +317,7 @@ impl GroupLog {
         let mut out = Vec::new();
         // The main entries, step by step, each against the group just before it: the same
         // steps as `settled`, which they are checked against.
-        let over = &self.full().budget.over;
+        let over = |h: &EntryHash| self.is_over(h);
         let held = self.settled_cache().held.clone();
         let mut state = GroupState::default();
         for hash in self.ordered() {
@@ -336,7 +336,7 @@ impl GroupLog {
             }
             let before = state.clone();
             let undone = outranked.get(&hash).and_then(loss);
-            if over.contains(&hash) {
+            if over(&hash) {
                 state.refuse(hash, PAST_RUN);
                 continue;
             }

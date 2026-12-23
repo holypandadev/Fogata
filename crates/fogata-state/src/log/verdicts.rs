@@ -38,8 +38,9 @@ use crate::{
 /// that holds a member's share, not only a full one. 7: at level seven, what was signed off
 /// the raise to seven counts in its author's share, and of moves made apart the one by the
 /// member above applies. 8: at level seven, a move of each member goes past the ceiling, and
-/// which applies is settled on the ladder the group has with none.
-pub(crate) const JUDGING: u32 = 8;
+/// which applies is settled on the ladder the group has with none. 9: at level seven, what
+/// a move is signed on applies with it though a flood puts it past the ceiling.
+pub(crate) const JUDGING: u32 = 9;
 
 /// What [`Verdicts`] start with, and their format.
 /// The highest level a copy up to beta 14 judges at: a raise past it that such a copy

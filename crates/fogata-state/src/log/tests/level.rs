@@ -1748,7 +1748,7 @@ const JUDGED_SEVEN: &str = include_str!("level-seven.txt");
 /// changes the digest, and comes with a new `JUDGING`, so that what a copy judged before
 /// counts for nothing.
 const JUDGING_ON: (u32, &str) = (
-    8,
+    9,
     "6e98b81465691cda1176cb8b8f4fd175812c62d9964745cc67cfec762bae18e5",
 );
 

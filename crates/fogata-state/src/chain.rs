@@ -224,11 +224,11 @@ impl GroupLog {
             return chain;
         }
         let outranked = self.outranked_commits(&order);
-        let over = &self.full().budget.over;
+        let over = |h: &EntryHash| self.is_over(h);
         let mut nodes: BTreeMap<EntryHash, Node> = BTreeMap::new();
         for hash in &order {
             // Past its author's run it applies to nothing, and a device may let it go.
-            let judged = if over.contains(hash) {
+            let judged = if over(hash) {
                 Err(PAST_RUN)
             } else if outranked.contains(hash) {
                 Err("signed apart from its author's removal")

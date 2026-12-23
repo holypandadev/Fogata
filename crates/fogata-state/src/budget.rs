@@ -66,6 +66,11 @@
 //! goes past the ceiling, [`MOVES_IN_RESERVE`] at most, those of the members highest on the
 //! ladder where they wrote them. Otherwise one by a member below, signed late on what it saw
 //! before, would take the only room and put the move the members followed past the ceiling.
+//! Such a move brings in everything it is signed on, held by nothing: under the ceiling
+//! where it was written, those entries are past it once a member fills the log on what it
+//! saw before them. They apply again with the move that applies
+//! ([`crate::cache::Settled::back`]), and count nowhere, so that a removal written apart from
+//! it still finds the slack.
 //!
 //! From level seven, in a log ordered at it, the hybrid boxes of a rotation that counts (its
 //! author's `Rotate` or `Remove`, part of a run, which they are signed on directly, the first
@@ -420,6 +425,11 @@ impl Budget {
         self.level
     }
 
+    /// The entries past the ceiling, or their author's share.
+    pub(crate) fn past_ceiling(&self) -> &Entries {
+        &self.past_ceiling
+    }
+
     /// Why entry `hash`, one of [`Self::over`], applies to nothing.
     pub(crate) fn why_over(&self, hash: &EntryHash) -> &'static str {
         if self.past_share.contains(hash) {
@@ -750,8 +760,16 @@ impl Budget {
                 }
             }
         }
-        let (cost, brings) = self.charge_run(log, entry, kind, bytes).ok_or(PAST_RUN)?;
-        if at_five {
+        // From seven, a move that goes into the reserve brings in all it is signed on, held
+        // by nothing and counted nowhere: every copy keeps those entries for it anyway
+        // ([`Self::reserves`]), and where it was written they fit (`placed` is `None` there,
+        // and it is held as before). Otherwise whoever fills the log on what they saw before
+        // them puts them past the ceiling, and the move with them.
+        let brings_all = first_move && self.level >= Level::Seven && placed.is_some();
+        let (cost, brings) = self
+            .charge_run(log, entry, kind, bytes, brings_all)
+            .ok_or(PAST_RUN)?;
+        if at_five && !brings_all {
             let past = |more: RunRoom| {
                 self.total_entries.saturating_add(cost.entries)
                     > self.ceiling.entries.saturating_add(more.entries)
@@ -792,13 +810,15 @@ impl Budget {
         Ok((cost, brings))
     }
 
-    /// [`Self::charge`] for the run alone: `None` if past it.
+    /// [`Self::charge`] for the run alone: `None` if past it. What an entry that `brings_all`
+    /// brings in is not counted.
     fn charge_run(
         &self,
         log: &GroupLog,
         entry: &Entry,
         kind: Kind,
         bytes: usize,
+        brings_all: bool,
     ) -> Option<(RunRoom, Vec<EntryHash>)> {
         let payer = self.payer_of(log, entry).device;
         let mut left = self.runs.get(&payer).map_or(self.room, |run| RunRoom {
@@ -830,11 +850,13 @@ impl Budget {
             let Some(before) = log.entries.get(&hash) else {
                 continue;
             };
-            let len = log.encoded_len(&hash);
-            left.entries = left.entries.checked_sub(1)?;
-            left.bytes = left.bytes.checked_sub(len)?;
-            cost.entries += 1;
-            cost.bytes += len;
+            if !brings_all {
+                let len = log.encoded_len(&hash);
+                left.entries = left.entries.checked_sub(1)?;
+                left.bytes = left.bytes.checked_sub(len)?;
+                cost.entries += 1;
+                cost.bytes += len;
+            }
             brings.push(hash);
             todo.extend(before.parents.iter().copied());
         }

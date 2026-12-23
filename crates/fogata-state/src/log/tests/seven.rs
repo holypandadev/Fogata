@@ -1220,3 +1220,122 @@ fn a_move_to_a_log_nobody_has_is_got_out_of_with_no_room_left() {
         }
     }
 }
+
+/// `n` renames by `who`, one on the other, with a client that no ceiling of its own holds.
+fn flood_by(log: &mut GroupLog, who: &Device, n: u64) -> Vec<Entry> {
+    (0..n)
+        .map(|k| {
+            let name = format!("f{k}");
+            let on = log.heads();
+            let t = 90_000 + k;
+            let e = Entry::sign(&who.id, log.group_id(), on, t, Body::Rename { name });
+            log.insert(e.clone()).unwrap();
+            e
+        })
+        .collect()
+}
+
+/// A member below fills the log on what it saw long before the move the others followed, so
+/// that hundreds of entries that move is signed on go past the ceiling: more than the slack
+/// and the reserve hold. The move stays, whether the flood comes alone or with a move of its
+/// author's, and the group is the one it saw (audit 23-Dec, H1).
+#[test]
+fn a_flood_from_below_never_takes_a_followed_move_away() {
+    let (mut log, ana, bea, _) = with_keys(Level::Seven);
+    log.set_ceiling(700, CEILING.bytes);
+    let past = log.clone();
+    let mut t = 100;
+    while !log.may_move(&bea.key()) {
+        rename_by(&mut log, &ana, t).unwrap();
+        t += 1;
+    }
+    let name = log.state().name.clone();
+    let new = log.new_log_for_move(&ana.id, 5000).unwrap();
+    let followed = log.move_to(&ana.id, &new, 5001).unwrap();
+    let mut hers = past.clone();
+    let mut sent = Vec::new();
+    while !hers.may_move(&bea.key()) {
+        sent.extend(flood_by(&mut hers, &bea, 1));
+    }
+    let other = hers.new_log_for_move(&bea.id, 95_000).unwrap();
+    let taken = hers.move_to(&bea.id, &other, 95_001).unwrap();
+    let check = |at: &GroupLog, what: &str| {
+        let won = whose(at, &[("Ana's", &followed), ("Bea's", &taken)]);
+        assert_eq!(won, "Ana's", "{what}");
+        let past = at.full().budget.past_ceiling().len();
+        assert!(past > 320, "{past} past the ceiling");
+        assert_eq!(at.state().name, name);
+        at.follows(&new).unwrap();
+    };
+    log.insert_all(sent);
+    check(&log, "the flood alone");
+    log.insert(taken.clone()).unwrap();
+    for at in and_afresh(&log) {
+        check(&at, "with a move of Bea's");
+    }
+}
+
+/// A manager moved down the ladder does not get its place back for a move by filling the log
+/// on what it saw before that, which puts its way down past the ceiling: which move applies
+/// is settled on all each of them is signed on (audit 23-Dec, H1).
+#[test]
+fn a_flood_undoes_no_way_down_the_ladder_for_a_move() {
+    let (mut log, ana, bea, carlos) = with_keys(Level::Seven);
+    log.append(&ana.id, Body::SetManagers { first: Some(3) }, 30)
+        .unwrap();
+    log.set_ceiling(200, CEILING.bytes);
+    let past = log.clone();
+    assert!(log.state().outranks(&bea.key(), &carlos.key()));
+    let mut t = 100;
+    while !log.may_move(&carlos.key()) {
+        rename_by(&mut log, &ana, t).unwrap();
+        t += 1;
+    }
+    log.append(&ana.id, Body::Demote { member: bea.key() }, 4000)
+        .unwrap();
+    let new = log.new_log_for_move(&carlos.id, 5000).unwrap();
+    let followed = log.move_to(&carlos.id, &new, 5001).unwrap();
+    let mut hers = past;
+    let mut sent = Vec::new();
+    while !hers.may_move(&bea.key()) {
+        sent.extend(flood_by(&mut hers, &bea, 1));
+    }
+    let other = hers.new_log_for_move(&bea.id, 95_000).unwrap();
+    let taken = hers.move_to(&bea.id, &other, 95_001).unwrap();
+    sent.push(taken.clone());
+    log.insert_all(sent);
+    for at in and_afresh(&log) {
+        let won = whose(&at, &[("Carlos's", &followed), ("Bea's", &taken)]);
+        assert_eq!(won, "Carlos's");
+        assert!(at.state().outranks(&carlos.key(), &bea.key()));
+        at.follows(&new).unwrap();
+    }
+}
+
+/// However many moves one manager writes, none of which holds, each later change settles the
+/// log only a few times (audit 23-Dec, M2).
+#[test]
+fn many_moves_of_one_member_cost_little() {
+    let (mut log, ana, bea, _) = with_keys(Level::Seven);
+    log.set_ceiling(log.fill().entries + 90, CEILING.bytes);
+    let mut t = 100;
+    while !log.may_move(&bea.key()) {
+        rename_by(&mut log, &ana, t).unwrap();
+        t += 1;
+    }
+    let on = log.heads();
+    let mut anas = log.clone();
+    let mut all = vec![anas.remove(&ana.id, bea.key(), 50_000).unwrap()];
+    all.extend((0..60).map(|k| {
+        let to = GroupId::random().unwrap();
+        let body = Moved { to, setup: [k; 32] }.body();
+        Entry::sign(&bea.id, log.group_id(), on.clone(), 40_000, body)
+    }));
+    log.insert_all(all);
+    drop(log.state());
+    log.work_out_again();
+    crate::work::Work::start();
+    drop(log.state());
+    let settled = crate::work::Work::done().settled;
+    assert!(settled <= 12, "{settled} times");
+}

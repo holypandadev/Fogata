@@ -5,6 +5,7 @@
 //! again from the first place it can move, and the group from the start, when asked.
 
 use std::{
+    borrow::Cow,
     cell::OnceCell,
     cmp::Reverse,
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
@@ -90,7 +91,16 @@ pub(crate) struct Settled {
     pub(crate) still: bool,
     /// The rotations and removals held to level four (see [`GroupLog::held_to_four`]).
     pub(crate) held: Arc<BTreeSet<EntryHash>>,
+    /// Entries past the ceiling that apply all the same: those the move that applies is
+    /// signed on, which were under it where that move was written (see
+    /// [`GroupLog::settle_holding`]).
+    pub(crate) back: Arc<Entries>,
 }
+
+/// Most moves of one member tried in a log, in case the first do not hold (written before
+/// it was taken out and let in again, say): each costs settling the whole log, and one
+/// manager may write as many as the log holds.
+const MOVES_TRIED_EACH: usize = 4;
 
 /// Which moves of a log may apply as it is settled (see [`GroupLog::settle_holding`]).
 #[derive(Clone, Copy)]
@@ -156,6 +166,9 @@ pub(crate) struct Cache {
     /// Where the author of a move stood where it wrote it (see
     /// [`GroupLog::reserved_moves`]), fixed as [`Self::judged`] is.
     ranks: Arc<Mutex<HashMap<EntryHash, usize>>>,
+    /// What was past the ceiling where a move was written (see
+    /// [`GroupLog::back_with`]), fixed as [`Self::judged`] is.
+    past: Arc<Mutex<HashMap<EntryHash, Arc<Entries>>>>,
     /// Boxes this device opened, by entry and device, and what each gave: opening one costs
     /// a key agreement, and a box never changes.
     opened: Opened,
@@ -169,6 +182,7 @@ impl Cache {
             judged: self.judged.clone(),
             views: self.views.clone(),
             ranks: self.ranks.clone(),
+            past: self.past.clone(),
             opened: self.opened.clone(),
             ..Self::default()
         }
@@ -227,7 +241,20 @@ fn orders_again(entry: &crate::entry::Entry, at: Level) -> bool {
     named > Some(at) || (at >= Level::Seven && named >= Some(Level::Seven))
 }
 
+/// The entries `budget` holds past a run or the ceiling, but those in `back`.
+fn over_but<'a>(budget: &'a Budget, back: &Entries) -> Cow<'a, Entries> {
+    if back.is_empty() {
+        return Cow::Borrowed(&budget.over);
+    }
+    Cow::Owned((budget.over.iter().filter(|h| !back.contains(*h)).copied()).collect())
+}
+
 impl GroupLog {
+    /// Whether entry `hash` is past its author's run or the ceiling, and applies to nothing.
+    pub(crate) fn is_over(&self, hash: &EntryHash) -> bool {
+        self.full().budget.over.contains(hash) && !self.settled_cache().back.contains(hash)
+    }
+
     pub(crate) fn full(&self) -> &Full {
         self.cache.full.get_or_init(|| {
             let all: Vec<EntryHash> = self.entries.keys().copied().collect();
@@ -266,8 +293,9 @@ impl GroupLog {
     pub(crate) fn stands_cache(&self) -> &Arc<Stands> {
         self.cache.stands.get_or_init(|| {
             let full = self.full();
-            let settled = &self.settled_cache().state;
-            Arc::new(self.stands_of(&full.order, settled, &full.budget.over))
+            let settled = self.settled_cache();
+            let over = over_but(&full.budget, &settled.back);
+            Arc::new(self.stands_of(&full.order, &settled.state, &over))
         })
     }
 
@@ -292,7 +320,7 @@ impl GroupLog {
                 if !entry.body.is_room_rule() {
                     continue;
                 }
-                if full.budget.over.contains(hash) {
+                if self.is_over(hash) {
                     state.refuse(*hash, full.budget.why_over(hash));
                 } else if moved.as_ref().is_some_and(|before| !before.contains(hash)) {
                     state.refuse(*hash, crate::state::MOVED_AWAY);
@@ -984,7 +1012,15 @@ impl GroupLog {
     /// to (audit 21-Dec, CS201). That ladder is the one the group has with no move applied at
     /// all, so which move applies never changes it (audit 22-Dec, M2); a member no longer in it
     /// (removed apart from its move) goes after the others. A move that does not hold where
-    /// it alone may apply (a loss before it outranks it) leaves it to the next, for good.
+    /// it alone may apply (a loss before it outranks it) leaves it to the next, for good, and
+    /// of each member only the first [`MOVES_TRIED_EACH`] are tried, the one that goes into
+    /// the reserve first.
+    ///
+    /// The ceiling decides none of it (audit 23-Dec, H1): what a move is signed on applies
+    /// with it though a flood its author had not seen puts those entries past the ceiling
+    /// ([`Self::back_with`]), and on the ladder that settles which move applies, what each of
+    /// them is signed on. Otherwise a member below could undo its own way down the ladder, or
+    /// the other author's way up, by filling the log on what it saw before.
     fn settle_holding(
         &self,
         order: &Order,
@@ -992,44 +1028,99 @@ impl GroupLog {
         held: Arc<BTreeSet<EntryHash>>,
     ) -> Settled {
         if budget.level() < Level::Seven || !budget.has_moves() {
-            return self.settle_moving(order, budget, held, Moving::First);
+            return self.settle_moving(order, budget, held, Moving::First, Entries::default());
         }
-        let unmoved = self.settle_moving(order, budget, held.clone(), Moving::None);
-        let mut moves: Vec<(usize, EntryHash)> = (order.hashes.iter())
+        let mut by: HashMap<DevicePublicKey, usize> = HashMap::new();
+        let mut moves: Vec<EntryHash> = (order.hashes.iter())
             .filter(|h| Moved::of(&self.entries[*h].body).is_some())
             .filter(|h| !budget.over.contains(*h) && self.moves(h))
-            .filter_map(|h| {
-                let author = &self.entries[h].author;
-                let rank = unmoved.state.rank(author).unwrap_or(usize::MAX);
-                (!self.left(author)).then_some((rank, *h))
-            })
+            .copied()
             .collect();
-        // Those of one member, and of members no longer in, stay as the order has them.
-        moves.sort_by_key(|(rank, _)| *rank);
-        for (_, hash) in moves {
-            let settled = self.settle_moving(order, budget, held.clone(), Moving::Only(hash));
+        // Those of one member, but the one in the reserve, and of members no longer in, stay
+        // as the order has them.
+        moves.sort_by_key(|h| !budget.reserves(h));
+        moves.retain(|h| {
+            let tried = by.entry(self.entries[h].author).or_default();
+            *tried += 1;
+            *tried <= MOVES_TRIED_EACH
+        });
+        by.retain(|author, _| !self.left(author));
+        moves.retain(|h| by.contains_key(&self.entries[h].author));
+        moves.sort_by_key(|h| order.place[h]);
+        let backs: HashMap<EntryHash, Entries> =
+            (moves.iter().map(|h| (*h, self.back_with(h, budget)))).collect();
+        let all: Entries = backs.values().flatten().copied().collect();
+        let on = self.settle_moving(order, budget, held.clone(), Moving::None, all);
+        moves.sort_by_key(|h| {
+            let author = &self.entries[h].author;
+            let rank = on.state.rank(author).unwrap_or(usize::MAX);
+            (rank, !budget.reserves(h))
+        });
+        for hash in moves {
+            let back = backs[&hash].clone();
+            let settled = self.settle_moving(order, budget, held.clone(), Moving::Only(hash), back);
             if settled.still && settled.state.moved.is_some() {
                 return settled;
             }
         }
-        unmoved
+        if on.back.is_empty() {
+            return on;
+        }
+        self.settle_moving(order, budget, held, Moving::None, Entries::default())
     }
 
-    /// [`Self::settle_holding`], where of the moves those `moving` says may apply.
+    /// Of the entries `budget` holds past the ceiling, those move `hash` is signed on, directly
+    /// or through others, that were not past it where that move was written: they apply with
+    /// it. Every copy that keeps the move keeps them.
+    fn back_with(&self, hash: &EntryHash, budget: &Budget) -> Entries {
+        if budget.past_ceiling().is_empty() {
+            return Entries::default();
+        }
+        let before = self.ancestors(hash);
+        let mut back: Entries = (before.iter())
+            .filter(|h| budget.past_ceiling().contains(*h))
+            .copied()
+            .collect();
+        if back.is_empty() {
+            return back;
+        }
+        let lock = || {
+            self.cache
+                .past
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+        };
+        let noted = lock().get(hash).cloned();
+        let past = noted.unwrap_or_else(|| {
+            let judged = !self.unjudged.contains(hash) && before.is_disjoint(&self.unjudged);
+            let (_, there) = self.view_of(before.into_iter().collect());
+            let past = Arc::new(there.past_ceiling().clone());
+            if judged {
+                lock().insert(*hash, past.clone());
+            }
+            past
+        });
+        back.retain(|h| !past.contains(h));
+        back
+    }
+
+    /// [`Self::settle_holding`], where of the moves those `moving` says may apply, and the
+    /// entries in `back` do though they are past the ceiling.
     fn settle_moving(
         &self,
         order: &Order,
         budget: &Budget,
         held: Arc<BTreeSet<EntryHash>>,
         moving: Moving,
+        back: Entries,
     ) -> Settled {
-        let over = &budget.over;
+        let over: &Entries = &over_but(budget, &back);
         #[cfg(any(test, feature = "counts"))]
         crate::work::settled();
         let hashes = &order.hashes;
         let graph = OnceCell::new();
         let mut outranked = BTreeMap::new();
-        let mut state = self.apply_in_order(order, &outranked, budget, &held, moving);
+        let mut state = self.apply_in_order(order, &outranked, (budget, over), &held, moving);
         // Losses come from what applied, and what applies depends on what was refused: go on
         // until nothing changes. A loss is only ever signed by someone above, so that comes
         // within a round for each loss; past that, the last round stands, the same everywhere.
@@ -1051,13 +1142,14 @@ impl GroupLog {
                 break;
             }
             outranked = next;
-            state = self.apply_in_order(order, &outranked, budget, &held, moving);
+            state = self.apply_in_order(order, &outranked, (budget, over), &held, moving);
         }
         Settled {
             state: Arc::new(state),
             outranked,
             still,
             held,
+            back: Arc::new(back),
         }
     }
 
@@ -1067,7 +1159,7 @@ impl GroupLog {
         &self,
         order: &Order,
         outranked: &BTreeMap<EntryHash, EntryHash>,
-        budget: &Budget,
+        (budget, over): (&Budget, &Entries),
         held: &BTreeSet<EntryHash>,
         moving: Moving,
     ) -> GroupState {
@@ -1079,7 +1171,7 @@ impl GroupLog {
         let left = std::cell::OnceCell::new();
         let leavers = || -> BTreeSet<DevicePublicKey> {
             (order.hashes.iter())
-                .filter(|h| !budget.over.contains(*h))
+                .filter(|h| !over.contains(*h))
                 .filter(|h| matches!(self.entries[*h].body, Body::Leave))
                 .map(|h| self.entries[h].author)
                 .collect()
@@ -1089,7 +1181,7 @@ impl GroupLog {
             if entry.body.is_room_rule() {
                 continue;
             }
-            if budget.over.contains(hash) {
+            if over.contains(hash) {
                 state.refuse(*hash, budget.why_over(hash));
             } else if state.log_level >= Level::Five
                 && Moved::of(&entry.body).is_some()

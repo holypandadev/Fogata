@@ -7015,7 +7015,7 @@ mod tests {
             .filter(|(_, r)| *r == OUTRANKED)
             .map(|(h, _)| *h)
             .collect();
-        let over = &log.full().budget.over;
+        let over = |h: &EntryHash| log.is_over(h);
         let held = log.settled_cache().held.clone();
         let mut state = GroupState::default();
         for hash in log.ordered() {
@@ -7023,7 +7023,7 @@ mod tests {
             if entry.body.is_room_rule() {
                 continue;
             }
-            if over.contains(&hash) {
+            if over(&hash) {
                 state.refuse(hash, PAST_RUN);
                 continue;
             }
@@ -7076,9 +7076,9 @@ mod tests {
             return;
         };
         let leaked = state.current_secret_leaked_to();
-        let over = &log.full().budget.over;
+        let over = |h: &EntryHash| log.is_over(h);
         for hash in log.ordered() {
-            if over.contains(&hash) {
+            if over(&hash) {
                 continue;
             }
             if let Body::Add { member, epoch, .. } | Body::Welcome { member, epoch, .. } =
@@ -7102,7 +7102,7 @@ mod tests {
             if !entry.body.is_room_rule() {
                 continue;
             }
-            if full.budget.over.contains(hash) {
+            if log.is_over(hash) {
                 state.refuse(*hash, PAST_RUN);
                 continue;
             }
