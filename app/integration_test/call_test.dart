@@ -5931,7 +5931,7 @@ const _restartWithin = Duration(seconds: 20);
 /// lab then stops the session's own sound server and starts it again as
 /// FOGATA_TEST_RESTART says (pulse: PipeWire's PulseAudio service alone; all: the three
 /// daemons; down20: the three, 20 s away; gone: the three, a minute away; frozen: the
-/// service alone answers nothing for 25 s, and need not be told gone), and makes its
+/// service alone answers nothing for 45 s, and need not be told gone), and makes its
 /// devices again. Meanwhile each copy must stay in the call with its microphone on (not
 /// turned off as reading nothing), and with `gone` say by the minute's end that the
 /// sound system stopped. From the moment the lab's devices are back (`devices-back`),
@@ -5954,7 +5954,11 @@ Future<void> _soundRestart(WidgetTester tester, AppState state) async {
   // FOGATA_TEST_RESTART_MUTED=1 (a): its microphone off as the server goes, and turned on
   // while it is away; once it is back, a must record as asked.
   final mutedAway = _role == 'a' && _env['FOGATA_TEST_RESTART_MUTED'] == '1';
-  if (mutedAway) await state.setMic(false);
+  if (mutedAway) {
+    // Only once b has heard it.
+    await _rig(tester, 'mark-b-restart-ready');
+    await state.setMic(false);
+  }
   _mark('restart-ready');
   await _rig(tester, 'sound-stopped', seconds: 300);
   if (mutedAway) {
