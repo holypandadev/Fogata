@@ -690,7 +690,8 @@ an open port gets through, and the hard side dials from the socket it came to: a
 QUIC connection, whose handshake proves who answers. A device that started again has the
 address it had, and who it was before may be found still: they count as one place, and the
 dial there is for whoever answers. A slot misses in 22 % of cases, two in
-5 %, three in 1 %, four in 0.2 %. The hard side puts its public IPv4 address in the names it seals for
+5 %, three in 1 %, four in 0.2 %; after four in a row the easy side knocks in every other
+slot only, as those left are mostly gone. The hard side puts its public IPv4 address in the names it seals for
 its friends, members, links and codes (3.3), which DHT nodes cannot read and older versions
 pass over; that address, of a kind those names never held, is what says the NAT is hard. It
 is done with at most four peers at once, for the first two minutes after one is found and

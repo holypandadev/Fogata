@@ -25,7 +25,8 @@
 //! in front of it, which keeps it 30 s at least and holds a few thousand for everyone there:
 //! so a slot's [`KNOCKS`] and the hard side's [`HELD`] ports are shared by the peers tried
 //! ([`PEERS`] at most), and not for each (audit 22-Dec, M9: four friends that closed the app
-//! took 9,600 entries in the lab). Past the first [`EAGER`] after a member or friend was found, it is
+//! took 9,600 entries in the lab); and after [`IN_A_ROW`] slots the easy side knocks in every
+//! other one only. Past the first [`EAGER`] after a member or friend was found, it is
 //! tried one minute in ten, the same one of the wall clock at both ends; found again after it
 //! was given up (its announcement outlived its app), it counts as found before for
 //! [`EAGER_AGAIN`].
@@ -75,6 +76,10 @@ const EAGER_AGAIN: Duration = Duration::from_secs(60 * 60);
 /// Slots in a row, of every so many, in which both ends try later on.
 const LATER: u64 = 6;
 const LATER_EVERY: u64 = 60;
+/// Slots in a row the easy side knocks in for a peer, before it knocks in every other one
+/// only: whoever is there is mostly met by then (see above), and what is left is mostly
+/// peers that are gone.
+const IN_A_ROW: u64 = 4;
 /// How long a peer whose packet came through is left to its dial, before another socket of
 /// this device's is used for it.
 const DIALLING: Duration = Duration::from_secs(10);
@@ -202,9 +207,11 @@ impl Wide {
         self.tasks.spawn(hold(told, self.hits.0.clone()));
     }
 
-    /// Tries the next ports of each of `nats` for one slot.
-    fn knock(&mut self, nats: Vec<Ipv4Addr>) {
-        self.knocked.retain(|at, _| nats.contains(at));
+    /// Tries the next ports of each of `nats` for one slot; of those of `resting`, tried
+    /// again later, it stays known which were tried.
+    fn knock(&mut self, nats: Vec<Ipv4Addr>, resting: &[Ipv4Addr]) {
+        self.knocked
+            .retain(|at, _| nats.contains(at) || resting.contains(at));
         if nats.is_empty() {
             return;
         }
@@ -335,6 +342,15 @@ fn is_turn(ago: Option<Duration>, slot: u64) -> bool {
     ago.is_some_and(|ago| ago < EAGER) || slot % LATER_EVERY < LATER
 }
 
+/// Whether the easy side knocks for it in that slot, one of its turns: in the first
+/// [`IN_A_ROW`] of them and then in every other one, so that a router that forgets a
+/// connection late (Linux clears those over only now and then) does not gather them. The hard
+/// side holds its ports open in all of its turns: they are the same ones.
+fn knocks(ago: Option<Duration>, slot: u64) -> bool {
+    let row = super::PUNCH_SLOT * IN_A_ROW as u32;
+    ago.is_some_and(|ago| ago < row) || slot % LATER_EVERY < IN_A_ROW || slot.is_multiple_of(2)
+}
+
 /// The public IPv4 QUIC address in `address`.
 fn public_v4(address: &Multiaddr) -> Option<SocketAddrV4> {
     if !addr::is_quic(address) || addr::is_local(address) || addr::is_relayed(address) {
@@ -351,13 +367,17 @@ fn public_v4(address: &Multiaddr) -> Option<SocketAddrV4> {
 }
 
 impl Node {
-    /// The peers of `may` to try in this slot: those someone waits for first, then as
-    /// [`place`] says.
-    fn wide_peers(&mut self, slot: u64, may: impl Fn(&Self, &PeerId) -> bool) -> Vec<PeerId> {
+    /// The peers of `may` to try in this slot, those someone waits for first, then as
+    /// [`place`] says; each with whether the easy side knocks for it in this one.
+    fn wide_peers(
+        &mut self,
+        slot: u64,
+        may: impl Fn(&Self, &PeerId) -> bool,
+    ) -> Vec<(PeerId, bool)> {
         let mut found = std::mem::take(&mut self.wide.found);
         found.retain(|_, at| at.elapsed() < EAGER_AGAIN);
         let me = self.local_peer();
-        let mut peers: Vec<(bool, u64, PeerId)> = Vec::new();
+        let mut peers: Vec<(bool, u64, PeerId, bool)> = Vec::new();
         for peer in self.candidates.keys() {
             if self.swarm.is_connected(peer) && !self.only_relayed(peer) {
                 found.remove(peer);
@@ -377,19 +397,22 @@ impl Node {
                 });
             let ago = last.map(|(_, at)| found.entry(*peer).or_insert(*at).elapsed());
             if hurried || is_turn(ago, slot) {
-                peers.push((!hurried, place(&me, peer, slot), *peer));
+                let now = hurried || knocks(ago, slot);
+                peers.push((!hurried, place(&me, peer, slot), *peer, now));
             }
         }
         self.wide.found = found;
         peers.sort_unstable();
-        peers.into_iter().map(|(.., peer)| peer).collect()
+        (peers.into_iter())
+            .map(|(.., peer, now)| (peer, now))
+            .collect()
     }
 
     /// Tries, for this slot, the peers only a punch of many ports may reach.
     pub(super) fn wide_slot(&mut self, slot: u64) {
         let own_ips = self.own_public_ips();
         if self.hard_nat.is_some() {
-            self.wide.knock(Vec::new());
+            self.wide.knock(Vec::new(), &[]);
             let own = self.own_networks();
             let at = |n: &Self, peer: &PeerId| -> Vec<SocketAddrV4> {
                 if n.lan_keys.hard_nat(peer).is_some() {
@@ -411,23 +434,28 @@ impl Node {
                 at
             };
             let peers = self.wide_peers(slot, |n, peer| !at(n, peer).is_empty());
-            let targets = by_place(peers.iter().map(|peer| (*peer, at(self, peer))));
+            let targets = by_place(peers.iter().map(|(peer, _)| (*peer, at(self, peer))));
             self.wide.hold(targets);
             return;
         }
         self.wide.hold(Vec::new());
         // Only from a port this device knows its NAT keeps, the one it announces.
         if !self.has_public(true) {
-            self.wide.knock(Vec::new());
+            self.wide.knock(Vec::new(), &[]);
             return;
         }
         let at = |n: &Self, peer: &PeerId| {
             (n.lan_keys.hard_nat(peer)).filter(|at| !own_ips.contains(&IpAddr::V4(*at)))
         };
         let peers = self.wide_peers(slot, |n, peer| at(n, peer).is_some());
-        let nats = by_place((peers.iter()).map(|p| (*p, at(self, p).into_iter().collect())));
-        self.wide
-            .knock(nats.into_iter().map(|(at, _)| at).collect());
+        let resting: Vec<Ipv4Addr> = (peers.iter())
+            .filter(|(_, now)| !now)
+            .filter_map(|(peer, _)| at(self, peer))
+            .collect();
+        let now = peers.iter().filter(|(_, now)| *now);
+        let nats = by_place(now.map(|(p, _)| (*p, at(self, p).into_iter().collect())));
+        let nats = nats.into_iter().map(|(at, _)| at).collect();
+        self.wide.knock(nats, &resting);
     }
 
     /// A peer's packet came to one of the many sockets: it is dialled from it.
@@ -508,6 +536,26 @@ mod tests {
         for ago in [long, None] {
             assert_eq!((600..660).filter(|slot| is_turn(ago, *slot)).count(), 6);
         }
+    }
+
+    /// The easy side knocks in four slots in a row, then in every other one.
+    #[test]
+    fn the_easy_side_knocks_less_after_a_while() {
+        let turns = |found: u64| -> Vec<u64> {
+            (0..12)
+                .filter(|i| {
+                    let ago = Some(Duration::from_secs(i * 10));
+                    is_turn(ago, found + i) && knocks(ago, found + i)
+                })
+                .collect()
+        };
+        assert_eq!(turns(610), [0, 1, 2, 3, 4, 6, 8, 10]);
+        assert_eq!(turns(611), [0, 1, 2, 3, 5, 7, 9, 11]);
+        let long = Some(Duration::from_secs(3600));
+        let later: Vec<u64> = (600..660)
+            .filter(|slot| is_turn(long, *slot) && knocks(long, *slot))
+            .collect();
+        assert_eq!(later, [600, 601, 602, 603, 604]);
     }
 
     /// What a slot takes of a router's table is the same for one peer or four: the knocks go

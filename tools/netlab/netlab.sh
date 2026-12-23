@@ -1097,6 +1097,10 @@ print(" ".join(g["group_id"] for g in groups if g.get("moved_from") == sys.argv[
         esac
         "$BIN_A" --data-dir "$WORK/data-A" profile --name Ana > /dev/null
         "$BIN_B" --data-dir "$WORK/data-B" profile --name Bea > /dev/null
+        # What each did, told when it fails: one run in some hundred missed the first link and
+        # nothing said why (audit 22-Dec).
+        [[ $SCENARIO == friends-link-symmetric* ]] &&
+            export RUST_LOG=${RUST_LOG:-warn,fogata_net=debug}
         flag=() pattern='fogata:friend:[A-Za-z0-9_-]*'
         if [[ $SCENARIO == friends-code* ]]; then
             flag=(--code) pattern='FGT-[0-9A-Z]{4,5}-[0-9A-Z]{4,5}'
@@ -1147,6 +1151,12 @@ print(" ".join(g["group_id"] for g in groups if g.get("moved_from") == sys.argv[
             && grep -q 'Ana .* is online' "$WORK/B-online.out"; then
             echo "result: PASS   logs: $WORK"
             exit 0
+        fi
+        if [[ $SCENARIO == friends-link-symmetric* ]]; then
+            for file in $inviter-invite $adder-add A-online B-online; do
+                echo "--- all of $file"
+                tail -n 400 "$WORK/$file.out" | cut -c 1-300
+            done
         fi
         echo "result: FAIL   logs: $WORK"
         exit 1 ;;
