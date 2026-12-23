@@ -5931,7 +5931,7 @@ const _restartWithin = Duration(seconds: 20);
 /// lab then stops the session's own sound server and starts it again as
 /// FOGATA_TEST_RESTART says (pulse: PipeWire's PulseAudio service alone; all: the three
 /// daemons; down20: the three, 20 s away; gone: the three, a minute away; frozen: the
-/// service alone answers nothing for 45 s, and need not be told gone), and makes its
+/// service alone answers nothing for 70 s, and need not be told gone), and makes its
 /// devices again. Meanwhile each copy must stay in the call with its microphone on (not
 /// turned off as reading nothing), and with `gone` say by the minute's end that the
 /// sound system stopped. From the moment the lab's devices are back (`devices-back`),

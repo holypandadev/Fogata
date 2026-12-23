@@ -180,7 +180,7 @@
 #            its devices; one away over 5 s must be told gone and back. RESTART_MUTED=1
 #            (with down20 or gone): a's microphone is off as the server goes and turned on
 #            while it is away; it must record once the server is back all the same.
-#            restart:frozen: PipeWire's PulseAudio service answers nothing for 45 s, its
+#            restart:frozen: PipeWire's PulseAudio service answers nothing for 70 s, its
 #            connections still up, and then goes on; a's microphone, turned on meanwhile
 #            as with RESTART_MUTED=1, must record after it (WebRTC patches 0038 and 0039)
 # Usage: tools/call-lab/mic.sh <check>...   (default: all of them but unmute; quit with QUIT_AFTER=0,
@@ -332,8 +332,9 @@ if [ "${1:-}" = --inside ]; then
         esac
         case "${RESTART_HOW:-pulse}" in
           down20) sleep 20 ;;
-          # The app's own lists of the devices take 20 s of it before the microphone starts.
-          frozen) sleep 45 ;;
+          # The app's own lists of the devices and WebRTC's take 45 s of it before the
+          # microphone starts, and its start waits 10 s for an answer.
+          frozen) sleep 70 ;;
           gone)
             sleep 60
             now > "$M/still-gone"
