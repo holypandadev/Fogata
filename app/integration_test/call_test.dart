@@ -5961,13 +5961,10 @@ Future<void> _soundRestart(WidgetTester tester, AppState state) async {
   }
   _mark('restart-ready');
   await _rig(tester, 'sound-stopped', seconds: 300);
-  if (mutedAway) {
-    await _wait(tester, const Duration(seconds: 3));
-    await state.setMic(true);
-    _log('restart: microphone turned on while the server is away');
-  }
+  final stopped = DateTime.now();
   // What it said, as toasts go after a few seconds: looked at every time round. And when
-  // the call told that nothing answers, as it told it.
+  // the call told that nothing answers, as it told it: from before the
+  // microphone is turned on, which takes as long as the server lets it.
   final said = <String>{};
   DateTime? toldLost;
   final notice = call.onNotice;
@@ -5980,6 +5977,12 @@ Future<void> _soundRestart(WidgetTester tester, AppState state) async {
   bool told(String text) {
     look();
     return said.contains(text);
+  }
+
+  if (mutedAway) {
+    await _wait(tester, const Duration(seconds: 3));
+    await state.setMic(true);
+    _log('restart: microphone turned on while the server is away');
   }
 
   final suffix = _env['FOGATA_TEST_DEVICES'] ?? '';
@@ -5995,7 +5998,6 @@ Future<void> _soundRestart(WidgetTester tester, AppState state) async {
     return (mine: mine, count: sound.length);
   }
 
-  final stopped = DateTime.now();
   var sawNone = false;
   var checkedGone = false;
   while (!File('$_dir/devices-back').existsSync()) {
