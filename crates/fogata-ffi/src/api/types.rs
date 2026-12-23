@@ -104,8 +104,11 @@ pub struct UiGroup {
     pub fill: Option<f64>,
     /// This device may move the group to a fresh history: it is first on the group's list,
     /// the group is at level five or higher, and it has not moved; or, from level seven, it
-    /// manages the group and the history is full.
+    /// manages the group and the history is full; or see `moves_over`.
     pub may_move: bool,
+    /// The group was moved already, to a history nobody asked could give, and this device may
+    /// move it again: changes made there, by anyone who did follow it, are lost.
+    pub moves_over: bool,
 }
 
 /// A voice room of a group: its own people, chat and files.
@@ -1049,6 +1052,7 @@ pub(crate) fn group(g: GroupView) -> UiGroup {
         needs_update: g.level_ahead.is_some(),
         fill: g.fill,
         may_move: g.may_move,
+        moves_over: g.moves_over,
     }
 }
 

@@ -17,7 +17,9 @@
 //!   asked again until every other was.
 //! - Where the new log is not the group, or no member asked has it, the move leads nowhere: a
 //!   member above its author may move the group over it, and any member go on in a new group
-//!   (see continued.rs).
+//!   (see continued.rs). One member's word is not enough for that until it was given for half
+//!   an hour ([`IN_VAIN_ALONE`]), and a new log that only lacks this device does exist: it is
+//!   never moved over (audit 23-Dec, M1).
 //! - The old group keeps running, writing nothing, so its log reaches members that were
 //!   away and this device answers their asks for the new log; the application stops it
 //!   after a while.
@@ -31,7 +33,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use fogata_crypto::GroupId;
+use fogata_crypto::{DevicePublicKey, GroupId};
 use fogata_proto::{MemberRequest, MemberResponse};
 use fogata_state::{Entry, EntryHash, GroupLog, Level, Moved, NOT_THE_SAME_GROUP};
 use libp2p::PeerId;
@@ -57,6 +59,10 @@ const QUIET_AT_MOST: Duration = Duration::from_secs(3600);
 /// How many rounds of asks in vain say that nobody has a new log: the second starts a while
 /// after the first, so that a member that was only slower to get it is asked again.
 const IN_VAIN: u32 = 2;
+
+/// And how many when only one member was met, and others may have the log: about half an
+/// hour, as each round waits twice as long as the one before.
+const IN_VAIN_ALONE: u32 = 6;
 
 /// What an ask for a new log is charged at least, answered or not: it works out the start.
 const ASK_COSTS: usize = 4096;
@@ -88,6 +94,13 @@ pub(super) struct Following {
     /// A member answered in this round, with nothing usable: a round of lost asks (a link
     /// that comes and goes) does not make the next wait longer.
     in_vain: bool,
+    /// The devices that answered with nothing usable, in any round.
+    refusers: HashSet<DevicePublicKey>,
+    /// A member gave the new log, the group as the move saw it, but without this device: it
+    /// exists, and others follow it.
+    exists: bool,
+    /// The application was told that the move leads nowhere ([`NodeEvent::MoveRefused`]).
+    told: bool,
     /// This device ran the new log, in this run: never asked for again, even once it
     /// stops (left, say), and told to core once.
     followed: bool,
@@ -152,21 +165,39 @@ pub(super) fn judge_start(old: &GroupLog, to: GroupId, entries: &[Vec<u8>]) -> S
 impl super::GroupSlot {
     /// Whether the move that applies here leads nowhere, as far as this device can tell: its
     /// new log is not the group, or every member met was asked for it [`IN_VAIN`] times and
-    /// none has it (a move to a log that never was, or whose author went away before anyone
-    /// had it; audit 22-Dec, M1).
+    /// none has it, or none has one that lets this device in (a move to a log that never was,
+    /// or whose author went away before anyone had it; audit 22-Dec, M1). Said by two members,
+    /// or by all there are but the one that moved it; by one of more, only after
+    /// [`IN_VAIN_ALONE`] rounds: it may be the one that did not get it yet, or not want it
+    /// had (audit 23-Dec, M1).
     pub(super) fn leads_nowhere(&self) -> bool {
         let following = &self.following;
         !following.followed
-            && self.ctx.moved().is_some_and(|(_, m)| {
+            && self.ctx.moved().is_some_and(|(hash, m)| {
                 following.refused == Some(m.to)
-                    || (following.asked_for == Some(m.to) && following.rounds >= IN_VAIN)
+                    || (following.asked_for == Some(m.to)
+                        && following.rounds >= IN_VAIN
+                        && (following.rounds >= IN_VAIN_ALONE
+                            || following.refusers.len() >= 2
+                            || self.all_refused(&hash)))
             })
     }
 
+    /// Whether every member but this device and the one that wrote the move `hash` was asked
+    /// for its new log and gave nothing usable.
+    fn all_refused(&self, hash: &EntryHash) -> bool {
+        let log = self.ctx.log();
+        let mover = log.get(hash).map(|e| e.author);
+        (log.state().members.keys())
+            .filter(|k| **k != self.me && Some(**k) != mover)
+            .all(|k| self.following.refusers.contains(k))
+    }
+
     /// Whether this device may move the group again, over a move that applies and leads
-    /// nowhere (audit 21-Dec, CS203).
+    /// nowhere (audit 21-Dec, CS203). Not over one whose new log a member has: that this
+    /// device is not in it yet undoes nothing for those that are (audit 23-Dec, M1).
     pub(super) fn moves_over(&self) -> bool {
-        self.leads_nowhere() && self.ctx.log().may_move_over(&self.me)
+        self.leads_nowhere() && !self.following.exists && self.ctx.log().may_move_over(&self.me)
     }
 
     /// Judging the new log `peer` sent for this group ended with nothing (it failed): it
@@ -201,7 +232,7 @@ impl Node {
         };
         // The new group first: the old one, moved, then asks nobody for it.
         self.add_group(GroupSetup::Member(new.clone()));
-        self.let_go_of_lost(lost, to);
+        self.let_go_of_lost(group, lost, to);
         self.after_group_change(group, vec![moved], None);
         self.emit(NodeEvent::GroupMoved {
             from: group,
@@ -498,8 +529,12 @@ impl Node {
         }
         let slot = self.groups.get_mut(&group).expect("checked above");
         if slot.following.asked_for != Some(to) {
-            slot.following.asked_for = Some(to);
-            slot.following.rounds = 0;
+            let following = &mut slot.following;
+            following.asked_for = Some(to);
+            following.rounds = 0;
+            following.refusers.clear();
+            following.exists = false;
+            following.told = false;
         }
         if let Some(asking) = slot.following.asking.take() {
             slot.following.tried.insert(asking.peer);
@@ -514,7 +549,14 @@ impl Node {
             // round, after a while. One that is let in apart from the move and never added
             // again in the new log asks a little less each time.
             let following = &mut slot.following;
-            if !following.tried.is_empty() {
+            if quiet {
+                // Those that came during the wait were asked too: they wait with the others,
+                // and close no round, or two members that come one after the other would say
+                // within seconds that nobody has it (audit 23-Dec, M1).
+                following.quiet_for.extend(able);
+                following.tried.clear();
+                following.in_vain = false;
+            } else if !following.tried.is_empty() {
                 following.tried.clear();
                 let quiet = if std::mem::take(&mut following.in_vain) {
                     following.rounds = following.rounds.saturating_add(1);
@@ -524,11 +566,8 @@ impl Node {
                 };
                 following.quiet_until = Some(Instant::now() + quiet.min(QUIET_AT_MOST));
                 following.quiet_for = able.iter().copied().collect();
-                // The application is told, as the person may now do something about it.
-                if following.rounds == IN_VAIN {
-                    self.emit(NodeEvent::MoveRefused { group });
-                }
             }
+            self.tell_nowhere(group);
             return;
         };
         slot.following.asking = Some(Asking {
@@ -547,6 +586,18 @@ impl Node {
             },
             Pending::MovedLog(group, 0),
         );
+    }
+
+    /// Tells the application, once, that the move of `group` leads nowhere, when it does: the
+    /// person may now do something about it.
+    fn tell_nowhere(&mut self, group: GroupId) {
+        let Some(slot) = self.groups.get_mut(&group) else {
+            return;
+        };
+        if !slot.following.told && slot.leads_nowhere() {
+            slot.following.told = true;
+            self.emit(NodeEvent::MoveRefused { group });
+        }
     }
 
     /// A member answered this device's ask for part `from` of the start of the log
@@ -620,6 +671,7 @@ impl Node {
     /// `in_vain` when the member answered (with nothing usable), not when the ask was lost
     /// on the way.
     pub(super) fn moved_log_lost(&mut self, group: GroupId, peer: PeerId, in_vain: bool) {
+        let device = self.members.get(&peer).map(|m| m.device);
         let Some(slot) = self.groups.get_mut(&group) else {
             return;
         };
@@ -631,24 +683,29 @@ impl Node {
         {
             slot.following.asking = None;
             slot.following.tried.insert(peer);
-            slot.following.in_vain |= in_vain;
+            if in_vain {
+                slot.following.in_vain = true;
+                slot.following.refusers.extend(device);
+            }
         }
     }
 
-    /// Stops `lost`, the log of a move followed or made here before another won, once the log
-    /// of that one, `to`, runs: who was taken out of it by this device is taken out of `to`
-    /// too (see [`GroupLog::again_after_lost_into`]).
-    fn let_go_of_lost(&mut self, lost: Option<GroupId>, to: GroupId) {
+    /// Stops `lost`, the log of a move of `group` followed or made here before another won,
+    /// once the log of that one, `to`, runs: who was taken out of it by this device is taken
+    /// out of `to` too, and who was brought in, added (see
+    /// [`GroupLog::again_after_lost_into`]).
+    fn let_go_of_lost(&mut self, group: GroupId, lost: Option<GroupId>, to: GroupId) {
         let Some(lost) = lost else {
             return;
         };
         let log = self.groups.get(&lost).map(|s| s.ctx.log().clone());
         self.drop_group(lost);
-        let Some((log, new)) = log.zip(self.groups.get_mut(&to)) else {
+        let old = self.groups.get(&group).map(|s| s.ctx.log().clone());
+        let Some(((log, old), new)) = log.zip(old).zip(self.groups.get_mut(&to)) else {
             return;
         };
         if new.ctx.joining().is_none() && new.ctx.i_am_member() {
-            let written = new.ctx.again_after_lost(&log, now_ms());
+            let written = new.ctx.again_after_lost(&old, &log, now_ms());
             if !written.is_empty() {
                 self.after_group_change(to, written, None);
             }
@@ -659,6 +716,7 @@ impl Node {
     pub(super) fn start_judged(&mut self, peer: PeerId, group: GroupId, verdict: StartVerdict) {
         // The copy run here, judged: no member to try another time.
         let local = peer == self.local_peer();
+        let device = self.members.get(&peer).map(|m| m.device);
         // A new log not run here that waits for the person is not run by following it.
         let waits = matches!(&verdict, StartVerdict::Follows(new)
             if !self.groups.contains_key(&new.group_id())
@@ -676,9 +734,11 @@ impl Node {
             // What the member sent does not let this device in yet: it was let into the old
             // group apart from the move, and the first member has not added it here again.
             StartVerdict::Follows(new) if !new.state().is_member(&slot.me) => {
+                slot.following.exists |= slot.following.asked_for == Some(new.group_id());
                 if !local {
                     slot.following.tried.insert(peer);
                     slot.following.in_vain = true;
+                    slot.following.refusers.extend(device);
                 }
             }
             StartVerdict::Follows(new) => {
@@ -700,7 +760,7 @@ impl Node {
                 if let Some(running) = self.groups.get(&to) {
                     let log = running.ctx.log().clone();
                     self.emit(NodeEvent::GroupMoved { from: group, log });
-                    self.let_go_of_lost(lost, to);
+                    self.let_go_of_lost(group, lost, to);
                     return;
                 }
                 tracing::info!("{group:?} moved to {to:?}: following it");
@@ -709,7 +769,7 @@ impl Node {
                     from: group,
                     log: *new,
                 });
-                self.let_go_of_lost(lost, to);
+                self.let_go_of_lost(group, lost, to);
             }
             StartVerdict::NotTheGroup(to) => {
                 // Judged for a move that still applies here.
@@ -719,13 +779,14 @@ impl Node {
                     tracing::warn!(
                         "{group:?} moved to a log that is not the group as it was; staying"
                     );
-                    self.emit(NodeEvent::MoveRefused { group });
+                    self.tell_nowhere(group);
                 }
             }
             StartVerdict::Unusable if local => {}
             StartVerdict::Unusable => {
                 slot.following.tried.insert(peer);
                 slot.following.in_vain = true;
+                slot.following.refusers.extend(device);
             }
         }
     }
@@ -741,7 +802,7 @@ mod tests {
         caps::{CAPS_LEVEL, caps_protocol},
         node::{Member, start, tests::inspect},
     };
-    use fogata_crypto::{DeviceIdentity, DevicePublicKey};
+    use fogata_crypto::DeviceIdentity;
 
     fn node(identity: &Arc<DeviceIdentity>, log: &GroupLog) -> (NodeHandle, NodeEvents) {
         start(NodeConfig {
@@ -1083,11 +1144,13 @@ mod tests {
     }
 
     /// Who this device took out of the log it went to is taken out of the one of the move that
-    /// won over it later, once it follows that (audit 22-Dec).
+    /// won over it later, once it follows that (audit 22-Dec), and who it brought in there is
+    /// added (audit 23-Dec).
     #[tokio::test(flavor = "multi_thread")]
     async fn who_was_taken_out_before_another_move_won_stays_out() {
         let (ana, _, mut log) = group();
         let carla = DeviceIdentity::generate().unwrap().public_key();
+        let dora = DeviceIdentity::generate().unwrap().public_key();
         log.add(&ana, carla, "Carla", 4).unwrap();
         let x = log.group_id();
         let (ana_node, _) = node(&ana, &log);
@@ -1096,6 +1159,7 @@ mod tests {
             let to = n.move_group(x, keep()).unwrap();
             let mut without = n.groups[&to].ctx.log().clone();
             without.remove(&me, carla, now_ms()).unwrap();
+            without.add(&me, dora, "Dora", now_ms()).unwrap();
             n.add_group(GroupSetup::Member(without));
             assert!(!n.groups[&to].ctx.log().state().is_member(&carla));
             to
@@ -1119,15 +1183,17 @@ mod tests {
             })
             .await;
             if won {
-                let (still, member) = inspect(&ana_node, move |n| {
+                let (still, member, brought) = inspect(&ana_node, move |n| {
                     (
                         n.groups.contains_key(&ours),
                         n.groups[&to].ctx.log().state().is_member(&carla),
+                        n.groups[&to].ctx.log().state().is_member(&dora),
                     )
                 })
                 .await;
                 assert!(!still, "the log that lost stops");
                 assert!(!member, "Carla is back in");
+                assert!(brought, "Dora is left with a log nobody runs");
                 ana_node.shutdown().await.unwrap();
                 return;
             }
@@ -1548,6 +1614,143 @@ mod tests {
         assert!(runs(&bea_node, x, new.group_id()).await);
         assert!(!inspect(&bea_node, move |n| n.groups[&x].leads_nowhere()).await);
         bea_node.shutdown().await.unwrap();
+    }
+
+    /// One member of several says little of a move whose log others may have: asked again and
+    /// again it takes half an hour of rounds; one that comes during a wait closes no round; and
+    /// a second member that has nothing settles it, told once (audit 23-Dec, M1).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn one_member_of_several_does_not_say_that_a_move_leads_nowhere() {
+        let ana = Arc::new(DeviceIdentity::generate().unwrap());
+        let ids: Vec<_> = (0..4)
+            .map(|_| Arc::new(DeviceIdentity::generate().unwrap()))
+            .collect();
+        let mut log = GroupLog::create(&ana, "friends", 1).unwrap();
+        for (i, id) in ids.iter().enumerate() {
+            log.add(&ana, id.public_key(), "One", 2 + i as u64).unwrap();
+        }
+        log.raise_level(&ana, Level::Five, 10).unwrap();
+        let x = log.group_id();
+        let mut moved = log.clone();
+        let new = moved.new_log_for_move(&ana, 11).unwrap();
+        moved.move_to(&ana, &new, 12).unwrap();
+        let bea = &ids[0];
+        for second in [false, true] {
+            let (bea_node, mut events) = node(bea, &log);
+            let (carlos_peer, dan_peer) = (PeerId::random(), PeerId::random());
+            let (carlos, dan) = (ids[1].public_key(), ids[2].public_key());
+            bea_gets_the_move(&bea_node, x, carlos_peer, carlos, moved.clone()).await;
+            let seen = inspect(&bea_node, move |n| {
+                let refuses = |n: &mut Node, peer: PeerId| {
+                    let asking = n.groups[&x].following.asking.as_ref().map(|a| a.peer);
+                    assert_eq!(asking, Some(peer));
+                    n.on_response(peer, Pending::MovedLog(x, 0), MemberResponse::Refused);
+                    n.follow_move(x);
+                };
+                let state = |n: &Node| {
+                    let slot = &n.groups[&x];
+                    (slot.following.rounds, slot.leads_nowhere())
+                };
+                let mut seen = Vec::new();
+                // Asked again first if a failed dial let the first ask go.
+                let following = &mut n.groups.get_mut(&x).unwrap().following;
+                following.asking = None;
+                following.tried.clear();
+                following.quiet_until = None;
+                n.follow_move(x);
+                refuses(n, carlos_peer);
+                seen.push(state(n));
+                if second {
+                    // Dan comes during the wait: asked at once, and no round of his own.
+                    member(n, x, dan_peer, dan);
+                    n.follow_move(x);
+                    refuses(n, dan_peer);
+                    seen.push(state(n));
+                    assert!(n.groups[&x].following.asking.is_none());
+                }
+                while seen.len() < 7 {
+                    n.groups.get_mut(&x).unwrap().following.quiet_until = None;
+                    n.follow_move(x);
+                    // In whichever order the members are asked.
+                    while let Some(peer) = (n.groups[&x].following.asking.as_ref()).map(|a| a.peer)
+                    {
+                        refuses(n, peer);
+                    }
+                    seen.push(state(n));
+                }
+                seen
+            })
+            .await;
+            let expected = if second {
+                [
+                    (1, false),
+                    (1, false),
+                    (2, true),
+                    (3, true),
+                    (4, true),
+                    (5, true),
+                    (6, true),
+                ]
+            } else {
+                [
+                    (1, false),
+                    (2, false),
+                    (3, false),
+                    (4, false),
+                    (5, false),
+                    (6, true),
+                    (7, true),
+                ]
+            };
+            assert_eq!(seen, expected);
+            let mut told = 0;
+            while let Ok(event) = events.try_recv() {
+                told += usize::from(matches!(event, NodeEvent::MoveRefused { .. }));
+            }
+            assert_eq!(told, 1, "told once");
+            bea_node.shutdown().await.unwrap();
+        }
+    }
+
+    /// A new log that only lacks this device exists: a member above the one that moved the
+    /// group, let in apart from the move, is never offered to move it over that log, however
+    /// often it is asked for (audit 23-Dec, M1).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_new_log_that_lacks_this_device_is_not_moved_over() {
+        let (ana, bea, log) = group();
+        let x = log.group_id();
+        let dan = Arc::new(DeviceIdentity::generate().unwrap());
+        let mut moved = log.clone();
+        let new = moved.new_log_for_move(&ana, 10).unwrap();
+        moved.move_to(&ana, &new, 11).unwrap();
+        // Bea lets Dan in without having seen the move.
+        let mut beas = log.clone();
+        beas.add(&bea, dan.public_key(), "Dan", 5).unwrap();
+        moved.insert_all(beas.entries().cloned());
+        let start: Vec<serde_bytes::ByteBuf> = (new.entries_in_order().iter())
+            .map(|e| e.encode().into())
+            .collect();
+        let (dan_node, _) = node(&dan, &beas);
+        let ana_peer = PeerId::random();
+        bea_gets_the_move(&dan_node, x, ana_peer, ana.public_key(), moved).await;
+        for round in 1..=2 {
+            let answer = MemberResponse::MovedLog {
+                entries: start.clone(),
+                more: None,
+            };
+            bea_takes(&dan_node, x, ana_peer, answer).await;
+            assert!(!runs(&dan_node, x, new.group_id()).await);
+            let (rounds, exists) = inspect(&dan_node, move |n| {
+                n.groups.get_mut(&x).unwrap().following.quiet_until = None;
+                n.follow_move(x);
+                let slot = &n.groups[&x];
+                assert!(!slot.moves_over());
+                (slot.following.rounds, slot.following.exists)
+            })
+            .await;
+            assert_eq!((rounds, exists), (round, true));
+        }
+        dan_node.shutdown().await.unwrap();
     }
 
     /// A `Moved` naming another group that runs here, without the one that moved this one in

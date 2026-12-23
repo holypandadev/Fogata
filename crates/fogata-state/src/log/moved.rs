@@ -305,12 +305,10 @@ impl GroupLog {
     }
 
     /// Whether the people of this log are those of `old`, as one that goes on from it has
-    /// ([`Self::new_log_to_continue`]): each was a member there, and none was taken out there
-    /// before this log was made. Who left it, or was taken out later, still counts.
+    /// ([`Self::new_log_to_continue`]): each was a member there, and none was taken out there.
+    /// Who left it still counts. When they were taken out does not: this log says itself when
+    /// it was made, and could be dated before (audit 23-Dec).
     pub fn is_of_the_people_of(&self, old: &GroupLog) -> bool {
-        let made = (self.entries.values())
-            .find(|e| matches!(e.body, Body::Create { .. }))
-            .map_or(0, |e| e.time_ms);
         let there = old.state();
         let (mut came, mut out) = (HashSet::new(), HashSet::new());
         for entry in there.applied.iter().map(|hash| &old.entries[hash]) {
@@ -323,7 +321,7 @@ impl GroupLog {
                     came.insert(*member);
                     out.remove(member);
                 }
-                Body::Remove { member, .. } if entry.time_ms <= made => {
+                Body::Remove { member, .. } => {
                     out.insert(*member);
                 }
                 _ => {}
@@ -599,17 +597,7 @@ impl GroupLog {
                 // A join lets its device in only with a manager's `Welcome` signed on it: that
                 // manager let it in, with the name of the join.
                 Body::Welcome { member, .. } if !saw.is_member(member) => {
-                    let joined = entry
-                        .parents
-                        .iter()
-                        .find_map(|p| match self.entries.get(p) {
-                            Some(join) if join.author == *member => match &join.body {
-                                Body::Join { name, .. } => Some(name.clone()),
-                                _ => None,
-                            },
-                            _ => None,
-                        });
-                    if let Some(name) = joined {
+                    if let Some(name) = self.joined_as(entry, member) {
                         added.entry(*member).or_insert_with(|| (name, entry.author));
                     }
                 }
@@ -657,11 +645,14 @@ impl GroupLog {
     /// was taken out since (audit 22-Dec). Each device writes again the removals it wrote
     /// itself; for a member that left, the first member here or the one that made `lost` does. Only of
     /// members it is above here, and not of one this log took out before, so that what members decide
-    /// here later stands. Notes what it wrote in `written`, as
+    /// here later stands. And each manager adds again who it brought into `lost` after its
+    /// start and is there still: they never had `old`, the log both moves are of, and nobody
+    /// runs `lost` any more (audit 23-Dec). Notes what it wrote in `written`, as
     /// [`Self::again_after_move_into`].
     pub fn again_after_lost_into(
         &mut self,
         identity: &DeviceIdentity,
+        old: &GroupLog,
         lost: &GroupLog,
         now_ms: u64,
         written: &mut Vec<Entry>,
@@ -698,7 +689,64 @@ impl GroupLog {
                 written.push(self.remove(identity, member, now_ms)?);
             }
         }
+        // Whom `lost` starts with: the group its move saw.
+        let Some(start) = (old.entries.values())
+            .find(|e| Moved::of(&e.body).is_some_and(|m| m.to == lost.group_id))
+            .map(|e| old.group_on(&e.parents))
+        else {
+            return Ok(());
+        };
+        for (member, name) in lost.brought_in_by(&me, &there) {
+            let state = self.state();
+            if !start.is_member(&member)
+                && there.is_member(&member)
+                && !state.is_member(&member)
+                && !out.contains(&member)
+                && state.is_manager(&me)
+                && state.members.len() < usize::from(state.max_members)
+            {
+                written.push(self.add(identity, member, &name, now_ms)?);
+            }
+        }
         Ok(())
+    }
+
+    /// Whom `by` let into this group, of which `state` is the state, with the name each came
+    /// with: added, or let in with a [`Body::Welcome`] signed on their join.
+    fn brought_in_by(
+        &self,
+        by: &DevicePublicKey,
+        state: &GroupState,
+    ) -> BTreeMap<DevicePublicKey, String> {
+        let mut out = BTreeMap::new();
+        for entry in state.applied.iter().map(|hash| &self.entries[hash]) {
+            if entry.author != *by {
+                continue;
+            }
+            match &entry.body {
+                Body::Add { member, name, .. } => {
+                    out.insert(*member, name.clone());
+                }
+                Body::Welcome { member, .. } => {
+                    if let Some(name) = self.joined_as(entry, member) {
+                        out.insert(*member, name);
+                    }
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+
+    /// The name `member` came with, in the join that `welcome` was signed on.
+    fn joined_as(&self, welcome: &Entry, member: &DevicePublicKey) -> Option<String> {
+        welcome.parents.iter().find_map(|p| {
+            let join = self.entries.get(p).filter(|j| j.author == *member)?;
+            match &join.body {
+                Body::Join { name, .. } => Some(name.clone()),
+                _ => None,
+            }
+        })
     }
 
     /// [`Self::again_after_move`], with what it wrote in `written` even when a later entry

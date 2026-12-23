@@ -74,3 +74,27 @@ fn a_group_is_continued_by_a_member_and_without_someone_in_it() {
     assert!(go(&bea, &[&stranger]).is_err());
     assert!(go(&bea, &[&ana]).is_ok());
 }
+
+/// "To go on from a group" is said only of its own people, whatever date the new log gives
+/// itself: not with someone taken out there, who a log dated before that would have in it
+/// (audit 23-Dec). One that left still counts.
+#[test]
+fn a_backdated_log_goes_on_from_no_group_with_who_was_taken_out() {
+    let (log, ana, bea, carlos) = two_managers();
+    let without = BTreeSet::from([ana.id.public_key()]);
+    let new = (log.new_log_to_continue(&bea.id, "Again", &without, 40)).unwrap();
+    assert!(new.is_of_the_people_of(&log));
+    let mut left = log.clone();
+    left.append(&carlos.id, Body::Leave, 50).unwrap();
+    assert!(new.is_of_the_people_of(&left));
+    let mut taken_out = log.clone();
+    (taken_out.remove(&ana.id, carlos.key(), 50)).unwrap();
+    assert!(!new.is_of_the_people_of(&taken_out));
+    // Let in again there, they are of it.
+    (taken_out.add(&ana.id, carlos.key(), "carlos", 60)).unwrap();
+    assert!(new.is_of_the_people_of(&taken_out));
+    // Nor with someone who never was in it.
+    let mut stranger = new.clone();
+    (stranger.add(&bea.id, Device::new().key(), "dora", 61)).unwrap();
+    assert!(!stranger.is_of_the_people_of(&log));
+}

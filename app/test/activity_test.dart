@@ -75,6 +75,7 @@ const group = UiGroup(
   openInvites: 0,
   needsUpdate: false,
   mayMove: false,
+  movesOver: false,
   raiseAnyway: false,
 );
 

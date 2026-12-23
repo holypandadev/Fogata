@@ -43,6 +43,7 @@ UiGroup _group(String name) => UiGroup(
   openInvites: 0,
   needsUpdate: false,
   mayMove: false,
+  movesOver: false,
   raiseAnyway: false,
 );
 

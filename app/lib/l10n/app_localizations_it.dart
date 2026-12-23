@@ -6761,6 +6761,10 @@ class L10nIt extends L10n {
       'La cronologia di questo gruppo è piena: finché non passa a una nuova, funzionano solo la rimozione di membri, l’uscita e lo spostamento.';
 
   @override
+  String get groupSettingsHistoryMoveAgainHint =>
+      'Questo gruppo è già stato spostato in una nuova cronologia, ma nessun membro interpellato ha potuto fornirla. Puoi spostarlo di nuovo.';
+
+  @override
   String get groupSettingsHistoryMoveHint =>
       'Sposta il gruppo in una nuova cronologia: tutti mantengono il gruppo, il suo nome e ciò che contiene.';
 
@@ -6772,8 +6776,15 @@ class L10nIt extends L10n {
   String get groupSettingsMoveGroup => 'Sposta in una nuova cronologia';
 
   @override
+  String get groupSettingsMoveAgainTitle => 'Spostare di nuovo questo gruppo?';
+
+  @override
   String get groupSettingsMoveTitle =>
       'Spostare questo gruppo in una nuova cronologia?';
+
+  @override
+  String get groupSettingsMoveAgainText =>
+      'Lo spostamento precedente viene annullato per tutti. Se qualcuno lo ha seguito, le modifiche fatte lì al gruppo (membri, nomi, ruoli) vanno perse. Tutti mantengono il gruppo com’era in quel momento; gli altri lo seguono quando si collegano.';
 
   @override
   String get groupSettingsMoveText =>

@@ -6770,6 +6770,10 @@ class L10nDe extends L10n {
       'Der Verlauf dieser Gruppe ist voll: Bis sie in einen neuen umzieht, funktionieren nur noch das Entfernen von Mitgliedern, das Verlassen und der Umzug.';
 
   @override
+  String get groupSettingsHistoryMoveAgainHint =>
+      'Diese Gruppe wurde bereits in einen neuen Verlauf umgezogen, aber kein befragtes Mitglied konnte ihn liefern. Du kannst sie noch einmal umziehen.';
+
+  @override
   String get groupSettingsHistoryMoveHint =>
       'Zieh die Gruppe in einen neuen Verlauf um: Alle behalten die Gruppe, ihren Namen und ihren Inhalt.';
 
@@ -6781,8 +6785,16 @@ class L10nDe extends L10n {
   String get groupSettingsMoveGroup => 'In neuen Verlauf umziehen';
 
   @override
+  String get groupSettingsMoveAgainTitle =>
+      'Diese Gruppe noch einmal umziehen?';
+
+  @override
   String get groupSettingsMoveTitle =>
       'Diese Gruppe in einen neuen Verlauf umziehen?';
+
+  @override
+  String get groupSettingsMoveAgainText =>
+      'Der frühere Umzug wird für alle rückgängig gemacht. Falls ihm jemand gefolgt ist, gehen die dort gemachten Änderungen an der Gruppe (Mitglieder, Namen, Rollen) verloren. Alle behalten die Gruppe, wie sie bei jenem Umzug war; die anderen folgen, sobald sie sich verbinden.';
 
   @override
   String get groupSettingsMoveText =>

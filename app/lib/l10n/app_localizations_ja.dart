@@ -6390,6 +6390,10 @@ class L10nJa extends L10n {
       'このグループの履歴がいっぱいです：新しい履歴に移るまで、メンバーの削除、退出、移動だけが使えます。';
 
   @override
+  String get groupSettingsHistoryMoveAgainHint =>
+      'このグループはすでに新しい履歴に移されましたが、問い合わせたメンバーは誰もその履歴を渡せませんでした。もう一度移せます。';
+
+  @override
   String get groupSettingsHistoryMoveHint =>
       'グループを新しい履歴に移しましょう：全員がグループ、その名前、その内容をそのまま保持します。';
 
@@ -6401,7 +6405,14 @@ class L10nJa extends L10n {
   String get groupSettingsMoveGroup => '新しい履歴に移す';
 
   @override
+  String get groupSettingsMoveAgainTitle => 'このグループをもう一度移しますか？';
+
+  @override
   String get groupSettingsMoveTitle => 'このグループを新しい履歴に移しますか？';
+
+  @override
+  String get groupSettingsMoveAgainText =>
+      '前回の移動は全員に対して取り消されます。その移動先に移った人がいた場合、そこでグループに加えた変更（メンバー、名前、役割）は失われます。全員がその移動の時点のグループをそのまま保持し、ほかのメンバーは接続したときに移ります。';
 
   @override
   String get groupSettingsMoveText =>

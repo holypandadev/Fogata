@@ -720,19 +720,34 @@ rests on one device:
   (`MOVES_IN_RESERVE`, 16 members at most, those highest on the ladder where they wrote
   theirs; each is under 3 KiB), not only the first in the order, so that neither the room left
   nor what a member below writes on what it saw before keeps the higher one out
-  (`two_managers_moving_at_once_end_with_the_same_move`). The order alone would not do: it
+  (`two_managers_moving_at_once_end_with_the_same_move`). What such a move is signed on
+  applies with it, held by nothing and counted nowhere: it fitted where the move was written,
+  and a member that floods the log on what it saw before would otherwise put it, and with it
+  the move, past the ceiling, whatever the size of the flood (audit 23-Dec, H1). Of one
+  member's moves at most four are tried before the next member's, so that writing hundreds
+  costs the others no more time to judge. The order alone would not do: it
   puts the devices that came in last first, so a manager could sign a move onto entries from
   before one the members followed long ago and take the group back
   (`a_late_move_by_a_member_below_does_not_take_the_group_back`,
   `a_late_move_from_below_never_wins_by_the_room_left`). A device keeps running the
   log it followed until it has the other, and stays in it where the author of the other move
-  is no longer a member there: removed after the move, it still stands in the old log. Only a log the group did move to
+  is no longer a member there: removed after the move, it still stands in the old log. Once
+  it follows the other, each device writes again there the removals it wrote itself in the
+  log it leaves, and a manager adds who it brought in there after its start: they never had
+  the old group, and nobody runs that log any more (`GroupLog::again_after_lost_into`). They
+  get the group as an invitation, from a friend of theirs that is in it; one let in with a
+  code and friend of nobody there needs a new code. Only a log the group did move to
   counts for that (`GroupLog::leads_to`), not any group a `Moved` names. A member
   that does not manage still cannot.
 - *a move that leads nowhere*: a manager can write a move to a log that is not the group, or
-  that nobody has. A device finds the first by judging the new log, the second once every
-  member it met was asked for it twice, a while apart, and none had it
-  (`GroupSummary::leads_nowhere`). A member above its author may then move the group over it
+  that nobody has. A device finds the first by judging the new log, the second by asking every
+  member it meets for it, in rounds, the second a minute after the first and each later one
+  twice as long after the one before (an hour at most). Two rounds in vain are enough when
+  two devices said no, or all there are but the author; when only one of more did, six rounds
+  are, about half an hour: it may be the one that did not get the log yet, or that does not
+  want it had. A member that comes during the wait is asked but ends no round, and a log that
+  is good and only lacks this device does exist: the move leads somewhere, and this device
+  waits to be added there (`GroupSummary::leads_nowhere`; audit 23-Dec, M1). A member above its author may then move the group over it
   (`GroupLog::may_move_over`), and any member may go on in a new group without its author, as
   where nobody manages the group.
 - *the step down*: a `Create` makes its author first, so a manager's new log could not give
@@ -783,7 +798,8 @@ not full. `JUDGING` is pinned with a digest of what the corpora of
 every level judge, so that a corpus made again comes with a new `JUDGING`. Verdicts written before
 any manager could move (`JUDGING` 2), before what seven counts as nothing was held to what
 was written after the raise (3), before a member's share (4), and before a manager could
-move a log holding a share (5) count for nothing.
+move a log holding a share (5), before which move applies was settled on the ladder (6, 7),
+and before a move brought in what it is signed on (8) count for nothing.
 
 The order of the entries, the shortcut that judges an entry signed on every head on the
 group as the log has it, and the limits judging reads (members, rooms, names, picture,
@@ -1103,8 +1119,9 @@ it meets in the old one (`Continued`, in `fogata-net`'s `node/continued.rs`, onl
 that advertise `/fogata/continue/1`; older ones get it only from friends). It is judged away
 from the loop and kept as an invitation, under the bounds of a friend's offers, and shown
 with the name of the group it goes on from, if everyone in it was in that group and nobody
-in it had been taken out there before (`GroupLog::is_of_the_people_of`); the `Leave` that declines it goes back the same
-way. The groups that go on from others are noted in `groups.json` (`continues`), so a
+in it was taken out there, whenever (`GroupLog::is_of_the_people_of`): the new log says
+itself when it was made, and could be dated before. The `Leave` that declines it goes back
+the same way. The groups that go on from others are noted in `groups.json` (`continues`), so a
 member that was away is offered it later too, by whoever has joined it and is still in the
 old group: with nobody in both, those not reached yet, friends aside, never get it, which the
 dialog says. A new group that changes goes again to who has not answered, at most every ten

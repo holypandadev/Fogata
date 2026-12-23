@@ -6935,6 +6935,10 @@ class L10nRu extends L10n {
       'История этой группы заполнена: пока группа не перейдёт в новую, работают только удаление участников, выход и переход.';
 
   @override
+  String get groupSettingsHistoryMoveAgainHint =>
+      'Эту группу уже перевели в новую историю, но никто из опрошенных участников не смог её передать. Группу можно перевести ещё раз.';
+
+  @override
   String get groupSettingsHistoryMoveHint =>
       'Переведите группу в новую историю: у всех останутся группа, её название и всё, что в ней есть.';
 
@@ -6946,7 +6950,14 @@ class L10nRu extends L10n {
   String get groupSettingsMoveGroup => 'Перейти в новую историю';
 
   @override
+  String get groupSettingsMoveAgainTitle => 'Перевести эту группу ещё раз?';
+
+  @override
   String get groupSettingsMoveTitle => 'Перевести эту группу в новую историю?';
+
+  @override
+  String get groupSettingsMoveAgainText =>
+      'Прошлый перевод отменяется для всех. Если кто-то за ним последовал, изменения, сделанные там в группе (участники, названия, роли), пропадут. У всех останется группа, какой она была на тот момент; остальные последуют за ней, когда подключатся.';
 
   @override
   String get groupSettingsMoveText =>

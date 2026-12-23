@@ -7868,6 +7868,7 @@ impl SseDecode for crate::api::types::UiGroup {
         let mut var_needsUpdate = <bool>::sse_decode(deserializer);
         let mut var_fill = <Option<f64>>::sse_decode(deserializer);
         let mut var_mayMove = <bool>::sse_decode(deserializer);
+        let mut var_movesOver = <bool>::sse_decode(deserializer);
         return crate::api::types::UiGroup {
             id: var_id,
             name: var_name,
@@ -7893,6 +7894,7 @@ impl SseDecode for crate::api::types::UiGroup {
             needs_update: var_needsUpdate,
             fill: var_fill,
             may_move: var_mayMove,
+            moves_over: var_movesOver,
         };
     }
 }
@@ -9999,6 +10001,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::types::UiGroup {
             self.needs_update.into_into_dart().into_dart(),
             self.fill.into_into_dart().into_dart(),
             self.may_move.into_into_dart().into_dart(),
+            self.moves_over.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -12475,6 +12478,7 @@ impl SseEncode for crate::api::types::UiGroup {
         <bool>::sse_encode(self.needs_update, serializer);
         <Option<f64>>::sse_encode(self.fill, serializer);
         <bool>::sse_encode(self.may_move, serializer);
+        <bool>::sse_encode(self.moves_over, serializer);
     }
 }
 

@@ -273,7 +273,9 @@ class _Note extends StatelessWidget {
 /// How full the group's history is, once it nears its ceiling: a note, and for a member who
 /// may move it ([UiGroup.mayMove]: the first, or from level seven any manager once it is
 /// full) the button that moves the group to a fresh history. Full,
-/// only removing members, leaving and the move still work until it moves.
+/// only removing members, leaving and the move still work until it moves. Moved already, to
+/// a history nobody could give ([UiGroup.movesOver]), it says so, and what moving it again
+/// loses.
 @visibleForTesting
 class HistoryFill extends StatefulWidget {
   const HistoryFill({super.key, required this.group});
@@ -300,8 +302,12 @@ class _HistoryFillState extends State<HistoryFill> {
     try {
       yes = await confirmDialog(
         context,
-        title: l10n.groupSettingsMoveTitle,
-        text: l10n.groupSettingsMoveText,
+        title: widget.group.movesOver
+            ? l10n.groupSettingsMoveAgainTitle
+            : l10n.groupSettingsMoveTitle,
+        text: widget.group.movesOver
+            ? l10n.groupSettingsMoveAgainText
+            : l10n.groupSettingsMoveText,
         action: l10n.groupSettingsMoveConfirm,
       );
     } finally {
@@ -320,7 +326,8 @@ class _HistoryFillState extends State<HistoryFill> {
   Widget build(BuildContext context) {
     final c = context.fg;
     final group = widget.group;
-    final full = (group.fill ?? 0) >= 1;
+    final fill = group.fill ?? 0;
+    final full = fill >= 1;
     return Container(
       key: const ValueKey('history-fill'),
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
@@ -331,15 +338,19 @@ class _HistoryFillState extends State<HistoryFill> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          if (fill >= HistoryFill.nearlyFull) ...[
+            Text(
+              full
+                  ? l10n.groupSettingsHistoryFull
+                  : l10n.groupSettingsHistoryNearlyFull,
+              style: tx(full ? c.red : c.amber, size: 13),
+            ),
+            const SizedBox(height: 6),
+          ],
           Text(
-            full
-                ? l10n.groupSettingsHistoryFull
-                : l10n.groupSettingsHistoryNearlyFull,
-            style: tx(full ? c.red : c.amber, size: 13),
-          ),
-          const SizedBox(height: 6),
-          Text(
-            group.mayMove
+            group.movesOver
+                ? l10n.groupSettingsHistoryMoveAgainHint
+                : group.mayMove
                 ? l10n.groupSettingsHistoryMoveHint
                 : l10n.groupSettingsHistoryFirstMoves,
             style: tx(c.fg2, size: 13),
@@ -1007,7 +1018,7 @@ class _Members extends StatelessWidget {
           GroupUpdateNote(updates: state.updates, say: state.say),
           const SizedBox(height: 12),
         ],
-        if ((group.fill ?? 0) >= HistoryFill.nearlyFull) ...[
+        if ((group.fill ?? 0) >= HistoryFill.nearlyFull || group.movesOver) ...[
           HistoryFill(group: group),
           const SizedBox(height: 12),
         ],

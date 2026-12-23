@@ -187,6 +187,7 @@ AppState _ringing({bool ringing = true}) {
         openInvites: g.openInvites,
         needsUpdate: false,
         mayMove: false,
+        movesOver: false,
         raiseAnyway: false,
       ),
   ];

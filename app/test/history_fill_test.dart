@@ -9,34 +9,44 @@ import 'package:fogata/src/rust/api/types.dart';
 import 'package:fogata/src/screens/group_settings.dart';
 import 'package:fogata/src/theme.dart';
 
-UiGroup _group({String id = 'g', double? fill, bool mayMove = false}) =>
-    UiGroup(
-      id: id,
-      name: 'Sundays',
-      localName: '',
-      icon: 0,
-      members: 3,
-      online: 0,
-      manager: mayMove,
-      rank: mayMove ? 0 : 2,
-      managers: 1,
-      outranks: const [],
-      maxMembers: 20,
-      maxInRoom: 8,
-      voiceRooms: const [UiVoiceRoom(id: AppState.firstRoom, name: '')],
-      openInvites: 0,
-      needsUpdate: false,
-      raiseAnyway: false,
-      fill: fill,
-      mayMove: mayMove,
-    );
+UiGroup _group({
+  String id = 'g',
+  double? fill,
+  bool mayMove = false,
+  bool movesOver = false,
+}) => UiGroup(
+  id: id,
+  name: 'Sundays',
+  localName: '',
+  icon: 0,
+  members: 3,
+  online: 0,
+  manager: mayMove,
+  rank: mayMove ? 0 : 2,
+  managers: 1,
+  outranks: const [],
+  maxMembers: 20,
+  maxInRoom: 8,
+  voiceRooms: const [UiVoiceRoom(id: AppState.firstRoom, name: '')],
+  openInvites: 0,
+  needsUpdate: false,
+  raiseAnyway: false,
+  fill: fill,
+  mayMove: mayMove,
+  movesOver: movesOver,
+);
 
 /// Ana's settings of the group, on its members' tab (the one every member sees).
-AppState _settings({double? fill, bool mayMove = false}) =>
-    AppState('/nonexistent/fogata-history-fill-test')
-      ..contacts.groups = [_group(fill: fill, mayMove: mayMove)]
-      ..nav.groupSettings = 'g'
-      ..nav.groupSettingsTab = 2;
+AppState _settings({
+  double? fill,
+  bool mayMove = false,
+  bool movesOver = false,
+}) => AppState('/nonexistent/fogata-history-fill-test')
+  ..contacts.groups = [
+    _group(fill: fill, mayMove: mayMove, movesOver: movesOver),
+  ]
+  ..nav.groupSettings = 'g'
+  ..nav.groupSettingsTab = 2;
 
 Future<void> _show(WidgetTester tester, AppState s) async {
   tester.view.physicalSize = const Size(1280, 800);
@@ -122,6 +132,26 @@ void main() {
     expect(find.text('Move this group to a fresh history?'), findsNothing);
     expect(s.nav.groupSettings, 'g');
   });
+
+  // Who moves it over a move nobody could give is told what that loses (audit 23-Dec, M1).
+  for (final fill in [0.3, 1.0]) {
+    testWidgets('moved already to a history nobody has, it says what moving it '
+        'again loses, at $fill', (tester) async {
+      await _show(
+        tester,
+        _settings(fill: fill, mayMove: true, movesOver: true),
+      );
+      expect(tester.takeException(), isNull);
+      expect(find.text(hint), findsNothing);
+      expect(find.textContaining('no member asked could give it'), findsOne);
+      expect(find.text(full), fill < 1 ? findsNothing : findsOne);
+      await tester.tap(move);
+      await tester.pumpAndSettle();
+      expect(find.text('Move this group again?'), findsOne);
+      expect(find.textContaining('are lost'), findsOne);
+      expect(find.textContaining('members away for more than'), findsNothing);
+    });
+  }
 
   test('a group shown that moved stays shown under its new id', () async {
     final s = AppState('/nonexistent/fogata-history-fill-follow')

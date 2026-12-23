@@ -6635,6 +6635,10 @@ class L10nEn extends L10n {
       'This group’s history is full: until it moves to a fresh one, only removing members, leaving and the move still work.';
 
   @override
+  String get groupSettingsHistoryMoveAgainHint =>
+      'This group was already moved to a fresh history, but no member asked could give it. You can move it again.';
+
+  @override
   String get groupSettingsHistoryMoveHint =>
       'Move the group to a fresh history: everyone keeps the group, its name and what it holds.';
 
@@ -6646,7 +6650,14 @@ class L10nEn extends L10n {
   String get groupSettingsMoveGroup => 'Move to a fresh history';
 
   @override
+  String get groupSettingsMoveAgainTitle => 'Move this group again?';
+
+  @override
   String get groupSettingsMoveTitle => 'Move this group to a fresh history?';
+
+  @override
+  String get groupSettingsMoveAgainText =>
+      'The earlier move is undone for everyone. If someone did follow it, the changes made to the group there (members, names, roles) are lost. Everyone keeps the group as it was at that move; the others follow as they connect.';
 
   @override
   String get groupSettingsMoveText =>

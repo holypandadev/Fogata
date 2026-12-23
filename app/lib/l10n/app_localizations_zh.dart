@@ -6293,6 +6293,10 @@ class L10nZh extends L10n {
   String get groupSettingsHistoryFull => '这个群组的历史已满：在移到新的历史之前，只能移除成员、退出和移动。';
 
   @override
+  String get groupSettingsHistoryMoveAgainHint =>
+      '这个群组已经移到过新的历史，但询问过的成员都无法提供那份历史。你可以再移一次。';
+
+  @override
   String get groupSettingsHistoryMoveHint => '把群组移到新的历史：所有人都会保留群组、它的名称和其中的内容。';
 
   @override
@@ -6303,7 +6307,14 @@ class L10nZh extends L10n {
   String get groupSettingsMoveGroup => '移到新的历史';
 
   @override
+  String get groupSettingsMoveAgainTitle => '再次移动这个群组吗？';
+
+  @override
   String get groupSettingsMoveTitle => '把这个群组移到新的历史吗？';
+
+  @override
+  String get groupSettingsMoveAgainText =>
+      '之前的移动会对所有人撤销。如果有人跟着移过去了，在那里对群组所做的更改（成员、名称、角色）会丢失。所有人都会保留移动那一刻的群组；其他人在连接时跟着移过去。';
 
   @override
   String get groupSettingsMoveText =>

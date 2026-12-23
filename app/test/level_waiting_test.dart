@@ -58,6 +58,7 @@ AppState _settings({
       needsUpdate: needsUpdate,
       raiseAnyway: raiseAnyway,
       mayMove: false,
+      movesOver: false,
     ),
   ]
   ..contacts.members['g'] = [
@@ -186,6 +187,7 @@ void main() {
           openInvites: g.openInvites,
           needsUpdate: false,
           mayMove: false,
+          movesOver: false,
           raiseAnyway: false,
         ),
     ];

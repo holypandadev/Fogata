@@ -1010,13 +1010,14 @@ fn who_went_from_a_log_that_lost_goes_from_the_one_that_applies() {
     let (mut anas, mut beas) = (log.clone(), log.clone());
     let mut lost = beas.new_log_for_move(&bea.id, 40).unwrap();
     beas.move_to(&bea.id, &lost, 41).unwrap();
+    let old = beas.clone();
     let mut new = anas.new_log_for_move(&ana.id, 42).unwrap();
     let by_ana = anas.move_to(&ana.id, &new, 43).unwrap();
     beas.insert(by_ana.clone()).unwrap();
     assert_eq!(beas.moved().map(|(h, _)| h), Some(by_ana.hash()));
     let again = |new: &mut GroupLog, by: &Device, lost: &GroupLog, t| {
         let mut written = Vec::new();
-        new.again_after_lost_into(&by.id, lost, t, &mut written)
+        new.again_after_lost_into(&by.id, &old, lost, t, &mut written)
             .unwrap();
         written
     };
@@ -1037,8 +1038,21 @@ fn who_went_from_a_log_that_lost_goes_from_the_one_that_applies() {
     assert!(again(&mut taken, &bea, &lost, 55).is_empty());
     // Who left on their own.
     left.append(&carlos.id, Body::Leave, 51).unwrap();
-    assert_eq!(again(&mut new, &ana, &left, 52).len(), 1);
-    assert!(!new.state().is_member(&carlos.key()));
+    assert_eq!(again(&mut new.clone(), &ana, &left, 52).len(), 1);
+    // Who was brought in there, added by who brought them, once; and not who is there from
+    // the start, whom this log took out (audit 23-Dec).
+    let dora = Device::new();
+    let mut more = left.clone();
+    more.add(&bea.id, dora.key(), "dora", 60).unwrap();
+    new.remove(&ana.id, carlos.key(), 60).unwrap();
+    assert!(again(&mut new.clone(), &ana, &more, 61).is_empty());
+    assert_eq!(again(&mut new, &bea, &more, 61).len(), 1);
+    let state = new.state();
+    assert_eq!(state.members[&dora.key()].name, "dora");
+    assert!(!state.is_member(&carlos.key()));
+    assert!(again(&mut new, &bea, &more, 62).is_empty());
+    new.remove(&ana.id, dora.key(), 63).unwrap();
+    assert!(again(&mut new, &bea, &more, 64).is_empty());
 }
 
 /// Which move applies: whose, for a message.

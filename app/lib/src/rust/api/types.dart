@@ -892,8 +892,12 @@ class UiGroup {
 
   /// This device may move the group to a fresh history: it is first on the group's list,
   /// the group is at level five or higher, and it has not moved; or, from level seven, it
-  /// manages the group and the history is full.
+  /// manages the group and the history is full; or see `moves_over`.
   final bool mayMove;
+
+  /// The group was moved already, to a history nobody asked could give, and this device may
+  /// move it again: changes made there, by anyone who did follow it, are lost.
+  final bool movesOver;
 
   const UiGroup({
     required this.id,
@@ -920,6 +924,7 @@ class UiGroup {
     required this.needsUpdate,
     this.fill,
     required this.mayMove,
+    required this.movesOver,
   });
 
   @override
@@ -947,7 +952,8 @@ class UiGroup {
       raiseAnyway.hashCode ^
       needsUpdate.hashCode ^
       fill.hashCode ^
-      mayMove.hashCode;
+      mayMove.hashCode ^
+      movesOver.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -977,7 +983,8 @@ class UiGroup {
           raiseAnyway == other.raiseAnyway &&
           needsUpdate == other.needsUpdate &&
           fill == other.fill &&
-          mayMove == other.mayMove;
+          mayMove == other.mayMove &&
+          movesOver == other.movesOver;
 }
 
 /// A group a friend added this device to, waiting for the person to join or decline.

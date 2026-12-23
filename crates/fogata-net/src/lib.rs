@@ -546,10 +546,11 @@ pub struct GroupSummary {
     /// How full the log is, for a group judged at level five or higher (see
     /// [`GroupLog::fill`]); None below it, where no ceiling holds.
     pub fill: Option<fogata_state::LogFill>,
-    /// The group moved to a log that is not it, or that no member met has: the move leads
-    /// nowhere, as far as this device can tell.
+    /// The group moved to a log that is not it, or that no member met has, or has with this
+    /// device in it: the move leads nowhere, as far as this device can tell.
     pub leads_nowhere: bool,
-    /// And this device may move it again (see [`GroupLog::may_move_over`]).
+    /// And this device may move it again (see [`GroupLog::may_move_over`]): no member gave
+    /// the new log, not even one without this device.
     pub moves_over: bool,
 }
 

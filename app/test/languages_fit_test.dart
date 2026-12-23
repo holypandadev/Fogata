@@ -367,6 +367,7 @@ AppState _members() {
       // And gone past this version: the note every member sees comes first.
       needsUpdate: true,
       mayMove: false,
+      movesOver: false,
       // Waited long enough: the button that turns it on anyway shows too.
       raiseAnyway: true,
       levelBehind: [for (var i = 1; i < 4; i++) other(i)],
@@ -491,6 +492,7 @@ AppState _needingUpdate(AppState state) {
       levelBehind: g.levelBehind,
       needsUpdate: true,
       mayMove: false,
+      movesOver: false,
       raiseAnyway: g.raiseAnyway,
     ),
   ];

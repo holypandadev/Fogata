@@ -33,6 +33,7 @@ UiGroup _live(String id, int people) {
     openInvites: 0,
     needsUpdate: false,
     mayMove: false,
+    movesOver: false,
     raiseAnyway: false,
   );
 }

@@ -9439,6 +9439,12 @@ abstract class L10n {
   /// **'This group’s history is full: until it moves to a fresh one, only removing members, leaving and the move still work.'**
   String get groupSettingsHistoryFull;
 
+  /// Group settings › Members, instead of groupSettingsHistoryMoveHint, shown to a member who may move the group again: someone moved it to a fresh history, and no member asked has it.
+  ///
+  /// In en, this message translates to:
+  /// **'This group was already moved to a fresh history, but no member asked could give it. You can move it again.'**
+  String get groupSettingsHistoryMoveAgainHint;
+
   /// Group settings › Members, under groupSettingsHistoryNearlyFull or groupSettingsHistoryFull, shown to the group's first member, the only one who can move it: moving it starts a fresh history that everyone follows.
   ///
   /// In en, this message translates to:
@@ -9457,11 +9463,23 @@ abstract class L10n {
   /// **'Move to a fresh history'**
   String get groupSettingsMoveGroup;
 
+  /// Title of the confirmation asked after groupSettingsMoveGroup when the group was already moved to a history nobody asked has (see groupSettingsHistoryMoveAgainHint).
+  ///
+  /// In en, this message translates to:
+  /// **'Move this group again?'**
+  String get groupSettingsMoveAgainTitle;
+
   /// Title of the confirmation asked after groupSettingsMoveGroup.
   ///
   /// In en, this message translates to:
   /// **'Move this group to a fresh history?'**
   String get groupSettingsMoveTitle;
+
+  /// Text of the confirmation titled groupSettingsMoveAgainTitle: what moving the group again undoes and may lose.
+  ///
+  /// In en, this message translates to:
+  /// **'The earlier move is undone for everyone. If someone did follow it, the changes made to the group there (members, names, roles) are lost. Everyone keeps the group as it was at that move; the others follow as they connect.'**
+  String get groupSettingsMoveAgainText;
 
   /// Text of the confirmation asked after groupSettingsMoveGroup: what moving the group to a fresh history means for everyone in it.
   ///

@@ -6821,6 +6821,10 @@ class L10nFr extends L10n {
       'L’historique de ce groupe est plein : tant qu’il n’est pas déplacé vers un nouveau, seuls retirer des membres, quitter et le déplacement fonctionnent encore.';
 
   @override
+  String get groupSettingsHistoryMoveAgainHint =>
+      'Ce groupe a déjà été déplacé vers un nouvel historique, mais aucun membre interrogé n’a pu le fournir. Vous pouvez le déplacer à nouveau.';
+
+  @override
   String get groupSettingsHistoryMoveHint =>
       'Déplacez le groupe vers un nouvel historique : tout le monde garde le groupe, son nom et ce qu’il contient.';
 
@@ -6832,8 +6836,15 @@ class L10nFr extends L10n {
   String get groupSettingsMoveGroup => 'Déplacer vers un nouvel historique';
 
   @override
+  String get groupSettingsMoveAgainTitle => 'Déplacer à nouveau ce groupe ?';
+
+  @override
   String get groupSettingsMoveTitle =>
       'Déplacer ce groupe vers un nouvel historique ?';
+
+  @override
+  String get groupSettingsMoveAgainText =>
+      'Le déplacement précédent est annulé pour tout le monde. Si quelqu’un l’a suivi, les changements faits là-bas au groupe (membres, noms, rôles) sont perdus. Tout le monde garde le groupe tel qu’il était à ce moment-là ; les autres suivent en se connectant.';
 
   @override
   String get groupSettingsMoveText =>

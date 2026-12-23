@@ -6820,6 +6820,10 @@ class L10nEs extends L10n {
       'El historial de este grupo está lleno: hasta que pase a uno nuevo, solo funcionan quitar miembros, salir y el traslado.';
 
   @override
+  String get groupSettingsHistoryMoveAgainHint =>
+      'Este grupo ya se pasó a un historial nuevo, pero ningún miembro consultado pudo darlo. Puedes volver a pasarlo.';
+
+  @override
   String get groupSettingsHistoryMoveHint =>
       'Pasa el grupo a un historial nuevo: todos conservan el grupo, su nombre y lo que guarda.';
 
@@ -6831,8 +6835,15 @@ class L10nEs extends L10n {
   String get groupSettingsMoveGroup => 'Pasar a un historial nuevo';
 
   @override
+  String get groupSettingsMoveAgainTitle => '¿Volver a pasar este grupo?';
+
+  @override
   String get groupSettingsMoveTitle =>
       '¿Pasar este grupo a un historial nuevo?';
+
+  @override
+  String get groupSettingsMoveAgainText =>
+      'El cambio anterior se deshace para todos. Si alguien llegó a seguirlo, se pierden los cambios hechos allí en el grupo (miembros, nombres, funciones). Todos conservan el grupo como estaba en ese momento; los demás lo siguen al conectarse.';
 
   @override
   String get groupSettingsMoveText =>

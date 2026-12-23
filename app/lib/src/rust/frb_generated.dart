@@ -7081,8 +7081,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   UiGroup dco_decode_ui_group(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 24)
-      throw Exception('unexpected arr length: expect 24 but see ${arr.length}');
+    if (arr.length != 25)
+      throw Exception('unexpected arr length: expect 25 but see ${arr.length}');
     return UiGroup(
       id: dco_decode_String(arr[0]),
       name: dco_decode_String(arr[1]),
@@ -7108,6 +7108,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       needsUpdate: dco_decode_bool(arr[21]),
       fill: dco_decode_opt_box_autoadd_f_64(arr[22]),
       mayMove: dco_decode_bool(arr[23]),
+      movesOver: dco_decode_bool(arr[24]),
     );
   }
 
@@ -9432,6 +9433,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_needsUpdate = sse_decode_bool(deserializer);
     var var_fill = sse_decode_opt_box_autoadd_f_64(deserializer);
     var var_mayMove = sse_decode_bool(deserializer);
+    var var_movesOver = sse_decode_bool(deserializer);
     return UiGroup(
       id: var_id,
       name: var_name,
@@ -9457,6 +9459,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       needsUpdate: var_needsUpdate,
       fill: var_fill,
       mayMove: var_mayMove,
+      movesOver: var_movesOver,
     );
   }
 
@@ -11723,6 +11726,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_bool(self.needsUpdate, serializer);
     sse_encode_opt_box_autoadd_f_64(self.fill, serializer);
     sse_encode_bool(self.mayMove, serializer);
+    sse_encode_bool(self.movesOver, serializer);
   }
 
   @protected

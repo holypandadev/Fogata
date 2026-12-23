@@ -73,6 +73,7 @@ AppState _inCall() {
         openInvites: 0,
         needsUpdate: false,
         mayMove: false,
+        movesOver: false,
         raiseAnyway: false,
       ),
     ]

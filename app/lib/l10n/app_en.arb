@@ -9134,6 +9134,10 @@
   "@groupSettingsHistoryFull": {
     "description": "Group settings › Members, a note shown instead of groupSettingsHistoryNearlyFull once the group's history is full: until the group is moved to a fresh history, only removing members, leaving the group and moving it still work."
   },
+  "groupSettingsHistoryMoveAgainHint": "This group was already moved to a fresh history, but no member asked could give it. You can move it again.",
+  "@groupSettingsHistoryMoveAgainHint": {
+    "description": "Group settings › Members, instead of groupSettingsHistoryMoveHint, shown to a member who may move the group again: someone moved it to a fresh history, and no member asked has it."
+  },
   "groupSettingsHistoryMoveHint": "Move the group to a fresh history: everyone keeps the group, its name and what it holds.",
   "@groupSettingsHistoryMoveHint": {
     "description": "Group settings › Members, under groupSettingsHistoryNearlyFull or groupSettingsHistoryFull, shown to the group's first member, the only one who can move it: moving it starts a fresh history that everyone follows."
@@ -9146,9 +9150,17 @@
   "@groupSettingsMoveGroup": {
     "description": "Group settings › Members, the button under groupSettingsHistoryMoveHint that moves the group to a fresh history (its first member only)."
   },
+  "groupSettingsMoveAgainTitle": "Move this group again?",
+  "@groupSettingsMoveAgainTitle": {
+    "description": "Title of the confirmation asked after groupSettingsMoveGroup when the group was already moved to a history nobody asked has (see groupSettingsHistoryMoveAgainHint)."
+  },
   "groupSettingsMoveTitle": "Move this group to a fresh history?",
   "@groupSettingsMoveTitle": {
     "description": "Title of the confirmation asked after groupSettingsMoveGroup."
+  },
+  "groupSettingsMoveAgainText": "The earlier move is undone for everyone. If someone did follow it, the changes made to the group there (members, names, roles) are lost. Everyone keeps the group as it was at that move; the others follow as they connect.",
+  "@groupSettingsMoveAgainText": {
+    "description": "Text of the confirmation titled groupSettingsMoveAgainTitle: what moving the group again undoes and may lose."
   },
   "groupSettingsMoveText": "Everyone keeps the group, its name and its history. The others follow it as they connect; members away for more than 30 days may have to be added again.",
   "@groupSettingsMoveText": {

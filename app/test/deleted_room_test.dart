@@ -18,6 +18,7 @@ UiGroup group(List<UiVoiceRoom> rooms) => UiGroup(
   openInvites: 0,
   needsUpdate: false,
   mayMove: false,
+  movesOver: false,
   raiseAnyway: false,
 );
 

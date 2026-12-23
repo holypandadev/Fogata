@@ -218,8 +218,12 @@ pub struct GroupView {
     /// This device may move the group to a new log ([`Core::move_group`]): it is first on the
     /// group's ladder, the group judges at level five or higher, and it has not moved; or,
     /// from level seven, it manages the group and the log is nearly full for a move
-    /// ([`fogata_state::LogFill::nearly_full_for_move`]).
+    /// ([`fogata_state::LogFill::nearly_full_for_move`]); or see [`Self::moves_over`].
     pub may_move: bool,
+    /// The group moved already, to a log nobody asked could give, and this device may move it
+    /// over that one: what was changed there, by anyone who did follow it, is lost. The
+    /// person is told so before (audit 23-Dec, M1).
+    pub moves_over: bool,
 }
 
 /// A voice room of a group: its own people, chat and files.

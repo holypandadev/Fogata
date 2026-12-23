@@ -23,6 +23,7 @@ UiGroup _group(String id, String name) => UiGroup(
   openInvites: 0,
   needsUpdate: false,
   mayMove: false,
+  movesOver: false,
   raiseAnyway: false,
 );
 

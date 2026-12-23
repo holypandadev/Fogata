@@ -77,6 +77,7 @@ void _limit(AppState state, int max, {int gaming = 2}) {
       openInvites: 0,
       needsUpdate: false,
       mayMove: false,
+      movesOver: false,
       raiseAnyway: false,
     ),
   ];
@@ -226,6 +227,7 @@ void main() {
         openInvites: 0,
         needsUpdate: false,
         mayMove: false,
+        movesOver: false,
         raiseAnyway: false,
       ),
     ];

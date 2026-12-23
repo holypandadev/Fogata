@@ -364,12 +364,18 @@ impl GroupContext {
     }
 
     /// [`GroupLog::again_after_lost_into`], as [`Self::again_after_move`].
-    pub(crate) fn again_after_lost(&mut self, lost: &GroupLog, now_ms: u64) -> Vec<EntryHash> {
+    pub(crate) fn again_after_lost(
+        &mut self,
+        old: &GroupLog,
+        lost: &GroupLog,
+        now_ms: u64,
+    ) -> Vec<EntryHash> {
         let mut written = Vec::new();
-        if let Err(e) = (self.log).again_after_lost_into(&self.identity, lost, now_ms, &mut written)
+        if let Err(e) =
+            (self.log).again_after_lost_into(&self.identity, old, lost, now_ms, &mut written)
         {
             tracing::warn!(
-                "cannot take out of {:?} all who went from the log followed before: {e}",
+                "cannot write again in {:?} all who came to or went from the log followed before: {e}",
                 self.group_id()
             );
         }

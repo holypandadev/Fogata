@@ -193,6 +193,7 @@ impl Core {
                 raise_anyway,
                 level_ahead: group.level_ahead,
                 fill: group.fill.map(|fill| fill.share()),
+                moves_over: group.moves_over,
                 may_move: group.moves_over
                     || (state.log_level >= fogata_state::Level::Five
                         && state.moved.is_none()
