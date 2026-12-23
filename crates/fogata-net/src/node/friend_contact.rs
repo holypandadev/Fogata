@@ -136,6 +136,7 @@ impl Node {
         f.acked.retain(|(p, _)| *p != peer);
         f.profile_sends.remove(&peer);
         f.profile_retry.remove(&peer);
+        f.statuses.gone(&peer);
         f.status_retry.remove(&peer);
         if let Some(device) = f.online.remove(&peer)
             && !f.is_online(&device)
@@ -510,11 +511,16 @@ mod tests {
     use std::sync::Arc;
 
     use fogata_crypto::DeviceIdentity;
-    use libp2p::PeerId;
+    use fogata_proto::FriendResponse;
+    use libp2p::{
+        PeerId,
+        request_response::{self, OutboundRequestId},
+        swarm::ConnectionId,
+    };
 
     use crate::{
         NodeConfig,
-        node::{friends::FriendPending, start, tests::inspect},
+        node::{Node, friends::FriendPending, start, tests::inspect},
     };
 
     #[tokio::test(flavor = "multi_thread")]
@@ -548,12 +554,104 @@ mod tests {
             let told = |peer| {
                 pending
                     .values()
-                    .any(|(p, kind)| *p == peer && matches!(kind, FriendPending::Status(_)))
+                    .any(|(p, kind)| *p == peer && matches!(kind, FriendPending::Status(..)))
             };
             (told(old), told(new))
         })
         .await;
         assert_eq!(told, (true, true));
+        node.shutdown().await.unwrap();
+    }
+
+    /// This device's status goes to a friend one at a time: of two on their way at once the
+    /// older could arrive last, and the friend would show as away someone in a room until
+    /// the next change. A change meanwhile goes once the one on its way is answered or lost;
+    /// one lost, or refused the first time, goes again at the next heartbeat.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_status_goes_to_a_friend_one_at_a_time_and_again_when_lost() {
+        let ana = Arc::new(DeviceIdentity::generate().unwrap());
+        let book = fogata_friends::FriendBook::new(&ana, "Ana", 1).unwrap();
+        let (node, _events) = start(NodeConfig {
+            identity: ana,
+            groups: Vec::new(),
+            friends: Some(book),
+            listen_port: 0,
+            bootstrap: Vec::new(),
+            use_dht: false,
+            use_mdns: false,
+            bridge: false,
+            peers: Vec::new(),
+            remembered: Vec::new(),
+            hidden: false,
+            spill_dir: None,
+        })
+        .unwrap();
+        let bea = DeviceIdentity::generate().unwrap().public_key();
+        let found = inspect(&node, move |n| {
+            let peer = PeerId::random();
+            n.mark_friend_online(peer, bea, false);
+            let on_their_way = |n: &Node| -> Vec<OutboundRequestId> {
+                let pending = &n.friends.as_ref().unwrap().pending;
+                pending
+                    .iter()
+                    .filter(|(_, (p, kind))| {
+                        *p == peer && matches!(kind, FriendPending::Status(..))
+                    })
+                    .map(|(id, _)| *id)
+                    .collect()
+            };
+            let answer = |n: &mut Node, response: FriendResponse| {
+                let id = on_their_way(n)[0];
+                n.on_friend_event(request_response::Event::Message {
+                    peer,
+                    connection_id: ConnectionId::new_unchecked(1),
+                    message: request_response::Message::Response {
+                        request_id: id,
+                        response,
+                    },
+                });
+            };
+            let lose = |n: &mut Node| {
+                let id = on_their_way(n)[0];
+                n.on_friend_event(request_response::Event::OutboundFailure {
+                    peer,
+                    connection_id: ConnectionId::new_unchecked(1),
+                    request_id: id,
+                    error: request_response::OutboundFailure::ConnectionClosed,
+                });
+            };
+            let mut found = Vec::new();
+            // Away, then in a room before the first got there.
+            n.away = true;
+            n.send_status_to_friends();
+            n.send_status_to_friends();
+            found.push(on_their_way(n).len());
+            answer(n, FriendResponse::Ack);
+            found.push(on_their_way(n).len());
+            // Lost with nothing newer: at the next heartbeat, as often as it is lost.
+            for _ in 0..2 {
+                lose(n);
+                found.push(on_their_way(n).len());
+                n.friend_heartbeat();
+                found.push(on_their_way(n).len());
+            }
+            answer(n, FriendResponse::Ack);
+            // Lost with a newer one waiting: that one goes at once.
+            n.send_status_to_friends();
+            n.send_status_to_friends();
+            lose(n);
+            found.push(on_their_way(n).len());
+            // Refused: once more, and no more.
+            answer(n, FriendResponse::Refused);
+            n.friend_heartbeat();
+            found.push(on_their_way(n).len());
+            answer(n, FriendResponse::Refused);
+            n.friend_heartbeat();
+            found.push(on_their_way(n).len());
+            found
+        })
+        .await;
+        assert_eq!(found, [1, 1, 0, 1, 0, 1, 1, 1, 0]);
         node.shutdown().await.unwrap();
     }
 

@@ -83,12 +83,22 @@ impl Node {
     }
 
     /// The room's group goes only to friends that are members of it, so presence never
-    /// shows a group to someone outside it.
+    /// shows a group to someone outside it. One at a time: two on their way at once may arrive
+    /// in either order, and the friend would keep the older, say showing as away someone who
+    /// went into a room since. A change meanwhile goes, as it is then, once the one on its
+    /// way is answered or lost ([`Node::status_went`]).
     pub(super) fn send_status(&mut self, peer: PeerId, device: DevicePublicKey) {
         self.send_status_as(peer, device, false);
     }
 
     pub(super) fn send_status_as(&mut self, peer: PeerId, device: DevicePublicKey, again: bool) {
+        let Some(f) = self.friends.as_mut() else {
+            return;
+        };
+        let Some(sent) = f.statuses.start_status(peer) else {
+            return;
+        };
+        f.status_retry.remove(&peer);
         let room = self.in_a_room();
         let group = room
             .filter(|g| {
@@ -109,9 +119,32 @@ impl Node {
             Ok(sealed) => self.friend_request(
                 peer,
                 FriendRequest::Status { sealed },
-                FriendPending::Status(again),
+                FriendPending::Status(again, sent),
             ),
-            Err(e) => tracing::debug!("cannot send a status: {e}"),
+            Err(e) => {
+                tracing::debug!("cannot send a status: {e}");
+                self.status_went(peer, sent, true);
+            }
+        }
+    }
+
+    /// The status `sent` to the friend on `peer` was answered, or lost: the newest goes now
+    /// if one waits; otherwise this one again at the next heartbeat, unless it is `done` with
+    /// (taken, or refused twice).
+    pub(super) fn status_went(&mut self, peer: PeerId, sent: u64, done: bool) {
+        let Some(f) = self.friends.as_mut() else {
+            return;
+        };
+        let Some(newer) = f.statuses.end_status(&peer, sent) else {
+            return;
+        };
+        let Some(device) = f.online.get(&peer).copied() else {
+            return;
+        };
+        if newer {
+            self.send_status(peer, device);
+        } else if !done {
+            f.status_retry.insert(peer);
         }
     }
 

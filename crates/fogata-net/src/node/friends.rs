@@ -142,8 +142,8 @@ pub(super) enum FriendPending {
     Offered(GroupId),
     /// A part of a long log offered (see `share_group`).
     GroupPart(GroupId),
-    /// A status, and whether it was sent again after a refusal.
-    Status(bool),
+    /// A status, whether it was sent again after a refusal, and its number (see `statuses`).
+    Status(bool, u64),
     /// A direct call's step, by its number (see call_sessions.rs).
     Call(u64),
     Banner,
@@ -274,8 +274,10 @@ pub(super) struct FriendContext {
     pub(super) profile_sends: HashMap<PeerId, bool>,
     /// Friends a profile did not reach: sent again at the next heartbeat.
     pub(super) profile_retry: HashSet<PeerId>,
+    /// The status on its way to each friend, one at a time (see `Node::send_status`).
+    pub(super) statuses: super::presence::Ways,
     /// Friends that refused a status, as one does when it comes before the answer to the
-    /// hello: sent once more at the next heartbeat.
+    /// hello, or that one did not reach: sent once more at the next heartbeat.
     pub(super) status_retry: HashSet<PeerId>,
     /// Peers that acknowledged an acceptance for a friend before proving they are that
     /// friend: it counts as delivered once they do.
@@ -322,6 +324,7 @@ impl FriendContext {
             answered: HashMap::new(),
             profile_sends: HashMap::new(),
             profile_retry: HashSet::new(),
+            statuses: super::presence::Ways::default(),
             status_retry: HashSet::new(),
             acked: HashSet::new(),
             pairs: HashMap::new(),
@@ -1114,6 +1117,10 @@ impl Node {
                     Some(FriendPending::Animation) => return,
                     Some(FriendPending::Profile) => {
                         self.profile_went(peer, false);
+                        return;
+                    }
+                    Some(FriendPending::Status(_, sent)) => {
+                        self.status_went(peer, sent, false);
                         return;
                     }
                     Some(FriendPending::Mutual(device)) => {
@@ -1992,8 +1999,9 @@ impl Node {
             (FriendPending::Profile, _) => self.profile_went(peer, true),
             // A version before `away` refuses a status that is away every time: once more
             // is all it gets.
-            (FriendPending::Status(false), FriendResponse::Refused) => {
-                f.status_retry.insert(peer);
+            (FriendPending::Status(again, sent), response) => {
+                let refused = matches!(response, FriendResponse::Refused);
+                self.status_went(peer, sent, again || !refused);
             }
             (FriendPending::GroupPart(group), response) => {
                 let taken = matches!(response, FriendResponse::Ack);

@@ -41,6 +41,20 @@ impl Ways {
         self.on_its_way.contains_key(peer)
     }
 
+    /// As [`Ways::start`], for a status told to a friend (see `Node::send_status`).
+    pub(super) fn start_status(&mut self, peer: PeerId) -> Option<u64> {
+        self.start(peer)
+    }
+
+    /// The status `sent` to the friend on `peer` was answered or lost: whether a newer one
+    /// waits, or none if another is on its way by now.
+    pub(super) fn end_status(&mut self, peer: &PeerId, sent: u64) -> Option<bool> {
+        if !self.is_current(peer, sent) {
+            return None;
+        }
+        self.on_its_way.remove(peer).map(|(_, newer)| newer)
+    }
+
     /// Whether `sent` is the one on its way to `peer` now: the answer to an older one counts
     /// no more.
     fn is_current(&self, peer: &PeerId, sent: u64) -> bool {

@@ -1122,7 +1122,10 @@ one clears it at once. Friends get it as a trailing byte of the status, written 
 away, so versions before it still read every other status (they refuse an away one, and
 it is sent once more at the next heartbeat in case the refusal came from a status that
 arrived before the answer to the hello); members get `away` in the `Presence` request,
-which older versions skip. A friend's or member's away is forgotten when it is no longer
+which older versions skip. Both go one at a time to each: of two on their way at once the
+older could arrive last, and someone in a room would show as away until their next change. A
+change meanwhile goes once the one before is answered, and one lost goes again at the next
+heartbeat. A friend's or member's away is forgotten when it is no longer
 connected. Away changes nothing else: away people count as online, get messages and
 calls, and their pictures are not dimmed; they show a moon instead of the green dot.
 
