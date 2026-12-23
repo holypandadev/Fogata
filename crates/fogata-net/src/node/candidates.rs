@@ -120,6 +120,7 @@ impl Node {
                     slot.quiet_lookups = 0;
                 }
             }
+            self.note_announced_names(peer);
             if self.swarm.is_connected(&peer) {
                 self.approach(peer, Some(group));
             } else if !self.resting(&peer) && !self.lookup_dials.contains(&peer) {

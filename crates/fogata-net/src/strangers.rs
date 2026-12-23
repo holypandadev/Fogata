@@ -506,6 +506,27 @@ impl<B> StrangerDials<B> {
 }
 
 impl<B> StrangerDials<B> {
+    /// Opens `names`, the sealed ones an announcement of `peer` held, for the dials to it from
+    /// now on: a lookup that finds it while it is being dialled starts no dial of its own, and
+    /// the names are gone with the lookup.
+    pub(crate) fn note_names(&mut self, peer: PeerId, names: &[Multiaddr]) {
+        let opened = self.lan.open_all(names, Some(peer));
+        self.keep_opened(peer, opened);
+    }
+
+    /// Keeps what names of `peer` held, if anything this device may dial.
+    fn keep_opened(&mut self, peer: PeerId, mut opened: lan::Opened) {
+        let own = self.wanted.own();
+        opened.retain(|(a, _)| own.may_dial(a, Reach::SamePlace));
+        if opened.is_empty() {
+            return;
+        }
+        if self.lan_opened.len() >= PRUNE_AT {
+            self.lan_opened.clear();
+        }
+        self.lan_opened.insert(peer, opened);
+    }
+
     /// Tells the transport how many incoming TCP connections are being set up from
     /// strangers and from the local network (see [`STRANGER_SETUP`]).
     fn publish_setting_up(&self) {
@@ -831,11 +852,8 @@ impl<B: NetworkBehaviour> NetworkBehaviour for StrangerDials<B> {
                 };
                 let mut out = match maybe_peer {
                     Some(peer) if !opened.is_empty() => {
-                        if self.lan_opened.len() >= PRUNE_AT {
-                            self.lan_opened.clear();
-                        }
                         let out: Vec<Multiaddr> = opened.iter().map(|(a, _)| a.clone()).collect();
-                        self.lan_opened.insert(peer, opened);
+                        self.keep_opened(peer, opened);
                         out
                     }
                     // Checked again: this device may have left the network since, and an

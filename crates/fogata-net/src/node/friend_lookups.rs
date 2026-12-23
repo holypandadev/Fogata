@@ -175,7 +175,7 @@ impl Node {
 
     /// The addresses `peer` gave in the announcement a DHT lookup running now found, its
     /// sealed names among them: those the lookup would dial.
-    fn announced_addresses(&mut self, peer: PeerId) -> Vec<Multiaddr> {
+    pub(super) fn announced_addresses(&mut self, peer: PeerId) -> Vec<Multiaddr> {
         use libp2p::{
             core::Endpoint,
             swarm::{ConnectionId, NetworkBehaviour},
@@ -190,6 +190,16 @@ impl Node {
             Endpoint::Dialer,
         )
         .unwrap_or_default()
+    }
+
+    /// Keeps what the sealed names of `peer`, which a lookup running now found, say of it,
+    /// also when it is being dialled already (see `StrangerDials::note_names`).
+    pub(super) fn note_announced_names(&mut self, peer: PeerId) {
+        let mut names = self.announced_addresses(peer);
+        names.retain(lan::is_name);
+        if !names.is_empty() {
+            self.swarm.behaviour_mut().note_names(peer, &names);
+        }
     }
 
     /// Peers found under a friend's rendezvous secret (`proof` is that secret when it is the
@@ -247,6 +257,7 @@ impl Node {
                 }
             }
             self.candidates.entry(peer).or_default();
+            self.note_announced_names(peer);
             if self.swarm.is_connected(&peer) {
                 self.contact(peer);
             } else if !self.resting(&peer) && !self.lookup_dials.contains(&peer) {
@@ -305,64 +316,79 @@ mod tests {
         })
         .unwrap();
         let device = ana.public_key();
-        let (without, looked, expected, target, dialled, dialling) = inspect(&node, move |n| {
-            let requesters = |n: &Node| -> HashSet<RecordKey> {
-                let f = n.friends.as_ref().unwrap();
-                f.keys
-                    .iter()
-                    .filter(|(_, (target, _))| *target == Target::Requester)
-                    .map(|(key, _)| key.clone())
-                    .collect()
-            };
-            let now_secs = now_ms() / 1000;
-            n.friends_look_again();
-            n.friend_slot(now_secs);
-            let without = requesters(n);
-            let link = FriendLink::new(
-                device,
-                "Ana",
-                n.local_peer().to_bytes(),
-                Vec::new(),
-                now_ms(),
-            )
-            .unwrap();
-            let expected: HashSet<RecordKey> =
-                rendezvous::lookup_keys(&[link.rendezvous()], now_secs)
-                    .into_iter()
-                    .collect();
-            n.friends.as_mut().unwrap().link = Some(link);
-            n.friends_look_again();
-            n.friend_slot(now_secs);
-            let looked = requesters(n);
-            // Bea announced herself under the link at a public address.
-            let bea = PeerId::random();
-            n.swarm
-                .behaviour_mut()
-                .kad
-                .as_mut()
-                .unwrap()
-                .add_address(&bea, "/ip4/203.0.113.7/udp/4001/quic-v1".parse().unwrap());
-            let pending = |n: &Node| {
+        let (without, looked, expected, target, dialled, dialling, hard) =
+            inspect(&node, move |n| {
+                let requesters = |n: &Node| -> HashSet<RecordKey> {
+                    let f = n.friends.as_ref().unwrap();
+                    f.keys
+                        .iter()
+                        .filter(|(_, (target, _))| *target == Target::Requester)
+                        .map(|(key, _)| key.clone())
+                        .collect()
+                };
+                let now_secs = now_ms() / 1000;
+                n.friends_look_again();
+                n.friend_slot(now_secs);
+                let without = requesters(n);
+                let link = FriendLink::new(
+                    device,
+                    "Ana",
+                    n.local_peer().to_bytes(),
+                    Vec::new(),
+                    now_ms(),
+                )
+                .unwrap();
+                let expected: HashSet<RecordKey> =
+                    rendezvous::lookup_keys(&[link.rendezvous()], now_secs)
+                        .into_iter()
+                        .collect();
+                n.friends.as_mut().unwrap().link = Some(link);
+                n.friends_look_again();
+                n.friend_slot(now_secs);
+                let looked = requesters(n);
+                // Bea announced herself under the link at a public address.
+                let bea = PeerId::random();
                 n.swarm
-                    .network_info()
-                    .connection_counters()
-                    .num_pending_outgoing()
-            };
-            let before = pending(n);
-            if let Some(key) = looked.iter().next() {
-                n.on_friend_providers(key, Target::Requester, None, HashSet::from([bea]));
-            }
-            let target = n.friends.as_ref().unwrap().targets.get(&bea).copied();
-            (
-                without,
-                looked,
-                expected,
-                target,
-                pending(n) - before,
-                n.dialling_found.contains(&bea),
-            )
-        })
-        .await;
+                    .behaviour_mut()
+                    .kad
+                    .as_mut()
+                    .unwrap()
+                    .add_address(&bea, "/ip4/203.0.113.7/udp/4001/quic-v1".parse().unwrap());
+                let pending = |n: &Node| {
+                    n.swarm
+                        .network_info()
+                        .connection_counters()
+                        .num_pending_outgoing()
+                };
+                let before = pending(n);
+                if let Some(key) = looked.iter().next() {
+                    n.on_friend_providers(key, Target::Requester, None, HashSet::from([bea]));
+                }
+                let target = n.friends.as_ref().unwrap().targets.get(&bea).copied();
+                let dialled = pending(n) - before;
+                // Another answer, as she is being dialled, holds her sealed names, which say her
+                // NAT gives her a new port for every destination: that is kept.
+                let seal = lan::key_of(&[7u8; 32]);
+                n.lan_keys.set(vec![(seal, None)]);
+                let kad = n.swarm.behaviour_mut().kad.as_mut().unwrap();
+                for name in lan::names(4001, &["203.0.113.7".parse().unwrap()], &[seal]) {
+                    kad.add_address(&bea, name);
+                }
+                if let Some(key) = looked.iter().next() {
+                    n.on_friend_providers(key, Target::Requester, None, HashSet::from([bea]));
+                }
+                let hard = n.lan_keys.hard_nat(&bea);
+                (
+                    without,
+                    looked,
+                    expected,
+                    target,
+                    dialled,
+                    n.dialling_found.contains(&bea),
+                    hard,
+                )
+            })
+            .await;
         node.shutdown().await.unwrap();
         assert!(without.is_empty(), "looked up under a link nobody showed");
         assert_eq!(looked, expected);
@@ -372,6 +398,7 @@ mod tests {
             "the device found under the link was not dialled"
         );
         assert!(dialling);
+        assert_eq!(hard, Some("203.0.113.7".parse().unwrap()));
     }
 
     #[test]
