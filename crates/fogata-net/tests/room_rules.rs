@@ -253,6 +253,97 @@ async fn a_member_kept_out_leaves_and_comes_back_once_let_back() {
     .await;
 }
 
+/// `log` with many changes of `ana` that take whoever gets them a moment to check: what its
+/// sender says meanwhile comes before the changes count there.
+fn long_to_check(log: &mut GroupLog, ana: &DeviceIdentity) {
+    for n in 0..400 {
+        let (id, name) = ([1; 8], format!("Gaming {n}"));
+        log.append(ana, Body::SetRoom { id, name }, now()).unwrap();
+    }
+}
+
+/// The one let back may know it before the others do, and enter at once: they show it as soon
+/// as they know too, not at its next presence, 20 s later. One that left meanwhile is not
+/// shown.
+#[tokio::test(flavor = "multi_thread")]
+async fn one_let_back_who_enters_before_the_others_know_is_shown_at_once() {
+    let _one = ONE_AT_A_TIME.lock().await;
+    let ((ana, node_a, _events_a), others, group, _) = group_of(1).await;
+    let [(leo, node_l, _events_l)] = <[Running; 1]>::try_from(others).ok().unwrap();
+    let l = leo.public_key();
+    node_a
+        .join_room(group, FIRST_ROOM, "ana".into())
+        .await
+        .unwrap();
+    for stays in [true, false, true] {
+        change(&node_a, &ana, group, |log, ana| {
+            log.keep_out(ana, FIRST_ROOM, l, None, now()).unwrap();
+        })
+        .await;
+        eventually("the rule at Leo's", 20, || async {
+            let log = node_l.group(group).await.unwrap().unwrap();
+            log.state().barrier(&FIRST_ROOM, &l, now()).is_some()
+        })
+        .await;
+        let mut log = node_a.group(group).await.unwrap().unwrap();
+        long_to_check(&mut log, &ana);
+        log.let_back(&ana, FIRST_ROOM, l, now()).unwrap();
+        node_l.merge_group(log).await.unwrap();
+        eventually("the rule lifted at Leo's", 20, || async {
+            let log = node_l.group(group).await.unwrap().unwrap();
+            log.state().barrier(&FIRST_ROOM, &l, now()).is_none()
+        })
+        .await;
+        node_l
+            .join_room(group, FIRST_ROOM, "leo".into())
+            .await
+            .unwrap();
+        if !stays {
+            node_l.leave_room(group).await.unwrap();
+        }
+        eventually("the rule lifted at Ana's", 20, || async {
+            let log = node_a.group(group).await.unwrap().unwrap();
+            log.state().barrier(&FIRST_ROOM, &l, now()).is_none()
+        })
+        .await;
+        if stays {
+            eventually("Leo shown at Ana's", 4, || async {
+                people(&node_a, group, FIRST_ROOM).await.contains(&l)
+            })
+            .await;
+        } else {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            assert!(!people(&node_a, group, FIRST_ROOM).await.contains(&l));
+        }
+    }
+}
+
+/// So is one who makes a voice room and enters it before the others have it.
+#[tokio::test(flavor = "multi_thread")]
+async fn one_in_a_room_the_others_do_not_have_yet_is_shown_at_once() {
+    let _one = ONE_AT_A_TIME.lock().await;
+    let ((ana, node_a, _events_a), others, group, _) = group_of(1).await;
+    let [(_leo, node_l, _events_l)] = <[Running; 1]>::try_from(others).ok().unwrap();
+    let a = ana.public_key();
+    let id = [7; 8];
+    change(&node_a, &ana, group, |log, ana| {
+        long_to_check(log, ana);
+        let name = "New".into();
+        log.append(ana, Body::SetRoom { id, name }, now()).unwrap();
+    })
+    .await;
+    node_a.join_room(group, id, "ana".into()).await.unwrap();
+    eventually("the new room at Leo's", 20, || async {
+        let log = node_l.group(group).await.unwrap().unwrap();
+        log.state().rooms.iter().any(|r| r.id == id)
+    })
+    .await;
+    eventually("Ana shown in it at Leo's", 4, || async {
+        people(&node_l, group, id).await.contains(&a)
+    })
+    .await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_member_taken_out_of_a_room_leaves_it_and_may_come_back_at_once() {
     let _one = ONE_AT_A_TIME.lock().await;

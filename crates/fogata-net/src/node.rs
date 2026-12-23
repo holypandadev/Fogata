@@ -934,6 +934,9 @@ struct GroupSlot {
     /// (see events.rs): it is asked for whole again, of one member at a time, and these
     /// are the members asked so far (see `room_heartbeat`).
     room_again: Option<HashSet<PeerId>>,
+    /// The last word of each member that it is in a voice room this device does not take it
+    /// in yet: the change that lets it, or makes the room, may be on its way (see room.rs).
+    too_early: HashMap<DevicePublicKey, room::TooEarly>,
     /// Members whose version keeps group banners (they said so in a roster): the only ones
     /// sent them.
     banner_peers: HashSet<PeerId>,
@@ -1092,6 +1095,7 @@ impl GroupSlot {
             told_removed: HashSet::new(),
             room_asked: HashMap::new(),
             room_again: None,
+            too_early: HashMap::new(),
             banner_peers: HashSet::new(),
             banner_refused: HashMap::new(),
             picture_peers: HashSet::new(),

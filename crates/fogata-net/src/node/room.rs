@@ -63,6 +63,20 @@ impl Removes {
 
 /// A member asked for the room's events is asked again after this long at the earliest.
 const ASK_AGAIN: Duration = Duration::from_secs(15);
+/// How long a member's word that it is in a room it may not be in yet is kept
+/// ([`TooEarly`]): until its next presence, which comes every 20 s, says it again.
+const TOO_EARLY_FOR: Duration = Duration::from_secs(20);
+
+/// A member's word that it is in voice room `voice`, which came before the change of the
+/// group that lets it be there.
+pub(super) struct TooEarly {
+    voice: VoiceRoomId,
+    sealed: SealedMessage,
+    payload: GroupPayload,
+    wire: WireMessage,
+    from: PeerId,
+    at: Instant,
+}
 /// Most bytes of room events in one answer; a request or answer takes 4 MiB at most.
 const ROOM_PART_BYTES: usize = 1024 * 1024;
 /// Latest events of a voice room kept, and named in each presence, and for how long: one
@@ -678,6 +692,12 @@ impl Node {
             self.on_room_remove(group, *voice, *room, sealed, member);
             return;
         }
+        // Where its sender is, as it says now: takes the place of what came too early.
+        let there = matches!(
+            payload,
+            GroupPayload::RoomJoin { .. } | GroupPayload::RoomHere { .. }
+        );
+        let early = (there && from.is_some()).then(|| payload.clone());
         let Some((voice, room, input)) = room_input(payload) else {
             return;
         };
@@ -688,18 +708,35 @@ impl Node {
         let Some(slot) = self.groups.get_mut(&group) else {
             return;
         };
-        // A voice room the group does not have: nothing is kept for it, so made-up ids cannot
-        // make this device keep rooms without end.
-        if !slot.ctx.has_voice_room(&voice) {
-            return;
-        }
-        // Someone kept out of the room: nothing it says there counts but that it leaves.
-        if !matches!(input, RoomInput::Leave)
-            && slot
-                .ctx
-                .barrier(&voice, &sealed.header.sender, now_ms())
-                .is_some()
+        if there
+            || matches!(input, RoomInput::Leave)
+                && (slot.too_early.get(&sealed.header.sender)).is_some_and(|e| e.voice == voice)
         {
+            slot.too_early.remove(&sealed.header.sender);
+        }
+        // A voice room the group does not have: no room is kept for it, so made-up ids cannot
+        // make this device keep rooms without end. Someone kept out of the room: nothing it
+        // says there counts but that it leaves. That it is there is kept for a while, the
+        // last of each member: the change that makes the room, or lets it in, may still be on
+        // its way or being checked here (see `take_too_early`).
+        if !slot.ctx.has_voice_room(&voice)
+            || !matches!(input, RoomInput::Leave)
+                && slot
+                    .ctx
+                    .barrier(&voice, &sealed.header.sender, now_ms())
+                    .is_some()
+        {
+            if let (Some(payload), Some(from)) = (early, from) {
+                let early = TooEarly {
+                    voice,
+                    sealed: sealed.clone(),
+                    payload,
+                    wire: Arc::unwrap_or_clone(wire),
+                    from,
+                    at: Instant::now(),
+                };
+                slot.too_early.insert(sealed.header.sender, early);
+            }
             return;
         }
         // Events that change the room are kept to name in presences; presences come again.
@@ -909,6 +946,27 @@ impl Node {
             }
         }
         self.tell_room_changed(in_room_before);
+        self.take_too_early(group);
+    }
+
+    /// Takes the members that said they were in a voice room before this device had the
+    /// change that lets them in, or that makes the room, now that it has it: a member let
+    /// back in, or one that made a room, who enters at once was not shown there until its
+    /// next presence, up to 20 s later (audit 22-Dec, row 66).
+    fn take_too_early(&mut self, group: GroupId) {
+        let Some(slot) = self.groups.get_mut(&group) else {
+            return;
+        };
+        let (now, ctx) = (now_ms(), &slot.ctx);
+        slot.too_early
+            .retain(|device, e| e.at.elapsed() < TOO_EARLY_FOR && ctx.is_member_device(device));
+        let ready = slot.too_early.extract_if(|device, e| {
+            ctx.has_voice_room(&e.voice) && ctx.barrier(&e.voice, device, now).is_none()
+        });
+        let ready: Vec<TooEarly> = ready.map(|(_, early)| early).collect();
+        for e in ready {
+            self.apply_room(group, &e.sealed, e.payload, e.wire, Some(e.from), false);
+        }
     }
 
     /// Asks a member for `group`'s room events, not more often than [`ASK_AGAIN`]. While
