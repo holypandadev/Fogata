@@ -86,7 +86,7 @@ muted state, of the echo controller made anew, of the arrays it hands across, of
 shared screen encoder, of the lists of screens and windows and of a connection closed while
 another thread calls it, and writes into `<work>/dist`:
 
-    fogata-libwebrtc.m160.8195.4/libwebrtc-linux-x64-release.zip   (+ .sha256)
+    fogata-libwebrtc.m160.8195.5/libwebrtc-linux-x64-release.zip   (+ .sha256)
 
 laid out like webrtc-sdk's archives (`linux-x64-release/{lib,include,LICENSE,NOTICE.md}`),
 with `PATCHES.txt` beside them (below).
@@ -503,6 +503,12 @@ On a Mac, with the Objective-C SDK of webrtc-sdk moved to M160 (`patches/apple`)
    (0036) says so in the log, and what plays or records moves to the chosen one once the
    server names it. It stayed on the default for good. No test here drives a PulseAudio
    server for 38 and 39: the call lab does, freezing its process.
+40. `0040-try-a-start-again-one-at-a-time-and-not-at-each-answer-of-the-sound-server` (Linux,
+   audit 23-Dec, M5): with the chosen headset not listed and no microphone at all, 0038 and
+   0039 tried a start again at each answer of the server, with no pause and leaving a
+   delayed try each time. One try is due at a time, after the delay it always had. And a
+   chosen device not named in time (0039) is asked for by its place in the list only while
+   no device came or went since.
 
 `patches/apple` (macOS only, after `patches/webrtc`): see `MACOS.md`.
 

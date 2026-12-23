@@ -1,0 +1,137 @@
+Try a start again one at a time, and not at each answer of the sound server
+
+Since patch 0039 a try to start playout and recording again leaves a question with the
+PulseAudio server while something runs on the default device for want of the chosen one, and
+patch 0038 tries again as soon as the server answers if something wanted does not run. With
+the chosen headset not listed and no microphone at all after the server came back, both held
+at once: each try failed, asked, and was tried again at the answer, as fast as the server
+gave them, and each left its own delayed try behind (audit 23-Dec, M5).
+
+A try that failed leaves one more, after the delay it always had, and no answer of the server
+starts another while it is due. Any try that runs takes the place of the one that was due, so
+there is one at a time.
+
+And a chosen device the server did not name in time is asked for by its place in the list only
+while no device came or went since: otherwise the name of another could be taken for it. What
+plays or records stays on the default then, and the application, which knows the device by its
+name, chooses it again.
+
+A device that starts goes the way it went. Nothing of the sound's processing changes. No test
+here drives a PulseAudio server; the call lab does.
+
+diff --git a/modules/audio_device/linux/audio_device_pulse_linux.cc b/modules/audio_device/linux/audio_device_pulse_linux.cc
+index 67ac02b..7162bc8 100644
+--- a/modules/audio_device/linux/audio_device_pulse_linux.cc
++++ b/modules/audio_device/linux/audio_device_pulse_linux.cc
+@@ -748,6 +748,8 @@ int32_t AudioDeviceLinuxPulse::SetPlayoutDevice(uint16_t index) {
+     return -1;
+   }
+ 
++  // Fogata, patch 0040: before the list its place is from.
++  play_name_asked_at_ = devices_came_or_went_;
+   const uint16_t nDevices = PlayoutDevices();
+ 
+   RTC_LOG(LS_VERBOSE) << "number of availiable output devices is " << nDevices;
+@@ -882,6 +884,8 @@ int32_t AudioDeviceLinuxPulse::SetRecordingDevice(uint16_t index) {
+     return -1;
+   }
+ 
++  // Fogata, patch 0040: before the list its place is from.
++  rec_name_asked_at_ = devices_came_or_went_;
+   const uint16_t nDevices(RecordingDevices());
+ 
+   RTC_LOG(LS_VERBOSE) << "number of availiable input devices is " << nDevices;
+@@ -1648,14 +1652,34 @@ void AudioDeviceLinuxPulse::ServerAnswered() {
+   }
+   // Fogata, patch 0039: the names of the chosen devices it did not tell in time as
+   // they were chosen, whose places in its list hold until it goes.
++  // Patch 0040: hold until a device comes or goes, too: the place may be another
++  // device's then, and what plays or records stays on the default.
++  const int changes = devices_came_or_went_;
+   if (_outputDeviceIndex > 0 && play_name_.empty()) {
+-    play_name_ = DeviceNameAt(false, _outputDeviceIndex);
++    if (changes == play_name_asked_at_) {
++      play_name_ = DeviceNameAt(false, _outputDeviceIndex);
++    } else {
++      RTC_LOG(LS_WARNING) << "PulseAudio: the outputs changed before the chosen "
++                             "one was named: on the default";
++      _outputDeviceIndex = 0;
++      play_on_default_ = false;
++    }
+   }
+   if (_inputDeviceIndex > 0 && rec_name_.empty()) {
+-    rec_name_ = DeviceNameAt(true, _inputDeviceIndex);
++    if (changes == rec_name_asked_at_) {
++      rec_name_ = DeviceNameAt(true, _inputDeviceIndex);
++    } else {
++      RTC_LOG(LS_WARNING) << "PulseAudio: the inputs changed before the chosen "
++                             "one was named: on the default";
++      _inputDeviceIndex = 0;
++      rec_on_default_ = false;
++    }
+   }
+-  if ((play_wanted_ == Wanted::kStarted && !_playing) ||
+-      (rec_wanted_ == Wanted::kStarted && !_recording)) {
++  // Fogata, patch 0040: not while a try is due, which starts what does not run: each
++  // try leaves a question, so that answer after answer would try with no pause.
++  if (restore_due_on_ != connection_ &&
++      ((play_wanted_ == Wanted::kStarted && !_playing) ||
++       (rec_wanted_ == Wanted::kStarted && !_recording))) {
+     RTC_LOG(LS_INFO) << "PulseAudio sound server answers again";
+     Restore(0);
+   }
+@@ -1759,6 +1783,9 @@ void AudioDeviceLinuxPulse::Restore(int round) {
+   if (!_initialized || !connected_) {
+     return;
+   }
++  // Fogata, patch 0040: this try takes the place of one that was due: one at a time.
++  const int attempt = ++restore_tries_;
++  restore_due_on_ = -1;
+   bool failed = false;
+   bool restarted = false;
+   restoring_ = true;
+@@ -1803,9 +1830,10 @@ void AudioDeviceLinuxPulse::Restore(int round) {
+                            "again; trying in "
+                         << delay.ms() << " ms";
+     const int connection = connection_;
++    restore_due_on_ = connection;
+     PostToWorker(
+-        [this, connection, round] {
+-          if (connection == connection_) {
++        [this, connection, attempt, round] {
++          if (connection == connection_ && attempt == restore_tries_) {
+             Restore(round + 1);
+           }
+         },
+@@ -1961,6 +1989,11 @@ void AudioDeviceLinuxPulse::PaSubscribeCallback(pa_context* c,
+     return;
+   }
+   const bool source = facility == PA_SUBSCRIPTION_EVENT_SOURCE;
++  if (type == PA_SUBSCRIPTION_EVENT_REMOVE ||
++      type == PA_SUBSCRIPTION_EVENT_NEW) {
++    // Patch 0040: the places in the lists change.
++    ++self->devices_came_or_went_;
++  }
+   if (type == PA_SUBSCRIPTION_EVENT_REMOVE) {
+     (source ? self->source_ports_ : self->sink_ports_).erase(index);
+     RTC_LOG(LS_INFO) << "PulseAudio: a " << (source ? "source" : "sink")
+diff --git a/modules/audio_device/linux/audio_device_pulse_linux.h b/modules/audio_device/linux/audio_device_pulse_linux.h
+index 93e441d..03689fc 100644
+--- a/modules/audio_device/linux/audio_device_pulse_linux.h
++++ b/modules/audio_device/linux/audio_device_pulse_linux.h
+@@ -452,6 +452,15 @@ class AudioDeviceLinuxPulse : public AudioDeviceGeneric {
+   int reconnect_tries_ = 0;
+   // Fogata, patch 0038: the connection AskServer asked on and waits for; -1: none.
+   int asked_connection_ = -1;
++  // Fogata, patch 0040: counts the tries of Restore: one that was due does nothing
++  // once another ran. And the connection a try is due on; -1: none.
++  int restore_tries_ = 0;
++  int restore_due_on_ = -1;
++  // Fogata, patch 0040: counts the sinks and sources that came or went, on the
++  // mainloop thread; and how many had when a chosen device was not named in time.
++  std::atomic<int> devices_came_or_went_{0};
++  int play_name_asked_at_ = 0;
++  int rec_name_asked_at_ = 0;
+   // Playout and recording stopped or started by the device itself, not asked
+   // for by the voice engine.
+   bool restoring_ = false;
