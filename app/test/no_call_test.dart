@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:fogata/src/call.dart';
@@ -799,10 +800,28 @@ void main() {
         c.onMicUnusable = (_) => off = true;
         var asked = 0;
         c.listDevices = () async {
-          now = now.add(Duration(seconds: lists[asked++]));
-          return const <MediaDeviceInfo>[];
+          final held = Duration(seconds: lists[asked++]);
+          now = now.add(held);
+          await Future<void>.delayed(held);
+          // One given up on names nothing.
+          return held.inSeconds >= 4
+              ? const <MediaDeviceInfo>[]
+              : [
+                  for (final kind in ['audioinput', 'audiooutput'])
+                    MediaDeviceInfo(deviceId: kind, label: kind, kind: kind),
+                ];
         };
-        await c.tellMicUnusableForTests();
+        fakeAsync((time) {
+          unawaited(c.tellMicUnusableForTests());
+          for (var t = 0; t < 70; t++) {
+            time.elapse(const Duration(seconds: 1));
+            final silent = lists.first >= 4;
+            if (silent && t + 1 == 5) {
+              // Told while it is silent, not once it answers (audit 23-Dec, M4).
+              expect(said, [l10n.callSoundSystemLost]);
+            }
+          }
+        });
         expect(asked, lists.length);
         return (said: said, off: off);
       }
@@ -811,18 +830,23 @@ void main() {
       expect((await run([0])).off, isTrue);
       // It answered nothing for a while: not the microphone.
       for (final lists in [
-        [20, 0],
         // It went on as the list waited.
-        [2, 0],
-        [2, 2, 0],
+        [2],
+        [3],
       ]) {
         final once = await run(lists);
         expect(once.off, isFalse);
         expect(once.said, isEmpty);
       }
-      final long = await run([20, 20, 20, 0]);
-      expect(long.off, isFalse);
-      expect(long.said, [l10n.callSoundSystemLost, l10n.callSoundSystemBack]);
+      for (final lists in [
+        [20, 0],
+        [20, 20, 20, 0],
+        [5, 5, 2],
+      ]) {
+        final long = await run(lists);
+        expect(long.off, isFalse);
+        expect(long.said, [l10n.callSoundSystemLost, l10n.callSoundSystemBack]);
+      }
     });
 
     test('not while the microphone waits for a new description', () {

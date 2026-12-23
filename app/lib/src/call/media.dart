@@ -260,6 +260,15 @@ class SoundServerWatch {
 
   bool get lost => lostSince != null;
 
+  /// It has answered nothing for [tellAfter], its connection still up: returns what to
+  /// tell, or null when that was told already. The next list with a device in it tells
+  /// that it is back ([take]).
+  String? silent() {
+    if (told) return null;
+    told = true;
+    return l10n.callSoundSystemLost;
+  }
+
   /// Takes the devices listed [now], on Linux ([linux]; elsewhere a list may well be
   /// empty, and says nothing of a server); returns what to tell, or null.
   String? take(
@@ -633,7 +642,12 @@ extension _LocalMedia on Call {
     final asked = _micAsked;
     final MediaStream stream;
     try {
-      stream = await _getMic();
+      final since = callClock();
+      stream = await _askingServer(_getMic);
+      // Held that long, the plugin found no device chosen, and opened another.
+      if (onLinux && callClock().difference(since) >= Call._choiceHeld) {
+        _choseHeld = true;
+      }
     } catch (e) {
       _trace('microphone: $e');
       // Turned off meanwhile: nothing to say about an unmute taken back.
@@ -641,6 +655,10 @@ extension _LocalMedia on Call {
       mic = false;
       _report(l10n.callMicFailed(_system));
       return;
+    }
+    // The person was told that nothing answers: it does now, or the list says so later.
+    if ((_soundServer.told || _choseHeld) && !_soundServer.lost) {
+      unawaited(_readDevices());
     }
     if (asked != _micAsked) {
       _trace('microphone opened for change $asked, by now $_micAsked');
@@ -890,48 +908,84 @@ extension _LocalMedia on Call {
   }
 
   /// A list of the devices that takes this long was held by a sound server that answered
-  /// nothing: one that does lists them in milliseconds. A server that goes on while the
-  /// list waits holds it for as little as was left, so this is short: a microphone at
-  /// fault is only told 8 s later, by the next check.
+  /// nothing: one that does lists them in milliseconds.
   static const _listSlow = Duration(seconds: 1);
 
+  /// One that took this long is not a list of what there is either: each question gives up
+  /// after 5 s with what it has.
+  static const _listGivenUp = Duration(seconds: 4);
+
+  /// Runs [ask], which waits for the sound server (Linux): while that answers nothing for
+  /// [SoundServerWatch.tellAfter], the person is told as of one that went away, as nobody
+  /// hears them meanwhile. Told as it happens and not when the answer comes, which is as
+  /// late as the server is (audit 23-Dec, M4). That it is back is told by the next list
+  /// taken ([Call.takeDevices]).
+  Future<T> _askingServer<T>(Future<T> Function() ask) async {
+    if (!onLinux) return ask();
+    final silent = Timer(SoundServerWatch.tellAfter, () {
+      if (_closed) return;
+      final text = _soundServer.silent();
+      if (text == null) return;
+      _trace('sound server answers nothing, said: $text');
+      onNotice?.call(text);
+    });
+    _waits.add(silent);
+    try {
+      return await ask();
+    } finally {
+      silent.cancel();
+      _waits.remove(silent);
+    }
+  }
+
+  /// The system's devices, once the sound server answers (Linux: one frozen, or on a
+  /// computer out of breath, holds the list and then gives what it has, which is asked
+  /// again); and whether it held them. Null once the call ended.
+  Future<({List<MediaDeviceInfo> devices, bool held})?> _listAnswered() =>
+      _askingServer(() async {
+        var held = false;
+        while (true) {
+          final asked = callClock();
+          final devices = await listDevices();
+          if (_closed) return null;
+          final took = callClock().difference(asked);
+          if (!onLinux || took < _listSlow) {
+            _slowLists = 0;
+            return (devices: devices, held: held);
+          }
+          held = true;
+          _trace('sound server held the list ${took.inMilliseconds} ms');
+          // It went on as the list waited: that is what there is.
+          if (took < _listGivenUp &&
+              devices.any((d) => d.kind == 'audioinput') &&
+              devices.any((d) => d.kind == 'audiooutput')) {
+            return (devices: devices, held: ++_slowLists < 3);
+          }
+        }
+      });
+
   /// The microphone on reads nothing: says why as well as can be told, and turns it off.
-  /// Not where the sound server answers nothing though its connection is up (Linux: a
-  /// computer out of breath): that is no fault of the microphone, which reads again with
-  /// the server. It stays on and is judged from the start once the server answers; the
-  /// person is told, as of a server that went away, when a second list is held too.
+  /// Not where the sound server answers nothing though its connection is up: that is no
+  /// fault of the microphone, which reads again with the server. It stays on and is judged
+  /// from the start once the server answers.
   Future<void> _tellMicUnusable() async {
     if (_askingWhyNoMic) return;
     final stream = _micStream;
     List<MediaDeviceInfo>? devices;
-    var slow = 0;
-    var told = false;
-    final since = callClock();
     _askingWhyNoMic = true;
     try {
-      while (true) {
-        final asked = callClock();
-        devices = await listDevices();
-        if (_closed) return;
-        if (!onLinux || callClock().difference(asked) < _listSlow) break;
-        slow++;
-        _trace('sound server does not answer');
-        if (!told &&
-            slow > 1 &&
-            callClock().difference(since) >= SoundServerWatch.tellAfter) {
-          told = true;
-          onNotice?.call(l10n.callSoundSystemLost);
-        }
+      final answer = await _listAnswered();
+      if (answer == null) return;
+      if (answer.held) {
+        _micCheck.reset();
+        await _takeAnswered(answer.devices);
+        return;
       }
+      devices = answer.devices;
     } catch (e) {
       _trace('devices: $e');
     } finally {
       _askingWhyNoMic = false;
-    }
-    if (slow > 0) {
-      _micCheck.reset();
-      if (told) onNotice?.call(l10n.callSoundSystemBack);
-      return;
     }
     // Turned off, or opened anew, meanwhile: that is judged again from the start.
     if (_closed || !mic || _micStream != stream) return;
@@ -945,6 +999,16 @@ extension _LocalMedia on Call {
     }
   }
 
+  /// Takes a list the sound server answered with, and makes again a choice of devices it
+  /// held ([_choose]).
+  Future<void> _takeAnswered(List<MediaDeviceInfo> devices) async {
+    takeDevices(devices);
+    if (!_choseHeld || _soundServer.lost) return;
+    _choseHeld = false;
+    _trace('devices chosen again, the sound server held the choice');
+    await _chooseAgain();
+  }
+
   Future<void> _readDevices() async {
     if (_closed) return;
     if (_checkingDevices) {
@@ -955,9 +1019,10 @@ extension _LocalMedia on Call {
     try {
       do {
         _devicesAgain = false;
-        final devices = await listDevices();
-        if (_closed) return;
-        takeDevices(devices);
+        final answer = await _listAnswered();
+        if (answer == null) return;
+        if (answer.held) _micCheck.reset();
+        await _takeAnswered(answer.devices);
       } while (_devicesAgain && !_closed);
     } catch (e) {
       _trace('devices: $e');

@@ -946,6 +946,32 @@ class Call extends ChangeNotifier {
     await _select(input ?? await _first('audioinput'), Helper.selectAudioInput);
   }
 
+  /// Runs [choose], a choice of devices; one the sound server held (Linux) is made again
+  /// once it answers: chosen meanwhile, a device the server did not list or name in time is
+  /// not taken, and the settings would show another one than the call's (audit 23-Dec).
+  Future<void> _choose(Future<void> Function() choose) async {
+    final asked = callClock();
+    await choose();
+    if (_closed || !onLinux) return;
+    if (callClock().difference(asked) < _choiceHeld) return;
+    _choseHeld = true;
+    unawaited(_readDevices());
+  }
+
+  /// A choice that takes this long was held: each question to the sound server is given
+  /// up after 5 s, and a headset that changes its profile takes less.
+  static const _choiceHeld = Duration(seconds: 4);
+
+  /// Chooses the devices chosen last once more, as [start] does; the input unless the
+  /// silent one is in use, which is left for the one chosen.
+  Future<void> _chooseAgain() async {
+    await _chooseOutput();
+    await _inputTurn(() async {
+      if (!_silent) await _chooseInput();
+    });
+    _micCheck.reset();
+  }
+
   /// Chooses the output the call plays through, the system's default too, as
   /// [_chooseInput] does.
   Future<void> _chooseOutput() async {
@@ -1023,6 +1049,9 @@ class Call extends ChangeNotifier {
     // Only a call that started follows the devices (one made for tests never touches them).
     _devicesSoon?.cancel();
     _soundServerAgain?.cancel();
+    for (final wait in _waits) {
+      wait.cancel();
+    }
     if (_followingDevices &&
         navigator.mediaDevices.ondevicechange == _devicesChanged) {
       navigator.mediaDevices.ondevicechange = null;
@@ -1144,7 +1173,9 @@ class Call extends ChangeNotifier {
       _ownSound = false;
       await _letGo('the screen sound', () => _takeSound(false));
     }
-    if (_source != null) await _letGo('the screens listed', _forgetPicked);
+    if (_source != null) {
+      await _letGo('the screens listed', () => _forgetPicked(_pickedFrom));
+    }
     // Made ready by start(), which may still be at it.
     await _letGo('the own pictures', () async {
       await _rendering;
@@ -2210,10 +2241,7 @@ class Call extends ChangeNotifier {
     await _inputTurn(() async {
       // Taken when the silent input is left; or left to a later choice.
       if (_silent || asked != _inputAsked) return;
-      await _select(
-        input ?? await _first('audioinput'),
-        Helper.selectAudioInput,
-      );
+      await _choose(_chooseInput);
     });
   }
 
@@ -2223,7 +2251,7 @@ class Call extends ChangeNotifier {
   /// Changes the speakers or headphones; null is the system's default.
   Future<void> useOutput(String? id) async {
     output = id;
-    await _select(id ?? await _first('audiooutput'), Helper.selectAudioOutput);
+    await _choose(_chooseOutput);
     // On macOS the voice engine is made again for it, recording nothing for a moment
     // (flutter_webrtc's FOGATA.md, "The devices chosen, with the microphone"): judged
     // from the start again, from when it has been chosen.
@@ -2325,9 +2353,10 @@ class Call extends ChangeNotifier {
   static int _lists = 0;
   int _pickedFrom = 0;
 
-  /// [forgetScreens] at the end of a share, unless the screens were listed again since.
-  Future<void> _forgetPicked() async {
-    if (_pickedFrom == _lists) await forgetScreens();
+  /// [forgetScreens] at the end of a share picked from the list [from], unless the screens
+  /// were listed again since.
+  Future<void> _forgetPicked(int from) async {
+    if (from == _lists) await forgetScreens();
   }
 
   /// Lets the plugin forget what [screens] listed, with the pictures of the windows, once
@@ -2344,12 +2373,13 @@ class Call extends ChangeNotifier {
       _whileOpening(() async {
         // Another capture in place of the one shared: not a share that stops.
         _replacing = sharing;
-        if (source != null) _pickedFrom = _lists;
+        final from = _lists;
+        if (source != null) _pickedFrom = from;
         try {
           await _shareScreen(source);
         } finally {
           _replacing = false;
-          if (source != null && !sharing) await _forgetPicked();
+          if (source != null && !sharing) await _forgetPicked(from);
         }
       });
 
@@ -2437,6 +2467,9 @@ class Call extends ChangeNotifier {
     final stream = _screenStream;
     _screenStream = null;
     final listed = _source != null;
+    // Of this share: another picked before the capturer stops has a list of its own, which
+    // would be forgotten under it (audit 23-Dec).
+    final from = _pickedFrom;
     // The capture let go of may still end by itself meanwhile (its track stopped last):
     // that end would stop a share begun after this one.
     stream?.getVideoTracks().firstOrNull?.onEnded = null;
@@ -2478,7 +2511,7 @@ class Call extends ChangeNotifier {
         ]);
         await _letGoOfScreen(stream.dispose);
         // Another share may have begun meanwhile, from a list of its own.
-        if (listed && !_replacing && !sharing) await _forgetPicked();
+        if (listed && !_replacing && !sharing) await _forgetPicked(from);
       });
     }
     if (was) onSound?.call(UiSound.shareStop);
@@ -2976,6 +3009,18 @@ class Call extends ChangeNotifier {
 
   /// Reads the list again once the sound server has been gone long enough to tell.
   Timer? _soundServerAgain;
+
+  /// What waits for the sound server now, each to tell when it waited too long
+  /// ([_askingServer]).
+  final _waits = <Timer>{};
+
+  /// A choice of devices took so long that the sound server answered nothing meanwhile:
+  /// it may not have been taken, and is made again once the server answers.
+  bool _choseHeld = false;
+
+  /// Lists in a row that were slow and whole: something else than the sound server is slow
+  /// (the cameras are listed too), and the microphone is judged all the same.
+  int _slowLists = 0;
 
   bool _checkingDevices = false;
   bool _followingDevices = false;

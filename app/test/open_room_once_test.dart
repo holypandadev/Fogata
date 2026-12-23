@@ -37,6 +37,20 @@ class FakeCore implements RustLibApi {
     await ending?.future;
   }
 
+  /// Holds the next reading of a room, which fails as with no core.
+  Completer<void>? reading;
+
+  @override
+  Future<UiRoom?> crateApiAppRoom({
+    required String groupId,
+    required String voice,
+  }) async {
+    final held = reading;
+    reading = null;
+    await held?.future;
+    throw UnimplementedError('room');
+  }
+
   /// Every join and leave asked, in turn.
   final asked = <String>[];
 
@@ -81,6 +95,7 @@ void main() {
     core.joined.clear();
     core.asked.clear();
     core.ending = null;
+    core.reading = null;
   });
 
   test('a room opened again while it opens is opened once', () async {
@@ -252,6 +267,44 @@ void main() {
       expect(state.nav.selectedGroup, 'g');
     },
   );
+
+  test('a call that cannot be answered just after a room was entered leaves '
+      'that room with its call (audit 23-Dec)', () async {
+    // The room's call is tried once the sound server was asked for.
+    var tried = 0;
+    final state = fakeRoom(people: 2)
+      ..soundServer = () async {
+        tried++;
+        return false;
+      };
+    final g = state.openRoom('g', voice: 'other').catchError((_) {});
+    await pumpEventQueue();
+    final reading = core.reading = Completer();
+    core.joins['g']!.complete();
+    await pumpEventQueue();
+    expect(core.reading, isNull);
+    expect(tried, 0);
+    final answered = state
+        .acceptCall(
+          const UiCall(
+            groupId: 'c',
+            with_: me,
+            outgoing: false,
+            phase: UiCallPhase.incoming,
+            sinceMs: 0,
+            members: [me],
+            adding: [],
+            away: [],
+          ),
+        )
+        .catchError((_) {});
+    await pumpEventQueue();
+    reading.complete();
+    await Future.wait([g, answered]);
+    await pumpEventQueue();
+    expect(state.roomState.roomGroup, 'g');
+    expect(tried, 1);
+  });
 
   test('a room left while its join is on its way is left after it '
       '(audit 21-Dec BA102)', () async {

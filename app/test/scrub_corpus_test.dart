@@ -84,6 +84,11 @@ final _corpus = <String, _Case>{
     gone: ['martaruiz', 'ruiz', 'kenji', 'tanaka'],
     kept: ['cannot reach ‹host› now, connected to ‹host›'],
   ),
+  'such a domain after a colon or in quotes': _c(
+    'WARN x: server: leo.me, host: "marta.it", dns=[kenji.name]',
+    gone: ['leo', 'marta', 'kenji'],
+    kept: ['server: ‹host›, host: "‹text›", dns=[‹host›]'],
+  ),
   'words of the code that look like such a domain': _c(
     'at tester.it and log.info in person.name, server fogata.app:443',
     kept: ['at tester.it and log.info in person.name, server fogata.app:'],

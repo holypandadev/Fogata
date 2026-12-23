@@ -2121,8 +2121,20 @@ class AppState extends ChangeNotifier {
             !memory.othersExpected && (contacts.group(group)?.online ?? 0) > 0;
       }
     }
+    // Entered, with no call yet: one answered or made while the room is read, and that
+    // fails, takes the window back to it with its call (audit 23-Dec).
+    if (joined) {
+      _cutShort = (
+        entered: true,
+        last: true,
+        page: cut?.page ?? fromPage,
+        selected: cut == null ? fromSelected : cut.selected,
+        camera: camera || (cut?.camera ?? false),
+      );
+    }
     await refreshRoom();
     if (asked != _roomOpens) return;
+    _cutShort = null;
     await _startCall(group);
   }
 

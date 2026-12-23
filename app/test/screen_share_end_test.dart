@@ -2,6 +2,8 @@
 // the system's own "stop sharing"), or that can no longer be captured again at another
 // quality, leaves the call not sharing, with nothing captured.
 
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
@@ -34,6 +36,8 @@ void main() {
   MockStreamHandlerEventSink? events;
   // What getDisplayMedia answers.
   late Future<Object?> Function() display;
+  // While set, a capture let go of answers only once it completes (a slow capturer).
+  Completer<void>? letGo;
 
   setUpAll(() {
     messenger.setMockStreamHandler(
@@ -44,6 +48,7 @@ void main() {
 
   setUp(() {
     calls.clear();
+    letGo = null;
     drawn.clear();
     textures.clear();
     onWebRtcEventError = (what, error, stack) {};
@@ -61,6 +66,9 @@ void main() {
               ),
             );
             return <String, dynamic>{'textureId': id};
+          case 'trackDispose' || 'trackStop' || 'streamDispose':
+            await letGo?.future;
+            return null;
           case 'getDisplayMedia':
             return display();
           case 'getDesktopSources':
@@ -214,4 +222,37 @@ void main() {
       expect(calls, contains('fogataForgetSources'));
     },
   );
+
+  test('a share that ends late leaves alone the screens the next one is being '
+      'picked from (audit 23-Dec)', () async {
+    Object? window() => {
+      'streamId': 'screen',
+      'audioTracks': [],
+      'videoTracks': [
+        {'id': 'window', 'label': 'window', 'kind': 'video', 'enabled': true},
+      ],
+    };
+    display = () async => window();
+    final (c, _) = await call();
+    await c.screens();
+    await c.shareScreen(Window());
+    // Its capturer stops late: another is picked, from a new list, and still asked for.
+    final late = letGo = Completer();
+    final ended = c.stopSharing();
+    await pumpEventQueue();
+    await c.screens();
+    final asked = Completer<Object?>();
+    display = () => asked.future;
+    final next = c.shareScreen(Window());
+    await pumpEventQueue();
+    expect(calls.last, 'getDisplayMedia');
+    calls.clear();
+    letGo = null;
+    late.complete();
+    await ended;
+    expect(calls, isNot(contains('fogataForgetSources')));
+    asked.complete(window());
+    await next;
+    expect(c.sharing, isTrue);
+  });
 }

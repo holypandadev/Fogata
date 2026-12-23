@@ -5966,8 +5966,16 @@ Future<void> _soundRestart(WidgetTester tester, AppState state) async {
     await state.setMic(true);
     _log('restart: microphone turned on while the server is away');
   }
-  // What it said, as toasts go after a few seconds: looked at every time round.
+  // What it said, as toasts go after a few seconds: looked at every time round. And when
+  // the call told that nothing answers, as it told it.
   final said = <String>{};
+  DateTime? toldLost;
+  final notice = call.onNotice;
+  call.onNotice = (text) {
+    if (text == l10n.callSoundSystemLost) toldLost ??= DateTime.now();
+    said.add(text);
+    notice?.call(text);
+  };
   void look() => said.addAll(state.toasts.list.map((t) => t.text));
   bool told(String text) {
     look();
@@ -6047,9 +6055,20 @@ Future<void> _soundRestart(WidgetTester tester, AppState state) async {
   if (heardAfter == null) throw StateError('${other.name} not heard again');
   // Away over 5 s, it is told; back sooner (pulse, all: unless the voice engine's
   // next try came later), it need not be. Told gone, it is told back.
-  final away = how == 'down20' || how == 'gone';
+  final away = how == 'down20' || how == 'gone' || how == 'frozen';
   if (away && !told(l10n.callSoundSystemLost)) {
     throw StateError('not told the sound system stopped');
+  }
+  // Frozen for a minute and more, it is told meanwhile, not as the server goes on: whoever
+  // talks is heard by nobody (audit 23-Dec, M4).
+  if (how == 'frozen') {
+    final thawed = File('$_dir/devices-back').lastModifiedSync();
+    final after = toldLost?.difference(stopped).inMilliseconds;
+    _log('restart: told that nothing answers after ${after ?? 'never'} ms');
+    if (toldLost == null ||
+        toldLost!.isAfter(thawed.subtract(const Duration(seconds: 15)))) {
+      throw StateError('not told while the sound server answered nothing');
+    }
   }
   if (told(l10n.callSoundSystemLost)) {
     await _until(

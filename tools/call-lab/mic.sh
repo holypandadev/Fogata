@@ -182,7 +182,9 @@
 #            while it is away; it must record once the server is back all the same.
 #            restart:frozen: PipeWire's PulseAudio service answers nothing for 70 s, its
 #            connections still up, and then goes on; a's microphone, turned on meanwhile
-#            as with RESTART_MUTED=1, must record after it (WebRTC patches 0038 and 0039)
+#            as with RESTART_MUTED=1, must record after it (WebRTC patches 0038, and 0039
+#            for a chosen device named late; not 0039's move from the default to it), and
+#            both must be told that nothing answers 15 s before it goes on, at the latest
 # Usage: tools/call-lab/mic.sh <check>...   (default: all of them but unmute; quit with QUIT_AFTER=0,
 #        300 and 1500, term with TERM_AFTER=1500, restart as pulse, all, down20, gone and frozen). Build first as for
 #        measure.sh. Prints PASS or FAIL for each and the run folders; exits non-zero when

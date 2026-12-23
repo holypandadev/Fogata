@@ -585,7 +585,8 @@ class Scrubber {
   static final _portNext = RegExp(r':\d{2,5}\b');
   static final _beforeHost = RegExp(
     r'\b(?:reach|resolv(?:e|ed|ing)|look(?:ing)? ?up|dial(?:led|ing)?|host(?:name)?|'
-    r'domain|dns|server|relay|connect(?:ed|ing|ion)? to)[ =]+$',
+    r'domain|dns|server|relay|connect(?:ed|ing|ion)? to)[ =:]+'
+    '["\'(\\[]?\$',
     caseSensitive: false,
   );
 
