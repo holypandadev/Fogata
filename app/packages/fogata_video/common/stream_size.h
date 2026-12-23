@@ -3,8 +3,12 @@
 
 // The size of a video's pictures as its stream's own headers give it, which is what a decoder
 // makes room for. The container gives a size too, and a file can say 640 by 480 there and
-// 16383 by 16383 in its stream: the players of macOS and Windows check both before any decoder
-// runs (audit 21-Dec, NA205; 22-Dec), as GStreamer's parsers give the stream's on Linux.
+// 16383 by 16383 in its stream, in its first picture or in any later one. The players of macOS
+// and Windows check what the container says and the pictures one after the other: for up to two
+// seconds before any decoder runs, and a video with more to read goes on being checked, many
+// times faster than it plays, as it is played, and stops at a size too large (audits 21-Dec,
+// NA205; 22-Dec; 23-Dec). Whoever jumps far ahead meanwhile can be ahead of that; the players
+// then still refuse the picture once decoded. On Linux GStreamer's parsers give the stream's.
 //
 // Plain C++ with no system in it, so that common/test/stream_size_test.cpp tries it anywhere.
 // It reads a received file's bytes: every read is within them (Bits).
@@ -287,27 +291,68 @@ inline SizeSaid Vp8(const uint8_t* data, size_t size) {
   return Said(true, Two(data[7], data[6]) & 0x3FFF, Two(data[9], data[8]) & 0x3FFF);
 }
 
-// A VP9 frame's uncompressed header (6.2): key frames give their size.
-inline SizeSaid Vp9(const uint8_t* data, size_t size) {
+// VP9's colours (7.2.2), as `profile` gives them.
+inline void Vp9Colours(Bits* b, uint32_t profile) {
+  if (profile >= 2) b->Skip(1);
+  if (b->Read(3) != 7) {  // any but RGB
+    b->Skip(1);
+    if (profile == 1 || profile == 3) b->Skip(3);
+  } else if (profile == 1 || profile == 3) {
+    b->Skip(1);
+  }
+}
+
+// A VP9 frame's uncompressed header (7.2): key frames give their size, those of no other
+// picture (intra only) too, and the rest may give one of their own.
+inline SizeSaid Vp9Frame(const uint8_t* data, size_t size) {
   Bits b(data, size);
   if (b.Read(2) != 2) return SizeSaid::kNone;
   const uint32_t low = b.Read(1);
   const uint32_t profile = low | b.Read(1) << 1;
   if (profile == 3) b.Skip(1);
   if (b.Read(1) != 0) return SizeSaid::kNone;  // shows a frame it already has
-  if (b.Read(1) != 0) return SizeSaid::kNone;  // no key frame
-  b.Skip(2);
-  if (b.Read(24) != 0x498342) return SizeSaid::kTooLarge;
-  if (profile >= 2) b.Skip(1);
-  if (b.Read(3) != 7) {  // any colours but RGB
-    b.Skip(1);
-    if (profile == 1 || profile == 3) b.Skip(3);
-  } else if (profile == 1 || profile == 3) {
-    b.Skip(1);
+  const bool key = b.Read(1) == 0;
+  const bool shown = b.Read(1) != 0;
+  const bool resilient = b.Read(1) != 0;
+  const bool intra = !key && !shown && b.Read(1) != 0;
+  if (!key && !resilient) b.Skip(2);
+  if (key || intra) {
+    if (b.Read(24) != 0x498342) return SizeSaid::kTooLarge;
+    if (key || profile > 0) Vp9Colours(&b, profile);
+    if (intra) b.Skip(8);
+  } else {
+    b.Skip(8 + 3 * 4);  // the pictures it goes by
+    for (int i = 0; i < 3; i++) {
+      if (b.Read(1) != 0) return SizeSaid::kNone;  // of the size of one of them
+    }
   }
   const uint64_t width = uint64_t{b.Read(16)} + 1;
   const uint64_t height = uint64_t{b.Read(16)} + 1;
   return Said(b.ok(), width, height);
+}
+
+// A VP9 sample: a frame, or several with their lengths at its end (Annex B, superframes).
+inline SizeSaid Vp9(const uint8_t* data, size_t size) {
+  if (size == 0) return SizeSaid::kNone;
+  const uint8_t marker = data[size - 1];
+  const size_t frames = (marker & 7u) + 1;
+  const size_t bytes = ((marker >> 3) & 3u) + 1;
+  const size_t index = 2 + bytes * frames;
+  if ((marker & 0xE0) != 0xC0 || size < index || data[size - index] != marker) {
+    return Vp9Frame(data, size);
+  }
+  SizeSaid said = SizeSaid::kNone;
+  size_t at = 0;
+  for (size_t f = 0; f < frames; f++) {
+    size_t length = 0;
+    for (size_t i = 0; i < bytes; i++) {
+      length |= size_t{data[size - index + 1 + f * bytes + i]} << (8 * i);
+    }
+    if (length > size - index - at) return SizeSaid::kTooLarge;
+    if (length > 0) said = Worse(said, Vp9Frame(data + at, length));
+    at += length;
+  }
+  return said;
 }
 
 // AV1's sequence header (5.5): the largest size of its frames.
@@ -402,6 +447,55 @@ inline SizeSaid Mpeg4Layer(const uint8_t* data, size_t size) {
   return Said(b.ok(), width, height);
 }
 
+// An esds box's contents (ISO/IEC 14496-14, 14496-1 7.2.6): descriptors one in another, each
+// with its kind and length, whose innermost holds the headers. Only that one is looked at: a
+// bitrate beside it can look like a start code (audit 23-Dec). False when it is none, or none
+// that can be read: then all of it is looked at.
+inline bool Descriptor(uint8_t kind, const uint8_t** data, size_t* size) {
+  if (*size < 2 || (*data)[0] != kind) return false;
+  size_t at = 1;
+  size_t length = 0;
+  for (int i = 0; i < 4; i++) {
+    if (at >= *size) return false;
+    const uint8_t byte = (*data)[at++];
+    length = length << 7 | (byte & 0x7Fu);
+    if ((byte & 0x80) == 0) break;
+  }
+  if (length > *size - at) return false;
+  *data += at;
+  *size = length;
+  return true;
+}
+
+inline bool Leave(size_t bytes, const uint8_t** data, size_t* size) {
+  if (*size < bytes) return false;
+  *data += bytes;
+  *size -= bytes;
+  return true;
+}
+
+inline bool Esds(const uint8_t** data, size_t* size) {
+  const uint8_t* at = *data;
+  size_t left = *size;
+  if (left < 5 || at[0] != 0 || at[1] != 0 || at[2] != 0 || at[3] != 0) return false;
+  if (!Leave(4, &at, &left) || !Descriptor(3, &at, &left) || left < 3) return false;
+  const uint8_t flags = at[2];
+  if (!Leave(3, &at, &left)) return false;
+  if ((flags & 0x80) != 0 && !Leave(2, &at, &left)) return false;
+  if ((flags & 0x40) != 0 && (left < 1 || !Leave(size_t{at[0]} + 1, &at, &left))) return false;
+  if ((flags & 0x20) != 0 && !Leave(2, &at, &left)) return false;
+  if (!Descriptor(4, &at, &left) || !Leave(13, &at, &left)) return false;
+  // Without headers of its own the samples have them.
+  if (left == 0) {
+    *size = 0;
+    return true;
+  }
+  if (!Descriptor(5, &at, &left)) return false;
+  *data = at;
+  *size = left;
+  return true;
+}
+
 inline SizeSaid Mpeg4(const uint8_t* data, size_t size) {
   SizeSaid said = SizeSaid::kNone;
   for (size_t i = 0; i + 4 <= size; i++) {
@@ -446,7 +540,7 @@ inline SizeSaid Jpeg(const uint8_t* data, size_t size) {
 
 // The size said by what a container keeps apart from the pictures for their decoder: an avcC,
 // hvcC or av1C box's contents, sequence headers after start codes (as Media Foundation gives
-// them), or, for MPEG-4 Part 2, anything that holds its headers (an esds box's contents).
+// them), or, for MPEG-4 Part 2, an esds box's contents or anything else that holds its headers.
 inline SizeSaid ConfigSize(StreamCodec codec, const uint8_t* data, size_t size) {
   using namespace stream_size;
   if (data == nullptr || size == 0) return SizeSaid::kNone;
@@ -462,6 +556,7 @@ inline SizeSaid ConfigSize(StreamCodec codec, const uint8_t* data, size_t size) 
       if (data[0] != 0x81) return SizeSaid::kNone;
       return size < 4 ? SizeSaid::kTooLarge : Av1(data + 4, size - 4);
     case StreamCodec::kMpeg4:
+      Esds(&data, &size);
       return Mpeg4(data, size);
     default:
       return SizeSaid::kNone;

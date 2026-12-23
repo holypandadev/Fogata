@@ -12,6 +12,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -91,9 +92,41 @@ bool CodecAllowed(const GUID& major, const GUID& subtype);
 // at least, and no more than 64.
 bool CodecsAllowed(IMFSourceReader* reader);
 
-// The same, of the video held, and of the size the first picture of each of its video streams
-// says itself; it reads the file's index and those pictures, still compressed, to know.
+// The same, of the video held, and of the size every one of its pictures says itself, still
+// compressed, however long reading them takes.
 bool CodecsAllowed(const HeldVideo& video);
+
+// The size every compressed picture of a video says, read from the file one after the other:
+// VP9 gives its size only there, and H.264 and H.265 may give another in any of them, which a
+// decoder makes room for (audits 22-Dec, 23-Dec). Reading them is many times faster than
+// playing them. Its threads, one at a time, each have a MediaThread.
+class SizeCheck {
+ public:
+  enum class Said {
+    kAllowed,   // None is larger than may be played.
+    kTooLarge,  // One is, or cannot be read.
+    kMore,      // None so far, and there are more.
+  };
+
+  SizeCheck();
+  ~SizeCheck();
+  SizeCheck(const SizeCheck&) = delete;
+  SizeCheck& operator=(const SizeCheck&) = delete;
+
+  // Reads the video's index: false when a stream it lists may not be decoded (CodecsAllowed).
+  bool Open(const HeldVideo& video);
+
+  // Goes on with the pictures not looked at yet, for `time`.
+  Said Go(std::chrono::milliseconds time);
+
+ private:
+  struct Reading;
+  std::unique_ptr<Reading> reading_;
+};
+
+// How long the sizes its pictures say are looked at before a video plays: all of them, but for
+// a long one or on a slow disk. The rest are looked at as it plays.
+constexpr std::chrono::milliseconds kCheckTime{2000};
 
 // Whether a picture of this size is read at all.
 bool SizeAllowed(UINT32 width, UINT32 height);

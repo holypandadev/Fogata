@@ -9,7 +9,9 @@
 #include <atomic>
 #include <condition_variable>
 #include <cstring>
+#include <functional>
 #include <mutex>
+#include <set>
 #include <system_error>
 #include <thread>
 
@@ -213,39 +215,92 @@ bool CodecsAllowed(IMFSourceReader* reader) {
   return any;
 }
 
-bool CodecsAllowed(const HeldVideo& video) {
-  MediaThread media;
-  ComPtr<IMFByteStream> stream;
+struct SizeCheck::Reading {
   ComPtr<IMFSourceReader> reader;
+  // The video streams not read to their end yet.
+  std::set<DWORD> left;
+  // Those that gave a picture.
+  std::set<DWORD> seen;
+  // Answers with no sample since the last one.
+  int empty = 0;
+};
+
+SizeCheck::SizeCheck() = default;
+SizeCheck::~SizeCheck() = default;
+
+bool SizeCheck::Open(const HeldVideo& video) {
+  auto reading = std::make_unique<Reading>();
+  ComPtr<IMFByteStream> stream;
   if (!video.NewStream(&stream) ||
-      FAILED(MFCreateSourceReaderFromByteStream(stream.Get(), nullptr, &reader)) ||
-      !CodecsAllowed(reader.Get())) {
+      FAILED(MFCreateSourceReaderFromByteStream(stream.Get(), nullptr, &reading->reader)) ||
+      !CodecsAllowed(reading->reader.Get())) {
     return false;
   }
   // No output type is asked for, so the reader gives each sample as the file holds it and
   // makes no decoder.
+  IMFSourceReader* reader = reading->reader.Get();
+  if (FAILED(reader->SetStreamSelection(static_cast<DWORD>(MF_SOURCE_READER_ALL_STREAMS),
+                                        FALSE))) {
+    return false;
+  }
   for (DWORD i = 0;; i++) {
     ComPtr<IMFMediaType> type;
     GUID major = GUID_NULL;
-    if (reader->GetNativeMediaType(i, 0, &type) == MF_E_INVALIDSTREAMNUMBER) return true;
+    if (reader->GetNativeMediaType(i, 0, &type) == MF_E_INVALIDSTREAMNUMBER) break;
     if (!type || FAILED(type->GetGUID(MF_MT_MAJOR_TYPE, &major))) return false;
     if (major != MFMediaType_Video) continue;
-    if (FAILED(reader->SetStreamSelection(
-            static_cast<DWORD>(MF_SOURCE_READER_ALL_STREAMS), FALSE)) ||
-        FAILED(reader->SetStreamSelection(i, TRUE))) {
-      return false;
-    }
+    if (FAILED(reader->SetStreamSelection(i, TRUE))) return false;
+    reading->left.insert(i);
+  }
+  reading_ = std::move(reading);
+  return true;
+}
+
+SizeCheck::Said SizeCheck::Go(std::chrono::milliseconds time) {
+  if (!reading_) return Said::kTooLarge;
+  Reading& r = *reading_;
+  const auto until = std::chrono::steady_clock::now() + time;
+  while (!r.left.empty()) {
+    DWORD from = 0;
+    DWORD flags = 0;
     ComPtr<IMFSample> sample;
-    for (int read = 0; read < kMostReads && !sample; read++) {
-      DWORD flags = 0;
-      if (FAILED(reader->ReadSample(i, 0, nullptr, &flags, nullptr, &sample)) ||
-          (flags & MF_SOURCE_READERF_ERROR)) {
-        return false;
-      }
-      // A stream with no picture: nothing of it is decoded.
-      if (flags & MF_SOURCE_READERF_ENDOFSTREAM) break;
+    const HRESULT hr =
+        r.reader->ReadSample(static_cast<DWORD>(MF_SOURCE_READER_ANY_STREAM), 0, &from, &flags,
+                             nullptr, &sample);
+    if (FAILED(hr) || (flags & MF_SOURCE_READERF_ERROR)) {
+      // A file cut short plays as far as it goes; with no first picture there is nothing to.
+      return r.seen.empty() ? Said::kTooLarge : Said::kAllowed;
     }
-    if (sample && !SampleAllowed(type.Get(), sample.Get())) return false;
+    if (sample) {
+      ComPtr<IMFMediaType> type;
+      GUID subtype = GUID_NULL;
+      if (FAILED(r.reader->GetNativeMediaType(
+              from, static_cast<DWORD>(MF_SOURCE_READER_CURRENT_TYPE_INDEX), &type)) ||
+          !SampleAllowed(type.Get(), sample.Get()) ||
+          ((flags & MF_SOURCE_READERF_NATIVEMEDIATYPECHANGED) &&
+           (FAILED(type->GetGUID(MF_MT_SUBTYPE, &subtype)) ||
+            !HeadersAllowed(type.Get(), subtype)))) {
+        return Said::kTooLarge;
+      }
+      r.seen.insert(from);
+      r.empty = 0;
+    } else if (++r.empty > kMostReads) {
+      return Said::kTooLarge;  // It could not be looked at.
+    }
+    // A stream with no picture at all is one with nothing to decode.
+    if (flags & MF_SOURCE_READERF_ENDOFSTREAM) r.left.erase(from);
+    if (std::chrono::steady_clock::now() >= until && !r.left.empty()) return Said::kMore;
+  }
+  return Said::kAllowed;
+}
+
+bool CodecsAllowed(const HeldVideo& video) {
+  MediaThread media;
+  SizeCheck check;
+  if (!check.Open(video)) return false;
+  while (true) {
+    const SizeCheck::Said said = check.Go(kCheckTime);
+    if (said != SizeCheck::Said::kMore) return said == SizeCheck::Said::kAllowed;
   }
 }
 
@@ -521,9 +576,16 @@ bool NextSample(ReaderOwner* owner, DWORD video, Answers::Clock::time_point unti
   return *sample != nullptr;
 }
 
-bool ProbeAny(const std::wstring& path, IMFByteStream* stream, int max_width,
-              Probe* out, std::chrono::milliseconds time) {
-  const auto until = Answers::Clock::now() + time;
+// How many of a video's compressed pictures are looked at before its first is decoded: a
+// decoder takes several before it gives one.
+constexpr int kLookedAt = 64;
+
+// The first picture of the file at `path`, or of `stream`, by `until`. A file that cannot be
+// gone back in (a WebM recorded live, say, with no index) is read again from the start through
+// `again`; `looked`, when its pictures were looked at already.
+bool ProbeAny(const std::wstring& path, IMFByteStream* stream, int max_width, Probe* out,
+              Answers::Clock::time_point until,
+              const std::function<bool(IMFByteStream**)>& again, bool looked = false) {
   MediaThread media;
   ComPtr<Answers> answers;
   answers.Attach(new Answers());
@@ -555,19 +617,29 @@ bool ProbeAny(const std::wstring& path, IMFByteStream* stream, int max_width,
   reader->SetStreamSelection(
       static_cast<DWORD>(MF_SOURCE_READER_ALL_STREAMS), FALSE);
   reader->SetStreamSelection(video, TRUE);
-  // The first picture still compressed, as the reader gives it before an output type is asked
-  // for: it can say a larger size than the file's index does (audit 22-Dec). Then from the
-  // start again, to decode it.
-  ComPtr<IMFMediaType> native;
+  // The first pictures still compressed, as the reader gives them before an output type is
+  // asked for: they can say a larger size than the file's index does (audits 22-Dec, 23-Dec).
+  // Then from the start again, to decode the first.
   ComPtr<IMFSample> sample;
-  PROPVARIANT start;
-  PropVariantInit(&start);
-  start.vt = VT_I8;
-  if (FAILED(reader->GetNativeMediaType(video, 0, &native)) ||
-      !NextSample(&owner, video, until, &sample) ||
-      !SampleAllowed(native.Get(), sample.Get()) ||
-      FAILED(reader->SetCurrentPosition(GUID_NULL, start))) {
-    return false;
+  if (!looked) {
+    ComPtr<IMFMediaType> native;
+    if (FAILED(reader->GetNativeMediaType(video, 0, &native))) return false;
+    for (int i = 0; i < kLookedAt; i++) {
+      if (!NextSample(&owner, video, until, &sample)) {
+        // No more of them, but not for want of time.
+        if (i == 0 || owner.pending) return false;
+        break;
+      }
+      if (!SampleAllowed(native.Get(), sample.Get())) return false;
+    }
+    PROPVARIANT start;
+    PropVariantInit(&start);
+    start.vt = VT_I8;
+    if (FAILED(reader->SetCurrentPosition(GUID_NULL, start))) {
+      ComPtr<IMFByteStream> fresh;
+      return again && again(&fresh) &&
+             ProbeAny(path, fresh.Get(), max_width, out, until, again, true);
+    }
   }
   ComPtr<IMFMediaType> wanted;
   if (FAILED(MFCreateMediaType(&wanted)) ||
@@ -781,19 +853,26 @@ bool HeldVideo::NewStream(IMFByteStream** out) const {
 
 bool ProbeHeld(const HeldVideo& video, int max_width, Probe* out,
                std::chrono::milliseconds time) {
+  const auto until = Answers::Clock::now() + time;
+  auto again = [&video](IMFByteStream** fresh) { return video.NewStream(fresh); };
   ComPtr<IMFByteStream> stream;
-  return video.NewStream(&stream) &&
-         ProbeVideoStream(stream.Get(), video.name(), max_width, out, time);
+  return again(&stream) &&
+         ProbeAny(video.name(), stream.Get(), max_width, out, until, again);
 }
 
 bool ProbeVideo(const std::wstring& path, int max_width, Probe* out,
                 std::chrono::milliseconds time) {
-  return ProbeAny(path, nullptr, max_width, out, time);
+  // Opened by its path again.
+  auto again = [](IMFByteStream** fresh) {
+    *fresh = nullptr;
+    return true;
+  };
+  return ProbeAny(path, nullptr, max_width, out, Answers::Clock::now() + time, again);
 }
 
 bool ProbeVideoStream(IMFByteStream* stream, const std::wstring& name,
                       int max_width, Probe* out, std::chrono::milliseconds time) {
-  return ProbeAny(name, stream, max_width, out, time);
+  return ProbeAny(name, stream, max_width, out, Answers::Clock::now() + time, nullptr);
 }
 
 }  // namespace fogata_video

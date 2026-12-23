@@ -89,8 +89,9 @@ public class FogataVideoPlugin: NSObject, FlutterPlugin {
         // A codec the chat does not offer, or pictures too large: no player. Its tracks are read here, away from
         // the main thread, within the time a reading gets.
         var item: AVPlayerItem?
+        var check: SizeCheck?
         if let video = opened {
-          item = FogataVideoPlugin.playable(video, by: deadline)
+          item = FogataVideoPlugin.playable(video, by: deadline, check: &check)
           if item == nil { opened = nil }
         }
         DispatchQueue.main.async { [self] in
@@ -111,6 +112,7 @@ public class FogataVideoPlugin: NSObject, FlutterPlugin {
           player.textureId = id
           players[id] = player
           player.start()
+          if let check = check { player.goOn(check) }
           result(id)
         }
       }
@@ -187,6 +189,10 @@ public class FogataVideoPlugin: NSObject, FlutterPlugin {
   /// file's tracks too), before the reading is cancelled.
   static let probeTime: DispatchTimeInterval = .seconds(10)
 
+  /// How long the sizes its pictures say are looked at before a video plays: all of them, but
+  /// for a very long one or on a slow disk.
+  static let checkTime: DispatchTimeInterval = .seconds(2)
+
   /// Loads `keys` of `value` apart, waiting no later than `deadline`: whether they loaded.
   /// Reading a file's header can itself hang (on a network share that stopped answering,
   /// say); then the loading is cancelled and its thread let go of.
@@ -207,12 +213,21 @@ public class FogataVideoPlugin: NSObject, FlutterPlugin {
   /// What a player plays of `video`, all it needs of the file read by `deadline`; nil when
   /// it is not, or holds a codec the chat does not offer or pictures too large. Away from
   /// the main thread: the player read the file again there, and a slow one held the window
-  /// up (audit 21-Dec, NA211).
-  static func playable(_ video: OpenedVideo, by deadline: DispatchTime) -> AVPlayerItem? {
+  /// up (audit 21-Dec, NA211). `check` is given when there are more pictures to look at than
+  /// [checkTime] allows: the player goes on with it.
+  static func playable(_ video: OpenedVideo, by deadline: DispatchTime, check: inout SizeCheck?)
+    -> AVPlayerItem?
+  {
     let asset = video.asset()
     guard loaded(asset, keys: ["tracks", "duration"], by: deadline, cancel: asset.cancelLoading),
-      codecsAllowed(asset, of: video)
+      codecsAllowed(asset)
     else { return nil }
+    let sizes = SizeCheck(asset, of: video)
+    switch sizes.go(until: min(deadline, .now() + checkTime)) {
+    case .allowed: break
+    case .tooLarge: return nil
+    case .more: check = sizes
+    }
     let item = AVPlayerItem(asset: asset)
     // The output hands over pictures as they are stored; phones store upright videos as
     // sideways pictures and a rotation (the track's preferred transform). A composition
@@ -249,7 +264,9 @@ public class FogataVideoPlugin: NSObject, FlutterPlugin {
     // Read apart under the same deadline, so that what follows never waits on the file.
     guard
       loaded(asset, keys: ["tracks", "duration"], by: deadline, cancel: asset.cancelLoading),
-      codecsAllowed(asset, of: opened)
+      codecsAllowed(asset),
+      // The first picture is among those looked at, however many there are.
+      SizeCheck(asset, of: opened).go(until: min(deadline, .now() + checkTime)) != .tooLarge
     else { return nil }
     guard let track = asset.tracks(withMediaType: .video).first,
       loaded(
@@ -341,18 +358,42 @@ final class VideoPlayer: NSObject, FlutterTexture {
         width: Double(CVPixelBufferGetWidth(buffer)),
         height: Double(CVPixelBufferGetHeight(buffer)))
     else {
-      // Too large to play: it stops here for good, and says why.
-      tooLarge = true
-      ended = true
-      player.pause()
-      timer?.invalidate()
-      timer = nil
+      stopTooLarge()
       return
     }
     lock.lock()
     latest = buffer
     lock.unlock()
     textures?.textureFrameAvailable(textureId)
+  }
+
+  /// Too large to play: it stops here for good, and says why.
+  private func stopTooLarge() {
+    tooLarge = true
+    ended = true
+    player.pause()
+    timer?.invalidate()
+    timer = nil
+  }
+
+  /// Goes on with `check` while this plays, away from the main thread: at a picture too large
+  /// the video is let go of, before playing comes to it.
+  func goOn(_ check: SizeCheck) {
+    DispatchQueue(label: "fogata.video.sizes", qos: .utility).async { [weak self] in
+      while true {
+        switch check.go(until: .now() + .milliseconds(200)) {
+        case .allowed: return
+        case .more: if self == nil { return }
+        case .tooLarge:
+          DispatchQueue.main.async {
+            guard let self = self else { return }
+            self.stopTooLarge()
+            self.player.replaceCurrentItem(with: nil)
+          }
+          return
+        }
+      }
+    }
   }
 
   func copyPixelBuffer() -> Unmanaged<CVPixelBuffer>? {

@@ -174,6 +174,24 @@ void PutBe32(char* at, uint32_t v) {
   at[3] = static_cast<char>(v);
 }
 
+// Where the last picture of the H.264 track described at `entry` starts: in its last chunk
+// (stco), after the samples before it there (stsc, stsz).
+size_t LastPicture(const std::string& clip, size_t entry) {
+  const size_t stsc = clip.find("stsc", entry);
+  const size_t stsz = clip.find("stsz", entry);
+  const size_t stco = clip.find("stco", entry);
+  const char* data = clip.data();
+  const uint32_t chunks = Be32(data + stco + 8);
+  const uint32_t samples = Be32(data + stsz + 12);
+  const uint32_t runs = Be32(data + stsc + 8);
+  const uint32_t in_last = Be32(data + stsc + 12 + 12 * (runs - 1) + 4);
+  size_t at = Be32(data + stco + 12 + 4 * (chunks - 1));
+  for (uint32_t i = samples - in_last; i + 1 < samples; i++) {
+    at += Be32(data + stsz + 16 + 4 * i);
+  }
+  return at;
+}
+
 // Adds `delta` to every chunk offset (stco) in the boxes of `data` from `at` to `end`.
 void MoveChunks(std::vector<char>* data, size_t at, size_t end, uint32_t delta) {
   while (at + 8 <= end) {
@@ -431,8 +449,7 @@ int main(int argc, char** argv) {
     WriteAll(checked, body.data(), body.size());
     Check(clip_held.Hold(Wide(checked), any_mp4) && fogata_video::CodecsAllowed(clip_held),
           "the clip's codecs are");
-    // Pictures larger than may be shown are refused by what the file says, before any
-    // decoder: the clip with the size its H.264 track is described with made too large.
+    // The clip with the size its H.264 track is described with made too large.
     std::string large(reinterpret_cast<const char*>(body.data()), body.size());
     const size_t entry = large.find("avc1", large.find("stsd"));
     Check(entry != std::string::npos, "the clip has an H.264 track");
@@ -441,31 +458,65 @@ int main(int argc, char** argv) {
       const std::string too_large = scratch + "\\large.mp4";
       WriteAll(too_large, large.data(), large.size());
       fogata_video::HeldVideo large_held;
-      Check(large_held.Hold(Wide(too_large), any_mp4) &&
-                !fogata_video::CodecsAllowed(large_held),
-            "a picture of 16383 by 16383 is not read");
+      // Media Foundation gives an H.264 track the size its SPS says, not this one: it is
+      // read then, as what it is.
+      Check(large_held.Hold(Wide(too_large), any_mp4), "the clip made large is held");
+      const bool read = fogata_video::CodecsAllowed(large_held);
+      const Timed shown = Run(Wide(too_large), std::chrono::milliseconds(10000));
+      std::printf("      said to be 16383 by 16383: %s, first picture %dx%d\n",
+                  read ? "read" : "not read", shown.probe.width, shown.probe.height);
+      Check(read ? shown.ok && shown.probe.width == 480 && shown.probe.height == 270
+                 : !shown.ok,
+            "a picture said to be of 16383 by 16383 is not read, or only as the size it is");
     }
     // The file's index as it was, and the stream itself saying more: in the headers the index
     // keeps (the clip's SPS made one of 16368 by 16368, zeros after it as it is shorter), and
     // in the first picture (its first unit, an encoder's notes, made that SPS) (audit 22-Dec).
     const std::string sps("\x67\x42\x00\x33\xda\x00\x3f\xf0\x07\xff\x90", 11);
-    const std::string clip(reinterpret_cast<const char*>(body.data()), body.size());
-    const size_t record = clip.find("avcC", entry);
-    const size_t chunks = clip.find("stco", record);
-    Check(chunks != std::string::npos && clip.compare(record + 12, 1, "\x67") == 0 &&
-              Be16(clip.data() + record + 10) >= sps.size(),
+    const std::string whole(reinterpret_cast<const char*>(body.data()), body.size());
+    const size_t record = whole.find("avcC", entry);
+    const size_t chunks = whole.find("stco", record);
+    Check(chunks != std::string::npos && whole.compare(record + 12, 1, "\x67") == 0 &&
+              Be16(whole.data() + record + 10) >= sps.size(),
           "the clip keeps an SPS in its index");
     // Where the first picture's first unit is, after its length.
-    const size_t unit = Be32(clip.data() + chunks + 12) + 4;
-    const size_t unit_size = Be32(clip.data() + unit - 4);
-    Check(unit + unit_size < clip.size() && unit_size >= sps.size() &&
-              (clip[unit] & 0x1F) == 6,
+    const size_t unit = Be32(whole.data() + chunks + 12) + 4;
+    const size_t unit_size = Be32(whole.data() + unit - 4);
+    Check(unit + unit_size < whole.size() && unit_size >= sps.size() &&
+              (whole[unit] & 0x1F) == 6,
           "and its first picture begins with a unit of notes an SPS fits in");
-    std::string in_index = clip;
-    in_index.replace(record + 12, Be16(clip.data() + record + 10),
-                     sps + std::string(Be16(clip.data() + record + 10) - sps.size(), '\0'));
-    std::string in_picture = clip;
+    std::string in_index = whole;
+    in_index.replace(record + 12, Be16(whole.data() + record + 10),
+                     sps + std::string(Be16(whole.data() + record + 10) - sps.size(), '\0'));
+    std::string in_picture = whole;
     in_picture.replace(unit, unit_size, sps + std::string(unit_size - sps.size(), '\0'));
+    // And in the last picture, a slice alone, which its size at the end of stsz and the end of
+    // the video's bytes give: past the first pictures a thumbnail looks at (audit 23-Dec).
+    std::string in_last = whole;
+    const size_t last = LastPicture(whole, entry) + 4;
+    const size_t last_size = Be32(whole.data() + last - 4);
+    Check(last + last_size <= whole.size() && last_size >= sps.size() && (whole[last] & 0x1F) == 1,
+          "and its last picture is a slice an SPS fits in");
+    in_last.replace(last, last_size, sps + std::string(last_size - sps.size(), '\0'));
+    {
+      const std::string lies = scratch + "\\last.mp4";
+      WriteAll(lies, in_last.data(), in_last.size());
+      fogata_video::HeldVideo held;
+      Check(held.Hold(Wide(lies), any_mp4) && !fogata_video::CodecsAllowed(held),
+            "a stream that says 16368 by 16368 in its last picture is not read");
+      // A picture at a time, as a long one is looked at while it plays.
+      fogata_video::MediaThread media;
+      fogata_video::SizeCheck check;
+      Check(check.Open(held), "its index alone does not say so");
+      int times = 0;
+      auto said = fogata_video::SizeCheck::Said::kMore;
+      while (said == fogata_video::SizeCheck::Said::kMore && times < 1000) {
+        said = check.Go(std::chrono::milliseconds(0));
+        times++;
+      }
+      Check(said == fogata_video::SizeCheck::Said::kTooLarge && times > 100,
+            "and it is found on the way, a picture at a time");
+    }
     for (const auto& [name, data] : {std::make_pair("index", in_index),
                                      std::make_pair("picture", in_picture)}) {
       const std::string lies = scratch + "\\" + name + ".mp4";

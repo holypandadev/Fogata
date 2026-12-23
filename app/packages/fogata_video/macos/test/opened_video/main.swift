@@ -177,10 +177,14 @@ func loadedAsset(_ video: OpenedVideo) -> AVURLAsset {
   _ = done.wait(timeout: .now() + 10)
   return asset
 }
+/// What the plugin asks before it plays or shows `video`.
+func allowed(_ asset: AVAsset, _ video: OpenedVideo) -> Bool {
+  codecsAllowed(asset) && SizeCheck(asset, of: video).go() == .allowed
+}
 check(fourcc("av01") == 0x6176_3031, "a four-character code is read as the system's")
 if let video = OpenedVideo(path: clip, heads: mp4) {
   let asset = loadedAsset(video)
-  check(codecsAllowed(asset, of: video), "the clip's H.264 is read")
+  check(allowed(asset, video), "the clip's H.264 is read")
   withExtendedLifetime(asset) {}
 }
 // Pictures larger than may be shown are refused by what the file says, before any decoder: the
@@ -194,7 +198,7 @@ if var bytes = FileManager.default.contents(atPath: clip),
   try! bytes.write(to: large)
   if let video = OpenedVideo(path: large.path, heads: mp4) {
     let asset = loadedAsset(video)
-    check(!asset.tracks.isEmpty && !codecsAllowed(asset, of: video), "a picture of 16383 by 16383 is not read")
+    check(!asset.tracks.isEmpty && !allowed(asset, video), "a picture of 16383 by 16383 is not read")
     withExtendedLifetime(asset) {}
   } else {
     check(false, "the clip made large is opened")
@@ -209,16 +213,33 @@ let largeSps: [UInt8] = [0x67, 0x42, 0x00, 0x33, 0xDA, 0x00, 0x3F, 0xF0, 0x07, 0
 func number(_ data: Data, _ at: Int, _ bytes: Int) -> Int {
   data[at..<at + bytes].reduce(0) { $0 << 8 | Int($1) }
 }
+func lastSample(_ path: String) -> Int {
+  let asset = AVURLAsset(url: URL(fileURLWithPath: path))
+  let track = asset.tracks(withMediaType: .video)[0]
+  return Int(track.makeSampleCursorAtLastSampleInDecodeOrder()!.currentSampleStorageRange.offset)
+}
 if let whole = FileManager.default.contents(atPath: clip),
   let record = whole.range(of: Data("avcC".utf8)),
   let chunks = whole.range(of: Data("stco".utf8), in: record.upperBound..<whole.count)
 {
   let sps = record.upperBound + 8
   let unit = number(whole, chunks.upperBound + 8, 4) + 4
+  // The last picture of the clip begins there: its only unit, a slice.
+  let last = lastSample(clip) + 4
   let places = [
     ("headers", sps, number(whole, sps - 2, 2), UInt8(7)),
     ("first picture", unit, number(whole, unit - 4, 4), UInt8(6)),
+    ("last picture", last, number(whole, last - 4, 4), UInt8(1)),
   ]
+  // Every picture is looked at, a few at a time when that takes long.
+  if let video = OpenedVideo(path: clip, heads: mp4) {
+    let asset = loadedAsset(video)
+    let sizes = SizeCheck(asset, of: video)
+    var times = 1
+    while sizes.go(until: .now()) == .more { times += 1 }
+    check(times == 2, "the clip's 120 pictures are looked at in two goes of 64")
+    withExtendedLifetime(asset) {}
+  }
   for (name, at, size, kind) in places {
     check(whole[at] & 0x1F == kind && size >= largeSps.count, "the clip has a unit to change in its \(name)")
     var lies = whole
@@ -231,7 +252,7 @@ if let whole = FileManager.default.contents(atPath: clip),
       let told = asset.tracks(withMediaType: .video).first?.naturalSize
       check(told == CGSize(width: 480, height: 270), "a file that says 480 by 270 still says so")
       check(
-        !codecsAllowed(asset, of: video), "but is not read with 16368 by 16368 in its \(name)")
+        !allowed(asset, video), "but is not read with 16368 by 16368 in its \(name)")
       withExtendedLifetime(asset) {}
     } else {
       check(false, "the clip with another size in its \(name) is opened")
@@ -239,6 +260,17 @@ if let whole = FileManager.default.contents(atPath: clip),
   }
 } else {
   check(false, "the clip has an avcC box")
+}
+
+// A video cut short in its pictures, with its index before them: what is there still plays.
+if let whole = FileManager.default.contents(atPath: clip) {
+  let cut = scratch.appendingPathComponent("cut.mp4")
+  try! whole.prefix(whole.count / 2).write(to: cut)
+  if let video = OpenedVideo(path: cut.path, heads: mp4) {
+    let asset = loadedAsset(video)
+    check(!asset.tracks.isEmpty && allowed(asset, video), "a video cut short is read as far as it goes")
+    withExtendedLifetime(asset) {}
+  }
 }
 
 /// A movie of two 64 by 64 pictures in `codec`; nil when this Mac has no encoder of it.
@@ -279,7 +311,7 @@ for (codec, name) in [(AVVideoCodecType.h264, "h264"), (.hevc, "hevc"), (.jpeg, 
     continue
   }
   let asset = loadedAsset(video)
-  check(!asset.tracks.isEmpty && codecsAllowed(asset, of: video), "a movie in \(name) is read")
+  check(!asset.tracks.isEmpty && allowed(asset, video), "a movie in \(name) is read")
   withExtendedLifetime(asset) {}
   // The pictures' own size made 16383 wide in a JPEG's frame header.
   if name == "jpeg", var bytes = FileManager.default.contents(atPath: url.path) {
@@ -295,7 +327,7 @@ for (codec, name) in [(AVVideoCodecType.h264, "h264"), (.hevc, "hevc"), (.jpeg, 
     if let video = OpenedVideo(path: wide.path, heads: quicktime) {
       let asset = loadedAsset(video)
       check(
-        changed > 0 && !asset.tracks.isEmpty && !codecsAllowed(asset, of: video),
+        changed > 0 && !asset.tracks.isEmpty && !allowed(asset, video),
         "nor one whose first JPEG says it is 16383 wide")
       withExtendedLifetime(asset) {}
     }
@@ -305,7 +337,7 @@ if let prores = movie(.proRes422, "prores.mov") {
   if let video = OpenedVideo(path: prores.path, heads: quicktime) {
     let asset = loadedAsset(video)
     check(
-      !asset.tracks.isEmpty && !codecsAllowed(asset, of: video),
+      !asset.tracks.isEmpty && !allowed(asset, video),
       "ProRes, which the chat does not offer, is not")
     withExtendedLifetime(asset) {}
   } else {

@@ -185,6 +185,9 @@ struct Probes {
     std::unique_ptr<HeldVideo> video;
     std::wstring output;
     Turns turns;
+    // Set once one of its pictures, looked at as it plays, is too large to play; looked at
+    // while anything holds this.
+    std::shared_ptr<std::atomic<bool>> too_large;
   };
   std::map<int, Opened> opened;
   // Openings whose thread has not come back yet, and the most at once: a file that never
@@ -199,10 +202,14 @@ class Player {
  public:
   // `output` is the output device chosen in the application, as the voice engine names
   // it; empty for the system's default. `video` was opened and checked (HeldVideo::Hold).
-  // `turns` is how its pictures are stored turned.
+  // `turns` is how its pictures are stored turned; `too_large`, set once one of them not
+  // looked at yet is found too large to play.
   Player(std::unique_ptr<HeldVideo> video, std::wstring output, Turns turns,
-         flutter::TextureRegistrar* textures)
-      : textures_(textures), held_(std::move(video)), turns_(turns) {
+         std::shared_ptr<std::atomic<bool>> too_large, flutter::TextureRegistrar* textures)
+      : textures_(textures),
+        held_(std::move(video)),
+        turns_(turns),
+        too_large_(std::move(too_large)) {
     texture_ = std::make_unique<flutter::TextureVariant>(
         flutter::PixelBufferTexture([this](size_t, size_t) {
           return CopyPixels();
@@ -338,6 +345,11 @@ class Player {
                        [this]() { return stop_ || !commands_.empty(); });
         commands.swap(commands_);
       }
+      if (too_large_ && *too_large_) {
+        // Before playing comes to it.
+        StopTooLarge();
+        break;
+      }
       for (auto& command : commands) command(engine.Get());
       LONGLONG pts = 0;
       DWORD w = 0;
@@ -345,11 +357,7 @@ class Player {
       if (engine->OnVideoStreamTick(&pts) == S_OK &&
           SUCCEEDED(engine->GetNativeVideoSize(&w, &h)) && w > 0 && h > 0) {
         if (!SizeAllowed(w, h)) {
-          // Too large to play: it stops here, and says why.
-          std::lock_guard<std::mutex> lock(mutex_);
-          error_ = "its pictures are too large to play";
-          playing_ = false;
-          ended_ = true;
+          StopTooLarge();
           break;
         }
         UINT bw = 0;
@@ -387,6 +395,14 @@ class Player {
       ended_ = engine->IsEnded() == TRUE;
     }
     engine->Shutdown();
+  }
+
+  // Too large to play: it stops here, and says why.
+  void StopTooLarge() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    error_ = "its pictures are too large to play";
+    playing_ = false;
+    ended_ = true;
   }
 
   // Copies the bitmap's BGRA picture as RGBA for Flutter, turned `turns` quarter turns
@@ -435,6 +451,7 @@ class Player {
   flutter::TextureRegistrar* textures_;
   const std::unique_ptr<HeldVideo> held_;
   const Turns turns_;
+  const std::shared_ptr<std::atomic<bool>> too_large_;
   std::unique_ptr<flutter::TextureVariant> texture_;
   int64_t id_ = 0;
   std::thread worker_;
@@ -500,14 +517,15 @@ void FogataVideoPlugin::AnswerProbe(int job) {
     if (waiting != probes_->waiting.end() && opened != probes_->opened.end()) {
       // An opening: the player is made here, on the platform thread, or there is none.
       result = std::move(waiting->second);
-      auto [video, output, turns] = std::move(opened->second);
+      auto [video, output, turns, too_large] = std::move(opened->second);
       probes_->waiting.erase(waiting);
       probes_->opened.erase(opened);
       if (video == nullptr) {
         result->Success(flutter::EncodableValue());
         return;
       }
-      auto* player = new Player(std::move(video), std::move(output), turns, textures_);
+      auto* player = new Player(std::move(video), std::move(output), turns,
+                                std::move(too_large), textures_);
       players_[player->id()] = player;
       result->Success(flutter::EncodableValue(player->id()));
       return;
@@ -574,24 +592,36 @@ void FogataVideoPlugin::HandleMethodCall(
       std::thread([probes = probes_, job, wide = Wide(*path), heads = HeadsOf(arg("heads")),
                    sound = std::move(sound), window]() {
         auto video = std::make_unique<HeldVideo>();
-        // Not the kind of video its name says, or a codec the chat does not offer: no
-        // player.
-        if (!video->Hold(wide, heads) || !CodecsAllowed(*video)) video.reset();
+        // Not the kind of video its name says, a codec the chat does not offer, or pictures
+        // too large: no player.
+        MediaThread media;
+        SizeCheck check;
+        auto said = SizeCheck::Said::kTooLarge;
+        if (video->Hold(wide, heads) && check.Open(*video)) said = check.Go(kCheckTime);
+        if (said == SizeCheck::Said::kTooLarge) video.reset();
         // Read here too, not by the player, whose end the window waits for (audit 21-Dec,
         // NA211).
         Turns turns;
         if (video) {
-          MediaThread media;
           ComPtr<IMFByteStream> stream;
           if (video->NewStream(&stream)) turns = TurnsOf(stream.Get());
         }
+        std::weak_ptr<std::atomic<bool>> playing;
         {
           std::lock_guard<std::mutex> lock(probes->mutex);
           probes->opening--;
           if (probes->waiting.count(job) == 0) return;
-          probes->opened[job] = {std::move(video), sound, turns};
+          auto too_large = std::make_shared<std::atomic<bool>>(false);
+          playing = too_large;
+          probes->opened[job] = {std::move(video), sound, turns, std::move(too_large)};
         }
         PostMessage(window, kProbeDone, static_cast<WPARAM>(job), 0);
+        // The rest of a long video, while it is played.
+        while (said == SizeCheck::Said::kMore && !playing.expired()) {
+          said = check.Go(std::chrono::milliseconds(200));
+        }
+        if (said != SizeCheck::Said::kTooLarge) return;
+        if (const auto too_large = playing.lock()) *too_large = true;
       }).detach();
       // A file whose reading never ends is answered as none once past its time; the
       // reading, should it end, then finds nobody waiting (audit 21-Dec, NA211).

@@ -696,10 +696,20 @@ its friends, members, links and codes (3.3), which DHT nodes cannot read and old
 pass over; that address, of a kind those names never held, is what says the NAT is hard. It
 is done with at most four peers at once, for the first two minutes after one is found and
 then one minute in ten (always while a link, a code or a move waits); one given up and found
-again within the hour, as an announcement that outlived its app is, gets no new two minutes.
+again within the hour, as an announcement that outlived its app is, gets no new two minutes. An address where a direct QUIC connection is open already, and heard from in
+the last 10 seconds, is not tried: a friend that started again is announced as it was before
+too, and the dial would open another connection to the same device, slot after slot (audit
+23-Dec, M3). Whom and which of its addresses each slot tries stays the same for a minute, as
+each other one takes ports of its own, and moves on in the next turn, so that all of them get
+one. Those odds are for one peer at each end: with four at both, each pair has 128 open ports
+and 96 tries a slot, which miss in 83 % of cases, and a whole turn's in 39 %. The dial, as
+any to an address whose device is not known yet, says this device's PeerId to whoever
+answers there: a stranger that made a hard side knock learns which PeerId is behind the
+address it already sees, as a DHT node it dialled would.
 Each of those ports is an entry in the router's table of connections, which holds a few
 thousand for the whole home and keeps each 30 s or more: so the 384 ports of a slot, and 512
-open ones of the hard side, are shared by the peers tried, not taken for each (`punch-load`
+open ones of the hard side, are shared by up to four peers tried at once, not taken for each;
+those of the turn before, with other peers, close by themselves half a minute or more later (`punch-load`
 and `punch-load-hard` in the lab measure it).
 
 ### 3.5 Results in the network lab
@@ -1360,18 +1370,21 @@ calls, and their pictures are not dimmed; they show a moon instead of the green 
   is copied at four bytes a pixel, and a file or a peer can claim up to a gigabyte a frame.
   A video's size is read both where its container gives it and in its stream's own headers
   (H.264 and H.265 sequence parameter sets, VP8, VP9 and AV1 frames, MPEG-4 Part 2, JPEG),
-  which are what a decoder makes room for, before any decoder runs: by GStreamer's parsers on
-  Linux, by `fogata_video/common/stream_size.h` on macOS and Windows, which reads what the
-  container keeps for the decoder and the first picture. A stream that grows later than its
-  first picture is not seen there before the system's decoder reaches it; its pictures are
-  then not drawn.
+  which are what a decoder makes room for: by GStreamer's parsers on Linux, by
+  `fogata_video/common/stream_size.h` on macOS and Windows, which reads what the container
+  keeps for the decoder and then every compressed picture, one after the other, as a later
+  one may give another size (audit 23-Dec). That goes on for up to two seconds before a
+  player is made, enough for all but a long video or a slow disk, and then while it plays,
+  many times faster than playing: at a picture too large the player stops. Whoever jumps far
+  ahead meanwhile can reach such a picture first; it is decoded then, and not drawn. A video
+  that cannot be checked is not played; one cut short plays as far as it goes.
 - On Windows a video's first picture and length are read with Media Foundation's
   asynchronous source resolver and source reader (`fogata_video/windows/video_probe.cpp`):
   opening the file, choosing the decoder and decoding the first picture get 10 seconds in
   all; what is still pending then is cancelled (the open, or the read, flushed) and
   everything is let go of, so a file that stalls the decoder or never finishes arriving
   does not hold a thread, or one of the two turns to read videos, for ever
-  (`windows/test/run_tests.ps1` checks it).
+  (`windows/test/run_tests.ps1` checks it, in CI too).
 - A device sends a member a file, or the rest of one that stopped, as fast as the line takes
   it, whatever its size, and never cuts one off on its way. What it sent that member of a
   file in the last day (or of any file, past the last 256 it remembers for it) goes again

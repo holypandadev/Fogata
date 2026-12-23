@@ -137,6 +137,28 @@ Bytes Vp9(uint32_t width, uint32_t height, int profile = 0) {
   return w.Put(16, width - 1).Put(16, height - 1).Put(16, 0).bytes;
 }
 
+// A frame after a key frame: of the size of one before it, or of its own; `alone`, one that
+// goes by no other picture.
+Bytes Vp9Later(uint32_t width, uint32_t height, bool alone = false) {
+  Writer w;
+  w.Put(2, 2).Put(2, 0).Put(1, 0).Put(1, 1).Put(1, alone ? 0 : 1).Put(1, 0);
+  if (alone) {
+    w.Put(1, 1).Put(2, 0).Put(24, 0x498342).Put(8, 1);
+  } else {
+    w.Put(2, 0).Put(8, 1).Put(12, 0);
+    if (width == 0) return w.Put(1, 1).Put(16, 0).bytes;
+    w.Put(3, 0);
+  }
+  return w.Put(16, width - 1).Put(16, height - 1).Put(16, 0).bytes;
+}
+
+// Two frames in one sample, with their lengths after them.
+Bytes Together(const Bytes& a, const Bytes& b) {
+  const uint8_t marker = 0xC1;
+  return a + b + Bytes{marker, static_cast<uint8_t>(a.size()), static_cast<uint8_t>(b.size()),
+                       marker};
+}
+
 // A temporal delimiter, then a sequence header, as a sample starts.
 Bytes Av1(uint32_t width, uint32_t height, bool timed = false) {
   Writer w;
@@ -262,7 +284,18 @@ int main(int argc, char** argv) {
               Sample(StreamCodec::kVp9, 0, Vp9(65536, 16, profile)) == kTooLarge,
           "VP9, profile " + std::to_string(profile));
   }
-  Check(Sample(StreamCodec::kVp9, 0, {0x84, 0, 0}) == kNone, "a VP9 frame that is no key frame");
+  Check(Sample(StreamCodec::kVp9, 0, Vp9Later(0, 0)) == kNone,
+        "a VP9 frame of the size of those before it");
+  Check(Sample(StreamCodec::kVp9, 0, Vp9Later(1280, 720)) == kAllowed &&
+            Sample(StreamCodec::kVp9, 0, Vp9Later(16384, 16384)) == kTooLarge,
+        "one that gives a size of its own");
+  Check(Sample(StreamCodec::kVp9, 0, Vp9Later(1280, 720, true)) == kAllowed &&
+            Sample(StreamCodec::kVp9, 0, Vp9Later(16384, 16384, true)) == kTooLarge,
+        "and one that goes by no other picture");
+  Check(Sample(StreamCodec::kVp9, 0, Together(Vp9(640, 480), Vp9(1280, 720))) == kAllowed &&
+            Sample(StreamCodec::kVp9, 0, Together(Vp9(640, 480), Vp9(16384, 16384))) ==
+                kTooLarge,
+        "each of several VP9 frames in a sample");
   Check(Sample(StreamCodec::kAv1, 0, Av1(3840, 2160)) == kAllowed &&
             Sample(StreamCodec::kAv1, 0, Av1(3840, 2160, true)) == kAllowed,
         "AV1 of 3840 by 2160, plain and with its times");
@@ -279,6 +312,24 @@ int main(int argc, char** argv) {
             Config(StreamCodec::kMpeg4, Mpeg4(8191, 8191)) == kTooLarge &&
             Sample(StreamCodec::kMpeg4, 0, Mpeg4(8191, 8191)) == kTooLarge,
         "MPEG-4 Part 2");
+  // A buffer of 0 and a bitrate of 19.2 Mbit/s: 00 00 00 01 24 F8 00, as a start code reads.
+  const Bytes esds = {0, 0, 0, 0, 3, 0x80, 0x80, 0x80, 0, 0, 1, 0, 4, 0, 0x20, 0x11,
+                      0, 0, 0, 0x01, 0x24, 0xF8, 0x00, 0x01, 0x24, 0xF8, 0x00, 5, 0};
+  auto box = [&esds](const Bytes& headers) {
+    Bytes out = esds + headers;
+    out[8] = static_cast<uint8_t>(out.size() - 9);
+    out[13] = static_cast<uint8_t>(out.size() - 14);
+    out[28] = static_cast<uint8_t>(headers.size());
+    return out;
+  };
+  Check(Config(StreamCodec::kMpeg4, box(Mpeg4(640, 480))) == kAllowed &&
+            Config(StreamCodec::kMpeg4, box(Mpeg4(8191, 8191))) == kTooLarge,
+        "in its esds box, whatever bitrate that says (audit 23-Dec)");
+  Bytes cut = box(Mpeg4(8191, 8191));
+  cut[8] = 127;
+  Check(Config(StreamCodec::kMpeg4, cut) == kTooLarge, "or that lies of its lengths");
+  Damaged(StreamCodec::kMpeg4, box(Mpeg4(640, 480)));
+  Damaged(StreamCodec::kVp9, Together(Vp9(640, 480), Vp9Later(1280, 720, true)));
   Check(Sample(StreamCodec::kJpeg, 0, Jpeg(160, 90)) == kAllowed &&
             Sample(StreamCodec::kJpeg, 0, Jpeg(8200, 16)) == kTooLarge,
         "Motion JPEG");

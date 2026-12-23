@@ -11,7 +11,8 @@ if (-not $Clip) {
 $out = Join-Path $env:TEMP 'fogata-probe-test'
 Remove-Item -Recurse -Force $out -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force $out | Out-Null
-$vcvars = Get-ChildItem "${env:ProgramFiles(x86)}\Microsoft Visual Studio\*\BuildTools\VC\Auxiliary\Build\vcvars64.bat" |
+$vcvars = Get-ChildItem "${env:ProgramFiles(x86)}\Microsoft Visual Studio\*\*\VC\Auxiliary\Build\vcvars64.bat",
+    "$env:ProgramFiles\Microsoft Visual Studio\*\*\VC\Auxiliary\Build\vcvars64.bat" -ErrorAction SilentlyContinue |
   Sort-Object FullName -Descending | Select-Object -First 1
 if (-not $vcvars) { 'no Visual Studio build tools'; exit 1 }
 $sources = "`"$here\probe_test.cpp`" `"$plugin\video_probe.cpp`""

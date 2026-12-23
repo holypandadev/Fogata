@@ -30,16 +30,14 @@ func pictureSizeAllowed(width: Double, height: Double) -> Bool {
   width > 0 && height > 0 && width <= 8192 && height <= 8192 && width * height <= 7680 * 4320
 }
 
-/// Whether every track of `asset`, the asset of `video` (its tracks loaded), is in a codec the
-/// chat offers: VP8,
-/// VP9, AV1, H.264, H.265, MPEG-4 Part 2 or Motion JPEG pictures; AAC, MP3, Opus or PCM
+/// Whether every track of `asset` (its tracks loaded) is in a codec the chat offers: VP8, VP9, AV1, H.264, H.265, MPEG-4 Part 2 or Motion JPEG pictures; AAC, MP3, Opus or PCM
 /// sound. As on Linux and Windows, no other decoder of the system reads a received file:
 /// decoders are the most error-prone code it reaches. Other kinds of track are not decoded.
 /// Pictures the file says are larger than may be shown are not either: refused before any
-/// decoder makes room for one (audit 21-Dec, NA205). So are those whose own stream says so,
-/// in the headers the file keeps apart or in the first of them, whatever the file's index
-/// says (audit 22-Dec).
-func codecsAllowed(_ asset: AVAsset, of video: OpenedVideo) -> Bool {
+/// decoder makes room for one (audit 21-Dec, NA205). So are those whose own stream says so
+/// in the headers the file keeps apart, whatever the file's index says (audit 22-Dec); what
+/// the pictures say themselves is SizeCheck's.
+func codecsAllowed(_ asset: AVAsset) -> Bool {
   let pictures: Set<FourCharCode> = [
     kCMVideoCodecType_VP9, fourcc("vp08"), fourcc("av01"), kCMVideoCodecType_H264,
     kCMVideoCodecType_HEVC, fourcc("hev1"), kCMVideoCodecType_MPEG4Video,
@@ -69,7 +67,6 @@ func codecsAllowed(_ asset: AVAsset, of video: OpenedVideo) -> Bool {
         if !headersAllowed(description as! CMFormatDescription) { return false }
       }
     }
-    if track.mediaType == .video, !firstSampleAllowed(track, of: video) { return false }
   }
   return true
 }
@@ -96,24 +93,79 @@ private func headersAllowed(_ description: CMFormatDescription) -> Bool {
   }
 }
 
-/// Whether the first sample of `track`, read from the file as it is stored, says no picture
-/// larger than may be shown: VP9 gives its size only there, and H.264 and H.265 may give
-/// another there. A track with no sample has nothing to decode.
-private func firstSampleAllowed(_ track: AVAssetTrack, of video: OpenedVideo) -> Bool {
-  guard track.canProvideSampleCursors,
-    let cursor = track.makeSampleCursorAtFirstSampleInDecodeOrder()
-  else { return true }
-  let place = cursor.currentSampleStorageRange
-  if place.offset < 0 || place.length <= 0 { return true }
-  guard let sample = video.bytes(at: place.offset, count: place.length) else { return false }
-  let description = cursor.copyCurrentSampleFormatDescription()
-  let codec = CMFormatDescriptionGetMediaSubType(description)
-  let config = [UInt8](decoderBoxes(description).first ?? Data())
-  return config.withUnsafeBufferPointer { config in
-    sample.withUnsafeBufferPointer { sample in
-      fogata_video_sample_allowed(
-        codec, config.baseAddress, config.count, sample.baseAddress, sample.count)
+/// The size every compressed picture of a video says, read from the file one after the other:
+/// VP9 gives its size only there, and H.264 and H.265 may give another in any of them, which a
+/// decoder makes room for (audits 22-Dec, 23-Dec). Reading them is many times faster than
+/// playing them. Used on one thread at a time.
+final class SizeCheck {
+  enum Said {
+    /// None is larger than may be shown.
+    case allowed
+    /// One is, or cannot be read.
+    case tooLarge
+    /// None so far, and there are more.
+    case more
+  }
+
+  private let video: OpenedVideo
+  /// Holds the tracks the cursors go through.
+  private let asset: AVAsset
+  private var tracks: [AVAssetTrack]
+  private var cursor: AVSampleCursor?
+  private var first = true
+  /// What the last sample was described by, and what that says of its decoder.
+  private var described: CMFormatDescription?
+  private var codec: FourCharCode = 0
+  private var config: [UInt8] = []
+
+  init(_ asset: AVAsset, of video: OpenedVideo) {
+    self.asset = asset
+    self.video = video
+    tracks = asset.tracks(withMediaType: .video)
+  }
+
+  /// Goes on with the pictures not looked at yet, until `deadline`.
+  func go(until deadline: DispatchTime = .distantFuture) -> Said {
+    var looked = 0
+    while true {
+      if cursor == nil {
+        guard let track = tracks.first else { return .allowed }
+        // Every kind of file AVFoundation opens has them (MP4, QuickTime, AVI); one that did
+        // not could not be checked. A track with no sample has nothing to decode.
+        guard track.canProvideSampleCursors else { return .tooLarge }
+        cursor = track.makeSampleCursorAtFirstSampleInDecodeOrder()
+        first = true
+        if cursor == nil {
+          tracks.removeFirst()
+          continue
+        }
+      }
+      looked += 1
+      if looked % 64 == 0 && DispatchTime.now() >= deadline { return .more }
+      guard let cursor = cursor, allowed(cursor) else { return .tooLarge }
+      first = false
+      if cursor.stepInDecodeOrder(byCount: 1) != 1 {
+        self.cursor = nil
+        tracks.removeFirst()
+      }
     }
+  }
+
+  private func allowed(_ cursor: AVSampleCursor) -> Bool {
+    let place = cursor.currentSampleStorageRange
+    // Empty: nothing to decode.
+    if place.length == 0 { return true }
+    // Past the end of a file cut short: it is not there to decode either. With no first
+    // picture there is nothing to show.
+    if !video.holds(at: place.offset, count: place.length) { return !first }
+    let description = cursor.copyCurrentSampleFormatDescription()
+    if described == nil || !CFEqual(described, description) {
+      described = description
+      codec = CMFormatDescriptionGetMediaSubType(description)
+      config = [UInt8](decoderBoxes(description).first ?? Data())
+    }
+    return video.sampleAllowed(
+      codec: codec, config: config, at: place.offset, count: place.length)
   }
 }
 
@@ -197,24 +249,19 @@ final class OpenedVideo: NSObject, AVAssetResourceLoaderDelegate {
     return true
   }
 
-  /// The most bytes a compressed picture is read of: none played comes near it.
-  static let mostSample: Int64 = 64 * 1024 * 1024
+  /// Whether the file has `count` bytes from `offset`.
+  func holds(at offset: Int64, count: Int64) -> Bool {
+    offset >= 0 && count >= 0 && count <= length && offset <= length - count
+  }
 
-  /// `count` bytes of the file from `offset`; nil when they are not all there, or too many.
-  func bytes(at offset: Int64, count: Int64) -> [UInt8]? {
-    guard offset >= 0, count >= 0, count <= OpenedVideo.mostSample, offset <= length - count
-    else { return nil }
-    var out = [UInt8](repeating: 0, count: Int(count))
-    var done = 0
-    while done < out.count {
-      let got = out.withUnsafeMutableBytes {
-        pread(fd, $0.baseAddress! + done, $0.count - done, off_t(offset) + off_t(done))
-      }
-      if got < 0 && errno == EINTR { continue }
-      if got <= 0 { return nil }
-      done += got
+  /// Whether the compressed picture of `count` bytes at `offset` says no size larger than may
+  /// be shown; `config` is what its track keeps for the decoder.
+  func sampleAllowed(codec: FourCharCode, config: [UInt8], at offset: Int64, count: Int64)
+    -> Bool
+  {
+    config.withUnsafeBufferPointer {
+      fogata_video_sample_allowed(codec, $0.baseAddress, $0.count, fd, offset, count)
     }
-    return out
   }
 
   /// The most bytes one answer gives: AVFoundation asks again for what it still wants, as

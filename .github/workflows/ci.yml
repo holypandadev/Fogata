@@ -774,6 +774,16 @@ jobs:
           powershell -NoProfile -ExecutionPolicy Bypass -File tools\ci-leg.ps1
           exit $LASTEXITCODE
 
+      # Received videos read through Media Foundation, whose code no other step runs: what is
+      # refused before any decoder, and first pictures. A minute.
+      - name: Test the video plugin
+        shell: pwsh
+        run: |
+          # Windows Server has it as a feature, off.
+          Install-WindowsFeature Server-Media-Foundation | Out-String
+          app\packages\fogata_video\windows\test\run_tests.ps1
+          exit $LASTEXITCODE
+
       # The application itself, which flutter test never compiles, as release-build.yml
       # builds it: release, so the native plugins (CMake and MSVC) get the mitigations only a
       # release build has (Control Flow Guard, EH continuation metadata:

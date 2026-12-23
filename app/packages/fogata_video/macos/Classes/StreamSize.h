@@ -16,9 +16,11 @@ extern "C" {
 // contents) say no picture larger than may be played, nor one that cannot be read.
 bool fogata_video_config_allowed(uint32_t codec, const uint8_t* _Nullable data, size_t size);
 
-// The same of a sample, still compressed; `config` is the box above, or none.
+// The same of a sample, still compressed: the `size` bytes from `offset` of the file open as
+// `file`; `config` is the box above, or none. Of H.264 and H.265 only the units that can give a
+// size are read. False when it cannot be read, or none played comes near its size.
 bool fogata_video_sample_allowed(uint32_t codec, const uint8_t* _Nullable config,
-                                 size_t config_size, const uint8_t* _Nullable data, size_t size);
+                                 size_t config_size, int file, int64_t offset, int64_t size);
 
 #ifdef __cplusplus
 }
